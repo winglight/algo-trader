@@ -10,6 +10,7 @@ import os
 import re
 import time
 import base64
+import gzip
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timezone
 from logging.handlers import TimedRotatingFileHandler
@@ -1264,6 +1265,8 @@ async def _request_chat_completion_once(
     stream_error: str | None = None
     text_buffer = ""
     raw_segments: list[str] = []
+    full_content_holder: dict[str, str | None] = {"value": None}
+    replacement_chunk_holder: dict[str, Any] = {}
 
     def _consume_text_buffer(*, flush: bool = False) -> None:
         nonlocal text_buffer, stream_error
@@ -1284,6 +1287,8 @@ async def _request_chat_completion_once(
                 raw_line,
                 chunks=chunks,
                 stream_error_holder=holder,
+                full_content_holder=full_content_holder,
+                replacement_chunk_holder=replacement_chunk_holder,
             )
             stream_error = holder["value"]
 
@@ -1329,11 +1334,13 @@ async def _request_chat_completion_once(
                 value,
                 chunks=chunks,
                 stream_error_holder=holder,
+                full_content_holder=full_content_holder,
+                replacement_chunk_holder=replacement_chunk_holder,
             )
             stream_error = holder["value"]
         if not chunks and raw_text and not parsed_any:
             chunks.append(raw_text)
-    result = "".join(chunks).strip()
+    result = full_content_holder["value"] if isinstance(full_content_holder["value"], str) else "".join(chunks).strip()
     if not result and stream_error:
         raise RuntimeError(stream_error)
     return result
@@ -1363,6 +1370,8 @@ def _consume_stream_line(
     *,
     chunks: list[str],
     stream_error_holder: dict[str, str | None],
+    full_content_holder: dict[str, str | None],
+    replacement_chunk_holder: dict[str, Any],
 ) -> None:
     text = (raw_line or "").strip()
     if not text:
@@ -1378,6 +1387,8 @@ def _consume_stream_line(
             raw_text=text,
             chunks=chunks,
             stream_error_holder=stream_error_holder,
+            full_content_holder=full_content_holder,
+            replacement_chunk_holder=replacement_chunk_holder,
         )
         return
     parsed_values = _parse_json_value_sequence(text)
@@ -1387,6 +1398,8 @@ def _consume_stream_line(
                 value,
                 chunks=chunks,
                 stream_error_holder=stream_error_holder,
+                full_content_holder=full_content_holder,
+                replacement_chunk_holder=replacement_chunk_holder,
             )
         return
     chunks.append(text)
@@ -1397,12 +1410,21 @@ def _consume_stream_value(
     *,
     chunks: list[str],
     stream_error_holder: dict[str, str | None],
+    full_content_holder: dict[str, str | None],
+    replacement_chunk_holder: dict[str, Any],
     raw_text: str | None = None,
 ) -> None:
     if isinstance(value, Mapping):
         error_text = value.get("error")
         if isinstance(error_text, str) and error_text.strip():
             stream_error_holder["value"] = error_text.strip()
+            return
+        if _consume_replacement_content_event(
+            value,
+            full_content_holder=full_content_holder,
+            replacement_chunk_holder=replacement_chunk_holder,
+            stream_error_holder=stream_error_holder,
+        ):
             return
         if _is_non_content_stream_event(value):
             return
@@ -1424,6 +1446,51 @@ def _consume_stream_value(
         chunks.append(raw_text)
         return
     chunks.append(json.dumps(value, ensure_ascii=False))
+
+
+def _consume_replacement_content_event(
+    event: Mapping[str, Any],
+    *,
+    full_content_holder: dict[str, str | None],
+    replacement_chunk_holder: dict[str, Any],
+    stream_error_holder: dict[str, str | None],
+) -> bool:
+    encoding = event.get("contentEncoding")
+    chunk = event.get("contentChunk")
+    if not isinstance(encoding, str) or not isinstance(chunk, str):
+        return False
+    if encoding.strip().lower() != "gzip+base64":
+        return False
+    chunk_index = event.get("chunkIndex", 0)
+    chunk_count = event.get("chunkCount", 1)
+    if not isinstance(chunk_index, int) or not isinstance(chunk_count, int):
+        stream_error_holder["value"] = "invalid chunked full-content payload"
+        return True
+    if chunk_index < 0 or chunk_count <= 0 or chunk_index >= chunk_count:
+        stream_error_holder["value"] = "invalid chunk indexes in full-content payload"
+        return True
+    expected_count = replacement_chunk_holder.get("count")
+    if expected_count != chunk_count:
+        replacement_chunk_holder["count"] = chunk_count
+        replacement_chunk_holder["parts"] = {}
+    parts = replacement_chunk_holder.setdefault("parts", {})
+    if not isinstance(parts, dict):
+        parts = {}
+        replacement_chunk_holder["parts"] = parts
+    parts[chunk_index] = chunk
+    if len(parts) < chunk_count:
+        return True
+    if any(index not in parts for index in range(chunk_count)):
+        return True
+    encoded = "".join(str(parts[index]) for index in range(chunk_count))
+    try:
+        decoded = gzip.decompress(base64.b64decode(encoded)).decode("utf-8")
+    except Exception as exc:
+        stream_error_holder["value"] = f"failed to decode chunked full-content payload: {exc}"
+        return True
+    full_content_holder["value"] = decoded
+    replacement_chunk_holder.clear()
+    return True
 
 
 def _is_terminal_stream_event(event: Mapping[str, Any]) -> bool:

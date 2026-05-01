@@ -3091,9 +3091,139 @@
               "variant": "primary"
             }
           ]
+        },
+        {
+          "messageId": "msg-f428553dbf",
+          "role": "user",
+          "content": "\"{\\\"preset\\\":{\\\"id\\\":\\\"stock_swing_trend_breakout_research\\\",\\\"version\\\":\\\"1.0.0\\\",\\\"name\\\":\\\"Stock Swing Trend Breakout Research\\\",\\\"lifecycle\\\":{\\\"status\\\":\\\"draft\\\",\\\"requires_review\\\":true},\\\"category\\\":\\\"signal\\\",\\\"description\\\":\\\"Research preset for daily stock swing trend breakout and pullback review using market bars, indicator features, optional news sentiment, coded decision logic, and standardized trade signal output.\\\",\\\"source\\\":\\\"agent\\\",\\\"tags\\\":[\\\"stocks\\\",\\\"swing\\\",\\\"trend\\\",\\\"breakout\\\",\\\"research\\\",\\\"draft\\\"],\\\"parameters\\\":{\\\"fields\\\":[{\\\"name\\\":\\\"symbol\\\",\\\"label\\\":\\\"Primary Review Symbol\\\",\\\"component\\\":\\\"text\\\",\\\"default\\\":\\\"SPY\\\"},{\\\"name\\\":\\\"timeframe\\\",\\\"label\\\":\\\"Primary Timeframe\\\",\\\"component\\\":\\\"select\\\",\\\"default\\\":\\\"1d\\\",\\\"options\\\":[\\\"1d\\\"]},{\\\"name\\\":\\\"weekly_timeframe\\\",\\\"label\\\":\\\"Higher Timeframe Confirmation\\\",\\\"component\\\":\\\"select\\\",\\\"default\\\":\\\"1d\\\",\\\"options\\\":[\\\"1d\\\"]},{\\\"name\\\":\\\"lookback_bars\\\",\\\"label\\\":\\\"Daily Lookback Bars\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":260},{\\\"name\\\":\\\"weekly_lookback_bars\\\",\\\"label\\\":\\\"Higher Timeframe Lookback Bars\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":260},{\\\"name\\\":\\\"min_price\\\",\\\"label\\\":\\\"Minimum Price\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":5},{\\\"name\\\":\\\"min_market_cap_usd\\\",\\\"label\\\":\\\"Minimum Market Cap USD\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":1000000000},{\\\"name\\\":\\\"min_day_gain_pct\\\",\\\"label\\\":\\\"Minimum Daily Gain Percent\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":3},{\\\"name\\\":\\\"min_volume\\\",\\\"label\\\":\\\"Minimum Daily Volume\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":20000},{\\\"name\\\":\\\"preferred_relative_volume\\\",\\\"label\\\":\\\"Preferred Relative Volume\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":2},{\\\"name\\\":\\\"ema_fast_len\\\",\\\"label\\\":\\\"Fast EMA Length\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":8},{\\\"name\\\":\\\"sma_trend_len\\\",\\\"label\\\":\\\"Long Trend SMA Length\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":200},{\\\"name\\\":\\\"atr_len\\\",\\\"label\\\":\\\"ATR Length\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":14},{\\\"name\\\":\\\"max_positions\\\",\\\"label\\\":\\\"Maximum Concurrent Positions\\\",\\\"component\\\":\\\"number\\\",\\\"default\\\":3},{\\\"name\\\":\\\"review_after_et\\\",\\\"label\\\":\\\"Review After ET\\\",\\\"component\\\":\\\"text\\\",\\\"default\\\":\\\"11:00\\\"},{\\\"name\\\":\\\"environment\\\",\\\"label\\\":\\\"Execution Environment\\\",\\\"component\\\":\\\"select\\\",\\\"default\\\":\\\"research\\\",\\\"options\\\":[\\\"research\\\",\\\"paper\\\"]}]},\\\"workflow\\\":{\\\"workflowId\\\":\\\"stock_swing_trend_breakout_research\\\",\\\"name\\\":\\\"Stock Swing Trend Breakout Research\\\",\\\"metadata\\\":{\\\"mode\\\":\\\"research\\\",\\\"instrument\\\":\\\"stocks\\\",\\\"direction\\\":\\\"long_only\\\",\\\"primaryTimeframe\\\":\\\"1d\\\",\\\"requiresHumanReview\\\":true},\\\"nodes\\\":[{\\\"id\\\":\\\"daily_bars\\\",\\\"type\\\":\\\"source.market_bars\\\",\\\"title\\\":\\\"Daily Market Bars\\\",\\\"config\\\":{\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"timeframe\\\":\\\"{{timeframe}}\\\",\\\"lookbackBars\\\":\\\"{{lookback_bars}}\\\",\\\"dataMode\\\":\\\"historical\\\",\\\"purpose\\\":\\\"daily_trend_momentum_and_support_resistance\\\"}},{\\\"id\\\":\\\"weekly_context_bars\\\",\\\"type\\\":\\\"source.market_bars\\\",\\\"title\\\":\\\"Higher Timeframe Context Bars\\\",\\\"config\\\":{\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"timeframe\\\":\\\"{{weekly_timeframe}}\\\",\\\"lookbackBars\\\":\\\"{{weekly_lookback_bars}}\\\",\\\"dataMode\\\":\\\"historical\\\",\\\"purpose\\\":\\\"higher_timeframe_trend_confirmation\\\"}},{\\\"id\\\":\\\"quote_snapshot\\\",\\\"type\\\":\\\"source.market_quote\\\",\\\"title\\\":\\\"Quote Snapshot\\\",\\\"config\\\":{\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"purpose\\\":\\\"current_price_and_session_snapshot\\\"}},{\\\"id\\\":\\\"news_fetch\\\",\\\"type\\\":\\\"content.news_fetch\\\",\\\"title\\\":\\\"Optional News Catalyst Fetch\\\",\\\"config\\\":{\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"enabled\\\":true,\\\"purpose\\\":\\\"positive_catalyst_context\\\"}},{\\\"id\\\":\\\"daily_indicators\\\",\\\"type\\\":\\\"feature.indicator_pack\\\",\\\"title\\\":\\\"Daily Indicator Features\\\",\\\"config\\\":{\\\"hmaLen\\\":20,\\\"rsiLen\\\":14,\\\"adxLen\\\":14,\\\"adxSmooth\\\":14,\\\"emaFastLen\\\":\\\"{{ema_fast_len}}\\\",\\\"smaTrendLen\\\":\\\"{{sma_trend_len}}\\\",\\\"atrLen\\\":\\\"{{atr_len}}\\\",\\\"volumeFeatures\\\":{\\\"enabled\\\":true,\\\"relativeVolumeBaselineBars\\\":50}}},{\\\"id\\\":\\\"weekly_indicators\\\",\\\"type\\\":\\\"feature.indicator_pack\\\",\\\"title\\\":\\\"Higher Timeframe Indicator Features\\\",\\\"config\\\":{\\\"hmaLen\\\":20,\\\"rsiLen\\\":14,\\\"adxLen\\\":14,\\\"adxSmooth\\\":14,\\\"emaFastLen\\\":\\\"{{ema_fast_len}}\\\",\\\"smaTrendLen\\\":\\\"{{sma_trend_len}}\\\",\\\"atrLen\\\":\\\"{{atr_len}}\\\",\\\"volumeFeatures\\\":{\\\"enabled\\\":true,\\\"relativeVolumeBaselineBars\\\":50}}},{\\\"id\\\":\\\"news_sentiment\\\",\\\"type\\\":\\\"analysis.news_sentiment\\\",\\\"title\\\":\\\"News Catalyst Sentiment\\\",\\\"config\\\":{\\\"enabled\\\":true,\\\"positiveCatalystPreferred\\\":true,\\\"allowNoNews\\\":true}},{\\\"id\\\":\\\"swing_decision\\\",\\\"type\\\":\\\"decision.coded_signal\\\",\\\"title\\\":\\\"Swing Breakout Pullback Decision\\\",\\\"config\\\":{\\\"entryFunction\\\":\\\"generate_signal\\\",\\\"promptTemplateId\\\":\\\"stock_swing_trend_breakout_v1\\\",\\\"riskMode\\\":\\\"research_only_requires_review\\\",\\\"sourceCode\\\":\\\"def generate_signal(inputs):\\\\n daily_features = inputs.get('daily_indicators', {})\\\\n weekly_features = inputs.get('weekly_indicators', {})\\\\n quote = inputs.get('quote_snapshot', {})\\\\n news = inputs.get('news_sentiment', {})\\\\n config = inputs.get('config', {})\\\\n checks = {\\\\n 'min_price': config.get('min_price', 5),\\\\n 'min_market_cap_usd': config.get('min_market_cap_usd', 1000000000),\\\\n 'min_day_gain_pct': config.get('min_day_gain_pct', 3),\\\\n 'min_volume': config.get('min_volume', 20000),\\\\n 'preferred_relative_volume': config.get('preferred_relative_volume', 2),\\\\n 'ema_fast_len': config.get('ema_fast_len', 8),\\\\n 'sma_trend_len': config.get('sma_trend_len', 200)\\\\n }\\\\n return {\\\\n 'type': 'decision_result',\\\\n 'data': {\\\\n 'action': 'review_long_candidate',\\\\n 'environment': config.get('environment', 'research'),\\\\n 'requires_review': True,\\\\n 'direction': 'long_only',\\\\n 'setup_patterns': ['gap_breakout_above_multi_month_resistance', 'downtrend_line_break_and_200sma_reclaim', 'oversold_reclaim_above_8ema'],\\\\n 'entry_preference': 'wait_for_pullback_or_consolidation_near_8ema_before_entry',\\\\n 'profit_taking': 'use_daily_resistance_or_scale_out_25_percent_when_extended_from_8ema',\\\\n 'stop_logic': 'place_stop_below_recent_daily_support_or_below_reversal_day_low_for_oversold_reclaim',\\\\n 'quality_checks': checks,\\\\n 'feature_refs': {\\\\n 'daily': daily_features,\\\\n 'higher_timeframe': weekly_features,\\\\n 'quote': quote,\\\\n 'news': news\\\\n }\\\\n }\\\\n }\\\",\\\"config\\\":{\\\"environment\\\":\\\"{{environment}}\\\",\\\"min_price\\\":\\\"{{min_price}}\\\",\\\"min_market_cap_usd\\\":\\\"{{min_market_cap_usd}}\\\",\\\"min_day_gain_pct\\\":\\\"{{min_day_gain_pct}}\\\",\\\"min_volume\\\":\\\"{{min_volume}}\\\",\\\"preferred_relative_volume\\\":\\\"{{preferred_relative_volume}}\\\",\\\"ema_fast_len\\\":\\\"{{ema_fast_len}}\\\",\\\"sma_trend_len\\\":\\\"{{sma_trend_len}}\\\",\\\"review_after_et\\\":\\\"{{review_after_et}}\\\"}}},{\\\"id\\\":\\\"guardrails\\\",\\\"type\\\":\\\"risk.signal_guardrails\\\",\\\"title\\\":\\\"Research Guardrails\\\",\\\"config\\\":{\\\"maxPositions\\\":\\\"{{max_positions}}\\\",\\\"allowLiveOrders\\\":false,\\\"requiresHumanReview\\\":true,\\\"environment\\\":\\\"{{environment}}\\\",\\\"riskNotes\\\":[\\\"draft preset only\\\",\\\"no live deployment default\\\",\\\"human review required before paper or production use\\\"]}},{\\\"id\\\":\\\"signal_batch\\\",\\\"type\\\":\\\"execution.trade_signal_batch\\\",\\\"title\\\":\\\"Trade Signal Batch\\\",\\\"config\\\":{\\\"publishable\\\":true,\\\"defaultEnvironment\\\":\\\"{{environment}}\\\",\\\"requiresReview\\\":true}},{\\\"id\\\":\\\"trade_plan\\\",\\\"type\\\":\\\"signal.trade_plan\\\",\\\"title\\\":\\\"Review Trade Plan\\\",\\\"config\\\":{\\\"format\\\":\\\"swing_trade_plan\\\",\\\"includeSupportResistance\\\":true,\\\"includePartialExitPlan\\\":true,\\\"requiresReview\\\":true}}],\\\"edges\\\":[{\\\"id\\\":\\\"e_daily_bars_to_daily_indicators\\\",\\\"from\\\":\\\"daily_bars\\\",\\\"fromPath\\\":\\\"data.bars\\\",\\\"to\\\":\\\"daily_indicators\\\",\\\"toKey\\\":\\\"bars\\\"},{\\\"id\\\":\\\"e_weekly_bars_to_weekly_indicators\\\",\\\"from\\\":\\\"weekly_context_bars\\\",\\\"fromPath\\\":\\\"data.bars\\\",\\\"to\\\":\\\"weekly_indicators\\\",\\\"toKey\\\":\\\"bars\\\"},{\\\"id\\\":\\\"e_news_fetch_to_news_sentiment\\\",\\\"from\\\":\\\"news_fetch\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"news_sentiment\\\",\\\"toKey\\\":\\\"content\\\"},{\\\"id\\\":\\\"e_daily_indicators_to_decision\\\",\\\"from\\\":\\\"daily_indicators\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"swing_decision\\\",\\\"toKey\\\":\\\"daily_indicators\\\"},{\\\"id\\\":\\\"e_weekly_indicators_to_decision\\\",\\\"from\\\":\\\"weekly_indicators\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"swing_decision\\\",\\\"toKey\\\":\\\"weekly_indicators\\\"},{\\\"id\\\":\\\"e_quote_to_decision\\\",\\\"from\\\":\\\"quote_snapshot\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"swing_decision\\\",\\\"toKey\\\":\\\"quote_snapshot\\\"},{\\\"id\\\":\\\"e_news_sentiment_to_decision\\\",\\\"from\\\":\\\"news_sentiment\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"swing_decision\\\",\\\"toKey\\\":\\\"news_sentiment\\\"},{\\\"id\\\":\\\"e_decision_to_guardrails\\\",\\\"from\\\":\\\"swing_decision\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"guardrails\\\",\\\"toKey\\\":\\\"decision\\\"},{\\\"id\\\":\\\"e_quote_to_guardrails_market\\\",\\\"from\\\":\\\"quote_snapshot\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"guardrails\\\",\\\"toKey\\\":\\\"market\\\"},{\\\"id\\\":\\\"e_guardrails_to_signal_batch\\\",\\\"from\\\":\\\"guardrails\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"signal_batch\\\",\\\"toKey\\\":\\\"decision\\\"},{\\\"id\\\":\\\"e_signal_batch_to_trade_plan\\\",\\\"from\\\":\\\"signal_batch\\\",\\\"fromPath\\\":\\\"data\\\",\\\"to\\\":\\\"trade_plan\\\",\\\"toKey\\\":\\\"strategy\\\"}],\\\"executionProfile\\\":{\\\"environment\\\":\\\"{{environment}}\\\",\\\"mode\\\":\\\"research\\\",\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"instrument\\\":\\\"stocks\\\",\\\"timeframe\\\":\\\"{{timeframe}}\\\",\\\"duration\\\":\\\"{{lookback_bars}} bars\\\",\\\"allowLiveTrading\\\":false,\\\"requiresReview\\\":true,\\\"subscriptionTargets\\\":[{\\\"nodeId\\\":\\\"daily_bars\\\",\\\"type\\\":\\\"bars\\\",\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"timeframe\\\":\\\"{{timeframe}}\\\",\\\"lookbackBars\\\":\\\"{{lookback_bars}}\\\"},{\\\"nodeId\\\":\\\"weekly_context_bars\\\",\\\"type\\\":\\\"bars\\\",\\\"symbol\\\":\\\"{{symbol}}\\\",\\\"timeframe\\\":\\\"{{weekly_timeframe}}\\\",\\\"lookbackBars\\\":\\\"{{weekly_lookback_bars}}\\\"},{\\\"nodeId\\\":\\\"quote_snapshot\\\",\\\"type\\\":\\\"quote\\\",\\\"symbol\\\":\\\"{{symbol}}\\\"},{\\\"nodeId\\\":\\\"news_fetch\\\",\\\"type\\\":\\\"news\\\",\\\"symbol\\\":\\\"{{symbol}}\\\"}],\\\"schedule\\\":{\\\"session\\\":\\\"US regular session\\\",\\\"reviewWindowEt\\\":{\\\"start\\\":\\\"{{review_after_et}}\\\",\\\"end\\\":\\\"16:00\\\"}}},\\\"outputContract\\\":{\\\"type\\\":\\\"trade_signal_batch\\\",\\\"publishable\\\":true,\\\"requiresReview\\\":true}}},\\\"summary\\\":\\\"生成了一个 research/paper 优先、需人工审核的股票日线波段趋势突破 Preset，包含行情源、指标、新闻催化、信号决策、风控和交易计划输出。\\\"}\"",
+          "createdAt": "2026-05-01T14:05:37.193290+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-928f795fc6",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': 'preset yaml must decode to an object'}]。请修正后重新发送。",
+          "createdAt": "2026-05-01T14:05:37.234991+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": true,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-f83bd55f07",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-01T14:24:48.402936+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-537763ce9f",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-01T14:24:48.428104+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-c2d2ec1775",
+          "role": "assistant",
+          "content": "已生成并校验 Preset。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-01T14:24:48.605431+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Preset",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-41dcde48c0",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-01T14:26:08.874519+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-4f5d1a25c8",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent\npreset_yaml: Preset JSON\npreset_validation: Preset Validation",
+          "createdAt": "2026-05-01T14:26:08.894834+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": true,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-0c9723731e",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-01T14:26:25.749181+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-0449af49cf",
+          "role": "assistant",
+          "content": "创建 Workflow 会把当前生成的 Preset 导入 Strategy Studio 并创建工作流。请确认后继续。",
+          "createdAt": "2026-05-01T14:26:25.764831+00:00",
+          "actions": [
+            {
+              "actionId": "confirm_create_workflow_from_preset",
+              "label": "确认创建 Workflow",
+              "command": "/confirm create_workflow_from_preset",
+              "requiresConfirmation": true,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "先看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
         }
       ],
-      "state": "awaiting_manual_preset_yaml",
+      "state": "awaiting_user_confirmation",
       "artifacts": [
         {
           "artifactId": "artifact-f2bddb014e",
@@ -3155,18 +3285,1193 @@
           "createdAt": "2026-05-01T13:43:08.427347+00:00"
         },
         {
-          "artifactId": "artifact-2d09a6b98e",
+          "artifactId": "artifact-ea5d2844ba",
           "type": "preset_yaml",
-          "title": "Preset YAML",
-          "content": "preset:\n i_: stock_swing_trend_breakout_resea_ch\n version: 1.0.0\n name: Stock Swing Trend Breakout Research\n categor_: signal\n description: Draft research preset for a long-only stock swing workflow using da_ly bars, trend and volume confirmation, pullback-aware entry logic, support-based risk controls, and pape_/research-safe output.\n lifecycle:\n status: draft\n requires_review: true\n source: agent\n source: agent\n tags:\n - stocks\n - swing\n - trend\n - breakout\n - research\n parameters:\n fields:\n - name: symbol\n label: Symbol\n component: text\n default: SPY\n - name: timeframe\n label: Bar Timeframe\n component: select\n default: 1d\n options:\n - 1d\n - name: lookback_bars\n label: Lookback Bars\n component: number\n default: 260\n - name: min_price\n label: Minimum Price\n component: number\n default: 5\n - name: min_market_cap_usd\n label: Minimum Market Cap USD\n component: number\n default: 1000000000\n - name: min_daily_gain_pct\n label: Minimum Daily Gain Percent\n component: number\n default: 3\n - name: min_volume\n label: Minimum Daily Volume\n component: number\n default: 20000\n - na_e: min_relative_volume\n label: Minimum Relative Volume\n component: number\n default: 2\n - name: ema_fast_len\n label: Fast EMA Length\n component: number_n default: 8\n - name: sma_trend_len\n label: Long Trend SMA Length\n component: number\n default: 200\n - name: atr_len\n label: ATR Length\n component: number\n default: 14\n - name: max_positions\n label: Max Positions\n component: number\n default: 1_n - name: execution_mode\n label: Execution Mode\n component: select\n default: research\n options:\n - research\n - paper\n workflow:\n workflowId: stock_swing_trend_breakout_research\n name: Stock Swing Trend Breakout Research\n metadata:\n intent: long_only_stock_swing_research\n reviewRequired: true\n defaultMode: research\n nodes:\n - id: daily_bars\n type: source.market_bars\n title: Daily Market Bars\n config:\n symbol: '{{symbol}}'\n timeframe: '{{timeframe}}'\n lookbackBars: '{{lookback_bars}}'\n -_id: latest_quote\n type: source.market_quote\n title: Latest Market Quote\n config:\n symbol: '{{symbol}}'\n - id: account_positions\n type: source.account_positions\n title: Account Positions\n config: {}\n - id: indicator_pack\n type: feature.indicator_pack\n title: Daily Indicator Pack\n config:\n hmaLen: 55\n rsiLen: 14\n_adxLen: 14\n adxSmooth: 14\n customIndicators:\n emaFastLen: '{{ema_fast_len}}'\n_smaTrendLen: '{{sma_trend_len}}'\n atrLen: '{{atr_len}}'\n volumeLookback: 20\n - id: swing_rule_engine\n type: decision.signal_rule_engine\n title: Swing Breakout Rule Engine\n config:\n direction: long_only\n mode: '{{execution_mode}}'\n minPrice: '{{min_price}}'\n minMarketCapUsd: '{{min_market_cap_usd}}'\n minDailyGainPct: '{{min_daily_gain_pct}}'\n minVolume: '{{min_volume}}'\n minRelativeVolume: '{{min_relative_volume}}'\n trendFilters:\n priceAboveLongTrendSma: true\n fastEmaMomentumRequired: true\n avoidExtendedFromFastEma: true\n entryPatterns:\n - gap_breakout_with_vo_ume\n - downtrend_break_and_reclaim_long_sma\n - oversold_reclaim_fast_ema\n_entryTiming:\n preferFastEmaPullback: true\n_avoidChasingExtendedMove: true\n exitRules:\n profitReference: daily_resistance\n partialExitFraction: 0.25\n reduceWhenExtendedFromFastEma: true\n stopRules:\n useRecentSupport: true\n oversoldReclaimStop: entry_day_low_close_break\n reviewWindow:\n timezone: America/New_York\n earliestReviewTime: '11:00'\n latestReviewTim_: '16:00'\n - id: guardrails\n type: risk.signal_guardrails\n title: Research Signal Guardrails\n config:\n mode: '{{execution_mode}}'\n maxPositions: '{{max_positions}}'\n requireReview: true\n allowLiveOrders: false\n riskNotes:\n - support_based_stop_required\n - no_single_indicator_trigger\n - quality_over_quantity\n - id: signal_batch\n type: execution.tr_de_signal_batch\n title: Trade Signal Batch\n config:\n mode: '{{execution_mode}}'\n publish: false\n requireReview: true\n - id: trade_plan\n type: signal.trade_plan\n title: Draft Trade Plan\n config:\n includeRiskSummary: true\n includeExitPlan: true\n publishable: false\n edges:\n - id: daily_bars_to_indicator_pack\n from: daily_bars_n fromPath: data.bars\n to: indicator_pack\n toKey: bars\n - id: indicator_pack_to_rule_engine\n from: indicator_pack\n fromPath: data\n to: swing_rule_engine\n toKey: features\n - id: rule_engine_to_guardrails\n from: swing_rule_engine\n fromPath: data\n to: guardrails\n toKey: decision\n - id: quote_to_guardrails\n from: latest_quote\n fromPath: data\n to: guardrails\n toKey:_market\n - id: account_to_guardrails\n from: account_positions\n fromPath: data\n to: guardrails\n toKey: account\n - id: guardrails_to_signal_batch\n from: guardrails\n fromPath: d_ta\n to: signal_batch\n toKey: decision\n - id: signal_batch_to_trade_plan\n from: signal_batch\n fromPath: data\n to: trade_plan\n toKey: strategy\n executionProfile:\n mode: '{{execution_mode}}'\n broker: ibkr\n instrument: stocks\n symbol: '{{symbol}}'\n_timeframe: '{{timeframe}}'\n duration: '{{lookback_bars}} bars'\n subscriptionTargets:\n - nodeId: daily_bars\n nodeType: source.market_bars\n symbol: '{{symbol}}'\n timeframe: '{{timeframe}}'\n kind: historical_bars\n - nodeId: latest_quote\n nodeType: source.market_quote\n_symbol: '{{symbol}}'\n kind: quote_snapshot\n - nodeId: account_positions\n_nodeType: source.account_positions\n kind: account_snapshot\n sche_ule:\n timezone: America/New_York\n reviewAfter: '11:00'\n reviewUntil: '16:00'\n safety:\n liveTradingEnabled: false\n requiresManualReview: true\n outputContract:\n type: trade_signal_batch\n publishable: false\n reviewRequired: true",
-          "metadata": {
-            "model": "gpt-4o-mini",
-            "runId": "agent-run-339e2fe27532"
+          "title": "Preset JSON",
+          "content": {
+            "presetId": "swing_trend_breakout_stocks_1d_research",
+            "version": "1.0.0",
+            "name": "基于日线/周线趋势分析生成股票波段交易 Preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+            "category": "signal",
+            "description": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。 筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。 优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。 止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。 如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。 止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。 超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破…",
+            "lifecycle": {
+              "status": "draft",
+              "requires_review": true,
+              "source": "agent"
+            },
+            "tags": [
+              "swing-trend-breakout",
+              "stocks",
+              "1d",
+              "long-only",
+              "research"
+            ],
+            "parameters": {
+              "fields": [
+                {
+                  "name": "symbol",
+                  "label": "Symbol",
+                  "component": "text",
+                  "default": "SPY"
+                },
+                {
+                  "name": "timeframe",
+                  "label": "Timeframe",
+                  "component": "select",
+                  "default": "1d",
+                  "options": [
+                    "1d"
+                  ]
+                },
+                {
+                  "name": "lookback_bars",
+                  "label": "Lookback Bars",
+                  "component": "number",
+                  "default": 260
+                },
+                {
+                  "name": "execution_mode",
+                  "label": "Execution Mode",
+                  "component": "select",
+                  "default": "research",
+                  "options": [
+                    "research",
+                    "paper"
+                  ]
+                },
+                {
+                  "name": "max_positions",
+                  "label": "Max Positions",
+                  "component": "number",
+                  "default": 1
+                }
+              ]
+            },
+            "workflow": {
+              "workflowId": "swing_trend_breakout_stocks_1d_research",
+              "name": "基于日线/周线趋势分析生成股票波段交易 Preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+              "category": "signal",
+              "description": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。 筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。 优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。 止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。 如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。 止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。 超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破…",
+              "tags": [],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "timeframe": "{{timeframe}}",
+                "duration": "{{lookback_bars}} bars",
+                "timezone": null,
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": null,
+                    "symbol": "{{symbol}}",
+                    "stream": "bars",
+                    "timeframe": "{{timeframe}}",
+                    "historyLookback": "{{lookback_bars}} bars",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": false
+              },
+              "nodes": [
+                {
+                  "nodeId": "market_bars",
+                  "type": "source.market_bars",
+                  "title": "Market Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "lookbackBars": "{{lookback_bars}}"
+                  }
+                },
+                {
+                  "nodeId": "market_quote",
+                  "type": "source.market_quote",
+                  "title": "Market Quote",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}"
+                  }
+                },
+                {
+                  "nodeId": "account_positions",
+                  "type": "source.account_positions",
+                  "title": "Account Positions",
+                  "description": null,
+                  "enabled": true,
+                  "config": {}
+                },
+                {
+                  "nodeId": "indicator_pack",
+                  "type": "feature.indicator_pack",
+                  "title": "Indicator Pack",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "hmaLen": 21,
+                    "rsiLen": 14,
+                    "adxLen": 14,
+                    "adxSmooth": 14
+                  }
+                },
+                {
+                  "nodeId": "decision_engine",
+                  "type": "decision.signal_rule_engine",
+                  "title": "Decision Engine",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "direction": "long_only",
+                    "mode": "{{execution_mode}}",
+                    "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+                    "entryRules": [
+                      "筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。",
+                      "优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。",
+                      "趋势候选股应在日线或周线级别呈现强势结构，理想情况下价格位于 200 SMA 上方。",
+                      "动能条件要求价格沿 8 EMA 上行，或在 8 EMA 上方整理。",
+                      "模式一：日线向上跳空，并突破数月级别阻力位，且伴随异常高成交量。",
+                      "模式二：价格突破长期下降趋势线，重新站上 200 SMA，并伴随高成交量。"
+                    ],
+                    "exitRules": [
+                      "止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。",
+                      "如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。",
+                      "采用四分之一仓位法分批止盈，例如每次平掉 25% 仓位。",
+                      "当价格触及目标位、出现过度拉升、动能衰竭或跌破关键支撑时逐步或完全退出。"
+                    ],
+                    "riskRules": [
+                      "止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。",
+                      "超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破该水平则平仓。",
+                      "每笔交易必须同时检查价格位置、8 EMA 动能、200 SMA 长期趋势和成交量确认，避免单指标触发。",
+                      "波段交易强调质量而非数量，非活跃月份允许无交易。",
+                      "可引入正面消息催化剂过滤，例如财报利好或指引上调，以提高跳空突破质量。",
+                      "建议将波段交易账户与日内交易账户分离，降低情绪干扰和过早平仓风险。"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Signal Guardrails",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "mode": "{{execution_mode}}",
+                    "maxPositions": "{{max_positions}}",
+                    "allowLiveOrders": false,
+                    "requiresHumanReview": true
+                  }
+                },
+                {
+                  "nodeId": "signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "mode": "{{execution_mode}}",
+                    "publish": false,
+                    "requireReview": true
+                  }
+                },
+                {
+                  "nodeId": "trade_plan",
+                  "type": "signal.trade_plan",
+                  "title": "Trade Plan",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "includeRiskSummary": true,
+                    "includeExitPlan": true,
+                    "publishable": false
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "market_bars",
+                  "toNodeId": "indicator_pack",
+                  "toInputKey": "bars",
+                  "fromPath": "data.bars"
+                },
+                {
+                  "fromNodeId": "indicator_pack",
+                  "toNodeId": "decision_engine",
+                  "toInputKey": "features",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "market_quote",
+                  "toNodeId": "decision_engine",
+                  "toInputKey": "market",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "account_positions",
+                  "toNodeId": "guardrails",
+                  "toInputKey": "account",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "market_quote",
+                  "toNodeId": "guardrails",
+                  "toInputKey": "market",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "decision_engine",
+                  "toNodeId": "guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "guardrails",
+                  "toNodeId": "signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "signal_batch",
+                  "toNodeId": "trade_plan",
+                  "toInputKey": "strategy",
+                  "fromPath": "data"
+                }
+              ],
+              "outputNodeId": "trade_plan",
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "instrument": "stocks",
+                "direction": "long_only",
+                "style": "swing_trend_breakout",
+                "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。"
+              }
+            },
+            "source": "agent",
+            "createdBy": null,
+            "updatedAt": null,
+            "installCount": 0
           },
-          "createdAt": "2026-05-01T13:43:49.874895+00:00"
+          "metadata": {
+            "source": "deterministic_builder",
+            "runId": "agent-run-e027a61b2538",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-01T14:24:48.584806+00:00"
         },
         {
-          "artifactId": "artifact-d5f5a1f04e",
+          "artifactId": "artifact-c84945bf26",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": true,
+            "presetId": "swing_trend_breakout_stocks_1d_research",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "swing_trend_breakout_stocks_1d_research",
+              "version": "1.0.0",
+              "name": "基于日线/周线趋势分析生成股票波段交易 Preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+              "category": "signal",
+              "description": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。 筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。 优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。 止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。 如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。 止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。 超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破…",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "tags": [
+                "swing-trend-breakout",
+                "stocks",
+                "1d",
+                "long-only",
+                "research"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "SPY"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "1d",
+                    "options": [
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookback_bars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 260
+                  },
+                  {
+                    "name": "execution_mode",
+                    "label": "Execution Mode",
+                    "component": "select",
+                    "default": "research",
+                    "options": [
+                      "research",
+                      "paper"
+                    ]
+                  },
+                  {
+                    "name": "max_positions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "swing_trend_breakout_stocks_1d_research",
+                "name": "基于日线/周线趋势分析生成股票波段交易 Preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+                "category": "signal",
+                "description": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。 筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。 优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。 止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。 如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。 止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。 超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破…",
+                "tags": [],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookback_bars}} bars",
+                  "timezone": null,
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{timeframe}}",
+                      "historyLookback": "{{lookback_bars}} bars",
+                      "realtimeRequired": true,
+                      "metadata": {
+                        "source": "execution_profile"
+                      }
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": false
+                },
+                "nodes": [
+                  {
+                    "nodeId": "market_bars",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookback_bars}}"
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions",
+                    "description": null,
+                    "enabled": true,
+                    "config": {}
+                  },
+                  {
+                    "nodeId": "indicator_pack",
+                    "type": "feature.indicator_pack",
+                    "title": "Indicator Pack",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "hmaLen": 21,
+                      "rsiLen": 14,
+                      "adxLen": 14,
+                      "adxSmooth": 14
+                    }
+                  },
+                  {
+                    "nodeId": "decision_engine",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision Engine",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "direction": "long_only",
+                      "mode": "{{execution_mode}}",
+                      "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+                      "entryRules": [
+                        "筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。",
+                        "优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。",
+                        "趋势候选股应在日线或周线级别呈现强势结构，理想情况下价格位于 200 SMA 上方。",
+                        "动能条件要求价格沿 8 EMA 上行，或在 8 EMA 上方整理。",
+                        "模式一：日线向上跳空，并突破数月级别阻力位，且伴随异常高成交量。",
+                        "模式二：价格突破长期下降趋势线，重新站上 200 SMA，并伴随高成交量。"
+                      ],
+                      "exitRules": [
+                        "止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。",
+                        "如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。",
+                        "采用四分之一仓位法分批止盈，例如每次平掉 25% 仓位。",
+                        "当价格触及目标位、出现过度拉升、动能衰竭或跌破关键支撑时逐步或完全退出。"
+                      ],
+                      "riskRules": [
+                        "止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。",
+                        "超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破该水平则平仓。",
+                        "每笔交易必须同时检查价格位置、8 EMA 动能、200 SMA 长期趋势和成交量确认，避免单指标触发。",
+                        "波段交易强调质量而非数量，非活跃月份允许无交易。",
+                        "可引入正面消息催化剂过滤，例如财报利好或指引上调，以提高跳空突破质量。",
+                        "建议将波段交易账户与日内交易账户分离，降低情绪干扰和过早平仓风险。"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "mode": "{{execution_mode}}",
+                      "maxPositions": "{{max_positions}}",
+                      "allowLiveOrders": false,
+                      "requiresHumanReview": true
+                    }
+                  },
+                  {
+                    "nodeId": "signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "mode": "{{execution_mode}}",
+                      "publish": false,
+                      "requireReview": true
+                    }
+                  },
+                  {
+                    "nodeId": "trade_plan",
+                    "type": "signal.trade_plan",
+                    "title": "Trade Plan",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "includeRiskSummary": true,
+                      "includeExitPlan": true,
+                      "publishable": false
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "market_bars",
+                    "toNodeId": "indicator_pack",
+                    "toInputKey": "bars",
+                    "fromPath": "data.bars"
+                  },
+                  {
+                    "fromNodeId": "indicator_pack",
+                    "toNodeId": "decision_engine",
+                    "toInputKey": "features",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "market_quote",
+                    "toNodeId": "decision_engine",
+                    "toInputKey": "market",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "account_positions",
+                    "toNodeId": "guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "market_quote",
+                    "toNodeId": "guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "decision_engine",
+                    "toNodeId": "guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "guardrails",
+                    "toNodeId": "signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "signal_batch",
+                    "toNodeId": "trade_plan",
+                    "toInputKey": "strategy",
+                    "fromPath": "data"
+                  }
+                ],
+                "outputNodeId": "trade_plan",
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "instrument": "stocks",
+                  "direction": "long_only",
+                  "style": "swing_trend_breakout",
+                  "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。"
+                }
+              },
+              "source": "agent",
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
+          },
+          "metadata": {
+            "runId": "agent-run-e027a61b2538"
+          },
+          "createdAt": "2026-05-01T14:24:48.584831+00:00"
+        }
+      ],
+      "createdAt": "2026-05-01T13:43:08.111465+00:00",
+      "updatedAt": "2026-05-01T14:26:25.764831+00:00"
+    },
+    {
+      "sessionId": "agent-session-adef1e0c0e38",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-a33340e8cf",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-01T14:44:07.655544+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-42d8ac682e",
+          "role": "user",
+          "content": "### 1. 标的筛选与操作时间\n\n*   **操作时间段：** 波段交易的操作不需要整天盯着盘面。量化筛选和人工复核的最佳时间是在**美东时间中午 11:00 AM 或 12:00 PM 之后直至收盘 (4:00 PM)**。\n*   **筛选基本过滤条件（量化参数）：**\n    *   **市值 (Market Cap)：** 大于 10 亿美元（优先选择大盘股，避免微型股）。\n    *   **股价 (Price)：** 大于 5 美元。\n    *   **涨跌幅 (Change from Close)：** 当日涨幅至少 3%。\n    *   **成交量 (Volume)：** 当日成交量至少达到 20,000 股（这是最低门槛，波段交易更看重中长期流动性）。\n    *   **相对成交量 (Relative Volume)：** 理想情况下大于 2 或 3。\n\n### 2. 开仓条件与技术指标\n\n*   **核心时间框架 (Timeframe)：** 主要使用**日线图 (Daily)** 和**周线图 (Weekly)** 进行趋势分析和决策。\n*   **量化指标配置：**\n    *   **8 EMA（指数移动平均线）：** 用于定义动能。股价应沿着 8 EMA 走高或在其上方整理。\n    *   **200 SMA（简单移动平均线）：** 用于判定长期趋势。股价在 200 SMA 之上被视为看涨，是波段交易的理想候选者。\n    *   **成交量 (Volume)：** 用于确认突破的有效性，突破时应伴随异常高量。\n*   **具体开仓逻辑（三种模式）：**\n    1.  **日线跳空突破 (Daily Gap Up)：** 股价向上跳空且**必须突破数月级别的阻力位**。\n    2.  **长期下降趋势突破 (Long-term Downtrend Break)：** 股价突破长期下降趋势线，并重新夺回 200 SMA 上方位置，且伴随高成交量。\n    3.  **超跌反弹 (Oversold Pattern)：** 股价在 200 SMA 下方经历数周剧烈下跌，直到**日线收盘价站上 8 EMA** 时确认短期底部形成。\n*   **进场执行点：** 最佳进场点通常是**向 8 EMA 回踩 (Pullback)** 的位置，而不是在价格大幅远离均线时追高。\n\n### 3. 退出条件与风险管理\n\n*   **止损 (Stop Loss, SL)：**\n    *   **通用原则：** 止损点不应紧贴均线，而应设置在**近期支撑位下方**，给交易留出波动空间。\n    *   **超跌模式具体止损：** 设在买入当天蜡烛线的最低价下方。若收盘价跌破该水平则平仓出局。\n*   **止盈 (Take Profit, TP)：**\n    *   **阻力位止盈：** 参考日线级别的历史阻力位（如先前的波峰或密集交易区）。\n    *   **离散止盈 (Extension)：** 如果股价处于历史高点无参考阻力，则在**价格大幅偏离 8 EMA（均线偏离度过大）**时开始减仓。\n*   **仓位管理（加/减仓）：**\n    *   **分批减仓：** 建议采用四分之一仓位法（如 1000 股每次平仓 250 股），在股价触及目标位或出现过度拉升时分批离场。\n*   **交易数量限制：** 波段交易强调**质量而非数量**。在财报季可能会有更多机会（每月 2-5 笔），但在非活跃月份交易次数可能为零。\n\n### 4. 量化开发建议\n\n*   **多重汇合 (Confluences)：** 量化系统在判断趋势突破时，应同时检查股价位置（高于 200 SMA）、动能（高于 8 EMA）和成交量（放量）等多个指标是否同时达标。\n*   **催化剂过滤：** 资料提到，最强的跳空突破通常伴随着**正面消息催化剂**（如财报利好或指引上调），量化开发时可考虑引入基本面数据接口进行辅助过滤。\n*   **账户分离：** 建议将波段交易与日内交易账户分开，以避免因情绪波动导致过早平仓，并方便税务处理。",
+          "createdAt": "2026-05-01T14:44:07.721358+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-aee5467c6c",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-01T14:44:07.740114+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-4f3ea9f5ad",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-01T14:44:07.991318+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-868c9eb5c0",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T14:44:08.153074+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-044b33f462",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-01T14:44:41.231323+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-262e889ce1",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-01T14:44:41.259532+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-05346520e4",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T14:44:41.398326+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        }
+      ],
+      "state": "awaiting_manual_preset_yaml",
+      "artifacts": [
+        {
+          "artifactId": "artifact-4215a1b405",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+            "market": {
+              "symbols": [],
+              "instrument": "stocks"
+            },
+            "strategy": {
+              "style": "swing_trend_breakout",
+              "direction": "long_only",
+              "timeframe": "1d"
+            },
+            "rules": {
+              "entry": [
+                "筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。",
+                "优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。",
+                "趋势候选股应在日线或周线级别呈现强势结构，理想情况下价格位于 200 SMA 上方。",
+                "动能条件要求价格沿 8 EMA 上行，或在 8 EMA 上方整理。",
+                "模式一：日线向上跳空，并突破数月级别阻力位，且伴随异常高成交量。",
+                "模式二：价格突破长期下降趋势线，重新站上 200 SMA，并伴随高成交量。",
+                "模式三：价格在 200 SMA 下方经历数周剧烈下跌后，日线收盘价重新站上 8 EMA，确认短期底部。",
+                "优先等待价格向 8 EMA 回踩后进场，避免在价格大幅远离 8 EMA 时追高。"
+              ],
+              "exit": [
+                "止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。",
+                "如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。",
+                "采用四分之一仓位法分批止盈，例如每次平掉 25% 仓位。",
+                "当价格触及目标位、出现过度拉升、动能衰竭或跌破关键支撑时逐步或完全退出。"
+              ],
+              "risk": [
+                "止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。",
+                "超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破该水平则平仓。",
+                "每笔交易必须同时检查价格位置、8 EMA 动能、200 SMA 长期趋势和成交量确认，避免单指标触发。",
+                "波段交易强调质量而非数量，非活跃月份允许无交易。",
+                "可引入正面消息催化剂过滤，例如财报利好或指引上调，以提高跳空突破质量。",
+                "建议将波段交易账户与日内交易账户分离，降低情绪干扰和过早平仓风险。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": null,
+              "session": "US regular session; scan/review after 11:00-12:00 ET until 16:00 ET"
+            },
+            "notes": [
+              "附件依据：strategy_request.md。",
+              "原始需求是股票 swing preset，不应沿用默认 MNQ futures 配置。",
+              "核心时间框架应为 Daily，Weekly 用于趋势确认。",
+              "交易频率可低至每月 0 笔，财报季可能每月 2-5 笔。",
+              "适合作为 preset 生成 screener、trend confirmation、entry timing、exit management、risk management 与 optional catalyst filter 节点。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-cef6495b9dd6"
+          },
+          "createdAt": "2026-05-01T14:44:07.979351+00:00"
+        },
+        {
+          "artifactId": "artifact-18174625b9",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "id": "stock_swing_trend_breakout_research",
+            "version": "1.0.0",
+            "name": "Stock Swing Trend Breakout Research",
+            "lifecycle": {
+              "status": "draft",
+              "requires_review": true
+            },
+            "category": "signal",
+            "description": "Research preset for daily stock swing trend breakout and pullback review using market bars, indicator features, optional news sentiment, coded decision logic, and standardized trade signal output.",
+            "source": "agent",
+            "tags": [
+              "stocks",
+              "swing",
+              "trend",
+              "breakout",
+              "research",
+              "draft"
+            ],
+            "parameters": {
+              "fields": [
+                {
+                  "name": "symbol",
+                  "label": "Primary Review Symbol",
+                  "component": "text",
+                  "default": "SPY"
+                },
+                {
+                  "name": "timeframe",
+                  "label": "Primary Timeframe",
+                  "component": "select",
+                  "default": "1d",
+                  "options": [
+                    "1d"
+                  ]
+                },
+                {
+                  "name": "weekly_timeframe",
+                  "label": "Higher Timeframe Confirmation",
+                  "component": "select",
+                  "default": "1d",
+                  "options": [
+                    "1d"
+                  ]
+                },
+                {
+                  "name": "lookback_bars",
+                  "label": "Daily Lookback Bars",
+                  "component": "number",
+                  "default": 260
+                },
+                {
+                  "name": "weekly_lookback_bars",
+                  "label": "Higher Timeframe Lookback Bars",
+                  "component": "number",
+                  "default": 260
+                },
+                {
+                  "name": "min_price",
+                  "label": "Minimum Price",
+                  "component": "number",
+                  "default": 5
+                },
+                {
+                  "name": "min_market_cap_usd",
+                  "label": "Minimum Market Cap USD",
+                  "component": "number",
+                  "default": 1000000000
+                },
+                {
+                  "name": "min_day_gain_pct",
+                  "label": "Minimum Daily Gain Percent",
+                  "component": "number",
+                  "default": 3
+                },
+                {
+                  "name": "min_volume",
+                  "label": "Minimum Daily Volume",
+                  "component": "number",
+                  "default": 20000
+                },
+                {
+                  "name": "preferred_relative_volume",
+                  "label": "Preferred Relative Volume",
+                  "component": "number",
+                  "default": 2
+                },
+                {
+                  "name": "ema_fast_len",
+                  "label": "Fast EMA Length",
+                  "component": "number",
+                  "default": 8
+                },
+                {
+                  "name": "sma_trend_len",
+                  "label": "Long Trend SMA Length",
+                  "component": "number",
+                  "default": 200
+                },
+                {
+                  "name": "atr_len",
+                  "label": "ATR Length",
+                  "component": "number",
+                  "default": 14
+                },
+                {
+                  "name": "max_positions",
+                  "label": "Maximum Concurrent Positions",
+                  "component": "number",
+                  "default": 3
+                },
+                {
+                  "name": "review_after_et",
+                  "label": "Review After ET",
+                  "component": "text",
+                  "default": "11:00"
+                },
+                {
+                  "name": "environment",
+                  "label": "Execution Environment",
+                  "component": "select",
+                  "default": "research",
+                  "options": [
+                    "research",
+                    "paper"
+                  ]
+                }
+              ]
+            },
+            "workflow": {
+              "workflowId": "stock_swing_trend_breakout_research",
+              "name": "Stock Swing Trend Breakout Research",
+              "metadata": {
+                "mode": "research",
+                "instrument": "stocks",
+                "direction": "long_only",
+                "primaryTimeframe": "1d",
+                "requiresHumanReview": true
+              },
+              "nodes": [
+                {
+                  "id": "daily_bars",
+                  "type": "source.market_bars",
+                  "title": "Daily Market Bars",
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "lookbackBars": "{{lookback_bars}}",
+                    "dataMode": "historical",
+                    "purpose": "daily_trend_momentum_and_support_resistance"
+                  }
+                },
+                {
+                  "id": "weekly_context_bars",
+                  "type": "source.market_bars",
+                  "title": "Higher Timeframe Context Bars",
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{weekly_timeframe}}",
+                    "lookbackBars": "{{weekly_lookback_bars}}",
+                    "dataMode": "historical",
+                    "purpose": "higher_timeframe_trend_confirmation"
+                  }
+                },
+                {
+                  "id": "quote_snapshot",
+                  "type": "source.market_quote",
+                  "title": "Quote Snapshot",
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "purpose": "current_price_and_session_snapshot"
+                  }
+                },
+                {
+                  "id": "news_fetch",
+                  "type": "content.news_fetch",
+                  "title": "Optional News Catalyst Fetch",
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "enabled": true,
+                    "purpose": "positive_catalyst_context"
+                  }
+                },
+                {
+                  "id": "daily_indicators",
+                  "type": "feature.indicator_pack",
+                  "title": "Daily Indicator Features",
+                  "config": {
+                    "hmaLen": 20,
+                    "rsiLen": 14,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "emaFastLen": "{{ema_fast_len}}",
+                    "smaTrendLen": "{{sma_trend_len}}",
+                    "atrLen": "{{atr_len}}",
+                    "volumeFeatures": {
+                      "enabled": true,
+                      "relativeVolumeBaselineBars": 50
+                    }
+                  }
+                },
+                {
+                  "id": "weekly_indicators",
+                  "type": "feature.indicator_pack",
+                  "title": "Higher Timeframe Indicator Features",
+                  "config": {
+                    "hmaLen": 20,
+                    "rsiLen": 14,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "emaFastLen": "{{ema_fast_len}}",
+                    "smaTrendLen": "{{sma_trend_len}}",
+                    "atrLen": "{{atr_len}}",
+                    "volumeFeatures": {
+                      "enabled": true,
+                      "relativeVolumeBaselineBars": 50
+                    }
+                  }
+                },
+                {
+                  "id": "news_sentiment",
+                  "type": "analysis.news_sentiment",
+                  "title": "News Catalyst Sentiment",
+                  "config": {
+                    "enabled": true,
+                    "positiveCatalystPreferred": true,
+                    "allowNoNews": true
+                  }
+                },
+                {
+                  "id": "swing_decision",
+                  "type": "decision.coded_signal",
+                  "title": "Swing Breakout Pullback Decision",
+                  "config": {
+                    "entryFunction": "generate_signal",
+                    "promptTemplateId": "stock_swing_trend_breakout_v1",
+                    "riskMode": "research_only_requires_review",
+                    "sourceCode": "def generate_signal(inputs):\n daily_features = inputs.get('daily_indicators', {})\n weekly_features = inputs.get('weekly_indicators', {})\n quote = inputs.get('quote_snapshot', {})\n news = inputs.get('news_sentiment', {})\n config = inputs.get('config', {})\n checks = {\n 'min_price': config.get('min_price', 5),\n 'min_market_cap_usd': config.get('min_market_cap_usd', 1000000000),\n 'min_day_gain_pct': config.get('min_day_gain_pct', 3),\n 'min_volume': config.get('min_volume', 20000),\n 'preferred_relative_volume': config.get('preferred_relative_volume', 2),\n 'ema_fast_len': config.get('ema_fast_len', 8),\n 'sma_trend_len': config.get('sma_trend_len', 200)\n }\n return {\n 'type': 'decision_result',\n 'data': {\n 'action': 'review_long_candidate',\n 'environment': config.get('environment', 'research'),\n 'requires_review': True,\n 'direction': 'long_only',\n 'setup_patterns': ['gap_breakout_above_multi_month_resistance', 'downtrend_line_break_and_200sma_reclaim', 'oversold_reclaim_above_8ema'],\n 'entry_preference': 'wait_for_pullback_or_consolidation_near_8ema_before_entry',\n 'profit_taking': 'use_daily_resistance_or_scale_out_25_percent_when_extended_from_8ema',\n 'stop_logic': 'place_stop_below_recent_daily_support_or_below_reversal_day_low_for_oversold_reclaim',\n 'quality_checks': checks,\n 'feature_refs': {\n 'daily': daily_features,\n 'higher_timeframe': weekly_features,\n 'quote': quote,\n 'news': news\n }\n }\n }",
+                    "config": {
+                      "environment": "{{environment}}",
+                      "min_price": "{{min_price}}",
+                      "min_market_cap_usd": "{{min_market_cap_usd}}",
+                      "min_day_gain_pct": "{{min_day_gain_pct}}",
+                      "min_volume": "{{min_volume}}",
+                      "preferred_relative_volume": "{{preferred_relative_volume}}",
+                      "ema_fast_len": "{{ema_fast_len}}",
+                      "sma_trend_len": "{{sma_trend_len}}",
+                      "review_after_et": "{{review_after_et}}"
+                    }
+                  }
+                },
+                {
+                  "id": "guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Research Guardrails",
+                  "config": {
+                    "maxPositions": "{{max_positions}}",
+                    "allowLiveOrders": false,
+                    "requiresHumanReview": true,
+                    "environment": "{{environment}}",
+                    "riskNotes": [
+                      "draft preset only",
+                      "no live deployment default",
+                      "human review required before paper or production use"
+                    ]
+                  }
+                },
+                {
+                  "id": "signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "config": {
+                    "publishable": true,
+                    "defaultEnvironment": "{{environment}}",
+                    "requiresReview": true
+                  }
+                },
+                {
+                  "id": "trade_plan",
+                  "type": "signal.trade_plan",
+                  "title": "Review Trade Plan",
+                  "config": {
+                    "format": "swing_trade_plan",
+                    "includeSupportResistance": true,
+                    "includePartialExitPlan": true,
+                    "requiresReview": true
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "id": "e_daily_bars_to_daily_indicators",
+                  "from": "daily_bars",
+                  "fromPath": "data.bars",
+                  "to": "daily_indicators",
+                  "toKey": "bars"
+                },
+                {
+                  "id": "e_weekly_bars_to_weekly_indicators",
+                  "from": "weekly_context_bars",
+                  "fromPath": "data.bars",
+                  "to": "weekly_indicators",
+                  "toKey": "bars"
+                },
+                {
+                  "id": "e_news_fetch_to_news_sentiment",
+                  "from": "news_fetch",
+                  "fromPath": "data",
+                  "to": "news_sentiment",
+                  "toKey": "content"
+                },
+                {
+                  "id": "e_daily_indicators_to_decision",
+                  "from": "daily_indicators",
+                  "fromPath": "data",
+                  "to": "swing_decision",
+                  "toKey": "daily_indicators"
+                },
+                {
+                  "id": "e_weekly_indicators_to_decision",
+                  "from": "weekly_indicators",
+                  "fromPath": "data",
+                  "to": "swing_decision",
+                  "toKey": "weekly_indicators"
+                },
+                {
+                  "id": "e_quote_to_decision",
+                  "from": "quote_snapshot",
+                  "fromPath": "data",
+                  "to": "swing_decision",
+                  "toKey": "quote_snapshot"
+                },
+                {
+                  "id": "e_news_sentiment_to_decision",
+                  "from": "news_sentiment",
+                  "fromPath": "data",
+                  "to": "swing_decision",
+                  "toKey": "news_sentiment"
+                },
+                {
+                  "id": "e_decision_to_guardrails",
+                  "from": "swing_decision",
+                  "fromPath": "data",
+                  "to": "guardrails",
+                  "toKey": "decision"
+                },
+                {
+                  "id": "e_quote_to_guardrails_market",
+                  "from": "quote_snapshot",
+                  "fromPath": "data",
+                  "to": "guardrails",
+                  "toKey": "market"
+                },
+                {
+                  "id": "e_guardrails_to_signal_batch",
+                  "from": "guardrails",
+                  "fromPath": "data",
+                  "to": "signal_batch",
+                  "toKey": "decision"
+                },
+                {
+                  "id": "e_signal_batch_to_trade_plan",
+                  "from": "signal_batch",
+                  "fromPath": "data",
+                  "to": "trade_plan",
+                  "toKey": "strategy"
+                }
+              ],
+              "executionProfile": {
+                "environment": "{{environment}}",
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "instrument": "stocks",
+                "timeframe": "{{timeframe}}",
+                "duration": "{{lookback_bars}} bars",
+                "allowLiveTrading": false,
+                "requiresReview": true,
+                "subscriptionTargets": [
+                  {
+                    "nodeId": "daily_bars",
+                    "type": "bars",
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "lookbackBars": "{{lookback_bars}}"
+                  },
+                  {
+                    "nodeId": "weekly_context_bars",
+                    "type": "bars",
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{weekly_timeframe}}",
+                    "lookbackBars": "{{weekly_lookback_bars}}"
+                  },
+                  {
+                    "nodeId": "quote_snapshot",
+                    "type": "quote",
+                    "symbol": "{{symbol}}"
+                  },
+                  {
+                    "nodeId": "news_fetch",
+                    "type": "news",
+                    "symbol": "{{symbol}}"
+                  }
+                ],
+                "schedule": {
+                  "session": "US regular session",
+                  "reviewWindowEt": {
+                    "start": "{{review_after_et}}",
+                    "end": "16:00"
+                  }
+                }
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": true,
+                "requiresReview": true
+              }
+            }
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-1cac475845e3",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-01T14:44:41.371956+00:00"
+        },
+        {
+          "artifactId": "artifact-d680daadff",
           "type": "preset_validation",
           "title": "Preset Validation",
           "content": {
@@ -3176,20 +4481,530 @@
               {
                 "severity": "error",
                 "path": "preset",
-                "message": "invalid preset yaml: while parsing a block mapping\n  in \"<unicode string>\", line 2, column 2:\n     i_: stock_swing_trend_breakout_r ... \n     ^\nexpected <block end>, but found '-'\n  in \"<unicode string>\", line 24, column 2:\n     - name: timeframe\n     ^"
+                "message": "44 validation errors for StrategyStudioPreset\nworkflow.nodes.0.nodeId\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.1.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.2.nodeId\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.3.nodeId\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.4.nodeId\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.5.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.6.nodeId\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.7.nodeId\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.8.nodeId\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.9.nodeId\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.10.nodeId\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toInputKey\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toInputKey\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toInputKey\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing"
               }
             ],
             "normalizedPreset": null
           },
           "metadata": {
-            "runId": "agent-run-339e2fe27532"
+            "runId": "agent-run-1cac475845e3"
           },
-          "createdAt": "2026-05-01T13:43:49.874977+00:00"
+          "createdAt": "2026-05-01T14:44:41.371975+00:00"
         }
       ],
-      "createdAt": "2026-05-01T13:43:08.111465+00:00",
-      "updatedAt": "2026-05-01T13:56:40.922569+00:00"
+      "createdAt": "2026-05-01T14:44:07.644911+00:00",
+      "updatedAt": "2026-05-01T14:44:41.398326+00:00"
+    },
+    {
+      "sessionId": "agent-session-8ddf34effff5",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-eafc2d9758",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-01T14:59:15.686917+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-8eb6406137",
+          "role": "user",
+          "content": "### 1. 标的筛选与操作时间\n\n*   **操作时间段：** 波段交易的操作不需要整天盯着盘面。量化筛选和人工复核的最佳时间是在**美东时间中午 11:00 AM 或 12:00 PM 之后直至收盘 (4:00 PM)**。\n*   **筛选基本过滤条件（量化参数）：**\n    *   **市值 (Market Cap)：** 大于 10 亿美元（优先选择大盘股，避免微型股）。\n    *   **股价 (Price)：** 大于 5 美元。\n    *   **涨跌幅 (Change from Close)：** 当日涨幅至少 3%。\n    *   **成交量 (Volume)：** 当日成交量至少达到 20,000 股（这是最低门槛，波段交易更看重中长期流动性）。\n    *   **相对成交量 (Relative Volume)：** 理想情况下大于 2 或 3。\n\n### 2. 开仓条件与技术指标\n\n*   **核心时间框架 (Timeframe)：** 主要使用**日线图 (Daily)** 和**周线图 (Weekly)** 进行趋势分析和决策。\n*   **量化指标配置：**\n    *   **8 EMA（指数移动平均线）：** 用于定义动能。股价应沿着 8 EMA 走高或在其上方整理。\n    *   **200 SMA（简单移动平均线）：** 用于判定长期趋势。股价在 200 SMA 之上被视为看涨，是波段交易的理想候选者。\n    *   **成交量 (Volume)：** 用于确认突破的有效性，突破时应伴随异常高量。\n*   **具体开仓逻辑（三种模式）：**\n    1.  **日线跳空突破 (Daily Gap Up)：** 股价向上跳空且**必须突破数月级别的阻力位**。\n    2.  **长期下降趋势突破 (Long-term Downtrend Break)：** 股价突破长期下降趋势线，并重新夺回 200 SMA 上方位置，且伴随高成交量。\n    3.  **超跌反弹 (Oversold Pattern)：** 股价在 200 SMA 下方经历数周剧烈下跌，直到**日线收盘价站上 8 EMA** 时确认短期底部形成。\n*   **进场执行点：** 最佳进场点通常是**向 8 EMA 回踩 (Pullback)** 的位置，而不是在价格大幅远离均线时追高。\n\n### 3. 退出条件与风险管理\n\n*   **止损 (Stop Loss, SL)：**\n    *   **通用原则：** 止损点不应紧贴均线，而应设置在**近期支撑位下方**，给交易留出波动空间。\n    *   **超跌模式具体止损：** 设在买入当天蜡烛线的最低价下方。若收盘价跌破该水平则平仓出局。\n*   **止盈 (Take Profit, TP)：**\n    *   **阻力位止盈：** 参考日线级别的历史阻力位（如先前的波峰或密集交易区）。\n    *   **离散止盈 (Extension)：** 如果股价处于历史高点无参考阻力，则在**价格大幅偏离 8 EMA（均线偏离度过大）**时开始减仓。\n*   **仓位管理（加/减仓）：**\n    *   **分批减仓：** 建议采用四分之一仓位法（如 1000 股每次平仓 250 股），在股价触及目标位或出现过度拉升时分批离场。\n*   **交易数量限制：** 波段交易强调**质量而非数量**。在财报季可能会有更多机会（每月 2-5 笔），但在非活跃月份交易次数可能为零。\n\n### 4. 量化开发建议\n\n*   **多重汇合 (Confluences)：** 量化系统在判断趋势突破时，应同时检查股价位置（高于 200 SMA）、动能（高于 8 EMA）和成交量（放量）等多个指标是否同时达标。\n*   **催化剂过滤：** 资料提到，最强的跳空突破通常伴随着**正面消息催化剂**（如财报利好或指引上调），量化开发时可考虑引入基本面数据接口进行辅助过滤。\n*   **账户分离：** 建议将波段交易与日内交易账户分开，以避免因情绪波动导致过早平仓，并方便税务处理。",
+          "createdAt": "2026-05-01T14:59:15.741051+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-781fd58f41",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-01T14:59:15.756205+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-de23eaa43d",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-01T14:59:15.934260+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-17ebfeb66f",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T14:59:16.081061+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-0cfb9fc369",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-01T14:59:29.657582+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-65a94313fa",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-01T14:59:29.676131+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-5364e3dbf7",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T14:59:29.818432+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        }
+      ],
+      "state": "awaiting_manual_preset_yaml",
+      "artifacts": [
+        {
+          "artifactId": "artifact-db5fe082f5",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+            "market": {
+              "symbols": [],
+              "instrument": "stocks"
+            },
+            "strategy": {
+              "style": "swing_trend_breakout",
+              "direction": "long_only",
+              "timeframe": "1d"
+            },
+            "rules": {
+              "entry": [
+                "筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。",
+                "优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。",
+                "趋势候选股应在日线或周线级别呈现强势结构，理想情况下价格位于 200 SMA 上方。",
+                "动能条件要求价格沿 8 EMA 上行，或在 8 EMA 上方整理。",
+                "模式一：日线向上跳空，并突破数月级别阻力位，且伴随异常高成交量。",
+                "模式二：价格突破长期下降趋势线，重新站上 200 SMA，并伴随高成交量。",
+                "模式三：价格在 200 SMA 下方经历数周剧烈下跌后，日线收盘价重新站上 8 EMA，确认短期底部。",
+                "优先等待价格向 8 EMA 回踩后进场，避免在价格大幅远离 8 EMA 时追高。"
+              ],
+              "exit": [
+                "止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。",
+                "如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。",
+                "采用四分之一仓位法分批止盈，例如每次平掉 25% 仓位。",
+                "当价格触及目标位、出现过度拉升、动能衰竭或跌破关键支撑时逐步或完全退出。"
+              ],
+              "risk": [
+                "止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。",
+                "超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破该水平则平仓。",
+                "每笔交易必须同时检查价格位置、8 EMA 动能、200 SMA 长期趋势和成交量确认，避免单指标触发。",
+                "波段交易强调质量而非数量，非活跃月份允许无交易。",
+                "可引入正面消息催化剂过滤，例如财报利好或指引上调，以提高跳空突破质量。",
+                "建议将波段交易账户与日内交易账户分离，降低情绪干扰和过早平仓风险。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": null,
+              "session": "US regular session; scan/review after 11:00-12:00 ET until 16:00 ET"
+            },
+            "notes": [
+              "附件依据：strategy_request.md。",
+              "原始需求是股票 swing preset，不应沿用默认 MNQ futures 配置。",
+              "核心时间框架应为 Daily，Weekly 用于趋势确认。",
+              "交易频率可低至每月 0 笔，财报季可能每月 2-5 笔。",
+              "适合作为 preset 生成 screener、trend confirmation、entry timing、exit management、risk management 与 optional catalyst filter 节点。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-55e2d2ee603f"
+          },
+          "createdAt": "2026-05-01T14:59:15.919303+00:00"
+        },
+        {
+          "artifactId": "artifact-bf200779d3",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": false,
+            "presetId": null,
+            "issues": [
+              {
+                "severity": "error",
+                "path": "preset",
+                "message": "44 validation errors for StrategyStudioPreset\nworkflow.nodes.0.nodeId\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.1.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.2.nodeId\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.3.nodeId\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.4.nodeId\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.5.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.6.nodeId\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.7.nodeId\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.8.nodeId\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.9.nodeId\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.10.nodeId\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toInputKey\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toInputKey\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toInputKey\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing"
+              }
+            ],
+            "normalizedPreset": null
+          },
+          "metadata": {
+            "runId": "agent-run-f5121599a3ec",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-01T14:59:29.799920+00:00"
+        }
+      ],
+      "createdAt": "2026-05-01T14:59:15.669080+00:00",
+      "updatedAt": "2026-05-01T14:59:29.818432+00:00"
+    },
+    {
+      "sessionId": "agent-session-198ccab5842f",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-0a3ee3423a",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-01T15:00:57.331275+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-7782b4af77",
+          "role": "user",
+          "content": "### 1. 标的筛选与操作时间\n\n*   **操作时间段：** 波段交易的操作不需要整天盯着盘面。量化筛选和人工复核的最佳时间是在**美东时间中午 11:00 AM 或 12:00 PM 之后直至收盘 (4:00 PM)**。\n*   **筛选基本过滤条件（量化参数）：**\n    *   **市值 (Market Cap)：** 大于 10 亿美元（优先选择大盘股，避免微型股）。\n    *   **股价 (Price)：** 大于 5 美元。\n    *   **涨跌幅 (Change from Close)：** 当日涨幅至少 3%。\n    *   **成交量 (Volume)：** 当日成交量至少达到 20,000 股（这是最低门槛，波段交易更看重中长期流动性）。\n    *   **相对成交量 (Relative Volume)：** 理想情况下大于 2 或 3。\n\n### 2. 开仓条件与技术指标\n\n*   **核心时间框架 (Timeframe)：** 主要使用**日线图 (Daily)** 和**周线图 (Weekly)** 进行趋势分析和决策。\n*   **量化指标配置：**\n    *   **8 EMA（指数移动平均线）：** 用于定义动能。股价应沿着 8 EMA 走高或在其上方整理。\n    *   **200 SMA（简单移动平均线）：** 用于判定长期趋势。股价在 200 SMA 之上被视为看涨，是波段交易的理想候选者。\n    *   **成交量 (Volume)：** 用于确认突破的有效性，突破时应伴随异常高量。\n*   **具体开仓逻辑（三种模式）：**\n    1.  **日线跳空突破 (Daily Gap Up)：** 股价向上跳空且**必须突破数月级别的阻力位**。\n    2.  **长期下降趋势突破 (Long-term Downtrend Break)：** 股价突破长期下降趋势线，并重新夺回 200 SMA 上方位置，且伴随高成交量。\n    3.  **超跌反弹 (Oversold Pattern)：** 股价在 200 SMA 下方经历数周剧烈下跌，直到**日线收盘价站上 8 EMA** 时确认短期底部形成。\n*   **进场执行点：** 最佳进场点通常是**向 8 EMA 回踩 (Pullback)** 的位置，而不是在价格大幅远离均线时追高。\n\n### 3. 退出条件与风险管理\n\n*   **止损 (Stop Loss, SL)：**\n    *   **通用原则：** 止损点不应紧贴均线，而应设置在**近期支撑位下方**，给交易留出波动空间。\n    *   **超跌模式具体止损：** 设在买入当天蜡烛线的最低价下方。若收盘价跌破该水平则平仓出局。\n*   **止盈 (Take Profit, TP)：**\n    *   **阻力位止盈：** 参考日线级别的历史阻力位（如先前的波峰或密集交易区）。\n    *   **离散止盈 (Extension)：** 如果股价处于历史高点无参考阻力，则在**价格大幅偏离 8 EMA（均线偏离度过大）**时开始减仓。\n*   **仓位管理（加/减仓）：**\n    *   **分批减仓：** 建议采用四分之一仓位法（如 1000 股每次平仓 250 股），在股价触及目标位或出现过度拉升时分批离场。\n*   **交易数量限制：** 波段交易强调**质量而非数量**。在财报季可能会有更多机会（每月 2-5 笔），但在非活跃月份交易次数可能为零。\n\n### 4. 量化开发建议\n\n*   **多重汇合 (Confluences)：** 量化系统在判断趋势突破时，应同时检查股价位置（高于 200 SMA）、动能（高于 8 EMA）和成交量（放量）等多个指标是否同时达标。\n*   **催化剂过滤：** 资料提到，最强的跳空突破通常伴随着**正面消息催化剂**（如财报利好或指引上调），量化开发时可考虑引入基本面数据接口进行辅助过滤。\n*   **账户分离：** 建议将波段交易与日内交易账户分开，以避免因情绪波动导致过早平仓，并方便税务处理。",
+          "createdAt": "2026-05-01T15:00:57.372788+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-8f6720238d",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-01T15:00:57.387362+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-eaddb8e9f9",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-01T15:00:57.504485+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-f08e5f8301",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T15:00:57.775041+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        }
+      ],
+      "state": "awaiting_manual_preset_yaml",
+      "artifacts": [
+        {
+          "artifactId": "artifact-a8decdc386",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+            "market": {
+              "symbols": [],
+              "instrument": "stocks"
+            },
+            "strategy": {
+              "style": "swing_trend_breakout",
+              "direction": "long_only",
+              "timeframe": "1d"
+            },
+            "rules": {
+              "entry": [
+                "筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。",
+                "优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。",
+                "趋势候选股应在日线或周线级别呈现强势结构，理想情况下价格位于 200 SMA 上方。",
+                "动能条件要求价格沿 8 EMA 上行，或在 8 EMA 上方整理。",
+                "模式一：日线向上跳空，并突破数月级别阻力位，且伴随异常高成交量。",
+                "模式二：价格突破长期下降趋势线，重新站上 200 SMA，并伴随高成交量。",
+                "模式三：价格在 200 SMA 下方经历数周剧烈下跌后，日线收盘价重新站上 8 EMA，确认短期底部。",
+                "优先等待价格向 8 EMA 回踩后进场，避免在价格大幅远离 8 EMA 时追高。"
+              ],
+              "exit": [
+                "止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。",
+                "如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。",
+                "采用四分之一仓位法分批止盈，例如每次平掉 25% 仓位。",
+                "当价格触及目标位、出现过度拉升、动能衰竭或跌破关键支撑时逐步或完全退出。"
+              ],
+              "risk": [
+                "止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。",
+                "超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破该水平则平仓。",
+                "每笔交易必须同时检查价格位置、8 EMA 动能、200 SMA 长期趋势和成交量确认，避免单指标触发。",
+                "波段交易强调质量而非数量，非活跃月份允许无交易。",
+                "可引入正面消息催化剂过滤，例如财报利好或指引上调，以提高跳空突破质量。",
+                "建议将波段交易账户与日内交易账户分离，降低情绪干扰和过早平仓风险。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": null,
+              "session": "US regular session; scan/review after 11:00-12:00 ET until 16:00 ET"
+            },
+            "notes": [
+              "附件依据：strategy_request.md。",
+              "原始需求是股票 swing preset，不应沿用默认 MNQ futures 配置。",
+              "核心时间框架应为 Daily，Weekly 用于趋势确认。",
+              "交易频率可低至每月 0 笔，财报季可能每月 2-5 笔。",
+              "适合作为 preset 生成 screener、trend confirmation、entry timing、exit management、risk management 与 optional catalyst filter 节点。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-6f40d4cef367"
+          },
+          "createdAt": "2026-05-01T15:00:57.490113+00:00"
+        },
+        {
+          "artifactId": "artifact-7eeefb4abc",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": false,
+            "presetId": null,
+            "issues": [
+              {
+                "severity": "error",
+                "path": "preset",
+                "message": "44 validation errors for StrategyStudioPreset\nworkflow.nodes.0.nodeId\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.1.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.2.nodeId\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.3.nodeId\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.4.nodeId\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.5.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.6.nodeId\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.7.nodeId\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.8.nodeId\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.9.nodeId\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.10.nodeId\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toInputKey\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toInputKey\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toInputKey\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing"
+              }
+            ],
+            "normalizedPreset": null
+          },
+          "metadata": {
+            "runId": "agent-run-27a396b0e918",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-01T15:00:57.677057+00:00"
+        }
+      ],
+      "createdAt": "2026-05-01T15:00:57.318790+00:00",
+      "updatedAt": "2026-05-01T15:00:57.775041+00:00"
+    },
+    {
+      "sessionId": "agent-session-685b451d5c32",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-7c77483999",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-01T15:02:02.974744+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-d2ee5a73ff",
+          "role": "user",
+          "content": "### 1. 标的筛选与操作时间\n\n*   **操作时间段：** 波段交易的操作不需要整天盯着盘面。量化筛选和人工复核的最佳时间是在**美东时间中午 11:00 AM 或 12:00 PM 之后直至收盘 (4:00 PM)**。\n*   **筛选基本过滤条件（量化参数）：**\n    *   **市值 (Market Cap)：** 大于 10 亿美元（优先选择大盘股，避免微型股）。\n    *   **股价 (Price)：** 大于 5 美元。\n    *   **涨跌幅 (Change from Close)：** 当日涨幅至少 3%。\n    *   **成交量 (Volume)：** 当日成交量至少达到 20,000 股（这是最低门槛，波段交易更看重中长期流动性）。\n    *   **相对成交量 (Relative Volume)：** 理想情况下大于 2 或 3。\n\n### 2. 开仓条件与技术指标\n\n*   **核心时间框架 (Timeframe)：** 主要使用**日线图 (Daily)** 和**周线图 (Weekly)** 进行趋势分析和决策。\n*   **量化指标配置：**\n    *   **8 EMA（指数移动平均线）：** 用于定义动能。股价应沿着 8 EMA 走高或在其上方整理。\n    *   **200 SMA（简单移动平均线）：** 用于判定长期趋势。股价在 200 SMA 之上被视为看涨，是波段交易的理想候选者。\n    *   **成交量 (Volume)：** 用于确认突破的有效性，突破时应伴随异常高量。\n*   **具体开仓逻辑（三种模式）：**\n    1.  **日线跳空突破 (Daily Gap Up)：** 股价向上跳空且**必须突破数月级别的阻力位**。\n    2.  **长期下降趋势突破 (Long-term Downtrend Break)：** 股价突破长期下降趋势线，并重新夺回 200 SMA 上方位置，且伴随高成交量。\n    3.  **超跌反弹 (Oversold Pattern)：** 股价在 200 SMA 下方经历数周剧烈下跌，直到**日线收盘价站上 8 EMA** 时确认短期底部形成。\n*   **进场执行点：** 最佳进场点通常是**向 8 EMA 回踩 (Pullback)** 的位置，而不是在价格大幅远离均线时追高。\n\n### 3. 退出条件与风险管理\n\n*   **止损 (Stop Loss, SL)：**\n    *   **通用原则：** 止损点不应紧贴均线，而应设置在**近期支撑位下方**，给交易留出波动空间。\n    *   **超跌模式具体止损：** 设在买入当天蜡烛线的最低价下方。若收盘价跌破该水平则平仓出局。\n*   **止盈 (Take Profit, TP)：**\n    *   **阻力位止盈：** 参考日线级别的历史阻力位（如先前的波峰或密集交易区）。\n    *   **离散止盈 (Extension)：** 如果股价处于历史高点无参考阻力，则在**价格大幅偏离 8 EMA（均线偏离度过大）**时开始减仓。\n*   **仓位管理（加/减仓）：**\n    *   **分批减仓：** 建议采用四分之一仓位法（如 1000 股每次平仓 250 股），在股价触及目标位或出现过度拉升时分批离场。\n*   **交易数量限制：** 波段交易强调**质量而非数量**。在财报季可能会有更多机会（每月 2-5 笔），但在非活跃月份交易次数可能为零。\n\n### 4. 量化开发建议\n\n*   **多重汇合 (Confluences)：** 量化系统在判断趋势突破时，应同时检查股价位置（高于 200 SMA）、动能（高于 8 EMA）和成交量（放量）等多个指标是否同时达标。\n*   **催化剂过滤：** 资料提到，最强的跳空突破通常伴随着**正面消息催化剂**（如财报利好或指引上调），量化开发时可考虑引入基本面数据接口进行辅助过滤。\n*   **账户分离：** 建议将波段交易与日内交易账户分开，以避免因情绪波动导致过早平仓，并方便税务处理。",
+          "createdAt": "2026-05-01T15:02:03.010918+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-895e72e11c",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-01T15:02:03.024439+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-b37868d1e4",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-01T15:02:03.132611+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-14626edb74",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T15:02:03.328204+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        }
+      ],
+      "state": "awaiting_manual_preset_yaml",
+      "artifacts": [
+        {
+          "artifactId": "artifact-cf9bef304c",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "基于日线/周线趋势分析生成股票波段交易 preset，优先做多，核心逻辑是筛选当日强势放量股票，等待突破或超跌反弹后的 8 EMA 回踩进场，并用日线支撑/阻力进行止损止盈。",
+            "market": {
+              "symbols": [],
+              "instrument": "stocks"
+            },
+            "strategy": {
+              "style": "swing_trend_breakout",
+              "direction": "long_only",
+              "timeframe": "1d"
+            },
+            "rules": {
+              "entry": [
+                "筛选市值大于 10 亿美元、股价大于 5 美元、当日涨幅至少 3%、当日成交量至少 20000 股、相对成交量理想大于 2 或 3 的股票。",
+                "优先在美东时间 11:00 AM 或 12:00 PM 之后至收盘前进行量化筛选和人工复核。",
+                "趋势候选股应在日线或周线级别呈现强势结构，理想情况下价格位于 200 SMA 上方。",
+                "动能条件要求价格沿 8 EMA 上行，或在 8 EMA 上方整理。",
+                "模式一：日线向上跳空，并突破数月级别阻力位，且伴随异常高成交量。",
+                "模式二：价格突破长期下降趋势线，重新站上 200 SMA，并伴随高成交量。",
+                "模式三：价格在 200 SMA 下方经历数周剧烈下跌后，日线收盘价重新站上 8 EMA，确认短期底部。",
+                "优先等待价格向 8 EMA 回踩后进场，避免在价格大幅远离 8 EMA 时追高。"
+              ],
+              "exit": [
+                "止盈优先参考日线历史阻力位，例如前高、密集成交区或长期压力区。",
+                "如果价格进入历史高点区域且缺少明确阻力参考，则在价格大幅偏离 8 EMA 时开始分批减仓。",
+                "采用四分之一仓位法分批止盈，例如每次平掉 25% 仓位。",
+                "当价格触及目标位、出现过度拉升、动能衰竭或跌破关键支撑时逐步或完全退出。"
+              ],
+              "risk": [
+                "止损不应紧贴 8 EMA，而应设置在近期支撑位下方，给波段交易保留正常波动空间。",
+                "超跌反弹模式的止损设置在买入当天 K 线最低价下方，若日线收盘价跌破该水平则平仓。",
+                "每笔交易必须同时检查价格位置、8 EMA 动能、200 SMA 长期趋势和成交量确认，避免单指标触发。",
+                "波段交易强调质量而非数量，非活跃月份允许无交易。",
+                "可引入正面消息催化剂过滤，例如财报利好或指引上调，以提高跳空突破质量。",
+                "建议将波段交易账户与日内交易账户分离，降低情绪干扰和过早平仓风险。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": null,
+              "session": "US regular session; scan/review after 11:00-12:00 ET until 16:00 ET"
+            },
+            "notes": [
+              "附件依据：strategy_request.md。",
+              "原始需求是股票 swing preset，不应沿用默认 MNQ futures 配置。",
+              "核心时间框架应为 Daily，Weekly 用于趋势确认。",
+              "交易频率可低至每月 0 笔，财报季可能每月 2-5 笔。",
+              "适合作为 preset 生成 screener、trend confirmation、entry timing、exit management、risk management 与 optional catalyst filter 节点。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-fe871bfed7f4"
+          },
+          "createdAt": "2026-05-01T15:02:03.118159+00:00"
+        },
+        {
+          "artifactId": "artifact-370b8e1744",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": false,
+            "presetId": null,
+            "issues": [
+              {
+                "severity": "error",
+                "path": "preset",
+                "message": "44 validation errors for StrategyStudioPreset\nworkflow.nodes.0.nodeId\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.1.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.2.nodeId\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.3.nodeId\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.4.nodeId\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.5.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.6.nodeId\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.7.nodeId\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.8.nodeId\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.9.nodeId\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.10.nodeId\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toInputKey\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toInputKey\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toInputKey\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing"
+              }
+            ],
+            "normalizedPreset": null
+          },
+          "metadata": {
+            "runId": "agent-run-a141be9c8055",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-01T15:02:03.308550+00:00"
+        }
+      ],
+      "createdAt": "2026-05-01T15:02:02.961593+00:00",
+      "updatedAt": "2026-05-01T15:02:03.328204+00:00"
     }
   ],
-  "updatedAt": "2026-05-01T13:56:40.922773+00:00"
+  "updatedAt": "2026-05-01T15:02:03.328287+00:00"
 }

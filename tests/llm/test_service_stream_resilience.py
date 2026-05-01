@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import gzip
 import json
 from types import SimpleNamespace
 
@@ -206,6 +208,99 @@ async def test_request_chat_completion_ignores_heartbeat_events_in_stream(
     )
 
     assert result == '{"summary":"ok"}'
+
+
+class _MockChunkedFullContentResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+
+    async def __aenter__(self) -> _MockChunkedFullContentResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        content = json.dumps(
+            {
+                "preset": {
+                    "id": "stock_swing_trend_breakout_research",
+                    "version": "1.0.0",
+                    "name": "Stock Swing Trend Breakout Research",
+                    "workflow": {"workflowId": "stock_swing_trend_breakout_research", "nodes": [], "edges": []},
+                },
+                "summary": "ok",
+            },
+            ensure_ascii=False,
+        )
+        encoded = base64.b64encode(gzip.compress(content.encode("utf-8"))).decode("ascii")
+        midpoint = len(encoded) // 2
+        yield b'{"provider":"chatgpt","content":"broken-partial"}\n'
+        yield (
+            json.dumps(
+                {
+                    "provider": "chatgpt",
+                    "event": "full_content_chunk",
+                    "contentEncoding": "gzip+base64",
+                    "chunkIndex": 0,
+                    "chunkCount": 2,
+                    "contentChunk": encoded[:midpoint],
+                    "replace": True,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            + b"\n"
+        )
+        yield (
+            json.dumps(
+                {
+                    "provider": "chatgpt",
+                    "event": "full_content_chunk",
+                    "contentEncoding": "gzip+base64",
+                    "chunkIndex": 1,
+                    "chunkCount": 2,
+                    "contentChunk": encoded[midpoint:],
+                    "replace": True,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            + b"\n"
+        )
+        yield b'{"provider":"chatgpt","done":true}\n'
+
+
+class _MockChunkedFullContentClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _MockChunkedFullContentClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _MockChunkedFullContentResponse:
+        return _MockChunkedFullContentResponse()
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_prefers_gzip_chunked_full_content_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _MockChunkedFullContentClient)
+
+    result = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+    )
+
+    payload = json.loads(result)
+    assert payload["preset"]["id"] == "stock_swing_trend_breakout_research"
+    assert payload["summary"] == "ok"
 
 
 class _NoRetryResponse:

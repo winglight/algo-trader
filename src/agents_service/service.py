@@ -204,7 +204,7 @@ class AgentsService:
                 content=(
                     "可用命令：`/help`、`/examples`、`/status`、`/artifacts`、"
                     "`/generate_strategy_intent`、`/generate_preset_yaml`、"
-                    "`/create_workflow_from_preset`、`/confirm create_workflow_from_preset`。"
+                    "`/create_workflow_from_preset`。"
                 ),
                 actions=self._build_contextual_actions(session),
                 state="awaiting_user_input",
@@ -249,20 +249,12 @@ class AgentsService:
                     actions=[self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary")],
                     state="awaiting_user_input",
                 )
+            run = await self._queue_action_run(session, "create_workflow_from_preset")
+            asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
-                session,
-                content="创建 Workflow 会把当前生成的 Preset 导入 Strategy Studio 并创建工作流。请确认后继续。",
-                actions=[
-                    self._make_action(
-                        "confirm_create_workflow_from_preset",
-                        "确认创建 Workflow",
-                        "/confirm create_workflow_from_preset",
-                        requires_confirmation=True,
-                        variant="primary",
-                    ),
-                    self._make_action("artifacts", "先看 Artifacts", "/artifacts"),
-                ],
-                state="awaiting_user_confirmation",
+                self._session_store.get_session(session.session_id),
+                content="已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+                state="running",
             )
         if lowered == "/confirm create_workflow_from_preset":
             run = await self._queue_action_run(session, "create_workflow_from_preset")
@@ -358,6 +350,11 @@ class AgentsService:
             )
 
     async def _execute_generate_strategy_intent(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        session = await self._remove_artifact_types(
+            self._session_store.get_session(session.session_id),
+            {"strategy_intent", "preset_yaml", "preset_validation", "workflow_summary"},
+            state="running",
+        )
         llm_variables = self._build_llm_variables(session)
         prompt_result = await self._llm_service.run(
             module="agents_strategy_intent",
@@ -403,6 +400,11 @@ class AgentsService:
         asyncio.create_task(self._execute_action_run(next_run.run_id))
 
     async def _execute_generate_preset_yaml(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        session = await self._remove_artifact_types(
+            self._session_store.get_session(session.session_id),
+            {"preset_yaml", "preset_validation", "workflow_summary"},
+            state="running",
+        )
         strategy_intent = self._artifact_content(session, "strategy_intent")
         if not isinstance(strategy_intent, Mapping):
             raise RuntimeError("strategy intent artifact is missing; cannot generate preset yaml")
@@ -434,6 +436,21 @@ class AgentsService:
         normalized_preset = validation.get("normalizedPreset")
         if isinstance(normalized_preset, Mapping):
             preset_content = normalized_preset
+        if not bool(validation.get("ok")):
+            await self._save_artifact(
+                self._session_store.get_session(session.session_id),
+                AgentArtifact(
+                    artifactId=f"artifact-{uuid4().hex[:10]}",
+                    type="preset_validation",
+                    title="Preset Validation",
+                    content=validation,
+                    metadata={"runId": run.run_id, "contentType": "json"},
+                    createdAt=_now(),
+                ),
+                state="awaiting_manual_preset_yaml",
+            )
+            issues = validation.get("issues")
+            raise RuntimeError(f"preset validation failed: {issues}")
         artifacts = [
             AgentArtifact(
                 artifactId=f"artifact-{uuid4().hex[:10]}",
@@ -448,16 +465,13 @@ class AgentsService:
                 type="preset_validation",
                 title="Preset Validation",
                 content=validation,
-                metadata={"runId": run.run_id},
+                metadata={"runId": run.run_id, "contentType": "json"},
                 createdAt=_now(),
             ),
         ]
         updated_session = self._session_store.get_session(session.session_id)
         for artifact in artifacts:
             updated_session = await self._save_artifact(updated_session, artifact, state="preset_ready")
-        if not bool(validation.get("ok")):
-            issues = validation.get("issues")
-            raise RuntimeError(f"preset validation failed: {issues}")
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="completed",
@@ -469,7 +483,7 @@ class AgentsService:
         )
         await self._append_assistant_message(
             updated_session,
-            content="已生成并校验 Preset。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+            content="已生成并校验 Preset。如需继续写入 Strategy Studio 并创建 Workflow，可直接点击“创建 Workflow”。",
             actions=[
                 self._make_action("create_workflow_from_preset", "创建 Workflow", "/create_workflow_from_preset", variant="primary"),
                 self._make_action("artifacts", "查看 Preset", "/artifacts"),
@@ -669,7 +683,6 @@ class AgentsService:
                     "create_workflow_from_preset",
                     "创建 Workflow",
                     "/create_workflow_from_preset",
-                    requires_confirmation=True,
                     variant="primary",
                 ),
             )
@@ -702,6 +715,28 @@ class AgentsService:
                 ]
             )
         return self._dedupe_actions(actions)
+
+    async def _remove_artifact_types(
+        self,
+        session: AgentChatSession,
+        artifact_types: set[str],
+        *,
+        state: str | None = None,
+    ) -> AgentChatSession:
+        if not artifact_types:
+            return session
+        filtered = [item for item in session.artifacts if item.type not in artifact_types]
+        if len(filtered) == len(session.artifacts):
+            if state:
+                session.state = state
+            return session
+        session.artifacts = filtered
+        session.updated_at = _now()
+        if state:
+            session.state = state
+        saved = await self._session_store.save_session(session)
+        await self._publish_session_update(saved)
+        return saved
 
     @staticmethod
     def _uses_auto_generation_flow(session: AgentChatSession) -> bool:
@@ -823,6 +858,359 @@ class AgentsService:
         )
         variables["files"] = files
         return variables
+
+    def _build_preset_content(
+        self,
+        strategy_intent: Mapping[str, Any],
+        node_registry: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        available_types = {
+            str(item.get("nodeType") or "").strip()
+            for item in node_registry
+            if isinstance(item, Mapping)
+        }
+        symbol = self._resolve_preset_symbol(strategy_intent)
+        timeframe = self._normalize_preset_timeframe(
+            strategy_intent.get("strategy", {}).get("timeframe")
+            if isinstance(strategy_intent.get("strategy"), Mapping)
+            else None
+        )
+        summary = self._string_list_join([strategy_intent.get("summary")], fallback="Agent Generated Preset")
+        direction = self._string_value(
+            strategy_intent.get("strategy", {}).get("direction")
+            if isinstance(strategy_intent.get("strategy"), Mapping)
+            else None,
+            fallback="long_only",
+        )
+        style = self._string_value(
+            strategy_intent.get("strategy", {}).get("style")
+            if isinstance(strategy_intent.get("strategy"), Mapping)
+            else None,
+            fallback="strategy",
+        )
+        instrument = self._normalize_instrument(
+            strategy_intent.get("market", {}).get("instrument")
+            if isinstance(strategy_intent.get("market"), Mapping)
+            else None
+        )
+        preset_id = self._slugify_identifier(f"{style}_{instrument}_{timeframe}_research")
+        preset_name = self._titleize_preset_name(summary)
+        description = self._string_list_join(
+            [strategy_intent.get("summary"), *self._collect_rule_sentences(strategy_intent)],
+            fallback="Draft research preset generated from strategy intent.",
+            limit=360,
+        )
+        entry_rules = self._collect_rule_items(strategy_intent, "entry")
+        exit_rules = self._collect_rule_items(strategy_intent, "exit")
+        risk_rules = self._collect_rule_items(strategy_intent, "risk")
+
+        def has(node_type: str) -> bool:
+            return node_type in available_types
+
+        nodes: list[dict[str, Any]] = []
+        edges: list[dict[str, Any]] = []
+        output_node_id = "decision_engine"
+
+        if has("source.market_bars"):
+            nodes.append(
+                {
+                    "nodeId": "market_bars",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "config": {
+                        "symbol": "{{symbol}}",
+                        "timeframe": "{{timeframe}}",
+                        "lookbackBars": "{{lookback_bars}}",
+                    },
+                }
+            )
+        if has("source.market_quote"):
+            nodes.append(
+                {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote",
+                    "config": {"symbol": "{{symbol}}"},
+                }
+            )
+        if has("source.account_positions"):
+            nodes.append(
+                {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions",
+                    "config": {},
+                }
+            )
+        if has("feature.indicator_pack"):
+            nodes.append(
+                {
+                    "nodeId": "indicator_pack",
+                    "type": "feature.indicator_pack",
+                    "title": "Indicator Pack",
+                    "config": {
+                        "hmaLen": 21,
+                        "rsiLen": 14,
+                        "adxLen": 14,
+                        "adxSmooth": 14,
+                    },
+                }
+            )
+        decision_node_type = (
+            "decision.signal_rule_engine"
+            if has("decision.signal_rule_engine")
+            else "decision.coded_signal"
+            if has("decision.coded_signal")
+            else None
+        )
+        if decision_node_type is not None:
+            nodes.append(
+                {
+                    "nodeId": "decision_engine",
+                    "type": decision_node_type,
+                    "title": "Decision Engine",
+                    "config": {
+                        "direction": direction,
+                        "mode": "{{execution_mode}}",
+                        "summary": summary,
+                        "entryRules": entry_rules,
+                        "exitRules": exit_rules,
+                        "riskRules": risk_rules,
+                    },
+                }
+            )
+        if has("risk.signal_guardrails"):
+            nodes.append(
+                {
+                    "nodeId": "guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "config": {
+                        "mode": "{{execution_mode}}",
+                        "maxPositions": "{{max_positions}}",
+                        "allowLiveOrders": False,
+                        "requiresHumanReview": True,
+                    },
+                }
+            )
+            output_node_id = "guardrails"
+        if has("execution.trade_signal_batch"):
+            nodes.append(
+                {
+                    "nodeId": "signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "config": {
+                        "mode": "{{execution_mode}}",
+                        "publish": False,
+                        "requireReview": True,
+                    },
+                }
+            )
+            output_node_id = "signal_batch"
+        if has("signal.trade_plan"):
+            nodes.append(
+                {
+                    "nodeId": "trade_plan",
+                    "type": "signal.trade_plan",
+                    "title": "Trade Plan",
+                    "config": {
+                        "includeRiskSummary": True,
+                        "includeExitPlan": True,
+                        "publishable": False,
+                    },
+                }
+            )
+            output_node_id = "trade_plan"
+
+        node_ids = {node["nodeId"] for node in nodes}
+
+        def add_edge(from_node: str, to_node: str, to_key: str, from_path: str = "data") -> None:
+            if from_node not in node_ids or to_node not in node_ids:
+                return
+            edges.append(
+                {
+                    "fromNodeId": from_node,
+                    "toNodeId": to_node,
+                    "toInputKey": to_key,
+                    "fromPath": from_path,
+                }
+            )
+
+        add_edge("market_bars", "indicator_pack", "bars", "data.bars")
+        add_edge("indicator_pack", "decision_engine", "features")
+        add_edge("market_quote", "decision_engine", "market")
+        add_edge("account_positions", "guardrails", "account")
+        add_edge("market_quote", "guardrails", "market")
+        add_edge("decision_engine", "guardrails", "decision")
+        add_edge("guardrails", "signal_batch", "decision")
+        add_edge("signal_batch", "trade_plan", "strategy")
+
+        return {
+            "id": preset_id,
+            "version": "1.0.0",
+            "name": preset_name,
+            "category": "signal",
+            "description": description,
+            "lifecycle": {
+                "status": "draft",
+                "requires_review": True,
+                "source": "agent",
+            },
+            "source": "agent",
+            "tags": self._build_preset_tags(style=style, instrument=instrument, timeframe=timeframe, direction=direction),
+            "parameters": {
+                "fields": [
+                    {"name": "symbol", "label": "Symbol", "component": "text", "default": symbol},
+                    {"name": "timeframe", "label": "Timeframe", "component": "select", "default": timeframe, "options": [timeframe]},
+                    {"name": "lookback_bars", "label": "Lookback Bars", "component": "number", "default": 260},
+                    {"name": "execution_mode", "label": "Execution Mode", "component": "select", "default": "research", "options": ["research", "paper"]},
+                    {"name": "max_positions", "label": "Max Positions", "component": "number", "default": 1},
+                ]
+            },
+            "workflow": {
+                "workflowId": preset_id,
+                "name": preset_name,
+                "category": "signal",
+                "description": description,
+                "status": "draft",
+                "metadata": {
+                    "instrument": instrument,
+                    "direction": direction,
+                    "style": style,
+                    "summary": summary,
+                },
+                "nodes": nodes,
+                "edges": edges,
+                "outputNodeId": output_node_id if output_node_id in node_ids else None,
+                "executionProfile": {
+                    "mode": "research",
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "duration": "{{lookback_bars}} bars",
+                    "subscriptionTargets": [
+                        {
+                            "symbol": "{{symbol}}",
+                            "stream": "bars",
+                            "timeframe": "{{timeframe}}",
+                            "historyLookback": "{{lookback_bars}} bars",
+                            "realtimeRequired": True,
+                            "metadata": {"source": "execution_profile"},
+                        }
+                    ],
+                },
+                "outputContract": {
+                    "type": "trade_signal_batch",
+                    "publishable": False,
+                },
+            },
+        }
+
+    @staticmethod
+    def _string_value(value: Any, *, fallback: str) -> str:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        return fallback
+
+    @staticmethod
+    def _string_list_join(values: list[Any], *, fallback: str, limit: int | None = None) -> str:
+        parts = [str(item).strip() for item in values if isinstance(item, str) and item.strip()]
+        text = " ".join(parts) if parts else fallback
+        if limit is not None and len(text) > limit:
+            return text[: limit - 1].rstrip() + "…"
+        return text
+
+    @staticmethod
+    def _normalize_instrument(value: Any) -> str:
+        if not isinstance(value, str):
+            return "stocks"
+        lowered = value.strip().lower()
+        if lowered in {"stock", "stocks", "equity", "equities"}:
+            return "stocks"
+        if lowered in {"future", "futures"}:
+            return "futures"
+        if lowered in {"option", "options"}:
+            return "options"
+        return lowered or "stocks"
+
+    @staticmethod
+    def _normalize_preset_timeframe(value: Any) -> str:
+        if not isinstance(value, str):
+            return "1d"
+        lowered = value.strip().lower()
+        aliases = {
+            "daily": "1d",
+            "day": "1d",
+            "1day": "1d",
+            "1 day": "1d",
+            "5m": "5m",
+            "5min": "5m",
+            "5 mins": "5m",
+            "15m": "15m",
+            "1h": "1h",
+            "hourly": "1h",
+            "weekly": "1w",
+            "1w": "1w",
+        }
+        return aliases.get(lowered, lowered or "1d")
+
+    @staticmethod
+    def _resolve_preset_symbol(strategy_intent: Mapping[str, Any]) -> str:
+        market = strategy_intent.get("market")
+        if isinstance(market, Mapping):
+            symbols = market.get("symbols")
+            if isinstance(symbols, list):
+                for item in symbols:
+                    if isinstance(item, str) and item.strip():
+                        return item.strip().upper()
+            instrument = str(market.get("instrument") or "").strip().lower()
+            if instrument in {"future", "futures"}:
+                return "MNQ"
+        return "SPY"
+
+    @staticmethod
+    def _collect_rule_items(strategy_intent: Mapping[str, Any], field: str) -> list[str]:
+        rules = strategy_intent.get("rules")
+        if not isinstance(rules, Mapping):
+            return []
+        value = rules.get(field)
+        if not isinstance(value, list):
+            return []
+        items = [str(item).strip() for item in value if isinstance(item, str) and item.strip()]
+        return items[:6]
+
+    def _collect_rule_sentences(self, strategy_intent: Mapping[str, Any]) -> list[str]:
+        return [
+            *self._collect_rule_items(strategy_intent, "entry")[:2],
+            *self._collect_rule_items(strategy_intent, "exit")[:2],
+            *self._collect_rule_items(strategy_intent, "risk")[:2],
+        ]
+
+    @staticmethod
+    def _slugify_identifier(value: str) -> str:
+        normalized = re.sub(r"[^a-zA-Z0-9]+", "_", str(value or "").strip().lower())
+        normalized = normalized.strip("_")
+        return normalized or f"preset_{uuid4().hex[:8]}"
+
+    @staticmethod
+    def _titleize_preset_name(value: str) -> str:
+        words = [part for part in re.split(r"[\s_\-]+", value.strip()) if part]
+        if not words:
+            return "Agent Generated Preset"
+        return " ".join(word[:1].upper() + word[1:] for word in words[:8])
+
+    @staticmethod
+    def _build_preset_tags(*, style: str, instrument: str, timeframe: str, direction: str) -> list[str]:
+        tags = [style, instrument, timeframe, direction, "research"]
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for item in tags:
+            normalized = re.sub(r"[^a-z0-9]+", "-", item.strip().lower()).strip("-")
+            if not normalized or normalized in seen:
+                continue
+            seen.add(normalized)
+            deduped.append(normalized)
+        return deduped
 
     @staticmethod
     def _should_attach_request(content: str) -> bool:
