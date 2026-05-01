@@ -110,6 +110,41 @@ def test_build_runtime_market_data_view_includes_targets_and_health():
     assert secondary["subscription_id"] is None
 
 
+def test_build_runtime_market_data_view_falls_back_to_subscription_activity() -> None:
+    resources = MagicMock()
+    snapshot = _build_snapshot_payload()
+    snapshot["telemetry"] = {"1": {"data_pushes": {}}}
+    snapshot["subscriptions"][0]["bar_subscribers"] = [
+        {
+            "owner_id": "strategy-service",
+            "source": "pair-test",
+            "timeframe": "bar_1m",
+            "pushed_at": "2026-02-26T07:59:57+00:00",
+        }
+    ]
+    resources.get_latest_market_data_snapshot.return_value = snapshot
+    record = MagicMock(spec=StrategyRecord)
+    record.id = 1
+    record.name = "pair-test"
+    record.title = "pair-test"
+    strategy = MagicMock()
+    strategy.identifier = 1
+    strategy.name = "pair-test"
+
+    payload = _build_runtime_market_data_view(
+        resources,
+        record=record,
+        runtime_name="pair-test",
+        strategy=strategy,
+    )
+
+    assert payload is not None
+    primary = payload["targets"][0]
+    assert primary["last_data_timestamp"] == "2026-02-26T07:59:57+00:00"
+    assert primary["refreshed_at"] == "2026-02-26T07:59:57+00:00"
+    assert primary["staleness_seconds"] is not None
+
+
 @pytest.mark.asyncio
 async def test_get_strategy_market_data_targets_uses_record_and_manager():
     request = MagicMock()

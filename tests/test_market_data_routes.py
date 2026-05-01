@@ -251,6 +251,44 @@ def test_subscription_start_prefers_exact_subscription_id_over_symbol_match() ->
     assert payload["enable_bars"] is False
 
 
+def test_subscription_list_extracts_bar_timeframe_from_attachment_metadata() -> None:
+    service = _FakeSubscriptionService()
+    service._snapshot = ActiveSubscriptionSnapshot(
+        config=MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            enable_bars=True,
+        ),
+        streams={
+            "bars": {
+                "subscribers": [
+                    {
+                        "owner_id": "strategy-service::bars::OrbBreakout",
+                        "source": "OrbBreakout",
+                        "attachments": [
+                            {
+                                "owner_id": "strategy-service::bars::OrbBreakout",
+                                "source": "OrbBreakout",
+                                "metadata": {"bar_timeframe": "bar_1m"},
+                                "subscribed_at": "2026-02-26T07:59:00+00:00",
+                                "pushed_at": "2026-02-26T07:59:57+00:00",
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/subscription")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload[0]["bar_subscribers"][0]["timeframe"] == "bar_1m"
+
+
 def test_latest_ticker_route_supports_exact_subscription_lookup() -> None:
     class _LatestService(_FakeSubscriptionService):
         async def get_latest_ticker_by_symbol(self, *args, **kwargs):  # type: ignore[no-untyped-def]
