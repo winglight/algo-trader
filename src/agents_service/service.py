@@ -383,6 +383,9 @@ class AgentsService:
         asyncio.create_task(self._execute_action_run(next_run.run_id))
 
     async def _execute_generate_preset_yaml(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        strategy_intent = self._artifact_content(session, "strategy_intent")
+        if not isinstance(strategy_intent, Mapping):
+            raise RuntimeError("strategy intent artifact is missing; cannot generate preset yaml")
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
@@ -393,12 +396,12 @@ class AgentsService:
             event_message="Generating preset YAML",
         )
         node_registry = await self._fetch_strategy_studio_node_registry()
-        llm_variables = self._build_llm_variables(session)
+        llm_variables = self._build_preset_llm_variables(session)
         prompt_result = await self._llm_service.run(
             module="agents_preset_yaml",
             variables={
                 **llm_variables,
-                "strategy_intent": self._artifact_content(session, "strategy_intent"),
+                "strategy_intent": strategy_intent,
                 "preset_schema_doc": self._preset_schema_doc,
                 "preset_authoring_guide": self._preset_authoring_guide,
                 "node_registry": node_registry,
@@ -647,12 +650,17 @@ class AgentsService:
         if session.artifacts:
             actions.append(self._make_action("artifacts", "查看 Artifacts", "/artifacts"))
         if session.state == "failed":
-            actions.extend(
-                [
-                    self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary"),
-                    self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="secondary"),
-                ]
-            )
+            if self._latest_artifact(session, "strategy_intent") is not None:
+                actions.extend(
+                    [
+                        self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+                        self._make_action("generate_strategy_intent", "重新生成 Strategy Intent", "/generate_strategy_intent", variant="secondary"),
+                    ]
+                )
+            else:
+                actions.append(
+                    self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary")
+                )
         return actions
 
     @staticmethod
@@ -720,6 +728,21 @@ class AgentsService:
             "request_context_hint": request_context_hint,
             "files": files,
         }
+
+    def _build_preset_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
+        variables = self._build_llm_variables(session)
+        strategy_intent = self._artifact_content(session, "strategy_intent")
+        if isinstance(strategy_intent, Mapping):
+            files = list(variables.get("files") or [])
+            files.append(
+                {
+                    "name": "strategy_intent.json",
+                    "content": json.dumps(strategy_intent, ensure_ascii=False, indent=2),
+                    "mime_type": "application/json",
+                }
+            )
+            variables["files"] = files
+        return variables
 
     @staticmethod
     def _should_attach_request(content: str) -> bool:
