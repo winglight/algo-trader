@@ -290,3 +290,69 @@ async def test_startup_normalizes_multiple_enabled_strategy_exit_rules_per_symbo
     ]
     assert len(enabled_mnq_rules) == 1
     assert enabled_mnq_rules[0].id == "10"
+
+
+@pytest.mark.asyncio
+async def test_strategy_intent_uses_matching_strategy_rule_control_before_generic_symbol_rule() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 21000,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="generic-mnq",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes=(
+                'exit_config: {"template_id":"shared","exit_mode":"fixed_rr",'
+                '"strategy_signal_exit_enabled": true}'
+            ),
+            db_id=20,
+        )
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="trend-coded-mnq",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes=(
+                'exit_config: {"strategy_name":"Trend Coded Signal","exit_mode":"fixed_rr",'
+                '"strategy_signal_exit_enabled": false}'
+            ),
+            db_id=10,
+        )
+    )
+
+    await service.record_strategy_intent(
+        {
+            "symbol": "MNQ",
+            "strategy_id": "Trend Coded Signal",
+            "action": "reverse_signal",
+            "side": "SELL",
+        }
+    )
+
+    assert orders.submissions == []
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    assert summary["items"][0]["stats"]["intercepted_orders"] == 1
+    assert summary["items"][0]["stats"]["blocked_orders"] == 1
