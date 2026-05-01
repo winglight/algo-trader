@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,8 @@ from .schemas import (
     AgentRunStep,
     AgentUiAction,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _now() -> str:
@@ -320,6 +323,14 @@ class AgentsService:
             else:
                 raise RuntimeError(f"unsupported action: {run.action_id}")
         except Exception as exc:
+            LOGGER.warning(
+                "Agents action failed: session_id=%s run_id=%s action_id=%s error=%s",
+                session.session_id,
+                run_id,
+                run.action_id,
+                str(exc),
+                exc_info=True,
+            )
             failed_run = self._run_store.get_run(run_id)
             await self._update_run_state(
                 failed_run,
@@ -595,7 +606,7 @@ class AgentsService:
             role="assistant",
             content=content.strip(),
             createdAt=_now(),
-            actions=actions or [],
+            actions=self._dedupe_actions(actions or []),
         )
         session.messages.append(message)
         session.updated_at = message.created_at
@@ -691,7 +702,7 @@ class AgentsService:
                     self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
                 ]
             )
-        return actions
+        return self._dedupe_actions(actions)
 
     @staticmethod
     def _uses_auto_generation_flow(session: AgentChatSession) -> bool:
@@ -1055,18 +1066,43 @@ class AgentsService:
 
     @staticmethod
     def _build_failure_guidance(action_id: str, error_text: str) -> str:
+        normalized_error = AgentsService._humanize_error_text(error_text)
         if action_id == "generate_strategy_intent":
             return (
-                f"`{action_id}` 执行失败：{error_text}\n"
+                f"`{action_id}` 执行失败：{normalized_error}\n"
                 "你可以直接在对话框里发送符合预期结构的 JSON，系统会把它当作 `Strategy Intent` 结果继续往下执行。"
             )
         if action_id == "generate_preset_yaml":
             return (
-                f"`{action_id}` 执行失败：{error_text}\n"
+                f"`{action_id}` 执行失败：{normalized_error}\n"
                 "你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；"
                 "系统会先校验，通过后直接作为 `Preset` 结果使用。"
             )
-        return f"`{action_id}` 执行失败：{error_text}"
+        return f"`{action_id}` 执行失败：{normalized_error}"
+
+    @staticmethod
+    def _dedupe_actions(actions: list[AgentUiAction]) -> list[AgentUiAction]:
+        deduped: list[AgentUiAction] = []
+        seen: set[tuple[str, str]] = set()
+        for action in actions:
+            key = (action.action_id, action.command)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(action)
+        return deduped
+
+    @staticmethod
+    def _humanize_error_text(error_text: str) -> str:
+        normalized = (error_text or "").strip()
+        lowered = normalized.lower()
+        if "all connection attempts failed" in lowered:
+            return "当前无法连接到 LLM 服务，请检查模型服务地址、端口或服务进程是否可用"
+        if "connection refused" in lowered:
+            return "LLM 服务拒绝连接，请确认模型服务已经启动并监听正确端口"
+        if "timed out" in lowered or "timeout" in lowered:
+            return "LLM 服务请求超时，请稍后重试或检查模型服务负载"
+        return normalized or "未知错误"
 
     async def _publish_session_update(self, session: AgentChatSession) -> None:
         if self._event_publisher is None:
