@@ -2451,6 +2451,7 @@ def _build_runtime_market_data_view(
         active = bool(target_entry.get("active", True))
 
         matched_subscription: Mapping[str, Any] | None = None
+        fallback_subscription: Mapping[str, Any] | None = None
         for subscription in subscription_entries:
             subscription_symbol = _canonical_symbol(subscription.get("symbol"))
             if symbol and subscription_symbol and symbol != subscription_symbol:
@@ -2458,10 +2459,17 @@ def _build_runtime_market_data_view(
             subscription_timeframe = _canonical_timeframe(
                 subscription.get("timeframe") or subscription.get("interval")
             )
-            if timeframe_key and subscription_timeframe and timeframe_key != subscription_timeframe:
+            if timeframe_key:
+                if subscription_timeframe == timeframe_key:
+                    matched_subscription = subscription
+                    break
+                if subscription_timeframe is None and fallback_subscription is None:
+                    fallback_subscription = subscription
                 continue
             matched_subscription = subscription
             break
+        if matched_subscription is None and fallback_subscription is not None:
+            matched_subscription = fallback_subscription
 
         symbol_data_push: Mapping[str, Any] | None = None
         if symbol:

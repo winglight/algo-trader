@@ -1595,13 +1595,71 @@
               "variant": "primary"
             }
           ]
+        },
+        {
+          "messageId": "msg-836e5343db",
+          "role": "user",
+          "content": "/generate_strategy_intent",
+          "createdAt": "2026-05-01T08:56:58.426462+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-a1b80d5dc6",
+          "role": "assistant",
+          "content": "已开始执行 `generate_strategy_intent`。",
+          "createdAt": "2026-05-01T08:56:58.434205+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-7a637769e4",
+          "role": "assistant",
+          "content": "`generate_strategy_intent` 执行失败：No valid response found for provider=chatgpt",
+          "createdAt": "2026-05-01T08:57:36.543947+00:00",
+          "actions": [
+            {
+              "actionId": "generate_strategy_intent",
+              "label": "生成 Strategy Intent",
+              "command": "/generate_strategy_intent",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-8cb6c06ed0",
+          "role": "user",
+          "content": "/generate_strategy_intent",
+          "createdAt": "2026-05-01T09:03:05.989457+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-c0812e627a",
+          "role": "assistant",
+          "content": "已开始执行 `generate_strategy_intent`。",
+          "createdAt": "2026-05-01T09:03:05.997203+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-962e4223c7",
+          "role": "assistant",
+          "content": "`generate_strategy_intent` 执行失败：No valid response found for provider=chatgpt",
+          "createdAt": "2026-05-01T09:03:44.446226+00:00",
+          "actions": [
+            {
+              "actionId": "generate_strategy_intent",
+              "label": "生成 Strategy Intent",
+              "command": "/generate_strategy_intent",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
         }
       ],
       "state": "failed",
       "artifacts": [],
       "createdAt": "2026-05-01T08:06:48.062478+00:00",
-      "updatedAt": "2026-05-01T08:49:07.456734+00:00"
+      "updatedAt": "2026-05-01T09:03:44.446226+00:00"
     }
   ],
-  "updatedAt": "2026-05-01T08:49:07.457153+00:00"
+  "updatedAt": "2026-05-01T09:03:44.446472+00:00"
 }
