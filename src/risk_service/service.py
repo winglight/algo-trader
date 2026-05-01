@@ -1002,6 +1002,7 @@ class RiskService:
         normalized = self._normalize_symbol(symbol)
         if not normalized:
             return {}
+        strategy_token = self._normalize_strategy_exit_identity(strategy_id)
         async with self._lock:
             candidates = [
                 rule
@@ -1015,11 +1016,59 @@ class RiskService:
             key=lambda rule: (1 if rule.enabled else 0, rule.db_id or 0),
             reverse=True,
         )
-        active = next((item for item in candidates if item.enabled), candidates[0])
+        active: RiskRule | None = None
+        if strategy_token is not None:
+            active = next(
+                (
+                    item
+                    for item in candidates
+                    if item.enabled
+                    and self._rule_matches_strategy_exit_identity(item, strategy_token)
+                ),
+                None,
+            )
+        if active is None:
+            active = next((item for item in candidates if item.enabled), None)
+        if active is None and strategy_token is not None:
+            active = next(
+                (
+                    item
+                    for item in candidates
+                    if self._rule_matches_strategy_exit_identity(item, strategy_token)
+                ),
+                None,
+            )
+        if active is None:
+            active = candidates[0]
         config = self._extract_exit_config_from_notes(active.notes)
         if not isinstance(config, dict):
             return {}
         return config
+
+    @staticmethod
+    def _normalize_strategy_exit_identity(value: Any) -> str | None:
+        text = str(value or "").strip().lower()
+        return text or None
+
+    def _rule_matches_strategy_exit_identity(
+        self,
+        rule: RiskRule,
+        strategy_identity: str,
+    ) -> bool:
+        target = self._normalize_strategy_exit_identity(strategy_identity)
+        if target is None:
+            return False
+        config = self._extract_exit_config_from_notes(rule.notes)
+        candidates = [
+            config.get("strategy_id"),
+            config.get("metrics_owner_id"),
+            config.get("strategy_name"),
+            self._strategy_id_from_rule(rule.id),
+        ]
+        for candidate in candidates:
+            if self._normalize_strategy_exit_identity(candidate) == target:
+                return True
+        return False
 
     @staticmethod
     def _to_float(value: Any) -> float | None:
