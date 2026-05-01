@@ -20,7 +20,10 @@ sys.modules.setdefault("src.strategy_service.monitoring", _mon_mod)
 
 from src.strategy.base import StrategyRegistrationError
 from src.strategy.registry import StrategyConfigModel
-from src.strategy.resources import StrategyServiceResources
+from src.strategy.resources import (
+    StrategyServiceResources,
+    _extract_account_snapshot_quantities,
+)
 from src.server.account import AccountServiceResponseError
 
 
@@ -252,6 +255,39 @@ async def test_zero_position_does_not_release_active_strategy_subscription():
     await asyncio.wait_for(resources.position_subscriber._listener_task, timeout=1)
 
     resources.subscription_coordinator.release.assert_not_awaited()
+
+
+def test_extract_account_snapshot_quantities_prefers_signed_position_over_quantity() -> None:
+    payload = {
+        "positions": [
+            {
+                "symbol": "MNQ",
+                "quantity": 1,
+                "position": -1,
+                "position_side": "SHORT",
+            }
+        ]
+    }
+
+    quantities = _extract_account_snapshot_quantities(payload)
+
+    assert quantities["MNQ"] == -1.0
+
+
+def test_extract_account_snapshot_quantities_applies_short_side_to_unsigned_quantity() -> None:
+    payload = {
+        "positions": [
+            {
+                "symbol": "MNQ",
+                "quantity": 1,
+                "position_side": "SHORT",
+            }
+        ]
+    }
+
+    quantities = _extract_account_snapshot_quantities(payload)
+
+    assert quantities["MNQ"] == -1.0
 
 
 @pytest.mark.asyncio

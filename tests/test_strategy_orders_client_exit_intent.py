@@ -390,6 +390,51 @@ async def test_stage_graph_spec_reverse_signal_is_delegated_to_risk() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stage_graph_spec_same_side_short_sell_is_not_treated_as_reverse_signal() -> None:
+    strategy = _DummyStrategy(name="Trend Coded Signal")
+    strategy.strategy_type = "stage_graph_spec"
+    delegated_payloads = []
+    client = _DummyClient()
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    async def _position_provider(_strategy_key, _symbol):
+        return -1.0
+
+    async def _risk_evaluator(_strategy_id, _submission):
+        return True
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+        risk_evaluator=_risk_evaluator,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MNQ",
+                "side": "SELL",
+                "quantity": 1,
+                "type": "MARKET",
+                "reason": "trend_continuation_short",
+                "metadata": {
+                    "signal_source": "stage_graph_spec",
+                    "workflow_id": "wf-short-continuation",
+                },
+            }
+        ],
+    )
+
+    assert delegated_payloads == []
+    assert len(client.calls) == 1
+    assert client.calls[0].side == OrderSide.SELL
+
+
+@pytest.mark.asyncio
 async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
     strategy = _DummyStrategy(name="dom1")
 
