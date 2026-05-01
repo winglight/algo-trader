@@ -1148,6 +1148,7 @@ class RiskService:
             self._to_float(position.avg_cost if position is not None else None)
             or self._to_float(price.best_price() if price is not None else None)
         )
+        exit_mode = str(exit_config.get("exit_mode") or "").strip().lower()
 
         raw_stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
         raw_take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
@@ -1197,6 +1198,32 @@ class RiskService:
                 take_price = base_price + direction * risk_unit * (take_distance or 2.0)
             elif not uses_atr_for_take and take_distance is not None:
                 take_price = base_price + direction * take_distance
+
+        if (
+            exit_mode in {"trail_atr", "trailing_atr"}
+            and atr_value is not None
+            and atr_value > 0
+            and abs(position_qty) > 1e-9
+        ):
+            multiplier = self.engine.resolve_atr_multiplier(rule)
+            market_price = self._to_float(price.best_price() if price is not None else None) or base_price
+            entry_price = self._to_float(position.avg_cost if position is not None else None) or base_price
+            if (
+                multiplier is not None
+                and multiplier > 0
+                and market_price is not None
+                and entry_price is not None
+            ):
+                threshold = atr_value * multiplier
+                state = self.engine.snapshot_rule_state(rule.id)
+                if position_qty > 0:
+                    peak = self._to_float(state.get("peak_price")) or market_price
+                    peak_candidate = max(peak, market_price)
+                    stop_price = max(entry_price - threshold, peak_candidate - threshold)
+                else:
+                    trough = self._to_float(state.get("trough_price")) or market_price
+                    trough_candidate = min(trough, market_price)
+                    stop_price = min(entry_price + threshold, trough_candidate + threshold)
 
         return stop_price, take_price
 

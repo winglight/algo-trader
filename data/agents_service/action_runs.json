@@ -685,6 +685,58 @@
       "finishedAt": "2026-05-01T09:03:44.439558+00:00",
       "estimatedDurationMs": 12000,
       "error": "No valid response found for provider=chatgpt"
+    },
+    {
+      "runId": "agent-run-8a7b4a659982",
+      "sessionId": "agent-session-f0a75d504c7a",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T09:21:46.243590+00:00",
+      "updatedAt": "2026-05-01T09:23:16.366802+00:00",
+      "startedAt": "2026-05-01T09:21:46.250333+00:00",
+      "finishedAt": "2026-05-01T09:23:16.366802+00:00",
+      "estimatedDurationMs": 12000,
+      "error": "strategy intent generation failed"
+    },
+    {
+      "runId": "agent-run-0ae9d7887bcd",
+      "sessionId": "agent-session-3b01fd29bd45",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T09:45:20.805039+00:00",
+      "updatedAt": "2026-05-01T09:46:50.906804+00:00",
+      "startedAt": "2026-05-01T09:45:20.811897+00:00",
+      "finishedAt": "2026-05-01T09:46:50.906804+00:00",
+      "estimatedDurationMs": 12000,
+      "error": "strategy intent generation failed"
     }
   ],
   "events": {
@@ -1622,7 +1674,83 @@
         },
         "createdAt": "2026-05-01T09:03:44.439558+00:00"
       }
+    ],
+    "agent-run-8a7b4a659982": [
+      {
+        "eventId": "evt-08273ac9b7",
+        "runId": "agent-run-8a7b4a659982",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-f0a75d504c7a",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T09:21:46.243590+00:00"
+      },
+      {
+        "eventId": "evt-c0ad889863",
+        "runId": "agent-run-8a7b4a659982",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T09:21:46.250333+00:00"
+      },
+      {
+        "eventId": "evt-ef070b35e3",
+        "runId": "agent-run-8a7b4a659982",
+        "kind": "run.failed",
+        "message": "strategy intent generation failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "strategy intent generation failed"
+        },
+        "createdAt": "2026-05-01T09:23:16.366802+00:00"
+      }
+    ],
+    "agent-run-0ae9d7887bcd": [
+      {
+        "eventId": "evt-981cff8294",
+        "runId": "agent-run-0ae9d7887bcd",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-3b01fd29bd45",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T09:45:20.805039+00:00"
+      },
+      {
+        "eventId": "evt-7566f3ccad",
+        "runId": "agent-run-0ae9d7887bcd",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T09:45:20.811897+00:00"
+      },
+      {
+        "eventId": "evt-bd867a32c7",
+        "runId": "agent-run-0ae9d7887bcd",
+        "kind": "run.failed",
+        "message": "strategy intent generation failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "strategy intent generation failed"
+        },
+        "createdAt": "2026-05-01T09:46:50.906804+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-01T09:03:44.443169+00:00"
+  "updatedAt": "2026-05-01T09:46:50.919111+00:00"
 }
