@@ -202,6 +202,31 @@ class WatchlistRepository(BaseRepository):
             return True
         return False
 
+    async def delete_screener_group_by_strategy(self, strategy_ref_id: int) -> bool:
+        """Delete the screener-managed watchlist group for a strategy."""
+
+        row = await self.fetch_one(
+            "SELECT id FROM watchlist_groups WHERE strategy_ref_id = ? LIMIT 1",
+            [int(strategy_ref_id)],
+        )
+        if row is None:
+            return False
+        group_id = _to_int(row.get("id"), default=0)
+        if group_id <= 0:
+            return False
+        await self.execute(
+            "DELETE FROM watchlist_items WHERE group_ref_id = ?",
+            [group_id],
+        )
+        result = await self.execute(
+            "DELETE FROM watchlist_groups WHERE id = ?",
+            [group_id],
+        )
+        if result.rowcount:
+            await self._reindex_groups()
+            return True
+        return False
+
     async def reorder_groups(self, group_ids: list[int]) -> list[WatchlistGroupRecord]:
         current_rows = await self.fetch_all(
             "SELECT id FROM watchlist_groups ORDER BY sort_order ASC, id ASC"

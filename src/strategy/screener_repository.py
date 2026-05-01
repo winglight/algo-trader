@@ -265,6 +265,30 @@ class ScreenerResultRepository(BaseRepository):
         )
         return [self._row_to_result(row) for row in rows]
 
+    async def delete_by_strategy(self, strategy_ref_id: int) -> int:
+        """Delete all persisted screener results for a strategy.
+
+        Deletes symbol rows explicitly before parent result rows so strategy
+        removal does not depend on historical database foreign key cascade
+        definitions.
+        """
+
+        rows = await self.fetch_all(
+            "SELECT id FROM screener_results WHERE strategy_ref_id = ?",
+            (int(strategy_ref_id),),
+        )
+        result_ids = [int(row.get("id")) for row in rows if row.get("id") is not None]
+        for result_id in result_ids:
+            await self.execute(
+                "DELETE FROM screener_result_symbols WHERE result_ref_id = ?",
+                (result_id,),
+            )
+        result = await self.execute(
+            "DELETE FROM screener_results WHERE strategy_ref_id = ?",
+            (int(strategy_ref_id),),
+        )
+        return int(result.rowcount or 0)
+
     async def get_result(self, result_id: int) -> ScreenerResultRecord | None:
         row = await self.fetch_one("SELECT * FROM screener_results WHERE id = ?", (int(result_id),))
         if row is None:

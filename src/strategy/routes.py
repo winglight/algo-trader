@@ -3519,6 +3519,8 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
     screener_service = _get_screener_service(request)
+    screener_repository = _get_screener_repository(request)
+    watchlist_repository = _get_watchlist_repository(request)
 
     record = await _require_strategy_record(repository, strategy_id)
     runtime_name = record.name
@@ -3539,6 +3541,10 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
     # Delete risk settings and strategy from database
     if repository:
         risk_repository = _get_risk_repository(request)
+        if watchlist_repository is not None:
+            await watchlist_repository.delete_screener_group_by_strategy(strategy_id)
+        if screener_repository is not None:
+            await screener_repository.delete_by_strategy(strategy_id)
         if risk_repository is not None:
             await risk_repository.delete(strategy_id)
         await repository.delete(strategy_id)
