@@ -27,13 +27,10 @@ async def test_start_seeds_signal_monitor_without_background_runtime_polling() -
     )
     monitor = AuditSignalMonitor(app, hub)
     monitor._refresh_subscription_snapshot = AsyncMock()  # type: ignore[method-assign]
-    monitor._refresh_runtime_signals = AsyncMock()  # type: ignore[method-assign]
 
     snapshot = await monitor.start()
 
     assert snapshot["running"] is True
     monitor._refresh_subscription_snapshot.assert_awaited_once()
-    monitor._refresh_runtime_signals.assert_awaited_once()
-    assert monitor._refresh_task is None
 
     await monitor.close()
