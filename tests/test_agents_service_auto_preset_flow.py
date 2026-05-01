@@ -45,11 +45,11 @@ async def _build_service(tmp_path: Path, llm_results: list[LlmRunResult]) -> Age
     async def fake_fetch_node_registry() -> list[dict[str, object]]:
         return [{"nodeType": "signal_source", "title": "Signal Source"}]
 
-    async def fake_validate_preset_yaml(yaml_text: str) -> dict[str, object]:
-        return {"ok": True, "issues": [], "yaml": yaml_text}
+    async def fake_validate_preset_content(content: object, *, content_type: str) -> dict[str, object]:
+        return {"ok": True, "issues": [], "normalizedPreset": content, "contentType": content_type}
 
     service._fetch_strategy_studio_node_registry = fake_fetch_node_registry  # type: ignore[method-assign]
-    service._validate_preset_yaml = fake_validate_preset_yaml  # type: ignore[method-assign]
+    service._validate_preset_content = fake_validate_preset_content  # type: ignore[method-assign]
     return service
 
 
@@ -75,8 +75,28 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
             ),
             LlmRunResult(
                 ok=True,
-                text="preset:\n  id: mnq_trend\n",
-                json_payload=None,
+                text='{"preset":{"id":"mnq_trend","version":"1.0.0","name":"MNQ Trend","lifecycle":{"status":"draft","requires_review":true},"workflow":{"workflowId":"mnq_trend","name":"MNQ Trend","nodes":[],"edges":[],"executionProfile":{},"outputContract":{"type":"trade_signal_batch","publishable":false,"reviewRequired":true}}},"summary":"ok"}',
+                json_payload={
+                    "preset": {
+                        "id": "mnq_trend",
+                        "version": "1.0.0",
+                        "name": "MNQ Trend",
+                        "lifecycle": {"status": "draft", "requires_review": True},
+                        "workflow": {
+                            "workflowId": "mnq_trend",
+                            "name": "MNQ Trend",
+                            "nodes": [],
+                            "edges": [],
+                            "executionProfile": {},
+                            "outputContract": {
+                                "type": "trade_signal_batch",
+                                "publishable": False,
+                                "reviewRequired": True,
+                            },
+                        },
+                    },
+                    "summary": "ok",
+                },
                 error=None,
                 duration_ms=10,
                 model="test-model",
@@ -85,7 +105,7 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
         ],
     )
     scheduled: list[object] = []
-    monkeypatch.setattr(asyncio, "create_task", lambda coro: scheduled.append(coro))
+    monkeypatch.setattr(asyncio, "create_task", lambda coro, *args, **kwargs: scheduled.append(coro))
 
     session = await service.create_session(
         type(
@@ -109,7 +129,7 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
     artifact_types = [artifact.type for artifact in final_session.artifacts]
     assert artifact_types == ["strategy_intent", "preset_yaml", "preset_validation"]
     assert any("开始生成 `Preset YAML`" in message.content for message in final_session.messages)
-    assert any("已生成并校验 Preset YAML" in message.content for message in final_session.messages)
+    assert any("已生成并校验 Preset" in message.content for message in final_session.messages)
     preset_call_variables = service._llm_service.calls[1]["variables"]  # type: ignore[attr-defined,index]
     preset_call_files = preset_call_variables["files"]
     assert any(item["name"] == "strategy_intent.json" for item in preset_call_files)
@@ -122,6 +142,9 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
     assert "preset_schema_doc" not in preset_call_variables
     assert "preset_authoring_guide" not in preset_call_variables
     assert "node_registry" not in preset_call_variables
+    preset_artifact = next(item for item in final_session.artifacts if item.type == "preset_yaml")
+    assert isinstance(preset_artifact.content, dict)
+    assert preset_artifact.metadata.get("contentType") == "json"
 
     action_labels = [action.label for message in final_session.messages for action in message.actions]
     assert "查看进度" not in action_labels
@@ -151,7 +174,7 @@ async def test_failed_intent_run_exposes_retry_buttons_without_starting_preset(
         ],
     )
     scheduled: list[object] = []
-    monkeypatch.setattr(asyncio, "create_task", lambda coro: scheduled.append(coro))
+    monkeypatch.setattr(asyncio, "create_task", lambda coro, *args, **kwargs: scheduled.append(coro))
 
     session = await service.create_session(
         type(
@@ -188,23 +211,22 @@ def test_preset_prompt_template_uses_json_wrapper_and_attachment_only_context() 
     template = next(item for item in default_prompt_templates() if item.id == "agents-preset-yaml-default")
 
     assert "严格输出一个 JSON 对象" in template.template
-    assert '"preset_yaml"' in template.template
+    assert '"preset"' in template.template
     assert "历史用户输入" not in template.template
     assert "当前 strategy intent JSON" not in template.template
-    assert "不要直接返回 YAML 正文" in template.template
+    assert "不要返回 YAML" in template.template
     assert "{{preset_schema_doc}}" not in template.template
     assert "{{preset_authoring_guide}}" not in template.template
     assert "{{node_registry}}" not in template.template
     assert "preset_schema.md" in template.template
 
 
-def test_extract_yaml_text_prefers_json_wrapped_preset_yaml() -> None:
-    result = AgentsService._extract_yaml_text(
-        None,
+def test_extract_preset_content_prefers_json_wrapped_preset_object() -> None:
+    result = AgentsService._extract_preset_content(
         {
-            "preset_yaml": "preset:\n  id: demo\n",
+            "preset": {"id": "demo", "workflow": {}},
             "summary": "ok",
         },
     )
 
-    assert result == "preset:\n  id: demo"
+    assert result == {"id": "demo", "workflow": {}}
