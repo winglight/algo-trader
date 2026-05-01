@@ -113,9 +113,15 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
     preset_call_variables = service._llm_service.calls[1]["variables"]  # type: ignore[attr-defined,index]
     preset_call_files = preset_call_variables["files"]
     assert any(item["name"] == "strategy_intent.json" for item in preset_call_files)
+    assert any(item["name"] == "preset_schema.md" for item in preset_call_files)
+    assert any(item["name"] == "preset_authoring_guide.md" for item in preset_call_files)
+    assert any(item["name"] == "node_registry.json" for item in preset_call_files)
     assert all(item["name"] != "strategy_request.md" for item in preset_call_files)
     assert "strategy_intent" not in preset_call_variables
     assert "conversation" not in preset_call_variables
+    assert "preset_schema_doc" not in preset_call_variables
+    assert "preset_authoring_guide" not in preset_call_variables
+    assert "node_registry" not in preset_call_variables
 
     action_labels = [action.label for message in final_session.messages for action in message.actions]
     assert "查看进度" not in action_labels
@@ -186,6 +192,10 @@ def test_preset_prompt_template_uses_json_wrapper_and_attachment_only_context() 
     assert "历史用户输入" not in template.template
     assert "当前 strategy intent JSON" not in template.template
     assert "不要直接返回 YAML 正文" in template.template
+    assert "{{preset_schema_doc}}" not in template.template
+    assert "{{preset_authoring_guide}}" not in template.template
+    assert "{{node_registry}}" not in template.template
+    assert "preset_schema.md" in template.template
 
 
 def test_extract_yaml_text_prefers_json_wrapped_preset_yaml() -> None:
