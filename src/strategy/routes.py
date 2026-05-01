@@ -9,6 +9,7 @@ import heapq
 import inspect
 import json
 import logging
+import re
 from importlib import import_module
 from pathlib import Path
 import time
@@ -2025,6 +2026,27 @@ def _canonical_timeframe(value: Any) -> str | None:
     return token or None
 
 
+def _timeframe_expected_gap_seconds(timeframe: str | None) -> float | None:
+    canonical = _canonical_timeframe(timeframe)
+    if canonical is None:
+        return None
+    match = re.fullmatch(r"(\d+)([smhdw])", canonical)
+    if match is None:
+        return None
+    magnitude = int(match.group(1))
+    unit = match.group(2)
+    multiplier = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+    }.get(unit)
+    if multiplier is None:
+        return None
+    return float(magnitude * multiplier)
+
+
 def _resolve_mapping_entry(
     payload: Mapping[str, Any] | None, candidates: Sequence[str]
 ) -> tuple[str | None, Mapping[str, Any] | None]:
@@ -2313,18 +2335,27 @@ def _build_runtime_market_data_view(
             else None
         )
 
-    configured_targets: list[tuple[str | None, str | None, str]] = [
-        (
-            _canonical_symbol(record_primary_symbol),
-            _canonical_timeframe(record_primary_timeframe),
-            "primary",
-        ),
-        (
-            _canonical_symbol(record_secondary_symbol),
-            _canonical_timeframe(record_secondary_timeframe),
-            "secondary",
-        ),
-    ]
+    configured_targets: list[tuple[str | None, str | None, str]] = []
+    primary_symbol_value = _canonical_symbol(record_primary_symbol)
+    primary_timeframe_value = _canonical_timeframe(record_primary_timeframe)
+    if primary_symbol_value and primary_timeframe_value:
+        configured_targets.append(
+            (
+                primary_symbol_value,
+                primary_timeframe_value,
+                "primary",
+            )
+        )
+    secondary_symbol_value = _canonical_symbol(record_secondary_symbol)
+    secondary_timeframe_value = _canonical_timeframe(record_secondary_timeframe)
+    if secondary_symbol_value and secondary_timeframe_value:
+        configured_targets.append(
+            (
+                secondary_symbol_value,
+                secondary_timeframe_value,
+                "secondary",
+            )
+        )
     for symbol_value, timeframe_value, role_value in configured_targets:
         if not symbol_value:
             continue
@@ -2495,7 +2526,15 @@ def _build_runtime_market_data_view(
             parsed = _parse_iso_timestamp(timestamp_value)
             if parsed is None:
                 continue
-            staleness_seconds = max(0.0, (now_utc - parsed).total_seconds())
+            raw_age_seconds = max(0.0, (now_utc - parsed).total_seconds())
+            expected_gap_seconds = _timeframe_expected_gap_seconds(timeframe_key)
+            if expected_gap_seconds is None:
+                staleness_seconds = raw_age_seconds
+            else:
+                # Allow one full bar interval plus a small grace window before
+                # considering the target truly stale in the runtime view.
+                grace_seconds = min(max(expected_gap_seconds * 0.2, 30.0), 300.0)
+                staleness_seconds = max(0.0, raw_age_seconds - expected_gap_seconds - grace_seconds)
             break
 
         unresolved_streams = [
