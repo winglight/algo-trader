@@ -416,14 +416,11 @@ class AgentsService:
             event_message="Generating preset YAML",
         )
         node_registry = await self._fetch_strategy_studio_node_registry()
-        llm_variables = self._build_preset_llm_variables(session)
+        llm_variables = self._build_preset_llm_variables_with_registry(session, node_registry)
         prompt_result = await self._llm_service.run(
             module="agents_preset_yaml",
             variables={
                 **llm_variables,
-                "preset_schema_doc": self._preset_schema_doc,
-                "preset_authoring_guide": self._preset_authoring_guide,
-                "node_registry": node_registry,
             },
             request_id=f"{run.run_id}-preset-yaml",
             max_attempts=1,
@@ -772,14 +769,15 @@ class AgentsService:
     def _build_preset_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
         variables: dict[str, Any] = {
             "preset_generation_hint": (
-                "请只依据附件 `strategy_intent.json` 生成 Preset，不要复述历史用户输入，"
-                "也不要把原始策略描述再次展开到正文中。"
+                "请依据附件 `strategy_intent.json`、`preset_schema.md`、"
+                "`preset_authoring_guide.md` 和 `node_registry.json` 生成 Preset；"
+                "不要复述历史对话，也不要把原始策略描述再次展开到正文中。"
             ),
             "files": [],
         }
         strategy_intent = self._artifact_content(session, "strategy_intent")
+        files = list(variables["files"])
         if isinstance(strategy_intent, Mapping):
-            files = list(variables["files"])
             files.append(
                 {
                     "name": "strategy_intent.json",
@@ -787,7 +785,40 @@ class AgentsService:
                     "mime_type": "application/json",
                 }
             )
-            variables["files"] = files
+        if self._preset_schema_doc.strip():
+            files.append(
+                {
+                    "name": "preset_schema.md",
+                    "content": self._preset_schema_doc,
+                    "mime_type": "text/markdown",
+                }
+            )
+        if self._preset_authoring_guide.strip():
+            files.append(
+                {
+                    "name": "preset_authoring_guide.md",
+                    "content": self._preset_authoring_guide,
+                    "mime_type": "text/markdown",
+                }
+            )
+        variables["files"] = files
+        return variables
+
+    def _build_preset_llm_variables_with_registry(
+        self,
+        session: AgentChatSession,
+        node_registry: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        variables = self._build_preset_llm_variables(session)
+        files = list(variables["files"])
+        files.append(
+            {
+                "name": "node_registry.json",
+                "content": json.dumps(node_registry, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
+        variables["files"] = files
         return variables
 
     @staticmethod
