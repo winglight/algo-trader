@@ -836,6 +836,17 @@ class _OwnerAttachment:
         )
 
     @property
+    def timeframe(self) -> str | None:
+        metadata = self.metadata
+        if not isinstance(metadata, Mapping):
+            return None
+        for key in ("timeframe", "bar_timeframe", "barTimeframe"):
+            value = _normalise_string(metadata.get(key))
+            if value:
+                return value
+        return None
+
+    @property
     def active_features(self) -> frozenset[str]:
         """Return a frozenset of enabled features for the attachment."""
 
@@ -913,11 +924,26 @@ class SubscriptionFeatureState:
             if _normalise_string(metadata_mapping.get(key)):
                 explicit_source_provided = True
                 break
+        timeframe_hint = _normalise_string(
+            metadata_mapping.get("timeframe")
+            or metadata_mapping.get("bar_timeframe")
+            or metadata_mapping.get("barTimeframe")
+            or getattr(config, "bar_timeframe", None)
+            or getattr(config, "timeframe", None)
+        )
         target_index: int | None = None
         if explicit_source_provided and source is not None:
             for index in range(len(self._references) - 1, -1, -1):
                 candidate = self._references[index]
-                if candidate.owner_id == owner_id and _normalise_string(candidate.source) == _normalise_string(source):
+                if candidate.owner_id != owner_id:
+                    continue
+                if _normalise_string(candidate.source) != _normalise_string(source):
+                    continue
+                if bool(config.enable_bars):
+                    candidate_timeframe = candidate.timeframe
+                    if timeframe_hint or candidate_timeframe:
+                        if candidate_timeframe != timeframe_hint:
+                            continue
                     target_index = index
                     break
         if target_index is None:

@@ -73,6 +73,7 @@ class _TickerClient:
     async def start_subscription(self, _request):  # type: ignore[no-untyped-def]
         self.start_calls.append(getattr(_request, "source", None))
         source = getattr(_request, "source", None)
+        timeframe = getattr(_request, "bar_timeframe", None)
         return SimpleNamespace(
             subscription_id="M2K|FUT|CME",
             symbol="M2K",
@@ -83,7 +84,11 @@ class _TickerClient:
             subscribers=[{"owner_id": "account-service", "source": source}],
             dom_subscribers=[],
             ticker_subscribers=[{"owner_id": "account-service", "source": source}],
-            bar_subscribers=[],
+            bar_subscribers=(
+                [{"owner_id": "account-service", "source": source, "timeframe": timeframe}]
+                if timeframe
+                else []
+            ),
         )
 
     async def fetch_latest_ticker(
@@ -149,3 +154,29 @@ async def test_ensure_subscription_replays_for_new_source_on_shared_stream() -> 
     assert first.success is True
     assert second.success is True
     assert client.start_calls == ["Trend Coded Signal", "Mrs"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_subscription_replays_for_new_bar_timeframe_on_shared_stream() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    first = await bootstrapper.ensure_subscription(
+        owner_id="strategy-service",
+        symbol="MNQ",
+        timeframe="bar_5m",
+        source="Trend Coded Signal",
+        streams=("bar",),
+    )
+    second = await bootstrapper.ensure_subscription(
+        owner_id="strategy-service",
+        symbol="MNQ",
+        timeframe="bar_1h",
+        source="Trend Coded Signal",
+        streams=("bar",),
+    )
+
+    assert first.success is True
+    assert second.success is True
+    assert client.start_calls == ["Trend Coded Signal", "Trend Coded Signal"]

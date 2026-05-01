@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.service import MarketDataService
+from src.market_data.service import MarketDataService, SubscriptionFeatureState
 
 
 @pytest.mark.asyncio
@@ -218,6 +218,40 @@ async def test_upsert_subscription_does_not_block_on_bar_bootstrap(monkeypatch) 
     await asyncio.wait_for(service._bootstrap_tasks["MES"], timeout=0.2)
     assert "MES" not in service._bootstrap_tasks
     await service.shutdown()
+
+
+def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_source() -> None:
+    state = SubscriptionFeatureState()
+
+    state.add_reference(
+        "strategy-service",
+        MarketDataSubscription(
+            symbol="MNQ",
+            enable_bars=True,
+            metadata={
+                "source": "Trend Coded Signal",
+                "timeframe": "bar_5m",
+            },
+            bar_timeframe="bar_5m",
+        ),
+    )
+    state.add_reference(
+        "strategy-service",
+        MarketDataSubscription(
+            symbol="MNQ",
+            enable_bars=True,
+            metadata={
+                "source": "Trend Coded Signal",
+                "timeframe": "bar_1h",
+            },
+            bar_timeframe="bar_1h",
+        ),
+    )
+
+    attachments = list(state._references)
+
+    assert len(attachments) == 2
+    assert {attachment.timeframe for attachment in attachments} == {"bar_5m", "bar_1h"}
 
 
 @pytest.mark.asyncio
