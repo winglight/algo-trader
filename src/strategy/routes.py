@@ -2068,6 +2068,85 @@ def _normalise_subscription_entries(value: Any) -> list[Mapping[str, Any]]:
     return entries
 
 
+def _latest_subscription_activity(
+    subscription: Mapping[str, Any] | None,
+    *,
+    timeframe_key: str | None,
+) -> tuple[str | None, str | None]:
+    if not isinstance(subscription, Mapping):
+        return None, None
+
+    bar_subscribers = subscription.get("bar_subscribers")
+    if not isinstance(bar_subscribers, Sequence) or isinstance(
+        bar_subscribers, (str, bytes, bytearray)
+    ):
+        return None, None
+
+    latest_pushed_at: datetime | None = None
+    latest_data_timestamp: str | None = None
+    latest_refreshed_at: str | None = None
+
+    def _entry_timeframe(entry: Mapping[str, Any]) -> str | None:
+        candidate = entry.get("timeframe")
+        if isinstance(candidate, str) and candidate.strip():
+            return _canonical_timeframe(candidate)
+        metadata = entry.get("metadata")
+        if isinstance(metadata, Mapping):
+            candidate = metadata.get("timeframe") or metadata.get("bar_timeframe")
+            if isinstance(candidate, str) and candidate.strip():
+                return _canonical_timeframe(candidate)
+        attachments = entry.get("attachments")
+        if isinstance(attachments, Sequence) and not isinstance(
+            attachments, (str, bytes, bytearray)
+        ):
+            for attachment in attachments:
+                if not isinstance(attachment, Mapping):
+                    continue
+                candidate = attachment.get("timeframe") or attachment.get("bar_timeframe")
+                if isinstance(candidate, str) and candidate.strip():
+                    return _canonical_timeframe(candidate)
+                attachment_metadata = attachment.get("metadata")
+                if isinstance(attachment_metadata, Mapping):
+                    candidate = attachment_metadata.get("timeframe") or attachment_metadata.get(
+                        "bar_timeframe"
+                    )
+                    if isinstance(candidate, str) and candidate.strip():
+                        return _canonical_timeframe(candidate)
+        return None
+
+    for entry in bar_subscribers:
+        if not isinstance(entry, Mapping):
+            continue
+        entry_timeframe = _entry_timeframe(entry)
+        if timeframe_key and entry_timeframe and entry_timeframe != timeframe_key:
+            continue
+        for value in (
+            entry.get("pushed_at"),
+            entry.get("last_data_timestamp"),
+            entry.get("subscribed_at"),
+        ):
+            parsed = _parse_iso_timestamp(value)
+            if parsed is None:
+                continue
+            if latest_pushed_at is None or parsed > latest_pushed_at:
+                latest_pushed_at = parsed
+                if isinstance(entry.get("last_data_timestamp"), str):
+                    latest_data_timestamp = entry.get("last_data_timestamp")
+                elif isinstance(value, str):
+                    latest_data_timestamp = value
+                if isinstance(entry.get("pushed_at"), str):
+                    latest_refreshed_at = entry.get("pushed_at")
+                elif isinstance(value, str):
+                    latest_refreshed_at = value
+            break
+
+    if latest_pushed_at is None:
+        return None, None
+    return latest_data_timestamp or latest_pushed_at.isoformat(), (
+        latest_refreshed_at or latest_pushed_at.isoformat()
+    )
+
+
 def _build_runtime_market_data_view(
     resources: StrategyServiceResources | None,
     *,
@@ -2399,6 +2478,14 @@ def _build_runtime_market_data_view(
             subscription_streams = _normalise_target_streams(
                 matched_subscription.get("streams")
             )
+            fallback_last_data_timestamp, fallback_refreshed_at = _latest_subscription_activity(
+                matched_subscription,
+                timeframe_key=timeframe_key,
+            )
+            if last_data_timestamp is None:
+                last_data_timestamp = fallback_last_data_timestamp
+            if refreshed_at is None:
+                refreshed_at = fallback_refreshed_at
 
         if refreshed_at is None:
             refreshed_at = health_snapshot.get("last_refresh_at")

@@ -428,6 +428,23 @@ def _extract_snapshot_subscribers(
                     subscriber.timeframe = _normalise_string(
                         metadata.get("timeframe") or metadata.get("bar_timeframe")
                     )
+                if not subscriber.timeframe and isinstance(attachments_payload, Iterable):
+                    for attachment in attachments_payload:
+                        if not isinstance(attachment, Mapping):
+                            continue
+                        subscriber.timeframe = _normalise_string(
+                            attachment.get("timeframe") or attachment.get("bar_timeframe")
+                        )
+                        if subscriber.timeframe:
+                            break
+                        attachment_metadata = attachment.get("metadata")
+                        if isinstance(attachment_metadata, Mapping):
+                            subscriber.timeframe = _normalise_string(
+                                attachment_metadata.get("timeframe")
+                                or attachment_metadata.get("bar_timeframe")
+                            )
+                            if subscriber.timeframe:
+                                break
             result[stream_key].append(subscriber)
             if key not in aggregated_seen:
                 aggregated_seen.add(key)

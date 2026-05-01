@@ -360,6 +360,95 @@ def _infer_timeframe_from_subscription_payload(config: Any, symbol: str) -> str 
                 if normalised:
                     return normalised
 
+    def _subscriber_timeframe(entries: Any) -> str | None:
+        if not isinstance(entries, Sequence) or isinstance(entries, (str, bytes)):
+            return None
+        for entry in entries:
+            if isinstance(entry, Mapping):
+                payload = entry
+            else:
+                model_dump = getattr(entry, "model_dump", None)
+                if callable(model_dump):
+                    payload = model_dump(mode="python", exclude_none=True)
+                else:
+                    payload = None
+            if not isinstance(payload, Mapping):
+                continue
+            for candidate in (
+                payload.get("timeframe"),
+                payload.get("bar_timeframe"),
+            ):
+                if candidate is None:
+                    continue
+                candidate_text = str(candidate).strip()
+                if candidate_text:
+                    normalised = _normalise_timeframe(candidate_text)
+                    if normalised:
+                        return normalised
+            metadata = payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                for candidate in (
+                    metadata.get("timeframe"),
+                    metadata.get("bar_timeframe"),
+                ):
+                    if candidate is None:
+                        continue
+                    candidate_text = str(candidate).strip()
+                    if candidate_text:
+                        normalised = _normalise_timeframe(candidate_text)
+                        if normalised:
+                            return normalised
+            attachments = payload.get("attachments")
+            if isinstance(attachments, Sequence) and not isinstance(
+                attachments, (str, bytes)
+            ):
+                for attachment in attachments:
+                    if not isinstance(attachment, Mapping):
+                        continue
+                    for candidate in (
+                        attachment.get("timeframe"),
+                        attachment.get("bar_timeframe"),
+                    ):
+                        if candidate is None:
+                            continue
+                        candidate_text = str(candidate).strip()
+                        if candidate_text:
+                            normalised = _normalise_timeframe(candidate_text)
+                            if normalised:
+                                return normalised
+                    attachment_metadata = attachment.get("metadata")
+                    if not isinstance(attachment_metadata, Mapping):
+                        continue
+                    for candidate in (
+                        attachment_metadata.get("timeframe"),
+                        attachment_metadata.get("bar_timeframe"),
+                    ):
+                        if candidate is None:
+                            continue
+                        candidate_text = str(candidate).strip()
+                        if candidate_text:
+                            normalised = _normalise_timeframe(candidate_text)
+                            if normalised:
+                                return normalised
+        return None
+
+    subscriber_timeframe = _subscriber_timeframe(
+        getattr(config, "bar_subscribers", None)
+    ) or _subscriber_timeframe(getattr(config, "subscribers", None))
+    if subscriber_timeframe:
+        return subscriber_timeframe
+
+    subscription_id = getattr(config, "subscription_id", None)
+    if isinstance(subscription_id, str):
+        subscription_token = subscription_id.strip()
+        if "|" in subscription_token:
+            for candidate in reversed(
+                [part.strip() for part in subscription_token.split("|") if part.strip()]
+            ):
+                normalised = _normalise_timeframe(candidate)
+                if normalised:
+                    return normalised
+
     channels_value = getattr(config, "channels", None)
     if isinstance(channels_value, Sequence) and not isinstance(channels_value, (str, bytes)):
         symbol_upper = symbol.strip().upper()
@@ -372,6 +461,32 @@ def _infer_timeframe_from_subscription_payload(config: Any, symbol: str) -> str 
             if lowered.startswith(bar_prefix.lower()):
                 interval = channel_text[len(bar_prefix) :].strip()
                 normalised = _normalise_timeframe(interval)
+                if normalised:
+                    return normalised
+
+    streams_value = getattr(config, "streams", None)
+    if isinstance(streams_value, Mapping):
+        bars_value = streams_value.get("bars")
+        if isinstance(bars_value, Mapping):
+            for candidate in (
+                bars_value.get("timeframe"),
+                bars_value.get("bar_timeframe"),
+                bars_value.get("event_pattern"),
+                bars_value.get("channel"),
+                bars_value.get("subscription_channel"),
+            ):
+                if not isinstance(candidate, str):
+                    continue
+                candidate_text = candidate.strip()
+                if not candidate_text:
+                    continue
+                symbol_upper = symbol.strip().upper()
+                bar_prefix = f"market.bar-{symbol_upper}-"
+                if candidate_text.lower().startswith(bar_prefix.lower()):
+                    interval = candidate_text[len(bar_prefix) :].strip()
+                    normalised = _normalise_timeframe(interval)
+                else:
+                    normalised = _normalise_timeframe(candidate_text)
                 if normalised:
                     return normalised
     return None
@@ -1403,6 +1518,65 @@ class StrategyMarketDataCoordinator:
                 return latest
         return None
 
+    @staticmethod
+    def _subscriber_timeframe(entry: Mapping[str, Any]) -> str | None:
+        for candidate in (
+            entry.get("timeframe"),
+            entry.get("bar_timeframe"),
+        ):
+            if candidate is None:
+                continue
+            candidate_text = str(candidate).strip()
+            if candidate_text:
+                normalised = _normalise_timeframe(candidate_text)
+                if normalised:
+                    return normalised
+        metadata = entry.get("metadata")
+        if isinstance(metadata, Mapping):
+            for candidate in (
+                metadata.get("timeframe"),
+                metadata.get("bar_timeframe"),
+            ):
+                if candidate is None:
+                    continue
+                candidate_text = str(candidate).strip()
+                if candidate_text:
+                    normalised = _normalise_timeframe(candidate_text)
+                    if normalised:
+                        return normalised
+        attachments = entry.get("attachments")
+        if isinstance(attachments, Sequence) and not isinstance(
+            attachments, (str, bytes, bytearray)
+        ):
+            for attachment in attachments:
+                if not isinstance(attachment, Mapping):
+                    continue
+                for candidate in (
+                    attachment.get("timeframe"),
+                    attachment.get("bar_timeframe"),
+                ):
+                    if candidate is None:
+                        continue
+                    candidate_text = str(candidate).strip()
+                    if candidate_text:
+                        normalised = _normalise_timeframe(candidate_text)
+                        if normalised:
+                            return normalised
+                attachment_metadata = attachment.get("metadata")
+                if isinstance(attachment_metadata, Mapping):
+                    for candidate in (
+                        attachment_metadata.get("timeframe"),
+                        attachment_metadata.get("bar_timeframe"),
+                    ):
+                        if candidate is None:
+                            continue
+                        candidate_text = str(candidate).strip()
+                        if candidate_text:
+                            normalised = _normalise_timeframe(candidate_text)
+                            if normalised:
+                                return normalised
+        return None
+
 
     def set_state_change_callback(
         self, callback: Callable[[], Awaitable[None] | None] | None
@@ -2305,11 +2479,20 @@ class StrategyMarketDataCoordinator:
             )
             return
 
-        actual: dict[tuple[str, str | None], FrozenSet[str]] = {}
+        actual: dict[tuple[str, str | None], set[str]] = {}
         owned_stream_subscribers: dict[
             tuple[str, str | None], dict[str, list[dict[str, Any]]]
         ] = {}
         owned_symbol_states: dict[tuple[str, str | None], Mapping[str, Any] | None] = {}
+
+        def _owned_bucket(
+            key: tuple[str, str | None],
+        ) -> dict[str, list[dict[str, Any]]]:
+            return owned_stream_subscribers.setdefault(
+                key,
+                {"dom": [], "ticker": [], "bar": []},
+            )
+
         for config in configs:
             symbol = str(config.symbol).strip().upper()
             if not symbol:
@@ -2354,14 +2537,30 @@ class StrategyMarketDataCoordinator:
                     elif canonical == "bar":
                         bar_owned.append(target_entry)
 
+            symbol_state = getattr(config, "symbol_state", None)
             key = (symbol, timeframe)
-            actual[key] = frozenset(stream_set)
-            owned_stream_subscribers[key] = {
-                "dom": dom_owned,
-                "ticker": ticker_owned,
-                "bar": bar_owned,
-            }
-            owned_symbol_states[key] = getattr(config, "symbol_state", None)
+
+            if dom_owned:
+                actual.setdefault(key, set()).add("dom")
+                _owned_bucket(key)["dom"].extend(dom_owned)
+                owned_symbol_states[key] = symbol_state
+            if ticker_owned:
+                actual.setdefault(key, set()).add("ticker")
+                _owned_bucket(key)["ticker"].extend(ticker_owned)
+                owned_symbol_states[key] = symbol_state
+            if bar_owned:
+                grouped_bar_entries: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
+                for entry in bar_owned:
+                    entry_timeframe = self._subscriber_timeframe(entry) or timeframe
+                    entry_key = (symbol, entry_timeframe)
+                    grouped_bar_entries.setdefault(entry_key, []).append(entry)
+                for entry_key, entries in grouped_bar_entries.items():
+                    actual.setdefault(entry_key, set()).add("bar")
+                    _owned_bucket(entry_key)["bar"].extend(entries)
+                    owned_symbol_states[entry_key] = symbol_state
+            if not stream_set and key not in owned_stream_subscribers:
+                owned_stream_subscribers[key] = {"dom": [], "ticker": [], "bar": []}
+                owned_symbol_states[key] = symbol_state
 
         async with self._lock:
             expected: dict[
@@ -2396,7 +2595,7 @@ class StrategyMarketDataCoordinator:
 
             for key, entry in expected.items():
                 expected_streams: FrozenSet[str] = entry["streams"]
-                actual_streams = actual.get(key, frozenset())
+                actual_streams = frozenset(actual.get(key, set()))
                 missing_streams = expected_streams - actual_streams
                 state = self._subscription_counts.get(key)
                 suppressed_missing = missing_streams
