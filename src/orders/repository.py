@@ -1128,7 +1128,17 @@ class OrderRepository(BaseRepository):
             if "position_side" in available:
                 missing_conditions.append("(position_side IS NULL OR position_side = '')")
             if "entry_order_links" in available:
-                missing_conditions.append("(entry_order_links IS NULL OR entry_order_links = '')")
+                missing_conditions.append(
+                    "(entry_order_links IS NULL OR entry_order_links = '' OR entry_order_links = '[]')"
+                )
+            if "entry_strategy_ids" in available:
+                missing_conditions.append(
+                    "(entry_strategy_ids IS NULL OR entry_strategy_ids = '' OR entry_strategy_ids = '[]')"
+                )
+            if "entry_strategy_names" in available:
+                missing_conditions.append(
+                    "(entry_strategy_names IS NULL OR entry_strategy_names = '' OR entry_strategy_names = '[]')"
+                )
             if missing_conditions:
                 conditions.append("(" + " OR ".join(missing_conditions) + ")")
 

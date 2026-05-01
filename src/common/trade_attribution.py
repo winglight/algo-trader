@@ -53,6 +53,31 @@ def _position_side_from_entry(entry_side: str | None) -> str | None:
     return None
 
 
+def _signed_quantity(side: str, quantity: float) -> float:
+    return quantity if side == "BUY" else -quantity
+
+
+def _planned_close_quantity(
+    *,
+    side: str,
+    quantity: float,
+    current_position: float | None,
+    close_only: bool,
+) -> tuple[float, bool]:
+    if current_position is not None:
+        position = float(current_position)
+        if abs(position) <= _EPSILON:
+            return 0.0, True
+        if side == "SELL" and position > _EPSILON:
+            return min(quantity, position), True
+        if side == "BUY" and position < -_EPSILON:
+            return min(quantity, abs(position)), True
+        return 0.0, True
+    if close_only:
+        return quantity, True
+    return 0.0, False
+
+
 def _account_match_priority(
     target_account: str | None,
     lot_account: str | None,
@@ -99,6 +124,8 @@ class FilledOrderSnapshot:
     realized_pnl: float | None = None
     strategy_id: str | None = None
     strategy_name: str | None = None
+    current_position: float | None = None
+    close_only: bool = False
 
 
 @dataclass(slots=True)
@@ -164,13 +191,23 @@ def build_close_order_attributions(
 
         account = _normalise_text(record.account)
         lots = open_lots.setdefault(symbol.upper(), [])
-        remaining = quantity if side == "BUY" else -quantity
+        remaining = _signed_quantity(side, quantity)
         matched_links: list[AttributedEntryLink] = []
+        planned_close_quantity, used_position_hint = _planned_close_quantity(
+            side=side,
+            quantity=quantity,
+            current_position=record.current_position,
+            close_only=bool(record.close_only),
+        )
+        if used_position_hint:
+            close_remaining = _signed_quantity(side, planned_close_quantity)
+        else:
+            close_remaining = remaining
 
-        while lots and abs(remaining) > _EPSILON:
+        while lots and abs(close_remaining) > _EPSILON:
             match_index = _find_matching_lot_index(
                 lots,
-                remaining=remaining,
+                remaining=close_remaining,
                 account=account,
             )
             if match_index is None:
@@ -195,10 +232,10 @@ def build_close_order_attributions(
 
             if lot_remaining > 0:
                 lot_remaining -= matched_quantity
-                remaining += matched_quantity
+                close_remaining += matched_quantity
             else:
                 lot_remaining += matched_quantity
-                remaining -= matched_quantity
+                close_remaining -= matched_quantity
             lot["remaining"] = lot_remaining
             if abs(lot_remaining) <= _EPSILON:
                 lots.pop(match_index)
@@ -239,6 +276,12 @@ def build_close_order_attributions(
                 strategy_ids=strategy_ids,
                 strategy_names=strategy_names,
             )
+
+        if used_position_hint:
+            opening_quantity = max(quantity - planned_close_quantity, 0.0)
+            remaining = 0.0 if record.close_only else _signed_quantity(side, opening_quantity)
+        else:
+            remaining = close_remaining
 
         if abs(remaining) > _EPSILON:
             lots.append(

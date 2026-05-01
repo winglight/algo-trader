@@ -211,6 +211,130 @@ def test_reversing_fill_closes_existing_lot_and_opens_new_residual_lot() -> None
     assert [link.order_id for link in second_close.entry_links] == ["11"]
 
 
+def test_current_position_hint_prevents_false_close_when_strategy_is_flat() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=10,
+            symbol="MNQ",
+            account=None,
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(11, 0),
+            current_position=1.0,
+        ),
+        FilledOrderSnapshot(
+            order_id=11,
+            symbol="MNQ",
+            account=None,
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(11, 5),
+            current_position=0.0,
+            strategy_id="18",
+            strategy_name="Trend Coded Signal",
+        ),
+        FilledOrderSnapshot(
+            order_id=12,
+            symbol="MNQ",
+            account="DU1",
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(11, 10),
+            current_position=1.0,
+            close_only=True,
+            realized_pnl=-10.0,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    attribution = result["12"]
+    assert attribution.position_side == "Long"
+    assert attribution.strategy_ids == ["18"]
+    assert attribution.strategy_names == ["Trend Coded Signal"]
+    assert [link.order_id for link in attribution.entry_links] == ["11"]
+
+
+def test_position_hint_supports_recreated_chain_for_reported_orders() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=5709,
+            symbol="MNQ",
+            account=None,
+            side="BUY",
+            quantity=1.0,
+            executed_at=datetime(2026, 5, 1, 3, 48, 58, tzinfo=timezone.utc),
+            strategy_id="18",
+            strategy_name="Trend Coded Signal",
+            current_position=0.0,
+        ),
+        FilledOrderSnapshot(
+            order_id=5710,
+            symbol="MNQ",
+            account="DU9956252",
+            side="SELL",
+            quantity=1.0,
+            executed_at=datetime(2026, 5, 1, 4, 3, 38, tzinfo=timezone.utc),
+            realized_pnl=-23.74,
+            current_position=1.0,
+            close_only=True,
+        ),
+        FilledOrderSnapshot(
+            order_id=5711,
+            symbol="MNQ",
+            account=None,
+            side="BUY",
+            quantity=1.0,
+            executed_at=datetime(2026, 5, 1, 4, 5, 50, tzinfo=timezone.utc),
+            strategy_id="18",
+            strategy_name="Trend Coded Signal",
+            current_position=0.0,
+        ),
+        FilledOrderSnapshot(
+            order_id=5715,
+            symbol="MNQ",
+            account="DU9956252",
+            side="SELL",
+            quantity=1.0,
+            executed_at=datetime(2026, 5, 1, 4, 43, 29, tzinfo=timezone.utc),
+            realized_pnl=-15.24,
+            current_position=1.0,
+            close_only=True,
+        ),
+        FilledOrderSnapshot(
+            order_id=5717,
+            symbol="MNQ",
+            account=None,
+            side="SELL",
+            quantity=1.0,
+            executed_at=datetime(2026, 5, 1, 5, 20, 21, tzinfo=timezone.utc),
+            strategy_id="18",
+            strategy_name="Trend Coded Signal",
+            current_position=0.0,
+        ),
+        FilledOrderSnapshot(
+            order_id=5719,
+            symbol="MNQ",
+            account="DU9956252",
+            side="BUY",
+            quantity=1.0,
+            executed_at=datetime(2026, 5, 1, 5, 22, 45, tzinfo=timezone.utc),
+            realized_pnl=-18.74,
+            current_position=-1.0,
+            close_only=True,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    assert [link.order_id for link in result["5710"].entry_links] == ["5709"]
+    assert result["5710"].strategy_names == ["Trend Coded Signal"]
+    assert [link.order_id for link in result["5715"].entry_links] == ["5711"]
+    assert result["5715"].strategy_names == ["Trend Coded Signal"]
+    assert [link.order_id for link in result["5719"].entry_links] == ["5717"]
+    assert result["5719"].strategy_names == ["Trend Coded Signal"]
+
+
 class _DummyRepository:
     pass
 

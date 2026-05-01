@@ -48,6 +48,28 @@
       ],
       "createdAt": "2026-04-28T02:23:45.130964+00:00",
       "updatedAt": "2026-04-28T02:23:45.130964+00:00"
+    },
+    {
+      "runId": "agent-run-e6f94c5100ca",
+      "sessionId": "agent-session-5c912d4503b0",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T05:26:48.716641+00:00",
+      "updatedAt": "2026-05-01T05:31:20.612682+00:00"
     }
   ],
   "events": {
@@ -78,7 +100,43 @@
         },
         "createdAt": "2026-04-28T02:23:45.130964+00:00"
       }
+    ],
+    "agent-run-e6f94c5100ca": [
+      {
+        "eventId": "evt-6536d311ea",
+        "runId": "agent-run-e6f94c5100ca",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-5c912d4503b0",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T05:26:48.716641+00:00"
+      },
+      {
+        "eventId": "evt-bdc35505e2",
+        "runId": "agent-run-e6f94c5100ca",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10
+        },
+        "createdAt": "2026-05-01T05:26:48.719785+00:00"
+      },
+      {
+        "eventId": "evt-292c824e96",
+        "runId": "agent-run-e6f94c5100ca",
+        "kind": "run.failed",
+        "message": "strategy intent generation failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100
+        },
+        "createdAt": "2026-05-01T05:31:20.612682+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-04-28T02:23:45.132075+00:00"
+  "updatedAt": "2026-05-01T05:31:20.615302+00:00"
 }
