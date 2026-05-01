@@ -508,6 +508,8 @@ class StrategyRunner:
         return strategy.name
 
     def _start_runtime_telemetry(self, strategy: BaseStrategy) -> None:
+        if callable(getattr(strategy, "_telemetry_start_session", None)):
+            return
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is None:
             return
@@ -525,6 +527,8 @@ class StrategyRunner:
             LOGGER.debug("Failed to start telemetry session for %s", strategy.name, exc_info=True)
 
     def _stop_runtime_telemetry(self, strategy: BaseStrategy) -> None:
+        if callable(getattr(strategy, "_telemetry_stop_session", None)):
+            return
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is None:
             return
@@ -540,6 +544,8 @@ class StrategyRunner:
         event: StrategyEvent,
         subscription: _StreamSubscription,
     ) -> None:
+        if callable(getattr(strategy, "_telemetry_record_data_event", None)):
+            return
         telemetry = getattr(strategy, "runtime_telemetry", None)
         if telemetry is None:
             return
