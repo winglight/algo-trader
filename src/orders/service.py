@@ -4080,8 +4080,6 @@ class OrderExecutionService:
     async def _refresh_trade_attribution_if_needed(self, order: OrderRecord) -> None:
         if order.id is None or order.status is not OrderStatus.FILLED:
             return
-        if order.realized_pnl is None:
-            return
         await self._refresh_trade_attribution_for_order(order)
 
     async def _refresh_order_display_labels(self, order: OrderRecord) -> None:
@@ -4116,6 +4114,8 @@ class OrderExecutionService:
             [self._to_filled_order_snapshot(record) for record in records]
         )
         attribution = attributions.get(str(order.id))
+        if attribution is None and self._order_is_exit_submission(order):
+            self._log_missing_trade_attribution(order, records, executed_to=executed_to)
         await self._persist_trade_attribution(order, attribution)
 
     def _to_filled_order_snapshot(self, record: OrderRecord) -> FilledOrderSnapshot:
@@ -4176,6 +4176,75 @@ class OrderExecutionService:
             return False
         await self._repository.update_fields(order.id, payload)
         return True
+
+    def _log_missing_trade_attribution(
+        self,
+        order: OrderRecord,
+        records: Sequence[OrderRecord],
+        *,
+        executed_to: datetime,
+    ) -> None:
+        reason = "attribution_builder_returned_empty"
+        order_account = self._normalise_identifier(order.account)
+        order_side = self._normalise_identifier(getattr(order.side, "value", order.side) or order.action)
+        opposite_side = None
+        if order_side == "BUY":
+            opposite_side = "SELL"
+        elif order_side == "SELL":
+            opposite_side = "BUY"
+
+        prior_records = [
+            record
+            for record in records
+            if record.id != order.id
+            and record.executed_at is not None
+            and self._ensure_aware_datetime(record.executed_at) is not None
+            and self._ensure_aware_datetime(record.executed_at) <= executed_to
+        ]
+        if not prior_records:
+            reason = "no_prior_filled_orders_before_close"
+        elif opposite_side is not None:
+            opposite_matches = []
+            for record in prior_records:
+                candidate_side = self._normalise_identifier(
+                    getattr(record.side, "value", record.side) or record.action
+                )
+                if candidate_side != opposite_side:
+                    continue
+                candidate_account = self._normalise_identifier(record.account)
+                if (
+                    order_account is not None
+                    and candidate_account is not None
+                    and candidate_account != order_account
+                ):
+                    continue
+                opposite_matches.append(record)
+            if not opposite_matches:
+                reason = "no_opposite_side_entry_candidates"
+
+        LOGGER.warning(
+            "Unable to attribute filled exit order to opening order(s)",
+            extra={
+                "event": "orders.trade_attribution.missing_open_order",
+                "order_id": order.id,
+                "symbol": order.symbol,
+                "account": order.account,
+                "command_id": order.command_id,
+                "client_order_id": order.client_order_id,
+                "ib_order_id": order.ib_order_id,
+                "strategy": order.strategy,
+                "strategy_name": order.strategy_name,
+                "decision_trace_id": order.decision_trace_id,
+                "sim_run_id": order.sim_run_id,
+                "exec_plan_id": order.exec_plan_id,
+                "position_side": order.position_side,
+                "realized_pnl": order.realized_pnl,
+                "pnl": order.pnl,
+                "executed_to": executed_to.isoformat(),
+                "reason": reason,
+                "candidate_order_ids": [record.id for record in records if record.id is not None],
+            },
+        )
 
     async def _persist_metric_snapshot(self, order_id: int, fields: Mapping[str, Any]) -> None:
         """Persist monetary, fill, and derived terminal status snapshots immediately."""

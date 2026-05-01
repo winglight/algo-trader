@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
+from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.service_config import (
     ServiceConfigMetadata,
@@ -309,6 +310,7 @@ def create_app(
             app.state.logger = logger_handle
         if audit_reporter is not None:
             await audit_reporter.start()
+            install_audit_log_handler(audit_reporter, service="orders")
         app.state.audit_reporter = audit_reporter
 
         redis_client = None
