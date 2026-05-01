@@ -1071,6 +1071,57 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="agents-strategy-intent-default",
+            module="agents_strategy_intent",
+            group="agents",
+            name="Agents Strategy Intent",
+            description="从 Agents 对话中提取结构化策略意图 JSON",
+            template=(
+                "你是 Strategy Studio Agent 的意图分析器。请严格输出 JSON，不要输出额外解释。\n"
+                "最近一轮用户需求: {{latest_user_request}}\n"
+                "完整对话: {{conversation}}\n"
+                "可参考的示例: {{examples}}\n"
+                "输出 JSON 结构: "
+                "{\"summary\":\"\",\"market\":{\"symbols\":[\"MNQ\"],\"instrument\":\"futures\"},"
+                "\"strategy\":{\"style\":\"trend\",\"direction\":\"long_only\",\"timeframe\":\"5m\"},"
+                "\"rules\":{\"entry\":[\"\"],\"exit\":[\"\"],\"risk\":[\"\"]},"
+                "\"constraints\":{\"max_trades_per_day\":null,\"session\":null},"
+                "\"notes\":[\"\"]}"
+            ),
+            output_schema_hint="Agents Strategy Intent JSON",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="agents-preset-yaml-default",
+            module="agents_preset_yaml",
+            group="agents",
+            name="Agents Preset YAML",
+            description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio Preset YAML",
+            template=(
+                "你是 Strategy Studio Preset 生成器。必须只输出 YAML，不要输出 Markdown 包裹或解释。\n"
+                "最近一轮用户需求: {{latest_user_request}}\n"
+                "完整对话: {{conversation}}\n"
+                "当前 strategy intent JSON: {{strategy_intent}}\n"
+                "Preset Schema 文档: {{preset_schema_doc}}\n"
+                "Preset Authoring Guide: {{preset_authoring_guide}}\n"
+                "可用节点注册表: {{node_registry}}\n"
+                "生成要求:\n"
+                "1. 顶层必须是 preset:\n"
+                "2. preset.lifecycle.status 必须是 draft\n"
+                "3. preset.lifecycle.requires_review 必须是 true\n"
+                "4. workflow 只能使用 node_registry 中存在的 nodeType\n"
+                "5. workflow 需要可通过 Strategy Studio validate\n"
+                "6. 不允许 live 默认值，优先 research 或 paper\n"
+                "7. 必须显式设置 edges[].fromPath\n"
+                "8. executionProfile.subscriptionTargets 要与 source 节点匹配\n"
+                "9. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
+            ),
+            output_schema_hint="Strategy Studio Preset YAML",
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="strategy-studio-screener-default",
             module="strategy_studio_screener",
             group="screener",

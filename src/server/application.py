@@ -551,9 +551,16 @@ def _merge_settings_with_discovery(
         risk_service_url=_pick(
             settings.risk_service_url, discovered_settings.risk_service_url
         ),
+        simulation_service_url=_pick(
+            settings.simulation_service_url, discovered_settings.simulation_service_url
+        ),
         strategy_service_url=_pick(
             settings.strategy_service_url,
             discovered_settings.strategy_service_url,
+        ),
+        strategy_studio_service_url=_pick(
+            settings.strategy_studio_service_url,
+            discovered_settings.strategy_studio_service_url,
         ),
         ai_model_ops_service_url=_pick(
             settings.ai_model_ops_service_url,
@@ -561,6 +568,12 @@ def _merge_settings_with_discovery(
         ),
         news_service_url=_pick(
             settings.news_service_url, discovered_settings.news_service_url
+        ),
+        audit_service_url=_pick(
+            settings.audit_service_url, discovered_settings.audit_service_url
+        ),
+        agents_service_url=_pick(
+            settings.agents_service_url, discovered_settings.agents_service_url
         ),
         service_docs=tuple(merged_service_docs.values()),
         websocket_channels=_pick(
@@ -629,9 +642,11 @@ def create_app(
             "risk",
             "simulation",
             "strategy",
+            "strategy-studio",
             "ai-model-ops",
             "news-service",
             "audit",
+            "agents",
         ),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
@@ -652,9 +667,11 @@ def create_app(
             "risk": settings.risk_service_url,
             "simulation": settings.simulation_service_url,
             "strategy": settings.strategy_service_url,
+            "strategy-studio": settings.strategy_studio_service_url,
             "ai-model-ops": settings.ai_model_ops_service_url,
             "news-service": settings.news_service_url,
             "audit": settings.audit_service_url,
+            "agents": settings.agents_service_url,
         }
         fallback = fallback_map.get(name)
         resolved_url = build_service_url(instance)
