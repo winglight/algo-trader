@@ -3757,6 +3757,55 @@ def _extract_account_snapshot_quantities(
 
     quantities: dict[str, float] = {}
 
+    def _signed_quantity_from_mapping(value: Mapping[str, Any]) -> float | None:
+        # Prefer explicitly signed fields before falling back to absolute quantity-like values.
+        for field_name in (
+            "net_position",
+            "netPosition",
+            "position",
+            "signed_position",
+            "signedPosition",
+            "net",
+        ):
+            quantity = _coerce_float(value.get(field_name))
+            if quantity is not None:
+                return quantity
+
+        quantity = None
+        quantity_from_unsigned_field = False
+        for field_name in (
+            "quantity",
+            "qty",
+            "size",
+            "position_qty",
+            "positionQty",
+            "value",
+        ):
+            quantity = _coerce_float(value.get(field_name))
+            if quantity is not None:
+                quantity_from_unsigned_field = True
+                break
+        if quantity is None:
+            return None
+        if not quantity_from_unsigned_field or quantity == 0:
+            return quantity
+
+        for direction_value in (
+            value.get("position_side"),
+            value.get("positionSide"),
+            value.get("side"),
+            value.get("direction"),
+            value.get("action"),
+        ):
+            if not isinstance(direction_value, str):
+                continue
+            token = direction_value.strip().lower()
+            if token in {"short", "sell", "short_sell", "shortsell", "-1", "negative"}:
+                return -abs(quantity)
+            if token in {"long", "buy", "1", "positive"}:
+                return abs(quantity)
+        return quantity
+
     def _consume(container: object) -> None:
         if isinstance(container, Mapping):
             for key, value in container.items():
@@ -3764,10 +3813,7 @@ def _extract_account_snapshot_quantities(
                 quantity: float | None = None
                 if isinstance(value, Mapping):
                     symbol_candidate = value.get("symbol") or value.get("ticker")
-                    for field_name in ("quantity", "position", "net_position", "net", "value"):
-                        quantity = _coerce_float(value.get(field_name))
-                        if quantity is not None:
-                            break
+                    quantity = _signed_quantity_from_mapping(value)
                     if quantity is None and len(value) == 1:
                         quantity = _coerce_float(next(iter(value.values())))
                 else:
@@ -3791,11 +3837,7 @@ def _extract_account_snapshot_quantities(
                         symbol_candidate = item.get(key)
                         if symbol_candidate:
                             break
-                quantity = None
-                for field_name in ("quantity", "position", "net_position", "net", "value"):
-                    quantity = _coerce_float(item.get(field_name))
-                    if quantity is not None:
-                        break
+                quantity = _signed_quantity_from_mapping(item)
                 symbol_key = _normalise_symbol(symbol_candidate)
                 if symbol_key and quantity is not None:
                     root_key = _extract_future_root(symbol_key) or symbol_key
