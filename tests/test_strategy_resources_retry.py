@@ -131,6 +131,7 @@ async def test_refresh_subscription_falls_back_to_requested_streams_when_counts_
     assert refreshed is True
     assert capture.last_request is not None
     assert capture.last_request.enable_bars is True
+    assert capture.last_request.bar_timeframe == "bar_1m"
 
 
 @pytest.mark.asyncio
@@ -203,6 +204,37 @@ def test_ensure_targets_lock_is_shared_across_event_loops():
         streams=frozenset({"bar"}),
         channels={"bar": "market.bar-MNQ-1m"},
     )
+
+
+def test_clone_subscriber_entry_normalises_timestamps_and_timeframe() -> None:
+    payload = {
+        "ownerId": "strategy-service",
+        "source": "Mrs",
+        "pushedAt": "2026-05-01T10:42:06.039792+00:00",
+        "subscribedAt": "2026-05-01T10:23:07.339758+00:00",
+        "bar_timeframe": "bar_5m",
+    }
+    cloned = StrategyMarketDataCoordinator._clone_subscriber_entry(payload)
+    assert cloned.get("owner_id") == "strategy-service"
+    assert cloned.get("pushed_at") == payload["pushedAt"]
+    assert cloned.get("subscribed_at") == payload["subscribedAt"]
+    assert cloned.get("timeframe") == "bar_5m"
+
+    payload = {
+        "owner_id": "strategy-service",
+        "source": "Mrs",
+        "attachments": [
+            {
+                "pushed_at": "2026-05-01T10:42:06.039792+00:00",
+                "subscribed_at": "2026-05-01T10:23:07.339758+00:00",
+                "metadata": {"timeframe": "bar_5m"},
+            }
+        ],
+    }
+    cloned = StrategyMarketDataCoordinator._clone_subscriber_entry(payload)
+    assert cloned.get("timeframe") == "bar_5m"
+    assert cloned.get("pushed_at") == "2026-05-01T10:42:06.039792+00:00"
+    assert cloned.get("subscribed_at") == "2026-05-01T10:23:07.339758+00:00"
 
     first_result: dict[str, object] = {}
     second_result: dict[str, object] = {}
