@@ -28,7 +28,7 @@ class AgentsServiceSettings:
     log_dir: str = "logs/agents_service"
     audit_enabled: bool = True
     default_agent: str = "strategy_studio_agent"
-    strategy_studio_url: str = "http://127.0.0.1:8112"
+    strategy_studio_url: str = "http://strategy-studio-service:8112"
     llm_provider_config_path: str = "data/agents_service/llm_providers.json"
     prompt_templates_path: str = "data/agents_service/prompt_templates.json"
     chat_session_path: str = "data/agents_service/chat_sessions.json"

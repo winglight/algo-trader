@@ -165,7 +165,6 @@ services:
       - ../.env:/app/.env:ro
     environment:
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
-      STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL: http://market-data-service:8102
       STRATEGY_STUDIO_SIGNAL_CHANNEL: strategy_studio.trade_signals
       STRATEGY_STUDIO_SERVICE_REGISTRY_RESTART_MODE: docker
       STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-strategy-studio
@@ -183,7 +182,6 @@ services:
     volumes:
       - ../:/app
     environment:
-      AGENTS_STRATEGY_STUDIO_URL: http://strategy-studio-service:8112
       AGENTS_SERVICE_REGISTRY_RESTART_MODE: docker
       AGENTS_SERVICE_REGISTRY_DOCKER_CONTAINER: algo-trader-agents
       AGENTS_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
