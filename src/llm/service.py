@@ -1403,6 +1403,8 @@ def _consume_stream_value(
         if isinstance(error_text, str) and error_text.strip():
             stream_error_holder["value"] = error_text.strip()
             return
+        if _is_non_content_stream_event(value):
+            return
         if _is_terminal_stream_event(value):
             return
         delta = _extract_delta_text(value)
@@ -1430,6 +1432,26 @@ def _is_terminal_stream_event(event: Mapping[str, Any]) -> bool:
     if "error" in event:
         return False
     return not _extract_delta_text(event)
+
+
+def _is_non_content_stream_event(event: Mapping[str, Any]) -> bool:
+    event_type = event.get("type")
+    if isinstance(event_type, str):
+        normalized = event_type.strip().lower()
+        if normalized in {"heartbeat", "keepalive", "keep_alive", "ping", "pong"}:
+            return True
+    event_name = event.get("event")
+    if isinstance(event_name, str):
+        normalized = event_name.strip().lower()
+        if normalized in {"heartbeat", "keepalive", "keep_alive", "ping", "pong"}:
+            return True
+    if _extract_delta_text(event):
+        return False
+    metadata_only_keys = {"timestamp", "created_at", "type", "event", "id", "request_id", "status"}
+    keys = {str(key) for key in event.keys()}
+    if keys and keys.issubset(metadata_only_keys):
+        return True
+    return False
 
 
 def _resolve_upstream_chat_url(raw_url: str) -> str:
