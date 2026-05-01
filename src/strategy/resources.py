@@ -1329,6 +1329,80 @@ class StrategyMarketDataCoordinator:
             owned.append(self._clone_subscriber_entry(entry))
         return owned
 
+    @staticmethod
+    def _subscriber_matches_strategy(entry: Mapping[str, Any], strategy_id: str) -> bool:
+        strategy_token = str(strategy_id or "").strip().lower()
+        if not strategy_token:
+            return False
+        for candidate in (
+            entry.get("source"),
+            entry.get("name"),
+        ):
+            if isinstance(candidate, str) and candidate.strip().lower() == strategy_token:
+                return True
+        metadata = entry.get("metadata")
+        if isinstance(metadata, Mapping):
+            for key in ("strategy", "strategy_name", "strategy_id", "strategyId", "name"):
+                candidate = metadata.get(key)
+                if isinstance(candidate, str) and candidate.strip().lower() == strategy_token:
+                    return True
+        attachments = entry.get("attachments")
+        if isinstance(attachments, Sequence) and not isinstance(
+            attachments, (str, bytes, bytearray)
+        ):
+            for attachment in attachments:
+                if not isinstance(attachment, Mapping):
+                    continue
+                for candidate in (
+                    attachment.get("source"),
+                    attachment.get("name"),
+                ):
+                    if (
+                        isinstance(candidate, str)
+                        and candidate.strip().lower() == strategy_token
+                    ):
+                        return True
+                attachment_metadata = attachment.get("metadata")
+                if isinstance(attachment_metadata, Mapping):
+                    for key in (
+                        "strategy",
+                        "strategy_name",
+                        "strategy_id",
+                        "strategyId",
+                        "name",
+                    ):
+                        candidate = attachment_metadata.get(key)
+                        if (
+                            isinstance(candidate, str)
+                            and candidate.strip().lower() == strategy_token
+                        ):
+                            return True
+        return False
+
+    @staticmethod
+    def _subscriber_last_activity_at(entry: Mapping[str, Any]) -> datetime | None:
+        for key in ("pushed_at", "last_data_timestamp", "subscribed_at", "started_at"):
+            parsed = _parse_timestamp(entry.get(key))
+            if parsed is not None:
+                return parsed
+        attachments = entry.get("attachments")
+        if isinstance(attachments, Sequence) and not isinstance(
+            attachments, (str, bytes, bytearray)
+        ):
+            latest: datetime | None = None
+            for attachment in attachments:
+                if not isinstance(attachment, Mapping):
+                    continue
+                for key in ("pushed_at", "last_data_timestamp", "subscribed_at"):
+                    parsed = _parse_timestamp(attachment.get(key))
+                    if parsed is None:
+                        continue
+                    if latest is None or parsed > latest:
+                        latest = parsed
+            if latest is not None:
+                return latest
+        return None
+
 
     def set_state_change_callback(
         self, callback: Callable[[], Awaitable[None] | None] | None
@@ -1924,7 +1998,12 @@ class StrategyMarketDataCoordinator:
             "reason": reason,
         }
 
-    async def ensure_stream_active(self, strategy_id: str, stream: str) -> bool:
+    async def ensure_stream_active(
+        self,
+        strategy_id: str,
+        stream: str,
+        max_staleness_seconds: float | None = None,
+    ) -> bool:
         stream_name = _normalise_stream_name(stream)
         if not stream_name:
             return True
@@ -1936,6 +2015,7 @@ class StrategyMarketDataCoordinator:
                 return False
             requires_stream = False
             is_active = True
+            failure_reason: str | None = None
             for demand in demands.values():
                 if not demand.is_active() or stream_name not in demand.streams:
                     continue
@@ -1945,6 +2025,45 @@ class StrategyMarketDataCoordinator:
                 active_streams = state.active_streams if state is not None else frozenset()
                 if stream_name not in active_streams:
                     is_active = False
+                    failure_reason = "subscription_inactive"
+                    continue
+                if (
+                    max_staleness_seconds is not None
+                    and max_staleness_seconds > 0
+                    and state is not None
+                ):
+                    if stream_name == "bar":
+                        subscriber_entries = state.bar_subscribers
+                    elif stream_name == "ticker":
+                        subscriber_entries = state.ticker_subscribers
+                    elif stream_name == "dom":
+                        subscriber_entries = state.dom_subscribers
+                    else:
+                        subscriber_entries = []
+                    matched_entries = [
+                        entry
+                        for entry in subscriber_entries
+                        if self._subscriber_matches_strategy(entry, strategy_id)
+                    ]
+                    candidate_entries = matched_entries or list(subscriber_entries)
+                    latest_activity: datetime | None = None
+                    for entry in candidate_entries:
+                        activity_at = self._subscriber_last_activity_at(entry)
+                        if activity_at is None:
+                            continue
+                        if latest_activity is None or activity_at > latest_activity:
+                            latest_activity = activity_at
+                    if latest_activity is None:
+                        is_active = False
+                        failure_reason = f"{stream_name}_stream_missing_activity"
+                        continue
+                    inactive_seconds = max(
+                        0.0,
+                        (datetime.now(timezone.utc) - latest_activity).total_seconds(),
+                    )
+                    if inactive_seconds >= float(max_staleness_seconds):
+                        is_active = False
+                        failure_reason = f"{stream_name}_stream_stale"
             if not requires_stream:
                 health = self._strategy_health.get(strategy_id)
                 if health is not None:
@@ -1958,11 +2077,14 @@ class StrategyMarketDataCoordinator:
                     self._notify_state_change_from_sync()
                 if not health.missing_streams:
                     health.last_success_at = timestamp
+                    health.last_failure_reason = None
                     self._notify_state_change_from_sync()
                 return True
             health.missing_streams.add(stream_name)
             health.last_failure_at = timestamp
             health.last_reconcile_at = timestamp
+            if failure_reason:
+                health.last_failure_reason = failure_reason
             self._last_failure_at = timestamp
             self._notify_state_change_from_sync()
         return False
