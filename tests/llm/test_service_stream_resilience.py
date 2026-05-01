@@ -161,6 +161,53 @@ async def test_request_chat_completion_ignores_terminal_done_event_after_partial
     assert json.loads(result) == {"signals": [{"symbol": "MNQ", "action": "buy"}]}
 
 
+class _MockHeartbeatResponse:
+    def __init__(self) -> None:
+        self.status_code = 200
+
+    async def __aenter__(self) -> _MockHeartbeatResponse:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    async def aiter_bytes(self):
+        yield b'{"timestamp":"2026-05-01T13:03:19.609264Z","type":"heartbeat"}\n'
+        yield b'data: {"choices":[{"delta":{"content":"{\\"summary\\":\\"ok\\"}"}}]}\n'
+
+
+class _MockHeartbeatClient:
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    async def __aenter__(self) -> _MockHeartbeatClient:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        return None
+
+    def stream(self, *args, **kwargs) -> _MockHeartbeatResponse:
+        return _MockHeartbeatResponse()
+
+
+@pytest.mark.asyncio
+async def test_request_chat_completion_ignores_heartbeat_events_in_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(httpx, "AsyncClient", _MockHeartbeatClient)
+
+    result = await _request_chat_completion(
+        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+        prompt="hello",
+        attachments=None,
+    )
+
+    assert result == '{"summary":"ok"}'
+
+
 class _NoRetryResponse:
     def __init__(self) -> None:
         self.status_code = 200
