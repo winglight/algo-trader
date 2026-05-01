@@ -135,6 +135,33 @@ class RiskEngine:
 
         return self._rules.get(rule_id)
 
+    def snapshot_rule_state(self, rule_id: str) -> Mapping[str, float | bool | None]:
+        state = self._state.get(rule_id)
+        if state is None:
+            return {
+                "peak_price": None,
+                "trough_price": None,
+                "trailing_stop_price": None,
+                "trailing_take_profit_price": None,
+                "stop_floor": None,
+                "stop_ceiling": None,
+                "trailing_stop_has_trailed": None,
+                "trailing_stop_last_update_price": None,
+            }
+        return {
+            "peak_price": state.peak_price,
+            "trough_price": state.trough_price,
+            "trailing_stop_price": state.trailing_stop_price,
+            "trailing_take_profit_price": state.trailing_take_profit_price,
+            "stop_floor": state.stop_floor,
+            "stop_ceiling": state.stop_ceiling,
+            "trailing_stop_has_trailed": state.trailing_stop_has_trailed,
+            "trailing_stop_last_update_price": state.trailing_stop_last_update_price,
+        }
+
+    def resolve_atr_multiplier(self, rule: RiskRule) -> float | None:
+        return self._resolve_atr_multiplier(rule)
+
     def upsert_rule(self, rule: RiskRule) -> None:
         self._rules[rule.id] = rule
         self._state.setdefault(rule.id, _RuleState())
@@ -592,18 +619,20 @@ class RiskEngine:
             event = self._check_static_exits(rule, context, state, now)
             if event:
                 events.append(event)
+
+        atr_checked = False
         if should_check_trailing and is_atr_trailing:
-            atr_events, atr_checked = self._check_atr_trailing_stop(
-                rule, context, state, now
-            )
+            atr_events, atr_checked = self._check_atr_trailing_stop(rule, context, state, now)
             events.extend(atr_events)
             if not atr_checked and rule.trailing_stop is not None:
-                events.extend(
-                    self._check_trailing_stop(rule, context, state, now)
-                )
+                events.extend(self._check_trailing_stop(rule, context, state, now))
         elif should_check_trailing and is_trailing_rule:
-            trailing_events = self._check_trailing_stop(rule, context, state, now)
-            events.extend(trailing_events)
+            events.extend(self._check_trailing_stop(rule, context, state, now))
+
+        if static_exit_configured and exit_mode == "trail_atr" and not atr_checked:
+            event = self._check_static_exits(rule, context, state, now)
+            if event:
+                events.append(event)
 
         if events:
             close_triggered = any(
@@ -763,10 +792,10 @@ class RiskEngine:
                         # For RR mode, TP should be derived from risk distance and RR multiplier,
                         # not interpreted as a raw absolute offset.
                         offset_profit = None
-        if exit_mode in {"atr", "trail_atr"}:
+        atr_value = self._resolve_atr_value(context)
+        if exit_mode == "atr" or (exit_mode == "trail_atr" and atr_value is not None):
             stop_loss_mode = "atr"
             take_profit_mode = "atr"
-        atr_value = self._resolve_atr_value(context)
         if stop_loss_mode == "atr":
             multiplier = self._coerce_positive(offset_loss)
             offset_loss = multiplier * atr_value if multiplier is not None and atr_value is not None else None
@@ -1576,6 +1605,7 @@ class RiskEngine:
             peak = state.peak_price or price
             entry_stop_price = context.avg_cost - threshold
             stop_price = max(entry_stop_price, peak - threshold)
+            state.trailing_stop_price = stop_price
             triggered = price <= stop_price + tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s entry_stop_price=%s comparator='<=', threshold=%s triggered=%s",
@@ -1654,6 +1684,7 @@ class RiskEngine:
             trough = state.trough_price or price
             entry_stop_price = context.avg_cost + threshold
             stop_price = min(entry_stop_price, trough + threshold)
+            state.trailing_stop_price = stop_price
             triggered = price >= stop_price - tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s entry_stop_price=%s comparator='>=', threshold=%s triggered=%s",

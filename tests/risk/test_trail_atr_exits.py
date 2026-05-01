@@ -59,3 +59,31 @@ def test_trail_atr_triggers_initial_stop_loss_for_long_position() -> None:
 
     assert any(any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions) for event in events)
     assert any("ATR trailing stop" in event.message for event in events)
+
+
+def test_trail_atr_falls_back_to_static_stop_when_atr_is_missing() -> None:
+    engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
+    rule = RiskRule(
+        id="mes:trail-atr-fallback",
+        symbol="MES",
+        rule_type="strategy_exit",
+        stop_loss_offset=1.75,
+        take_profit_offset=3.75,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","stop_loss_mode":"offset",'
+            '"take_profit_mode":"rr","stop_loss_offset":1.75,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":2.0}'
+        ),
+    )
+    engine.upsert_rule(rule)
+    context = PositionRiskContext(
+        symbol="MESM26",
+        quantity=1.0,
+        avg_cost=7251.75,
+        market_price=7248.0,
+    )
+
+    events = list(engine.evaluate_position(context))
+
+    assert any(any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions) for event in events)
+    assert any("stop threshold" in event.message for event in events)
