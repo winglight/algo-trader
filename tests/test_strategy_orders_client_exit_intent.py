@@ -343,6 +343,53 @@ async def test_entry_order_is_not_treated_as_exit_from_stale_position_only() -> 
 
 
 @pytest.mark.asyncio
+async def test_stage_graph_spec_reverse_signal_is_delegated_to_risk() -> None:
+    strategy = _DummyStrategy(name="Trend Coded Signal")
+    strategy.strategy_type = "stage_graph_spec"
+    delegated_payloads = []
+    client = _DummyClient()
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    async def _position_provider(_strategy_key, _symbol):
+        return -1.0
+
+    async def _risk_evaluator(_strategy_id, _submission):
+        return True
+
+    executor = StrategyOrderExecutor(
+        client,  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+        position_provider=_position_provider,
+        risk_evaluator=_risk_evaluator,
+    )
+
+    await executor.handle_orders(
+        strategy,
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "quantity": 1,
+                "type": "MARKET",
+                "reason": "price_above_hma_and_rsi_strong",
+                "metadata": {
+                    "signal_source": "stage_graph_spec",
+                    "workflow_id": "wf-89b3066ed0",
+                },
+            }
+        ],
+    )
+
+    assert len(delegated_payloads) == 1
+    assert delegated_payloads[0]["symbol"] == "MNQ"
+    assert delegated_payloads[0]["action"] == "reverse_signal"
+    assert delegated_payloads[0]["reason"] == "price_above_hma_and_rsi_strong"
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
 async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
     strategy = _DummyStrategy(name="dom1")
 

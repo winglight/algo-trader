@@ -1327,6 +1327,35 @@ class StrategyOrderExecutor:
             return True
         return False
 
+    def _infer_reverse_signal_exit_intent(
+        self,
+        strategy: BaseStrategy,
+        order: Mapping[str, Any],
+        submission: OrderSubmissionRequest,
+        *,
+        current_position: float,
+        position_available: bool,
+    ) -> str | None:
+        if not position_available:
+            return None
+        if abs(current_position) <= self._exit_position_epsilon:
+            return None
+        existing_intent = order.get("exit_intent") or _get_metadata_value(order, "exit_intent")
+        if existing_intent:
+            return None
+        if order.get("close_position") is True or _get_metadata_value(order, "close_position") is True:
+            return None
+        strategy_type = str(getattr(strategy, "strategy_type", "") or "").strip().lower()
+        signal_source = str(_get_metadata_value(order, "signal_source") or "").strip().lower()
+        if strategy_type != "stage_graph_spec" and signal_source != "stage_graph_spec":
+            return None
+        side = submission.side
+        if side == OrderSide.BUY and current_position < -self._exit_position_epsilon:
+            return "reverse_signal"
+        if side == OrderSide.SELL and current_position > self._exit_position_epsilon:
+            return "reverse_signal"
+        return None
+
     def _exit_cooldown_key(self, strategy_id: StrategyIdentifier | None, symbol: str) -> str:
         identifier = normalize_strategy_identifier(strategy_id)
         if identifier is None:
@@ -1613,6 +1642,17 @@ class StrategyOrderExecutor:
 
         exit_guard_blocked = False
         exit_guard_metadata: dict[str, Any] | None = None
+        inferred_exit_intent = self._infer_reverse_signal_exit_intent(
+            strategy,
+            order,
+            submission,
+            current_position=current_position,
+            position_available=position_available,
+        )
+        if inferred_exit_intent and isinstance(order, MutableMapping):
+            metadata = _ensure_mapping(order.get("metadata")) or {}
+            metadata["exit_intent"] = inferred_exit_intent
+            order["metadata"] = metadata
         exit_intent = self._is_exit_intent(
             order,
             submission,
@@ -1886,6 +1926,10 @@ class StrategyOrderExecutor:
                 raw_payload = {}
             elif not isinstance(raw_payload, MutableMapping):
                 raw_payload = dict(raw_payload)
+            if inferred_exit_intent:
+                raw_metadata = _ensure_mapping(raw_payload.get("metadata")) or {}
+                raw_metadata["exit_intent"] = inferred_exit_intent
+                raw_payload["metadata"] = raw_metadata
             if position_unavailable:
                 raw_payload["current_position"] = None
             else:
