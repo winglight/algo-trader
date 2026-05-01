@@ -1281,6 +1281,37 @@
       "finishedAt": "2026-05-01T13:43:49.890021+00:00",
       "estimatedDurationMs": 28000,
       "error": "preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': 'invalid preset yaml: while parsing a block mapping\\n  in \"<unicode string>\", line 2, column 2:\\n     i_: stock_swing_trend_breakout_r ... \\n     ^\\nexpected <block end>, but found \\'-\\'\\n  in \"<unicode string>\", line 24, column 2:\\n     - name: timeframe\\n     ^'}]"
+    },
+    {
+      "runId": "agent-run-fe9f72deac86",
+      "sessionId": "agent-session-7cefe88ee03b",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T13:55:56.016133+00:00",
+      "updatedAt": "2026-05-01T13:56:40.890503+00:00",
+      "startedAt": "2026-05-01T13:55:56.029212+00:00",
+      "finishedAt": "2026-05-01T13:56:40.890503+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "preset response did not return JSON object"
     }
   ],
   "events": {
@@ -3136,7 +3167,57 @@
         },
         "createdAt": "2026-05-01T13:43:49.890021+00:00"
       }
+    ],
+    "agent-run-fe9f72deac86": [
+      {
+        "eventId": "evt-b785516d3d",
+        "runId": "agent-run-fe9f72deac86",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7cefe88ee03b",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-01T13:55:56.016133+00:00"
+      },
+      {
+        "eventId": "evt-bb33272850",
+        "runId": "agent-run-fe9f72deac86",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T13:55:56.029212+00:00"
+      },
+      {
+        "eventId": "evt-fa69aebfc9",
+        "runId": "agent-run-fe9f72deac86",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-01T13:55:56.037333+00:00"
+      },
+      {
+        "eventId": "evt-e3683e6025",
+        "runId": "agent-run-fe9f72deac86",
+        "kind": "run.failed",
+        "message": "preset response did not return JSON object",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "preset response did not return JSON object"
+        },
+        "createdAt": "2026-05-01T13:56:40.890503+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-01T13:43:49.892594+00:00"
+  "updatedAt": "2026-05-01T13:56:40.918768+00:00"
 }

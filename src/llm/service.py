@@ -1098,13 +1098,13 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             id="agents-preset-yaml-default",
             module="agents_preset_yaml",
             group="agents",
-            name="Agents Preset YAML",
-            description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio Preset YAML",
+            name="Agents Preset JSON",
+            description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio Preset JSON",
             template=(
                 "你是 Strategy Studio Preset 生成器。\n"
-                "不要直接返回 YAML 正文，也不要输出 Markdown。\n"
+                "不要返回 YAML，也不要输出 Markdown。\n"
                 "你必须严格输出一个 JSON 对象，格式如下："
-                "{\"preset_yaml\":\"<完整 YAML 字符串>\",\"summary\":\"<一句话说明>\"}\n"
+                "{\"preset\": {\"id\":\"\",\"version\":\"1.0.0\",\"name\":\"\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"workflow\":{}},\"summary\":\"<一句话说明>\"}\n"
                 "生成 Preset 时只依据附件 `strategy_intent.json`、`preset_schema.md`、"
                 "`preset_authoring_guide.md`、`node_registry.json`，不要复述之前的对话内容，"
                 "也不要把原始策略描述或 strategy intent JSON 再次内嵌到正文。\n"
@@ -1119,9 +1119,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "7. 必须显式设置 edges[].fromPath\n"
                 "8. executionProfile.subscriptionTargets 要与 source 节点匹配\n"
                 "9. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
-                "10. `preset_yaml` 字段内必须是完整、可解析的 YAML 字符串\n"
+                "10. `preset` 字段必须是完整、可解析的 JSON 对象\n"
             ),
-            output_schema_hint='{"preset_yaml":"<yaml>","summary":"<string>"}',
+            output_schema_hint='{"preset":{"id":"","version":"1.0.0","name":"","workflow":{}},"summary":"<string>"}',
             enabled=True,
             updated_at=now,
         ),

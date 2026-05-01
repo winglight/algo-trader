@@ -3048,6 +3048,49 @@
               "variant": "primary"
             }
           ]
+        },
+        {
+          "messageId": "msg-7604c4a722",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-01T13:55:55.989055+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-83d9c55006",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-01T13:55:56.023547+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-2534ec108a",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset response did not return JSON object\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T13:56:40.922569+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": true,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
         }
       ],
       "state": "awaiting_manual_preset_yaml",
@@ -3145,8 +3188,8 @@
         }
       ],
       "createdAt": "2026-05-01T13:43:08.111465+00:00",
-      "updatedAt": "2026-05-01T13:43:49.894965+00:00"
+      "updatedAt": "2026-05-01T13:56:40.922569+00:00"
     }
   ],
-  "updatedAt": "2026-05-01T13:43:49.895058+00:00"
+  "updatedAt": "2026-05-01T13:56:40.922773+00:00"
 }

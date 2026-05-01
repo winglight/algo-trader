@@ -100,7 +100,7 @@ class AgentsService:
             session,
             content=(
                 "已创建 Agents 会话。你可以直接描述策略需求；"
-                "Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset YAML`。"
+                "Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。"
                 "也可以使用 `/help`、`/examples`。"
             ),
             actions=self._build_quick_actions(),
@@ -133,13 +133,13 @@ class AgentsService:
             asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
-                content="已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset YAML`。",
+                content="已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
                 state="running",
             )
         return await self._append_assistant_message(
             session,
             content=(
-                "已收到你的需求。我可以先生成 `Strategy Intent`，再生成 `Preset YAML`。"
+                "已收到你的需求。我可以先生成 `Strategy Intent`，再生成 `Preset`。"
                 " 如果你已经准备好了，也可以直接执行 `/generate_preset_yaml`。"
             ),
             actions=self._build_contextual_actions(session),
@@ -245,8 +245,8 @@ class AgentsService:
             if preset_artifact is None:
                 return await self._append_assistant_message(
                     session,
-                    content="当前还没有可用的 Preset YAML，请先执行 `/generate_preset_yaml`。",
-                    actions=[self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary")],
+                    content="当前还没有可用的 Preset，请先执行 `/generate_preset_yaml`。",
+                    actions=[self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary")],
                     state="awaiting_user_input",
                 )
             return await self._append_assistant_message(
@@ -393,7 +393,7 @@ class AgentsService:
         )
         await self._append_assistant_message(
             updated_session,
-            content="已生成 `Strategy Intent`，开始生成 `Preset YAML`。",
+            content="已生成 `Strategy Intent`，开始生成 `Preset`。",
             state="running",
         )
         next_run = await self._queue_action_run(
@@ -427,17 +427,20 @@ class AgentsService:
         )
         if not prompt_result.ok:
             raise RuntimeError(prompt_result.error or "preset yaml generation failed")
-        yaml_text = self._extract_yaml_text(prompt_result.text, prompt_result.json_payload)
-        if not yaml_text:
-            raise RuntimeError("preset yaml response was empty")
-        validation = await self._validate_preset_yaml(yaml_text)
+        preset_content = self._extract_preset_content(prompt_result.json_payload)
+        if not isinstance(preset_content, Mapping):
+            raise RuntimeError("preset response did not return JSON object")
+        validation = await self._validate_preset_content(preset_content, content_type="json")
+        normalized_preset = validation.get("normalizedPreset")
+        if isinstance(normalized_preset, Mapping):
+            preset_content = normalized_preset
         artifacts = [
             AgentArtifact(
                 artifactId=f"artifact-{uuid4().hex[:10]}",
                 type="preset_yaml",
-                title="Preset YAML",
-                content=yaml_text,
-                metadata={"model": prompt_result.model or "", "runId": run.run_id},
+                title="Preset JSON",
+                content=preset_content,
+                metadata={"model": prompt_result.model or "", "runId": run.run_id, "contentType": "json"},
                 createdAt=_now(),
             ),
             AgentArtifact(
@@ -462,14 +465,14 @@ class AgentsService:
             step_index=len(run.steps) - 1,
             step_status="completed",
             event_kind="agent.preset.validated",
-            event_message="Preset YAML generated and validated",
+            event_message="Preset generated and validated",
         )
         await self._append_assistant_message(
             updated_session,
-            content="已生成并校验 Preset YAML。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+            content="已生成并校验 Preset。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
             actions=[
                 self._make_action("create_workflow_from_preset", "创建 Workflow", "/create_workflow_from_preset", variant="primary"),
-                self._make_action("artifacts", "查看 YAML", "/artifacts"),
+                self._make_action("artifacts", "查看 Preset", "/artifacts"),
             ],
             state="preset_ready",
         )
@@ -676,7 +679,7 @@ class AgentsService:
             if self._latest_artifact(session, "strategy_intent") is not None:
                 actions.extend(
                     [
-                        self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+                        self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary"),
                         self._make_action("generate_strategy_intent", "重新生成 Strategy Intent", "/generate_strategy_intent", variant="secondary"),
                     ]
                 )
@@ -694,7 +697,7 @@ class AgentsService:
         if session.state == "awaiting_manual_preset_yaml":
             actions.extend(
                 [
-                    self._make_action("generate_preset_yaml", "重新生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+                    self._make_action("generate_preset_yaml", "重新生成 Preset", "/generate_preset_yaml", variant="primary"),
                     self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
                 ]
             )
@@ -900,7 +903,7 @@ class AgentsService:
         )
         updated_session = await self._append_assistant_message(
             updated_session,
-            content="已采纳你手工输入的 `Strategy Intent`，开始生成 `Preset YAML`。",
+            content="已采纳你手工输入的 `Strategy Intent`，开始生成 `Preset`。",
             state="running",
         )
         next_run = await self._queue_action_run(
@@ -1001,6 +1004,17 @@ class AgentsService:
             for field in ("entry", "exit", "risk"):
                 if field in rules and not isinstance(rules.get(field), list):
                     return f"`rules.{field}` 必须是数组"
+        return None
+
+    @staticmethod
+    def _extract_preset_content(payload: Any) -> Mapping[str, Any] | None:
+        if not isinstance(payload, Mapping):
+            return None
+        preset = payload.get("preset")
+        if isinstance(preset, Mapping):
+            return preset
+        if isinstance(payload.get("workflow"), Mapping):
+            return payload
         return None
 
     @staticmethod
