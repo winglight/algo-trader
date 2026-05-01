@@ -421,7 +421,6 @@ class AgentsService:
             module="agents_preset_yaml",
             variables={
                 **llm_variables,
-                "strategy_intent": strategy_intent,
                 "preset_schema_doc": self._preset_schema_doc,
                 "preset_authoring_guide": self._preset_authoring_guide,
                 "node_registry": node_registry,
@@ -771,10 +770,16 @@ class AgentsService:
         }
 
     def _build_preset_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
-        variables = self._build_llm_variables(session)
+        variables: dict[str, Any] = {
+            "preset_generation_hint": (
+                "请只依据附件 `strategy_intent.json` 生成 Preset，不要复述历史用户输入，"
+                "也不要把原始策略描述再次展开到正文中。"
+            ),
+            "files": [],
+        }
         strategy_intent = self._artifact_content(session, "strategy_intent")
         if isinstance(strategy_intent, Mapping):
-            files = list(variables.get("files") or [])
+            files = list(variables["files"])
             files.append(
                 {
                     "name": "strategy_intent.json",
@@ -977,7 +982,7 @@ class AgentsService:
     @staticmethod
     def _extract_yaml_text(text: str | None, payload: Any) -> str:
         if isinstance(payload, Mapping):
-            for key in ("yaml", "preset_yaml", "content", "text"):
+            for key in ("preset_yaml", "yaml", "content", "text"):
                 value = payload.get(key)
                 if isinstance(value, str) and value.strip():
                     return value.strip()
