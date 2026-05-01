@@ -1222,35 +1222,12 @@ async def _request_chat_completion(
     attachments: Sequence[Mapping[str, Any]] | None = None,
     max_attempts: int | None = None,
 ) -> str:
-    attempts = max(1, int(max_attempts or _LLM_REQUEST_MAX_ATTEMPTS))
-    last_error: Exception | None = None
-    for attempt in range(1, attempts + 1):
-        try:
-            return await _request_chat_completion_once(
-                config=config,
-                prompt=prompt,
-                attachments=attachments,
-            )
-        except Exception as exc:
-            last_error = exc
-            if attempt >= attempts or not _should_retry_llm_request(exc):
-                raise
-            delay_seconds = min(2.0, 0.5 * (2 ** (attempt - 1)))
-            LOGGER.warning(
-                "Retrying LLM request after transient upstream failure",
-                extra={
-                    "event": "llm.request.retry",
-                    "attempt": attempt,
-                    "max_attempts": attempts,
-                    "delay_seconds": delay_seconds,
-                    "error": str(exc),
-                    "url": config.url,
-                },
-            )
-            await asyncio.sleep(delay_seconds)
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError("LLM request failed without an explicit error")
+    del max_attempts
+    return await _request_chat_completion_once(
+        config=config,
+        prompt=prompt,
+        attachments=attachments,
+    )
 
 
 async def _request_chat_completion_once(
