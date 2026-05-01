@@ -40,3 +40,41 @@ async def test_attribution_query_includes_accountless_strategy_entries(monkeypat
 
     assert "(account = ? OR account IS NULL OR account = '')" in str(captured["sql"])
     assert "DU9956252" in captured["params"]
+
+
+@pytest.mark.asyncio
+async def test_attribution_query_treats_empty_strategy_arrays_as_missing(monkeypatch) -> None:
+    repository = OrderRepository(session_factory=lambda: None)
+    captured: dict[str, object] = {}
+
+    async def fake_available_columns() -> set[str]:
+        return {
+            "status",
+            "is_deleted",
+            "parent_order_id",
+            "symbol",
+            "account",
+            "executed_at",
+            "created_at",
+            "id",
+            "position_opened_at",
+            "position_side",
+            "entry_order_links",
+            "entry_strategy_ids",
+            "entry_strategy_names",
+        }
+
+    async def fake_fetch_all(sql: str, params: list[object]) -> list[dict[str, object]]:
+        captured["sql"] = sql
+        captured["params"] = params
+        return []
+
+    monkeypatch.setattr(repository, "_get_available_columns", fake_available_columns)
+    monkeypatch.setattr(repository, "fetch_all", fake_fetch_all)
+
+    await repository.list_filled_orders_for_attribution(only_missing=True)
+
+    sql = str(captured["sql"])
+    assert "entry_order_links = '[]'" in sql
+    assert "entry_strategy_ids = '[]'" in sql
+    assert "entry_strategy_names = '[]'" in sql

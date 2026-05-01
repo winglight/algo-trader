@@ -4128,6 +4128,9 @@ class OrderExecutionService:
         if quantity is None:
             quantity = self._safe_float(record.quantity)
         side_value = getattr(record.side, "value", record.side) or record.action
+        raw_payload = record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+        raw_metadata = raw_payload.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, Mapping) else {}
         return FilledOrderSnapshot(
             order_id=record.id,
             symbol=record.symbol,
@@ -4139,7 +4142,44 @@ class OrderExecutionService:
             strategy_id=self._normalise_identifier(record.metrics_owner_id)
             or self._normalise_identifier(record.strategy),
             strategy_name=self._normalise_identifier(record.strategy_name),
+            current_position=self._resolve_trade_attribution_position_hint(raw_payload, metadata),
+            close_only=self._resolve_trade_attribution_close_only(raw_payload, metadata),
         )
+
+    def _resolve_trade_attribution_position_hint(
+        self,
+        raw_payload: Mapping[str, Any],
+        metadata: Mapping[str, Any],
+    ) -> float | None:
+        for container in (raw_payload, metadata):
+            for key in ("current_position", "currentPosition", "position", "net_position", "netPosition"):
+                if key not in container:
+                    continue
+                value = self._safe_float(container.get(key))
+                if value is not None:
+                    return value
+        return None
+
+    def _resolve_trade_attribution_close_only(
+        self,
+        raw_payload: Mapping[str, Any],
+        metadata: Mapping[str, Any],
+    ) -> bool:
+        for container in (raw_payload, metadata):
+            if self._boolish(container.get("close_position")) is True:
+                return True
+            if self._boolish(container.get("closePosition")) is True:
+                return True
+            if self._boolish(container.get("reduce_only")) is True:
+                return True
+            if self._boolish(container.get("reduceOnly")) is True:
+                return True
+            execution_kind = self._metadata_text(container, "execution_kind", "executionKind")
+            if execution_kind and execution_kind.strip().lower() == "exit":
+                return True
+            if self._metadata_text(container, "exit_id", "exitId"):
+                return True
+        return False
 
     async def _persist_trade_attribution(
         self,
