@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -143,6 +144,95 @@ def test_build_runtime_market_data_view_falls_back_to_subscription_activity() ->
     assert primary["last_data_timestamp"] == "2026-02-26T07:59:57+00:00"
     assert primary["refreshed_at"] == "2026-02-26T07:59:57+00:00"
     assert primary["staleness_seconds"] is not None
+
+
+def test_build_runtime_market_data_view_does_not_add_null_interval_duplicate_target() -> None:
+    resources = MagicMock()
+    resources.get_latest_market_data_snapshot.return_value = _build_snapshot_payload()
+    record = MagicMock(spec=StrategyRecord)
+    record.id = 1
+    record.name = "pair-test"
+    record.title = "pair-test"
+    record.primary_symbol = "MNQ"
+    record.symbol = "MNQ"
+    record.bar_timeframe = None
+    record.timeframe = None
+    record.secondary_symbol = None
+    record.bar_timeframe2 = None
+    record.timeframe2 = None
+    strategy = MagicMock()
+    strategy.identifier = 1
+    strategy.name = "pair-test"
+
+    payload = _build_runtime_market_data_view(
+        resources,
+        record=record,
+        runtime_name="pair-test",
+        strategy=strategy,
+    )
+
+    assert payload is not None
+    assert all(target["timeframe"] is not None for target in payload["targets"])
+
+
+def test_build_runtime_market_data_view_uses_overdue_staleness_for_slow_timeframes() -> None:
+    now = datetime.now(timezone.utc)
+    resources = MagicMock()
+    snapshot = {
+        "timestamp": now.isoformat(),
+        "subscriptions": [
+            {
+                "subscription_id": "sub-mnq-1h",
+                "symbol": "MNQ",
+                "timeframe": "bar_1h",
+                "streams": ["bar"],
+                "started_at": (now - timedelta(hours=3)).isoformat(),
+            }
+        ],
+        "strategies": {
+            "1": {
+                "targets": [
+                    {
+                        "role": "primary",
+                        "symbol": "MNQ",
+                        "timeframe": "bar_1h",
+                        "streams": ["bar"],
+                        "active": True,
+                    }
+                ]
+            }
+        },
+        "health": {"1": {"missing_streams": [], "last_failure_reason": None}},
+        "telemetry": {
+            "1": {
+                "data_pushes": {
+                    "MNQ": {
+                        "symbol": "MNQ",
+                        "last_data_timestamp": (now - timedelta(minutes=30)).isoformat(),
+                        "last_event_timestamp": (now - timedelta(minutes=30)).isoformat(),
+                    }
+                }
+            }
+        },
+    }
+    resources.get_latest_market_data_snapshot.return_value = snapshot
+    record = MagicMock(spec=StrategyRecord)
+    record.id = 1
+    record.name = "pair-test"
+    record.title = "pair-test"
+    strategy = MagicMock()
+    strategy.identifier = 1
+    strategy.name = "pair-test"
+
+    payload = _build_runtime_market_data_view(
+        resources,
+        record=record,
+        runtime_name="pair-test",
+        strategy=strategy,
+    )
+
+    assert payload is not None
+    assert payload["targets"][0]["staleness_seconds"] == 0.0
 
 
 @pytest.mark.asyncio
