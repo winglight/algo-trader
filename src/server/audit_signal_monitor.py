@@ -28,12 +28,9 @@ class AuditSignalMonitor:
         self._last_risk_totals: dict[str, int] = {}
         self._last_order_totals: dict[str, int] = {}
         self._seen_strategy_order_ids: dict[str, set[str]] = {}
-        self._refresh_stop = asyncio.Event()
-        self._refresh_task: asyncio.Task[None] | None = None
         self._hub.add_broadcast_listener(self.on_event)
 
     async def close(self) -> None:
-        await self._stop_refresh_task()
         self._hub.remove_broadcast_listener(self.on_event)
 
     async def start(self, *, strategy_filter: str = "active") -> dict[str, Any]:
@@ -59,7 +56,6 @@ class AuditSignalMonitor:
             self._seen_strategy_order_ids = {}
         await self._seed_strategies()
         await self._refresh_subscription_snapshot()
-        await self._refresh_runtime_signals()
         async with self._lock:
             if self._running:
                 now = datetime.now(timezone.utc).isoformat()
@@ -68,7 +64,6 @@ class AuditSignalMonitor:
         return await self.snapshot()
 
     async def stop(self) -> dict[str, Any]:
-        await self._stop_refresh_task()
         async with self._lock:
             self._running = False
             return self._snapshot_locked()
@@ -344,44 +339,6 @@ class AuditSignalMonitor:
                             return parsed
         return None
 
-    def _extract_phase(self, runtime: Mapping[str, Any], phase_name: str) -> Mapping[str, Any] | None:
-        telemetry = runtime.get("telemetry")
-        if not isinstance(telemetry, Mapping):
-            return None
-        phases = telemetry.get("phases")
-        if not isinstance(phases, list):
-            return None
-        for phase in phases:
-            if not isinstance(phase, Mapping):
-                continue
-            if str(phase.get("name") or "") == phase_name:
-                return phase
-        return None
-
-    def _extract_phase_metric_count(self, phase: Mapping[str, Any] | None, *keys: str) -> int | None:
-        if not isinstance(phase, Mapping):
-            return None
-        metrics = phase.get("metrics")
-        if not isinstance(metrics, Mapping):
-            return None
-        for key in keys:
-            parsed = self._coerce_int(metrics.get(key))
-            if parsed is not None:
-                return parsed
-        return None
-
-    def _extract_phase_metric_text(self, phase: Mapping[str, Any] | None, *keys: str) -> str | None:
-        if not isinstance(phase, Mapping):
-            return None
-        metrics = phase.get("metrics")
-        if not isinstance(metrics, Mapping):
-            return None
-        for key in keys:
-            value = metrics.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
-        return None
-
     def _extract_last_triggered_at(self, payload: Mapping[str, Any]) -> str | None:
         for key in ("last_triggered_at", "lastSignalAt", "last_signal_at"):
             value = payload.get(key)
@@ -424,38 +381,6 @@ class AuditSignalMonitor:
             if token:
                 return token
         return None
-
-    async def _start_refresh_task(self) -> None:
-        if self._refresh_task is not None and not self._refresh_task.done():
-            return
-        self._refresh_stop.clear()
-        self._refresh_task = asyncio.create_task(self._refresh_loop(), name="audit-signal-monitor-refresh")
-
-    async def _stop_refresh_task(self) -> None:
-        self._refresh_stop.set()
-        if self._refresh_task is None:
-            return
-        self._refresh_task.cancel()
-        try:
-            await self._refresh_task
-        except asyncio.CancelledError:
-            pass
-        finally:
-            self._refresh_task = None
-
-    async def _refresh_loop(self) -> None:
-        while not self._refresh_stop.is_set():
-            try:
-                await self._refresh_subscription_snapshot()
-                await self._refresh_runtime_signals()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                pass
-            try:
-                await asyncio.wait_for(self._refresh_stop.wait(), timeout=5.0)
-            except asyncio.TimeoutError:
-                continue
 
     async def _refresh_subscription_snapshot(self) -> None:
         strategy_client = getattr(self._app.state, "strategy_client", None)
@@ -512,194 +437,6 @@ class AuditSignalMonitor:
                     strategy["latest_status"] = "subscription"
                     broadcast_needed = True
             if not broadcast_needed:
-                return
-            self._last_pushed_at = now
-            self._push_count += 1
-            snapshot_payload = self._snapshot_locked()
-        await self._hub.broadcast("audit.signal_monitor", snapshot_payload)
-
-    async def _refresh_runtime_signals(self) -> None:
-        strategy_client = getattr(self._app.state, "strategy_client", None)
-        if strategy_client is None:
-            return
-        async with self._lock:
-            if not self._running:
-                return
-            strategy_ids = [strategy_id for strategy_id, state in self._strategies.items() if state.get("enabled")]
-        if not strategy_ids:
-            return
-        runtime_samples: dict[str, dict[str, Any]] = {}
-        for strategy_id in strategy_ids:
-            try:
-                payload = await strategy_client.get_runtime_detail(strategy_id, refresh=True)
-            except Exception:
-                continue
-            runtime = payload.get("runtime") if isinstance(payload, Mapping) else None
-            if not isinstance(runtime, Mapping):
-                runtime = payload if isinstance(payload, Mapping) else {}
-            telemetry = runtime.get("telemetry")
-            if not isinstance(telemetry, Mapping):
-                continue
-            signal_phase = self._extract_phase(runtime, "signal_generation")
-            execution_phase = self._extract_phase(runtime, "execution")
-            signal_total = self._extract_signal_total(runtime)
-            signal_total = max(
-                signal_total or 0,
-                self._extract_phase_metric_count(
-                    signal_phase,
-                    "signals_generated",
-                    "signals_emitted",
-                    "signals",
-                    "trigger_count",
-                )
-                or 0,
-            )
-            signal_time = self._extract_last_triggered_at(runtime) or self._extract_phase_metric_text(
-                signal_phase,
-                "last_signal_at",
-                "last_triggered_at",
-            )
-            risk_total = self._extract_phase_metric_count(
-                execution_phase,
-                "risk_evaluation_count",
-                "risk_count",
-            )
-            risk_time = self._extract_phase_metric_text(
-                execution_phase,
-                "last_order_at",
-                "last_risk_at",
-            )
-            order_total = self._extract_phase_metric_count(
-                execution_phase,
-                "orders_submitted_count",
-                "order_count",
-            )
-            order_time = self._extract_phase_metric_text(
-                execution_phase,
-                "last_order_at",
-            )
-            runtime_samples[strategy_id] = {
-                "signal_total": signal_total,
-                "signal_time": signal_time,
-                "risk_total": risk_total,
-                "risk_time": risk_time,
-                "order_total": order_total,
-                "order_time": order_time,
-            }
-        if not runtime_samples:
-            return
-        now = datetime.now(timezone.utc).isoformat()
-        changed = False
-        async with self._lock:
-            if not self._running:
-                return
-            for strategy_id, sample in runtime_samples.items():
-                signal_total = int(sample.get("signal_total") or 0)
-                signal_time = sample.get("signal_time")
-                risk_total = self._coerce_int(sample.get("risk_total"))
-                risk_time = sample.get("risk_time")
-                order_total = self._coerce_int(sample.get("order_total"))
-                order_time = sample.get("order_time")
-                strategy = self._strategies.get(strategy_id)
-                if strategy is None:
-                    continue
-                previous_total = self._last_signal_totals.get(strategy_id)
-                if previous_total is None:
-                    self._last_signal_totals[strategy_id] = signal_total
-                    if signal_total > int(strategy.get("signal_count") or 0):
-                        strategy["signal_count"] = signal_total
-                        if signal_time:
-                            strategy["last_signal_at"] = signal_time
-                        elif signal_total > 0:
-                            strategy["last_signal_at"] = now
-                        strategy["latest_status"] = "signal"
-                        strategy["push_count"] = int(strategy.get("push_count") or 0) + 1
-                        changed = True
-                else:
-                    self._last_signal_totals[strategy_id] = max(previous_total, signal_total)
-                    if signal_total > previous_total:
-                        delta = signal_total - previous_total
-                        strategy["signal_count"] = int(strategy.get("signal_count") or 0) + delta
-                        strategy["last_signal_at"] = signal_time or now
-                        details = list(strategy.get("details") or [])
-                        details.append(
-                            self._build_detail(
-                                signal_time or now,
-                                "signal",
-                                "strategy.runtime.signal_generation",
-                                {"signals_generated": signal_total, "delta": delta},
-                            )
-                        )
-                        strategy["details"] = details[-200:]
-                        strategy["latest_status"] = "signal"
-                        strategy["push_count"] = int(strategy.get("push_count") or 0) + 1
-                        changed = True
-                    elif signal_total > int(strategy.get("signal_count") or 0):
-                        strategy["signal_count"] = signal_total
-                        changed = True
-                if risk_total is not None:
-                    previous_risk = self._last_risk_totals.get(strategy_id)
-                    if previous_risk is None:
-                        self._last_risk_totals[strategy_id] = risk_total
-                        if risk_total > int(strategy.get("risk_count") or 0):
-                            strategy["risk_count"] = risk_total
-                            if risk_time:
-                                strategy["last_risk_at"] = risk_time
-                            changed = True
-                    else:
-                        self._last_risk_totals[strategy_id] = max(previous_risk, risk_total)
-                        if risk_total > previous_risk:
-                            delta = risk_total - previous_risk
-                            strategy["risk_count"] = int(strategy.get("risk_count") or 0) + delta
-                            strategy["last_risk_at"] = risk_time or now
-                            details = list(strategy.get("details") or [])
-                            details.append(
-                                self._build_detail(
-                                    risk_time or now,
-                                    "risk",
-                                    "strategy.runtime.execution",
-                                    {"risk_evaluation_count": risk_total, "delta": delta},
-                                )
-                            )
-                            strategy["details"] = details[-200:]
-                            strategy["latest_status"] = "risk"
-                            strategy["push_count"] = int(strategy.get("push_count") or 0) + 1
-                            changed = True
-                        elif risk_total > int(strategy.get("risk_count") or 0):
-                            strategy["risk_count"] = risk_total
-                            changed = True
-                if order_total is not None:
-                    previous_order = self._last_order_totals.get(strategy_id)
-                    if previous_order is None:
-                        self._last_order_totals[strategy_id] = order_total
-                        if order_total > int(strategy.get("order_count") or 0):
-                            strategy["order_count"] = order_total
-                            if order_time:
-                                strategy["last_order_at"] = order_time
-                            changed = True
-                    else:
-                        self._last_order_totals[strategy_id] = max(previous_order, order_total)
-                        if order_total > previous_order:
-                            delta = order_total - previous_order
-                            strategy["order_count"] = int(strategy.get("order_count") or 0) + delta
-                            strategy["last_order_at"] = order_time or now
-                            details = list(strategy.get("details") or [])
-                            details.append(
-                                self._build_detail(
-                                    order_time or now,
-                                    "order",
-                                    "strategy.runtime.execution",
-                                    {"orders_submitted_count": order_total, "delta": delta},
-                                )
-                            )
-                            strategy["details"] = details[-200:]
-                            strategy["latest_status"] = "order"
-                            strategy["push_count"] = int(strategy.get("push_count") or 0) + 1
-                            changed = True
-                        elif order_total > int(strategy.get("order_count") or 0):
-                            strategy["order_count"] = order_total
-                            changed = True
-            if not changed:
                 return
             self._last_pushed_at = now
             self._push_count += 1
