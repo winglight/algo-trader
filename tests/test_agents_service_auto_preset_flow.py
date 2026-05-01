@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from src.agents_service.config import AgentsServiceSettings
+from src.agents_service.repository import AgentChatSessionStore, AgentRunStore, AgentsRegistryStore
+from src.agents_service.service import AgentsService
+from src.llm.service import LlmRunResult, default_prompt_templates
+
+
+class FakeLlmService:
+    def __init__(self, results: list[LlmRunResult]) -> None:
+        self._results = list(results)
+        self.calls: list[dict[str, object]] = []
+
+    async def run(self, **kwargs) -> LlmRunResult:
+        self.calls.append(kwargs)
+        if not self._results:
+            raise AssertionError("unexpected llm invocation")
+        return self._results.pop(0)
+
+
+async def _build_service(tmp_path: Path, llm_results: list[LlmRunResult]) -> AgentsService:
+    registry_store = AgentsRegistryStore(tmp_path / "agents.json")
+    await registry_store.initialize()
+    session_store = AgentChatSessionStore(tmp_path / "sessions.json")
+    run_store = AgentRunStore(tmp_path / "runs.json")
+    settings = AgentsServiceSettings(
+        chat_session_path=str(tmp_path / "sessions.json"),
+        action_run_path=str(tmp_path / "runs.json"),
+        agent_registry_path=str(tmp_path / "agents.json"),
+    )
+    service = AgentsService(
+        settings,
+        registry_store=registry_store,
+        session_store=session_store,
+        run_store=run_store,
+        llm_service=FakeLlmService(llm_results),
+        event_publisher=None,
+    )
+
+    async def fake_fetch_node_registry() -> list[dict[str, object]]:
+        return [{"nodeType": "signal_source", "title": "Signal Source"}]
+
+    async def fake_validate_preset_yaml(yaml_text: str) -> dict[str, object]:
+        return {"ok": True, "issues": [], "yaml": yaml_text}
+
+    service._fetch_strategy_studio_node_registry = fake_fetch_node_registry  # type: ignore[method-assign]
+    service._validate_preset_yaml = fake_validate_preset_yaml  # type: ignore[method-assign]
+    return service
+
+
+async def _drain_scheduled_tasks(scheduled: list[object]) -> None:
+    while scheduled:
+        coroutine = scheduled.pop(0)
+        await coroutine
+
+
+@pytest.mark.asyncio
+async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    service = await _build_service(
+        tmp_path,
+        [
+            LlmRunResult(
+                ok=True,
+                text=None,
+                json_payload={"summary": "MNQ trend", "market": {"symbols": ["MNQ"]}},
+                error=None,
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            ),
+            LlmRunResult(
+                ok=True,
+                text="preset:\n  id: mnq_trend\n",
+                json_payload=None,
+                error=None,
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            ),
+        ],
+    )
+    scheduled: list[object] = []
+    monkeypatch.setattr(asyncio, "create_task", lambda coro: scheduled.append(coro))
+
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None},
+        )()
+    )
+    updated = await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": "帮我创建一个 MNQ 5m 趋势 preset，只做多，ADX>30。"})(),
+    )
+
+    assert updated.state == "running"
+    assert "开始生成 `Strategy Intent`" in updated.messages[-1].content
+    assert len(scheduled) == 1
+
+    await _drain_scheduled_tasks(scheduled)
+
+    final_session = service.get_session(session.session_id)
+    artifact_types = [artifact.type for artifact in final_session.artifacts]
+    assert artifact_types == ["strategy_intent", "preset_yaml", "preset_validation"]
+    assert any("开始生成 `Preset YAML`" in message.content for message in final_session.messages)
+    assert any("已生成并校验 Preset YAML" in message.content for message in final_session.messages)
+
+    action_labels = [action.label for message in final_session.messages for action in message.actions]
+    assert "查看进度" not in action_labels
+    assert "生成 Strategy Intent" not in action_labels
+    assert "生成 Preset YAML" not in action_labels
+
+    run_actions = [run.action_id for run in service.list_runs().items]
+    assert run_actions == ["generate_preset_yaml", "generate_strategy_intent"]
+
+
+@pytest.mark.asyncio
+async def test_failed_intent_run_exposes_retry_buttons_without_starting_preset(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = await _build_service(
+        tmp_path,
+        [
+            LlmRunResult(
+                ok=False,
+                text=None,
+                json_payload=None,
+                error="intent generation failed",
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            )
+        ],
+    )
+    scheduled: list[object] = []
+    monkeypatch.setattr(asyncio, "create_task", lambda coro: scheduled.append(coro))
+
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None},
+        )()
+    )
+    await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": "请帮我生成一个 preset"})(),
+    )
+
+    await _drain_scheduled_tasks(scheduled)
+
+    final_session = service.get_session(session.session_id)
+    assert final_session.state == "failed"
+    action_labels = [action.label for action in final_session.messages[-1].actions]
+    assert action_labels == ["生成 Strategy Intent", "生成 Preset YAML"]
+    assert "查看进度" not in action_labels
+    assert len(service.list_runs().items) == 1
+    assert service.list_runs().items[0].action_id == "generate_strategy_intent"
+
+
+def test_strategy_intent_prompt_template_excludes_attachment_context_lines() -> None:
+    template = next(item for item in default_prompt_templates() if item.id == "agents-strategy-intent-default")
+
+    assert "需求上下文说明" not in template.template
+    assert "历史用户输入" not in template.template
+    assert "可参考的示例" not in template.template

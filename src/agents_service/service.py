@@ -96,8 +96,9 @@ class AgentsService:
         return await self._append_assistant_message(
             session,
             content=(
-                "已创建 Agents 会话。你可以直接描述策略需求，或使用 `/help`、`/examples`、"
-                "`/generate_strategy_intent`、`/generate_preset_yaml`。"
+                "已创建 Agents 会话。你可以直接描述策略需求；"
+                "Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset YAML`。"
+                "也可以使用 `/help`、`/examples`。"
             ),
             actions=self._build_quick_actions(),
             state="awaiting_user_input",
@@ -121,6 +122,14 @@ class AgentsService:
         command = message.content.strip()
         if command.startswith("/"):
             return await self._handle_command(session, command)
+        if self._uses_auto_generation_flow(session):
+            run = await self._queue_action_run(session, "generate_strategy_intent")
+            asyncio.create_task(self._execute_action_run(run.run_id))
+            return await self._append_assistant_message(
+                self._session_store.get_session(session.session_id),
+                content="已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset YAML`。",
+                state="running",
+            )
         return await self._append_assistant_message(
             session,
             content=(
@@ -222,8 +231,7 @@ class AgentsService:
             asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
-                content=f"已开始执行 `{action_id}`，可用 `/status` 查看进度。",
-                actions=[self._make_action("status", "查看进度", "/status", variant="primary")],
+                content=f"已开始执行 `{action_id}`。",
                 state="running",
             )
         if lowered == "/create_workflow_from_preset":
@@ -255,8 +263,7 @@ class AgentsService:
             asyncio.create_task(self._execute_action_run(run.run_id))
             return await self._append_assistant_message(
                 self._session_store.get_session(session.session_id),
-                content="已确认并开始创建 Workflow，可用 `/status` 查看进度。",
-                actions=[self._make_action("status", "查看进度", "/status", variant="primary")],
+                content="已确认并开始创建 Workflow。",
                 state="running",
             )
         return await self._append_assistant_message(
@@ -322,6 +329,7 @@ class AgentsService:
                 error_message=str(exc),
             )
             latest_session = self._session_store.get_session(session.session_id)
+            latest_session.state = "failed"
             await self._append_assistant_message(
                 latest_session,
                 content=f"`{run.action_id}` 执行失败：{exc}",
@@ -365,13 +373,14 @@ class AgentsService:
         )
         await self._append_assistant_message(
             updated_session,
-            content="已生成 Strategy Intent。你可以继续生成 Preset YAML。",
-            actions=[
-                self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
-                self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
-            ],
-            state="intent_ready",
+            content="已生成 `Strategy Intent`，开始生成 `Preset YAML`。",
+            state="running",
         )
+        next_run = await self._queue_action_run(
+            self._session_store.get_session(updated_session.session_id),
+            "generate_preset_yaml",
+        )
+        asyncio.create_task(self._execute_action_run(next_run.run_id))
 
     async def _execute_generate_preset_yaml(self, run: AgentActionRun, session: AgentChatSession) -> None:
         await self._update_run_state(
@@ -504,10 +513,7 @@ class AgentsService:
         await self._append_assistant_message(
             updated_session,
             content=f"已在 Strategy Studio 中创建 Workflow{f'：{workflow_name}' if workflow_name else ''}。",
-            actions=[
-                self._make_action("status", "查看状态", "/status", variant="primary"),
-                self._make_action("artifacts", "查看结果", "/artifacts"),
-            ],
+            actions=[self._make_action("artifacts", "查看结果", "/artifacts")],
             state="workflow_ready",
         )
 
@@ -624,18 +630,12 @@ class AgentsService:
         return [
             self._make_action("help", "帮助", "/help"),
             self._make_action("examples", "示例", "/examples"),
-            self._make_action("generate_strategy_intent", "生成 Intent", "/generate_strategy_intent", variant="primary"),
-            self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary"),
         ]
 
     def _build_contextual_actions(self, session: AgentChatSession) -> list[AgentUiAction]:
-        actions = [
-            self._make_action("status", "查看状态", "/status"),
-            self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
-        ]
+        actions: list[AgentUiAction] = []
         if self._latest_artifact(session, "preset_yaml") is not None:
-            actions.insert(
-                0,
+            actions.append(
                 self._make_action(
                     "create_workflow_from_preset",
                     "创建 Workflow",
@@ -644,22 +644,20 @@ class AgentsService:
                     variant="primary",
                 ),
             )
-            return actions
-        if self._latest_artifact(session, "strategy_intent") is not None:
-            actions.insert(
-                0,
-                self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+        if session.artifacts:
+            actions.append(self._make_action("artifacts", "查看 Artifacts", "/artifacts"))
+        if session.state == "failed":
+            actions.extend(
+                [
+                    self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary"),
+                    self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="secondary"),
+                ]
             )
-            return actions
-        actions.insert(
-            0,
-            self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary"),
-        )
-        actions.insert(
-            1,
-            self._make_action("generate_preset_yaml", "直接生成 Preset YAML", "/generate_preset_yaml", variant="secondary"),
-        )
         return actions
+
+    @staticmethod
+    def _uses_auto_generation_flow(session: AgentChatSession) -> bool:
+        return session.agent_id == "strategy_studio_agent"
 
     def _make_action(
         self,

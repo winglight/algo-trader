@@ -1081,9 +1081,6 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             template=(
                 "你是 Strategy Studio Agent 的意图分析器。请严格输出 JSON，不要输出额外解释。\n"
                 "最近一轮用户需求摘要: {{latest_user_request}}\n"
-                "需求上下文说明: {{request_context_hint}}\n"
-                "历史用户输入: {{conversation}}\n"
-                "可参考的示例: {{examples}}\n"
                 "输出 JSON 结构: "
                 "{\"summary\":\"\",\"market\":{\"symbols\":[\"MNQ\"],\"instrument\":\"futures\"},"
                 "\"strategy\":{\"style\":\"trend\",\"direction\":\"long_only\",\"timeframe\":\"5m\"},"

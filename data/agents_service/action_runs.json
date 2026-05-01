@@ -20,7 +20,11 @@
         }
       ],
       "createdAt": "2026-04-28T02:21:23.169346+00:00",
-      "updatedAt": "2026-04-28T02:21:23.169346+00:00"
+      "updatedAt": "2026-04-28T02:21:23.169346+00:00",
+      "startedAt": null,
+      "finishedAt": null,
+      "estimatedDurationMs": null,
+      "error": null
     },
     {
       "runId": "agent-run-4b1bc4a85d49",
@@ -47,7 +51,11 @@
         }
       ],
       "createdAt": "2026-04-28T02:23:45.130964+00:00",
-      "updatedAt": "2026-04-28T02:23:45.130964+00:00"
+      "updatedAt": "2026-04-28T02:23:45.130964+00:00",
+      "startedAt": null,
+      "finishedAt": null,
+      "estimatedDurationMs": null,
+      "error": null
     },
     {
       "runId": "agent-run-e6f94c5100ca",
@@ -69,7 +77,11 @@
         }
       ],
       "createdAt": "2026-05-01T05:26:48.716641+00:00",
-      "updatedAt": "2026-05-01T05:31:20.612682+00:00"
+      "updatedAt": "2026-05-01T05:31:20.612682+00:00",
+      "startedAt": null,
+      "finishedAt": null,
+      "estimatedDurationMs": null,
+      "error": null
     },
     {
       "runId": "agent-run-ef714958e6fd",
@@ -96,7 +108,115 @@
         }
       ],
       "createdAt": "2026-05-01T05:51:19.756369+00:00",
-      "updatedAt": "2026-05-01T05:51:19.773025+00:00"
+      "updatedAt": "2026-05-01T05:51:19.773025+00:00",
+      "startedAt": null,
+      "finishedAt": null,
+      "estimatedDurationMs": null,
+      "error": null
+    },
+    {
+      "runId": "agent-run-c26dcd690dec",
+      "sessionId": "agent-session-cfb866e09684",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T06:39:15.976886+00:00",
+      "updatedAt": "2026-05-01T06:40:36.416022+00:00",
+      "startedAt": "2026-05-01T06:39:15.981362+00:00",
+      "finishedAt": "2026-05-01T06:40:36.416022+00:00",
+      "estimatedDurationMs": 12000,
+      "error": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type="
+    },
+    {
+      "runId": "agent-run-16a4b5e2c52e",
+      "sessionId": "agent-session-43ca99642836",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T07:08:01.944844+00:00",
+      "updatedAt": "2026-05-01T07:08:27.446935+00:00",
+      "startedAt": "2026-05-01T07:08:01.948326+00:00",
+      "finishedAt": "2026-05-01T07:08:27.446935+00:00",
+      "estimatedDurationMs": 12000,
+      "error": "No valid response found for provider=chatgpt"
+    },
+    {
+      "runId": "agent-run-56c7ae4ebdda",
+      "sessionId": "agent-session-f76bf088a8c8",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T07:23:20.212347+00:00",
+      "updatedAt": "2026-05-01T07:24:50.412303+00:00",
+      "startedAt": "2026-05-01T07:23:20.217323+00:00",
+      "finishedAt": "2026-05-01T07:24:50.412303+00:00",
+      "estimatedDurationMs": 12000,
+      "error": "strategy intent generation failed"
+    },
+    {
+      "runId": "agent-run-f613a6f06c92",
+      "sessionId": "agent-session-f76bf088a8c8",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "running",
+      "progress": 10,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T07:30:55.287385+00:00",
+      "updatedAt": "2026-05-01T07:30:55.295270+00:00",
+      "startedAt": "2026-05-01T07:30:55.295270+00:00",
+      "finishedAt": null,
+      "estimatedDurationMs": 12000,
+      "error": null
     }
   ],
   "events": {
@@ -210,7 +330,147 @@
         },
         "createdAt": "2026-05-01T05:51:19.773025+00:00"
       }
+    ],
+    "agent-run-c26dcd690dec": [
+      {
+        "eventId": "evt-c39452b446",
+        "runId": "agent-run-c26dcd690dec",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-cfb866e09684",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T06:39:15.976886+00:00"
+      },
+      {
+        "eventId": "evt-dd8e73808d",
+        "runId": "agent-run-c26dcd690dec",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T06:39:15.981362+00:00"
+      },
+      {
+        "eventId": "evt-684086c72e",
+        "runId": "agent-run-c26dcd690dec",
+        "kind": "run.failed",
+        "message": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type=",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type="
+        },
+        "createdAt": "2026-05-01T06:40:36.416022+00:00"
+      }
+    ],
+    "agent-run-16a4b5e2c52e": [
+      {
+        "eventId": "evt-1a748a0d93",
+        "runId": "agent-run-16a4b5e2c52e",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-43ca99642836",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T07:08:01.944844+00:00"
+      },
+      {
+        "eventId": "evt-e81d47a65b",
+        "runId": "agent-run-16a4b5e2c52e",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T07:08:01.948326+00:00"
+      },
+      {
+        "eventId": "evt-5c9e512281",
+        "runId": "agent-run-16a4b5e2c52e",
+        "kind": "run.failed",
+        "message": "No valid response found for provider=chatgpt",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "No valid response found for provider=chatgpt"
+        },
+        "createdAt": "2026-05-01T07:08:27.446935+00:00"
+      }
+    ],
+    "agent-run-56c7ae4ebdda": [
+      {
+        "eventId": "evt-87ec2bbfac",
+        "runId": "agent-run-56c7ae4ebdda",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-f76bf088a8c8",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T07:23:20.212347+00:00"
+      },
+      {
+        "eventId": "evt-e946835e9a",
+        "runId": "agent-run-56c7ae4ebdda",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T07:23:20.217323+00:00"
+      },
+      {
+        "eventId": "evt-2b06df4856",
+        "runId": "agent-run-56c7ae4ebdda",
+        "kind": "run.failed",
+        "message": "strategy intent generation failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "strategy intent generation failed"
+        },
+        "createdAt": "2026-05-01T07:24:50.412303+00:00"
+      }
+    ],
+    "agent-run-f613a6f06c92": [
+      {
+        "eventId": "evt-bf14ac429d",
+        "runId": "agent-run-f613a6f06c92",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-f76bf088a8c8",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T07:30:55.287385+00:00"
+      },
+      {
+        "eventId": "evt-b62ea2d771",
+        "runId": "agent-run-f613a6f06c92",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T07:30:55.295270+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-01T05:51:19.773775+00:00"
+  "updatedAt": "2026-05-01T07:30:55.296548+00:00"
 }
