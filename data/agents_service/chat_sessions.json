@@ -265,13 +265,71 @@
               "variant": "secondary"
             }
           ]
+        },
+        {
+          "messageId": "msg-bb320b660f",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-01T05:51:19.754038+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-683a47eecb",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`，可用 `/status` 查看进度。",
+          "createdAt": "2026-05-01T05:51:19.757837+00:00",
+          "actions": [
+            {
+              "actionId": "status",
+              "label": "查看进度",
+              "command": "/status",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-5bb19ea861",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：All connection attempts failed",
+          "createdAt": "2026-05-01T05:51:19.776693+00:00",
+          "actions": [
+            {
+              "actionId": "generate_strategy_intent",
+              "label": "生成 Strategy Intent",
+              "command": "/generate_strategy_intent",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "直接生成 Preset YAML",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "status",
+              "label": "查看状态",
+              "command": "/status",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
         }
       ],
       "state": "failed",
       "artifacts": [],
       "createdAt": "2026-05-01T05:26:38.068368+00:00",
-      "updatedAt": "2026-05-01T05:31:20.616649+00:00"
+      "updatedAt": "2026-05-01T05:51:19.776693+00:00"
     }
   ],
-  "updatedAt": "2026-05-01T05:31:20.616982+00:00"
+  "updatedAt": "2026-05-01T05:51:19.776923+00:00"
 }

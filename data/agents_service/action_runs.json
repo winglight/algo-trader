@@ -70,6 +70,33 @@
       ],
       "createdAt": "2026-05-01T05:26:48.716641+00:00",
       "updatedAt": "2026-05-01T05:31:20.612682+00:00"
+    },
+    {
+      "runId": "agent-run-ef714958e6fd",
+      "sessionId": "agent-session-5c912d4503b0",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T05:51:19.756369+00:00",
+      "updatedAt": "2026-05-01T05:51:19.773025+00:00"
     }
   ],
   "events": {
@@ -136,7 +163,54 @@
         },
         "createdAt": "2026-05-01T05:31:20.612682+00:00"
       }
+    ],
+    "agent-run-ef714958e6fd": [
+      {
+        "eventId": "evt-52f15cb0ab",
+        "runId": "agent-run-ef714958e6fd",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-5c912d4503b0",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://127.0.0.1:8112"
+        },
+        "createdAt": "2026-05-01T05:51:19.756369+00:00"
+      },
+      {
+        "eventId": "evt-1f1ec7cedf",
+        "runId": "agent-run-ef714958e6fd",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10
+        },
+        "createdAt": "2026-05-01T05:51:19.759587+00:00"
+      },
+      {
+        "eventId": "evt-6114971602",
+        "runId": "agent-run-ef714958e6fd",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40
+        },
+        "createdAt": "2026-05-01T05:51:19.760677+00:00"
+      },
+      {
+        "eventId": "evt-5711fd168f",
+        "runId": "agent-run-ef714958e6fd",
+        "kind": "run.failed",
+        "message": "All connection attempts failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100
+        },
+        "createdAt": "2026-05-01T05:51:19.773025+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-01T05:31:20.615302+00:00"
+  "updatedAt": "2026-05-01T05:51:19.773775+00:00"
 }

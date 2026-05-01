@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 
 from src.llm import LlmService
+from src.redis_client.pubsub import PubSubChannel
 
 from .config import AgentsServiceSettings
 from .repository import AgentChatSessionStore, AgentRunStore, AgentsRegistryStore
@@ -46,12 +47,14 @@ class AgentsService:
         session_store: AgentChatSessionStore,
         run_store: AgentRunStore,
         llm_service: LlmService,
+        event_publisher: PubSubChannel | None = None,
     ) -> None:
         self.settings = settings
         self._registry_store = registry_store
         self._session_store = session_store
         self._run_store = run_store
         self._llm_service = llm_service
+        self._event_publisher = event_publisher
         self._repo_root = Path(__file__).resolve().parents[2]
         self._preset_schema_doc = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "presets" / "preset_schema.md"
@@ -112,6 +115,7 @@ class AgentsService:
             createdAt=_now(),
         )
         session = await self._session_store.append_message(session_id, message)
+        await self._publish_session_update(session)
         if message.role != "user":
             return session
         command = message.content.strip()
@@ -274,6 +278,7 @@ class AgentsService:
             steps=self._build_steps(action_id),
             createdAt=now,
             updatedAt=now,
+            estimatedDurationMs=self._estimate_duration_ms(action_id),
         )
         event = AgentRunEvent(
             eventId=f"evt-{uuid4().hex[:10]}",
@@ -287,7 +292,9 @@ class AgentsService:
             },
             createdAt=now,
         )
-        return await self._run_store.save_run(run, [event])
+        saved = await self._run_store.save_run(run, [event])
+        await self._publish_run_update(saved, event)
+        return saved
 
     async def _execute_action_run(self, run_id: str) -> None:
         run = self._run_store.get_run(run_id)
@@ -312,6 +319,7 @@ class AgentsService:
                 step_status=None,
                 event_kind="run.failed",
                 event_message=str(exc),
+                error_message=str(exc),
             )
             latest_session = self._session_store.get_session(session.session_id)
             await self._append_assistant_message(
@@ -322,14 +330,15 @@ class AgentsService:
             )
 
     async def _execute_generate_strategy_intent(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        llm_variables = self._build_llm_variables(session)
         prompt_result = await self._llm_service.run(
             module="agents_strategy_intent",
             variables={
-                "conversation": self._render_conversation(session),
-                "latest_user_request": self._latest_user_request(session),
+                **llm_variables,
                 "examples": self._registry_store.get_agent(session.agent_id).examples,
             },
             request_id=f"{run.run_id}-intent",
+            max_attempts=1,
         )
         if not prompt_result.ok:
             raise RuntimeError(prompt_result.error or "strategy intent generation failed")
@@ -375,17 +384,18 @@ class AgentsService:
             event_message="Generating preset YAML",
         )
         node_registry = await self._fetch_strategy_studio_node_registry()
+        llm_variables = self._build_llm_variables(session)
         prompt_result = await self._llm_service.run(
             module="agents_preset_yaml",
             variables={
-                "conversation": self._render_conversation(session),
-                "latest_user_request": self._latest_user_request(session),
+                **llm_variables,
                 "strategy_intent": self._artifact_content(session, "strategy_intent"),
                 "preset_schema_doc": self._preset_schema_doc,
                 "preset_authoring_guide": self._preset_authoring_guide,
                 "node_registry": node_registry,
             },
             request_id=f"{run.run_id}-preset-yaml",
+            max_attempts=1,
         )
         if not prompt_result.ok:
             raise RuntimeError(prompt_result.error or "preset yaml generation failed")
@@ -511,10 +521,19 @@ class AgentsService:
         step_status: str | None,
         event_kind: str,
         event_message: str,
+        error_message: str | None = None,
     ) -> AgentActionRun:
         run.status = status
         run.progress = max(0, min(int(progress), 100))
         run.updated_at = _now()
+        if status == "running" and not run.started_at:
+            run.started_at = run.updated_at
+        if status in {"completed", "failed"}:
+            run.finished_at = run.updated_at
+        if error_message is not None:
+            run.error = error_message
+        elif status != "failed":
+            run.error = None
         if step_index is not None and 0 <= step_index < len(run.steps) and step_status is not None:
             for index, step in enumerate(run.steps):
                 if index < step_index and step.status in {"pending", "running"}:
@@ -524,17 +543,18 @@ class AgentsService:
                 elif status == "failed" and step.status == "running":
                     step.status = "failed"
         saved = await self._run_store.update_run(run)
-        await self._run_store.append_event(
+        event = await self._run_store.append_event(
             run.run_id,
             AgentRunEvent(
                 eventId=f"evt-{uuid4().hex[:10]}",
                 runId=run.run_id,
                 kind=event_kind,
                 message=event_message,
-                payload={"status": status, "progress": saved.progress},
+                payload={"status": status, "progress": saved.progress, "error": saved.error},
                 createdAt=saved.updated_at,
             ),
         )
+        await self._publish_run_update(saved, event)
         return saved
 
     async def _append_assistant_message(
@@ -556,7 +576,9 @@ class AgentsService:
         session.updated_at = message.created_at
         if state:
             session.state = state
-        return await self._session_store.save_session(session)
+        saved = await self._session_store.save_session(session)
+        await self._publish_session_update(saved)
+        return saved
 
     async def _save_artifact(
         self,
@@ -573,16 +595,20 @@ class AgentsService:
         session.updated_at = artifact.created_at
         if state:
             session.state = state
-        return await self._session_store.save_session(session)
+        saved = await self._session_store.save_session(session)
+        await self._publish_session_update(saved)
+        return saved
 
     def _build_status_text(self, session: AgentChatSession) -> str:
         runs = [item for item in self._run_store.list_runs() if item.session_id == session.session_id]
         if not runs:
             return f"session={session.session_id}\nstate={session.state}\n暂无 action run。"
         latest = runs[0]
+        error_suffix = f"\nerror={latest.error}" if latest.error else ""
         return (
             f"session={session.session_id}\nstate={session.state}\n"
             f"run={latest.run_id}\naction={latest.action_id}\nstatus={latest.status}\nprogress={latest.progress}%"
+            f"{error_suffix}"
         )
 
     def _build_artifact_text(self, session: AgentChatSession) -> str:
@@ -660,9 +686,55 @@ class AgentsService:
 
     def _render_conversation(self, session: AgentChatSession) -> str:
         lines: list[str] = []
+        user_index = 1
         for message in session.messages[-12:]:
-            lines.append(f"{message.role}: {message.content}")
+            if message.role != "user":
+                continue
+            content = message.content.strip()
+            if not content or content.startswith("/"):
+                continue
+            if self._should_attach_request(content):
+                first_line = next((line.strip() for line in content.splitlines() if line.strip()), "详见附件")
+                lines.append(f"user[{user_index}]: {first_line}（完整内容见附件）")
+            else:
+                lines.append(f"user[{user_index}]: {content}")
+            user_index += 1
         return "\n".join(lines)
+
+    def _build_llm_variables(self, session: AgentChatSession) -> dict[str, Any]:
+        latest_request = self._latest_user_request(session)
+        files: list[dict[str, Any]] = []
+        latest_request_summary = latest_request
+        request_context_hint = "本次请求没有附件，直接依据正文需求。"
+        if self._should_attach_request(latest_request):
+            files.append(
+                {
+                    "name": "strategy_request.md",
+                    "content": latest_request,
+                    "mime_type": "text/markdown",
+                }
+            )
+            latest_request_summary = "完整需求见附件 `strategy_request.md`。"
+            request_context_hint = "本次请求包含需求附件，请优先依据附件中的完整需求。"
+        return {
+            "latest_user_request": latest_request_summary,
+            "conversation": self._render_conversation(session),
+            "request_context_hint": request_context_hint,
+            "files": files,
+        }
+
+    @staticmethod
+    def _should_attach_request(content: str) -> bool:
+        return len([line for line in content.splitlines() if line.strip()]) > 1
+
+    @staticmethod
+    def _estimate_duration_ms(action_id: str) -> int:
+        estimates = {
+            "generate_strategy_intent": 12_000,
+            "generate_preset_yaml": 28_000,
+            "create_workflow_from_preset": 20_000,
+        }
+        return estimates.get(action_id, 15_000)
 
     def _latest_artifact(self, session: AgentChatSession, artifact_type: str) -> AgentArtifact | None:
         for artifact in reversed(session.artifacts):
@@ -747,3 +819,33 @@ class AgentsService:
             return path.read_text(encoding="utf-8")
         except Exception:
             return ""
+
+    async def _publish_session_update(self, session: AgentChatSession) -> None:
+        if self._event_publisher is None:
+            return
+        payload = {
+            "sessionId": session.session_id,
+            "agentId": session.agent_id,
+            "updatedAt": session.updated_at,
+            "session": session.model_dump(by_alias=True),
+        }
+        try:
+            await self._event_publisher.publish(self.settings.session_updates_channel, payload)
+        except Exception:
+            pass
+
+    async def _publish_run_update(self, run: AgentActionRun, event: AgentRunEvent | None = None) -> None:
+        if self._event_publisher is None:
+            return
+        payload = {
+            "runId": run.run_id,
+            "sessionId": run.session_id,
+            "agentId": run.agent_id,
+            "updatedAt": run.updated_at,
+            "run": run.model_dump(by_alias=True),
+            "event": event.model_dump(by_alias=True) if event is not None else None,
+        }
+        try:
+            await self._event_publisher.publish(self.settings.run_updates_channel, payload)
+        except Exception:
+            pass

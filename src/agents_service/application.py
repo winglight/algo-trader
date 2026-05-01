@@ -21,6 +21,7 @@ from src.common.service_config import (
     resolve_service_base_url,
 )
 from src.redis_client.manager import RedisClientManager
+from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
@@ -180,12 +181,14 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
         template_store=llm_template_store,
         log_store=llm_log_store,
     )
+    event_publisher: PubSubChannel | None = None
 
     redis_manager: RedisClientManager | None = None
     redis_url = (env_map.get("REDIS_URL") or "").strip()
     if redis_url:
         try:
             redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
+            event_publisher = PubSubChannel(redis_manager)
         except Exception:
             LOGGER.exception("Failed to prepare Agents Redis client")
 
@@ -281,6 +284,7 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             session_store=session_store,
             run_store=run_store,
             llm_service=llm_service,
+            event_publisher=event_publisher,
         )
         app.state.llm_config_store = llm_config_store
         app.state.llm_template_store = llm_template_store

@@ -46,6 +46,8 @@ class AgentsServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
+    session_updates_channel: str = "agents.session"
+    run_updates_channel: str = "agents.run"
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -123,4 +125,6 @@ def load_agents_service_settings(env: Mapping[str, object] | None = None) -> Age
         service_registry_restart_mode=env_map.get("AGENTS_SERVICE_REGISTRY_RESTART_MODE", defaults.service_registry_restart_mode or "") or None,
         service_registry_docker_container=env_map.get("AGENTS_SERVICE_REGISTRY_DOCKER_CONTAINER", defaults.service_registry_docker_container or "") or None,
         service_registry_docker_host=env_map.get("AGENTS_SERVICE_REGISTRY_DOCKER_HOST", defaults.service_registry_docker_host or "") or None,
+        session_updates_channel=env_map.get("AGENTS_SESSION_UPDATES_CHANNEL", defaults.session_updates_channel),
+        run_updates_channel=env_map.get("AGENTS_RUN_UPDATES_CHANNEL", defaults.run_updates_channel),
     )

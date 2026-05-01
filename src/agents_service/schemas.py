@@ -112,6 +112,10 @@ class AgentActionRun(BaseModel):
     steps: list[AgentRunStep] = Field(default_factory=list)
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
+    started_at: str | None = Field(default=None, alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+    estimated_duration_ms: int | None = Field(default=None, alias="estimatedDurationMs")
+    error: str | None = None
 
 
 class AgentRunEvent(BaseModel):
