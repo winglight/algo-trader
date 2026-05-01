@@ -5282,7 +5282,14 @@ class CandleSubscriptionStrategy(BaseStrategy):
         is_active: bool | None = None
         if checker is not None and callable(checker):
             try:
-                is_active = await checker(self.name, "bar")
+                try:
+                    is_active = await checker(
+                        self.name,
+                        "bar",
+                        threshold_seconds,
+                    )
+                except TypeError:
+                    is_active = await checker(self.name, "bar")
             except Exception:
                 self.logger.exception(
                     "Failed to verify unified bar stream health via coordinator"
