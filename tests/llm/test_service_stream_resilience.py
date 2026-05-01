@@ -200,14 +200,11 @@ class _NoRetryClient:
 
 
 @pytest.mark.asyncio
-async def test_request_chat_completion_retries_remote_protocol_error_without_partial_body(
+async def test_request_chat_completion_does_not_retry_remote_protocol_error_without_partial_body(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _NoRetryClient.attempts = 0
     monkeypatch.setattr(httpx, "AsyncClient", _NoRetryClient)
-    async def _sleep(*_args, **_kwargs) -> None:
-        return None
-    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
 
     with pytest.raises(httpx.RemoteProtocolError):
         await _request_chat_completion(
@@ -216,7 +213,7 @@ async def test_request_chat_completion_retries_remote_protocol_error_without_par
             attachments=None,
         )
 
-    assert _NoRetryClient.attempts == 3
+    assert _NoRetryClient.attempts == 1
 
 
 class _TerminalErrorResponse:
@@ -309,23 +306,20 @@ class _RetryThenSuccessClient:
 
 
 @pytest.mark.asyncio
-async def test_request_chat_completion_retries_terminal_provider_error_and_recovers(
+async def test_request_chat_completion_does_not_retry_terminal_provider_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _RetryThenSuccessClient.attempts = 0
     monkeypatch.setattr(httpx, "AsyncClient", _RetryThenSuccessClient)
-    async def _sleep(*_args, **_kwargs) -> None:
-        return None
-    monkeypatch.setattr("src.llm.service.asyncio.sleep", _sleep)
 
-    result = await _request_chat_completion(
-        config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
-        prompt="hello",
-        attachments=None,
-    )
+    with pytest.raises(RuntimeError, match="No valid response found for provider=chatgpt"):
+        await _request_chat_completion(
+            config=LlmProviderConfig(url="http://example.test/chat", token="", model="test-model"),
+            prompt="hello",
+            attachments=None,
+        )
 
-    assert _RetryThenSuccessClient.attempts == 2
-    assert '"action":"buy"' in result
+    assert _RetryThenSuccessClient.attempts == 1
 
 
 class _DummyConfigStore:

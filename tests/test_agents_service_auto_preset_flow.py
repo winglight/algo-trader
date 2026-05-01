@@ -169,6 +169,6 @@ async def test_failed_intent_run_exposes_retry_buttons_without_starting_preset(
 def test_strategy_intent_prompt_template_excludes_attachment_context_lines() -> None:
     template = next(item for item in default_prompt_templates() if item.id == "agents-strategy-intent-default")
 
-    assert "需求上下文说明" not in template.template
-    assert "历史用户输入" not in template.template
+    assert "需求上下文说明" in template.template
+    assert "历史用户输入" in template.template
     assert "可参考的示例" not in template.template
