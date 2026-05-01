@@ -745,6 +745,7 @@ class LlmService:
         variables: Mapping[str, Any],
         template_id: str | None = None,
         request_id: str | None = None,
+        max_attempts: int | None = None,
     ) -> LlmRunResult:
         await self._config_store.refresh()
         await self._template_store.refresh()
@@ -808,6 +809,7 @@ class LlmService:
                 config=config,
                 prompt=prompt,
                 attachments=attachments,
+                max_attempts=max_attempts,
             )
             if isinstance(response_text, str):
                 normalized_text = response_text.strip().lower()
@@ -1078,8 +1080,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             description="从 Agents 对话中提取结构化策略意图 JSON",
             template=(
                 "你是 Strategy Studio Agent 的意图分析器。请严格输出 JSON，不要输出额外解释。\n"
-                "最近一轮用户需求: {{latest_user_request}}\n"
-                "完整对话: {{conversation}}\n"
+                "最近一轮用户需求摘要: {{latest_user_request}}\n"
+                "需求上下文说明: {{request_context_hint}}\n"
+                "历史用户输入: {{conversation}}\n"
                 "可参考的示例: {{examples}}\n"
                 "输出 JSON 结构: "
                 "{\"summary\":\"\",\"market\":{\"symbols\":[\"MNQ\"],\"instrument\":\"futures\"},"
@@ -1100,8 +1103,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio Preset YAML",
             template=(
                 "你是 Strategy Studio Preset 生成器。必须只输出 YAML，不要输出 Markdown 包裹或解释。\n"
-                "最近一轮用户需求: {{latest_user_request}}\n"
-                "完整对话: {{conversation}}\n"
+                "最近一轮用户需求摘要: {{latest_user_request}}\n"
+                "需求上下文说明: {{request_context_hint}}\n"
+                "历史用户输入: {{conversation}}\n"
                 "当前 strategy intent JSON: {{strategy_intent}}\n"
                 "Preset Schema 文档: {{preset_schema_doc}}\n"
                 "Preset Authoring Guide: {{preset_authoring_guide}}\n"
@@ -1219,9 +1223,11 @@ async def _request_chat_completion(
     config: LlmProviderConfig,
     prompt: str,
     attachments: Sequence[Mapping[str, Any]] | None = None,
+    max_attempts: int | None = None,
 ) -> str:
+    attempts = max(1, int(max_attempts or _LLM_REQUEST_MAX_ATTEMPTS))
     last_error: Exception | None = None
-    for attempt in range(1, _LLM_REQUEST_MAX_ATTEMPTS + 1):
+    for attempt in range(1, attempts + 1):
         try:
             return await _request_chat_completion_once(
                 config=config,
@@ -1230,7 +1236,7 @@ async def _request_chat_completion(
             )
         except Exception as exc:
             last_error = exc
-            if attempt >= _LLM_REQUEST_MAX_ATTEMPTS or not _should_retry_llm_request(exc):
+            if attempt >= attempts or not _should_retry_llm_request(exc):
                 raise
             delay_seconds = min(2.0, 0.5 * (2 ** (attempt - 1)))
             LOGGER.warning(
@@ -1238,7 +1244,7 @@ async def _request_chat_completion(
                 extra={
                     "event": "llm.request.retry",
                     "attempt": attempt,
-                    "max_attempts": _LLM_REQUEST_MAX_ATTEMPTS,
+                    "max_attempts": attempts,
                     "delay_seconds": delay_seconds,
                     "error": str(exc),
                     "url": config.url,

@@ -312,6 +312,10 @@ class AppSettings:
                 openapi_url = f"{base_url}/openapi.json"
                 if not any(doc.name == "agents" for doc in docs):
                     docs.append(ServiceDocConfig(name="agents", openapi_url=openapi_url))
+        websocket_channels.add("agents.session")
+        websocket_channels.add("agents.run")
+        channel_mappings.setdefault("agents.session", "agents.session")
+        channel_mappings.setdefault("agents.run", "agents.run")
 
         object.__setattr__(self, "service_docs", tuple(docs))
         object.__setattr__(self, "websocket_channels", tuple(sorted(websocket_channels)))
