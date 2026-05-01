@@ -1,13 +1,22 @@
 from __future__ import annotations
 
+import asyncio
+import json
+import re
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, Mapping
 from uuid import uuid4
+
+import httpx
+
+from src.llm import LlmService
 
 from .config import AgentsServiceSettings
 from .repository import AgentChatSessionStore, AgentRunStore, AgentsRegistryStore
 from .schemas import (
     AgentActionRun,
+    AgentArtifact,
     AgentActionTriggerResponse,
     AgentChatSession,
     AgentChatSessionCreateRequest,
@@ -20,6 +29,7 @@ from .schemas import (
     AgentRunEventListResponse,
     AgentRunListResponse,
     AgentRunStep,
+    AgentUiAction,
 )
 
 
@@ -35,11 +45,20 @@ class AgentsService:
         registry_store: AgentsRegistryStore,
         session_store: AgentChatSessionStore,
         run_store: AgentRunStore,
+        llm_service: LlmService,
     ) -> None:
         self.settings = settings
         self._registry_store = registry_store
         self._session_store = session_store
         self._run_store = run_store
+        self._llm_service = llm_service
+        self._repo_root = Path(__file__).resolve().parents[2]
+        self._preset_schema_doc = self._read_reference_doc(
+            self._repo_root / "docs" / "strategy_studio" / "presets" / "preset_schema.md"
+        )
+        self._preset_authoring_guide = self._read_reference_doc(
+            self._repo_root / "docs" / "strategy_studio" / "presets" / "preset_authoring_guide.md"
+        )
 
     def list_agents(self) -> AgentListResponse:
         return AgentListResponse(
@@ -66,10 +85,19 @@ class AgentsService:
             if isinstance(payload.title, str) and payload.title.strip()
             else f"New {payload.agent_id}"
         )
-        return await self._session_store.create_session(
+        session = await self._session_store.create_session(
             agent_id=payload.agent_id,
             title=title,
             initial_message=payload.initial_message,
+        )
+        return await self._append_assistant_message(
+            session,
+            content=(
+                "已创建 Agents 会话。你可以直接描述策略需求，或使用 `/help`、`/examples`、"
+                "`/generate_strategy_intent`、`/generate_preset_yaml`。"
+            ),
+            actions=self._build_quick_actions(),
+            state="awaiting_user_input",
         )
 
     async def append_message(
@@ -83,7 +111,21 @@ class AgentsService:
             content=payload.content.strip(),
             createdAt=_now(),
         )
-        return await self._session_store.append_message(session_id, message)
+        session = await self._session_store.append_message(session_id, message)
+        if message.role != "user":
+            return session
+        command = message.content.strip()
+        if command.startswith("/"):
+            return await self._handle_command(session, command)
+        return await self._append_assistant_message(
+            session,
+            content=(
+                "已收到你的需求。我可以先生成 `Strategy Intent`，再生成 `Preset YAML`。"
+                " 如果你已经准备好了，也可以直接执行 `/generate_preset_yaml`。"
+            ),
+            actions=self._build_contextual_actions(session),
+            state="ready_for_generation",
+        )
 
     def list_runs(self) -> AgentRunListResponse:
         return AgentRunListResponse(
@@ -101,35 +143,9 @@ class AgentsService:
     async def trigger_action(self, session_id: str, action_id: str) -> AgentActionTriggerResponse:
         session = self._session_store.get_session(session_id)
         self._registry_store.get_agent(session.agent_id)
-        now = _now()
-        steps = self._build_steps(action_id)
-        run = AgentActionRun(
-            runId=f"agent-run-{uuid4().hex[:12]}",
-            sessionId=session.session_id,
-            agentId=session.agent_id,
-            actionId=action_id,
-            status="queued",
-            progress=0,
-            steps=steps,
-            createdAt=now,
-            updatedAt=now,
-        )
-        events = [
-            AgentRunEvent(
-                eventId=f"evt-{uuid4().hex[:10]}",
-                runId=run.run_id,
-                kind="run.created",
-                message=f"Queued action {action_id} for {session.agent_id}",
-                payload={
-                    "sessionId": session.session_id,
-                    "agentId": session.agent_id,
-                    "strategyStudioUrl": self.settings.strategy_studio_url,
-                },
-                createdAt=now,
-            )
-        ]
-        saved = await self._run_store.save_run(run, events)
-        return AgentActionTriggerResponse(run=saved)
+        run = await self._queue_action_run(session, action_id)
+        asyncio.create_task(self._execute_action_run(run.run_id))
+        return AgentActionTriggerResponse(run=run)
 
     def _build_steps(self, action_id: str) -> list[AgentRunStep]:
         templates: dict[str, list[tuple[str, str]]] = {
@@ -159,3 +175,575 @@ class AgentsService:
             AgentRunStep(stepId=step_id, title=title, status="pending")
             for step_id, title in items
         ]
+
+    async def _handle_command(self, session: AgentChatSession, command: str) -> AgentChatSession:
+        normalized = command.strip()
+        lowered = normalized.lower()
+        if lowered == "/help":
+            return await self._append_assistant_message(
+                session,
+                content=(
+                    "可用命令：`/help`、`/examples`、`/status`、`/artifacts`、"
+                    "`/generate_strategy_intent`、`/generate_preset_yaml`、"
+                    "`/create_workflow_from_preset`、`/confirm create_workflow_from_preset`。"
+                ),
+                actions=self._build_contextual_actions(session),
+                state="awaiting_user_input",
+            )
+        if lowered == "/examples":
+            agent = self._registry_store.get_agent(session.agent_id)
+            return await self._append_assistant_message(
+                session,
+                content="\n".join(agent.examples) or "当前 agent 没有示例。",
+                actions=self._build_quick_actions(),
+                state=session.state,
+            )
+        if lowered == "/status":
+            return await self._append_assistant_message(
+                session,
+                content=self._build_status_text(session),
+                actions=self._build_contextual_actions(session),
+                state=session.state,
+            )
+        if lowered == "/artifacts":
+            return await self._append_assistant_message(
+                session,
+                content=self._build_artifact_text(session),
+                actions=self._build_contextual_actions(session),
+                state=session.state,
+            )
+        if lowered in {"/generate_strategy_intent", "/generate_preset_yaml"}:
+            action_id = lowered[1:]
+            run = await self._queue_action_run(session, action_id)
+            asyncio.create_task(self._execute_action_run(run.run_id))
+            return await self._append_assistant_message(
+                self._session_store.get_session(session.session_id),
+                content=f"已开始执行 `{action_id}`，可用 `/status` 查看进度。",
+                actions=[self._make_action("status", "查看进度", "/status", variant="primary")],
+                state="running",
+            )
+        if lowered == "/create_workflow_from_preset":
+            preset_artifact = self._latest_artifact(session, "preset_yaml")
+            if preset_artifact is None:
+                return await self._append_assistant_message(
+                    session,
+                    content="当前还没有可用的 Preset YAML，请先执行 `/generate_preset_yaml`。",
+                    actions=[self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary")],
+                    state="awaiting_user_input",
+                )
+            return await self._append_assistant_message(
+                session,
+                content="创建 Workflow 会把当前生成的 Preset 导入 Strategy Studio 并创建工作流。请确认后继续。",
+                actions=[
+                    self._make_action(
+                        "confirm_create_workflow_from_preset",
+                        "确认创建 Workflow",
+                        "/confirm create_workflow_from_preset",
+                        requires_confirmation=True,
+                        variant="primary",
+                    ),
+                    self._make_action("artifacts", "先看 Artifacts", "/artifacts"),
+                ],
+                state="awaiting_user_confirmation",
+            )
+        if lowered == "/confirm create_workflow_from_preset":
+            run = await self._queue_action_run(session, "create_workflow_from_preset")
+            asyncio.create_task(self._execute_action_run(run.run_id))
+            return await self._append_assistant_message(
+                self._session_store.get_session(session.session_id),
+                content="已确认并开始创建 Workflow，可用 `/status` 查看进度。",
+                actions=[self._make_action("status", "查看进度", "/status", variant="primary")],
+                state="running",
+            )
+        return await self._append_assistant_message(
+            session,
+            content=f"未知命令：{command}",
+            actions=self._build_quick_actions(),
+            state=session.state,
+        )
+
+    async def _queue_action_run(self, session: AgentChatSession, action_id: str) -> AgentActionRun:
+        now = _now()
+        run = AgentActionRun(
+            runId=f"agent-run-{uuid4().hex[:12]}",
+            sessionId=session.session_id,
+            agentId=session.agent_id,
+            actionId=action_id,
+            status="queued",
+            progress=0,
+            steps=self._build_steps(action_id),
+            createdAt=now,
+            updatedAt=now,
+        )
+        event = AgentRunEvent(
+            eventId=f"evt-{uuid4().hex[:10]}",
+            runId=run.run_id,
+            kind="run.created",
+            message=f"Queued action {action_id} for {session.agent_id}",
+            payload={
+                "sessionId": session.session_id,
+                "agentId": session.agent_id,
+                "strategyStudioUrl": self.settings.strategy_studio_url,
+            },
+            createdAt=now,
+        )
+        return await self._run_store.save_run(run, [event])
+
+    async def _execute_action_run(self, run_id: str) -> None:
+        run = self._run_store.get_run(run_id)
+        session = self._session_store.get_session(run.session_id)
+        try:
+            await self._update_run_state(run, status="running", progress=10, step_index=0, step_status="running", event_kind="run.started", event_message="Action started")
+            if run.action_id == "generate_strategy_intent":
+                await self._execute_generate_strategy_intent(run, session)
+            elif run.action_id == "generate_preset_yaml":
+                await self._execute_generate_preset_yaml(run, session)
+            elif run.action_id == "create_workflow_from_preset":
+                await self._execute_create_workflow_from_preset(run, session)
+            else:
+                raise RuntimeError(f"unsupported action: {run.action_id}")
+        except Exception as exc:
+            failed_run = self._run_store.get_run(run_id)
+            await self._update_run_state(
+                failed_run,
+                status="failed",
+                progress=100,
+                step_index=None,
+                step_status=None,
+                event_kind="run.failed",
+                event_message=str(exc),
+            )
+            latest_session = self._session_store.get_session(session.session_id)
+            await self._append_assistant_message(
+                latest_session,
+                content=f"`{run.action_id}` 执行失败：{exc}",
+                actions=self._build_contextual_actions(latest_session),
+                state="failed",
+            )
+
+    async def _execute_generate_strategy_intent(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        prompt_result = await self._llm_service.run(
+            module="agents_strategy_intent",
+            variables={
+                "conversation": self._render_conversation(session),
+                "latest_user_request": self._latest_user_request(session),
+                "examples": self._registry_store.get_agent(session.agent_id).examples,
+            },
+            request_id=f"{run.run_id}-intent",
+        )
+        if not prompt_result.ok:
+            raise RuntimeError(prompt_result.error or "strategy intent generation failed")
+        payload = prompt_result.json_payload
+        if not isinstance(payload, Mapping):
+            raise RuntimeError("strategy intent did not return JSON object")
+        artifact = AgentArtifact(
+            artifactId=f"artifact-{uuid4().hex[:10]}",
+            type="strategy_intent",
+            title="Strategy Intent",
+            content=payload,
+            metadata={"model": prompt_result.model or "", "runId": run.run_id},
+            createdAt=_now(),
+        )
+        updated_session = await self._save_artifact(session, artifact, state="intent_ready")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="completed",
+            progress=100,
+            step_index=len(run.steps) - 1,
+            step_status="completed",
+            event_kind="artifact.created",
+            event_message="Strategy Intent generated",
+        )
+        await self._append_assistant_message(
+            updated_session,
+            content="已生成 Strategy Intent。你可以继续生成 Preset YAML。",
+            actions=[
+                self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+                self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
+            ],
+            state="intent_ready",
+        )
+
+    async def _execute_generate_preset_yaml(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=40,
+            step_index=min(1, len(run.steps) - 1),
+            step_status="running",
+            event_kind="llm.requested",
+            event_message="Generating preset YAML",
+        )
+        node_registry = await self._fetch_strategy_studio_node_registry()
+        prompt_result = await self._llm_service.run(
+            module="agents_preset_yaml",
+            variables={
+                "conversation": self._render_conversation(session),
+                "latest_user_request": self._latest_user_request(session),
+                "strategy_intent": self._artifact_content(session, "strategy_intent"),
+                "preset_schema_doc": self._preset_schema_doc,
+                "preset_authoring_guide": self._preset_authoring_guide,
+                "node_registry": node_registry,
+            },
+            request_id=f"{run.run_id}-preset-yaml",
+        )
+        if not prompt_result.ok:
+            raise RuntimeError(prompt_result.error or "preset yaml generation failed")
+        yaml_text = self._extract_yaml_text(prompt_result.text, prompt_result.json_payload)
+        if not yaml_text:
+            raise RuntimeError("preset yaml response was empty")
+        validation = await self._validate_preset_yaml(yaml_text)
+        artifacts = [
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="preset_yaml",
+                title="Preset YAML",
+                content=yaml_text,
+                metadata={"model": prompt_result.model or "", "runId": run.run_id},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="preset_validation",
+                title="Preset Validation",
+                content=validation,
+                metadata={"runId": run.run_id},
+                createdAt=_now(),
+            ),
+        ]
+        updated_session = self._session_store.get_session(session.session_id)
+        for artifact in artifacts:
+            updated_session = await self._save_artifact(updated_session, artifact, state="preset_ready")
+        if not bool(validation.get("ok")):
+            issues = validation.get("issues")
+            raise RuntimeError(f"preset validation failed: {issues}")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="completed",
+            progress=100,
+            step_index=len(run.steps) - 1,
+            step_status="completed",
+            event_kind="agent.preset.validated",
+            event_message="Preset YAML generated and validated",
+        )
+        await self._append_assistant_message(
+            updated_session,
+            content="已生成并校验 Preset YAML。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+            actions=[
+                self._make_action("create_workflow_from_preset", "创建 Workflow", "/create_workflow_from_preset", variant="primary"),
+                self._make_action("artifacts", "查看 YAML", "/artifacts"),
+            ],
+            state="preset_ready",
+        )
+
+    async def _execute_create_workflow_from_preset(self, run: AgentActionRun, session: AgentChatSession) -> None:
+        preset_yaml = self._artifact_content(session, "preset_yaml")
+        if not isinstance(preset_yaml, str) or not preset_yaml.strip():
+            raise RuntimeError("preset yaml artifact is missing")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=45,
+            step_index=min(1, len(run.steps) - 1),
+            step_status="running",
+            event_kind="agent.preset.import.requested",
+            event_message="Importing preset into Strategy Studio",
+        )
+        imported = await self._import_preset_yaml(preset_yaml)
+        preset = imported.get("preset")
+        if not isinstance(preset, Mapping):
+            raise RuntimeError("preset import response is invalid")
+        preset_id = str(preset.get("presetId") or preset.get("preset_id") or "").strip()
+        if not preset_id:
+            raise RuntimeError("preset import did not return preset id")
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=75,
+            step_index=len(run.steps) - 1,
+            step_status="running",
+            event_kind="agent.workflow.create.requested",
+            event_message="Creating workflow from imported preset",
+        )
+        workflow_response = await self._install_preset(preset_id)
+        updated_session = await self._save_artifact(
+            session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_summary",
+                title="Workflow Summary",
+                content=workflow_response,
+                metadata={"runId": run.run_id, "presetId": preset_id},
+                createdAt=_now(),
+            ),
+            state="workflow_ready",
+        )
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="completed",
+            progress=100,
+            step_index=len(run.steps) - 1,
+            step_status="completed",
+            event_kind="agent.workflow.created",
+            event_message="Workflow created from preset",
+        )
+        workflow = workflow_response.get("workflow")
+        workflow_name = ""
+        if isinstance(workflow, Mapping):
+            workflow_name = str(workflow.get("name") or workflow.get("workflowId") or "").strip()
+        await self._append_assistant_message(
+            updated_session,
+            content=f"已在 Strategy Studio 中创建 Workflow{f'：{workflow_name}' if workflow_name else ''}。",
+            actions=[
+                self._make_action("status", "查看状态", "/status", variant="primary"),
+                self._make_action("artifacts", "查看结果", "/artifacts"),
+            ],
+            state="workflow_ready",
+        )
+
+    async def _update_run_state(
+        self,
+        run: AgentActionRun,
+        *,
+        status: str,
+        progress: int,
+        step_index: int | None,
+        step_status: str | None,
+        event_kind: str,
+        event_message: str,
+    ) -> AgentActionRun:
+        run.status = status
+        run.progress = max(0, min(int(progress), 100))
+        run.updated_at = _now()
+        if step_index is not None and 0 <= step_index < len(run.steps) and step_status is not None:
+            for index, step in enumerate(run.steps):
+                if index < step_index and step.status in {"pending", "running"}:
+                    step.status = "completed"
+                elif index == step_index:
+                    step.status = step_status
+                elif status == "failed" and step.status == "running":
+                    step.status = "failed"
+        saved = await self._run_store.update_run(run)
+        await self._run_store.append_event(
+            run.run_id,
+            AgentRunEvent(
+                eventId=f"evt-{uuid4().hex[:10]}",
+                runId=run.run_id,
+                kind=event_kind,
+                message=event_message,
+                payload={"status": status, "progress": saved.progress},
+                createdAt=saved.updated_at,
+            ),
+        )
+        return saved
+
+    async def _append_assistant_message(
+        self,
+        session: AgentChatSession,
+        *,
+        content: str,
+        actions: list[AgentUiAction] | None = None,
+        state: str | None = None,
+    ) -> AgentChatSession:
+        message = AgentMessage(
+            messageId=f"msg-{uuid4().hex[:10]}",
+            role="assistant",
+            content=content.strip(),
+            createdAt=_now(),
+            actions=actions or [],
+        )
+        session.messages.append(message)
+        session.updated_at = message.created_at
+        if state:
+            session.state = state
+        return await self._session_store.save_session(session)
+
+    async def _save_artifact(
+        self,
+        session: AgentChatSession,
+        artifact: AgentArtifact,
+        *,
+        state: str | None = None,
+    ) -> AgentChatSession:
+        session.artifacts = [
+            item for item in session.artifacts
+            if item.type != artifact.type
+        ]
+        session.artifacts.append(artifact)
+        session.updated_at = artifact.created_at
+        if state:
+            session.state = state
+        return await self._session_store.save_session(session)
+
+    def _build_status_text(self, session: AgentChatSession) -> str:
+        runs = [item for item in self._run_store.list_runs() if item.session_id == session.session_id]
+        if not runs:
+            return f"session={session.session_id}\nstate={session.state}\n暂无 action run。"
+        latest = runs[0]
+        return (
+            f"session={session.session_id}\nstate={session.state}\n"
+            f"run={latest.run_id}\naction={latest.action_id}\nstatus={latest.status}\nprogress={latest.progress}%"
+        )
+
+    def _build_artifact_text(self, session: AgentChatSession) -> str:
+        if not session.artifacts:
+            return "当前 session 还没有 artifacts。"
+        lines = [
+            f"{item.type}: {item.title}"
+            for item in session.artifacts
+        ]
+        return "\n".join(lines)
+
+    def _build_quick_actions(self) -> list[AgentUiAction]:
+        return [
+            self._make_action("help", "帮助", "/help"),
+            self._make_action("examples", "示例", "/examples"),
+            self._make_action("generate_strategy_intent", "生成 Intent", "/generate_strategy_intent", variant="primary"),
+            self._make_action("generate_preset_yaml", "生成 Preset", "/generate_preset_yaml", variant="primary"),
+        ]
+
+    def _build_contextual_actions(self, session: AgentChatSession) -> list[AgentUiAction]:
+        actions = [
+            self._make_action("status", "查看状态", "/status"),
+            self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
+        ]
+        if self._latest_artifact(session, "preset_yaml") is not None:
+            actions.insert(
+                0,
+                self._make_action(
+                    "create_workflow_from_preset",
+                    "创建 Workflow",
+                    "/create_workflow_from_preset",
+                    requires_confirmation=True,
+                    variant="primary",
+                ),
+            )
+            return actions
+        if self._latest_artifact(session, "strategy_intent") is not None:
+            actions.insert(
+                0,
+                self._make_action("generate_preset_yaml", "生成 Preset YAML", "/generate_preset_yaml", variant="primary"),
+            )
+            return actions
+        actions.insert(
+            0,
+            self._make_action("generate_strategy_intent", "生成 Strategy Intent", "/generate_strategy_intent", variant="primary"),
+        )
+        actions.insert(
+            1,
+            self._make_action("generate_preset_yaml", "直接生成 Preset YAML", "/generate_preset_yaml", variant="secondary"),
+        )
+        return actions
+
+    def _make_action(
+        self,
+        action_id: str,
+        label: str,
+        command: str,
+        *,
+        requires_confirmation: bool = False,
+        variant: str = "secondary",
+    ) -> AgentUiAction:
+        return AgentUiAction(
+            actionId=action_id,
+            label=label,
+            command=command,
+            requiresConfirmation=requires_confirmation,
+            variant=variant,
+        )
+
+    def _latest_user_request(self, session: AgentChatSession) -> str:
+        for message in reversed(session.messages):
+            if message.role == "user" and not message.content.strip().startswith("/"):
+                return message.content.strip()
+        return ""
+
+    def _render_conversation(self, session: AgentChatSession) -> str:
+        lines: list[str] = []
+        for message in session.messages[-12:]:
+            lines.append(f"{message.role}: {message.content}")
+        return "\n".join(lines)
+
+    def _latest_artifact(self, session: AgentChatSession, artifact_type: str) -> AgentArtifact | None:
+        for artifact in reversed(session.artifacts):
+            if artifact.type == artifact_type:
+                return artifact
+        return None
+
+    def _artifact_content(self, session: AgentChatSession, artifact_type: str) -> Any:
+        artifact = self._latest_artifact(session, artifact_type)
+        return artifact.content if artifact is not None else None
+
+    @staticmethod
+    def _extract_yaml_text(text: str | None, payload: Any) -> str:
+        if isinstance(payload, Mapping):
+            for key in ("yaml", "preset_yaml", "content", "text"):
+                value = payload.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        raw = (text or "").strip()
+        if not raw:
+            return ""
+        fence_match = re.search(r"```(?:yaml)?\s*([\s\S]+?)```", raw, re.IGNORECASE)
+        if fence_match:
+            return fence_match.group(1).strip()
+        return raw
+
+    async def _fetch_strategy_studio_node_registry(self) -> list[dict[str, Any]]:
+        response = await self._strategy_studio_request("GET", "/strategy-studio/node-registry")
+        items = response.get("items")
+        if isinstance(items, list):
+            return [item for item in items if isinstance(item, Mapping)]
+        return []
+
+    async def _validate_preset_yaml(self, yaml_text: str) -> dict[str, Any]:
+        return await self._strategy_studio_request(
+            "POST",
+            "/strategy-studio/presets/validate",
+            json_payload={"contentType": "yaml", "content": yaml_text},
+        )
+
+    async def _import_preset_yaml(self, yaml_text: str) -> dict[str, Any]:
+        return await self._strategy_studio_request(
+            "POST",
+            "/strategy-studio/presets/import",
+            json_payload={"contentType": "yaml", "content": yaml_text, "conflictPolicy": "overwrite"},
+        )
+
+    async def _install_preset(self, preset_id: str) -> dict[str, Any]:
+        return await self._strategy_studio_request(
+            "POST",
+            f"/strategy-studio/presets/{preset_id}/install",
+            json_payload={},
+        )
+
+    async def _strategy_studio_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        async with httpx.AsyncClient(
+            base_url=self.settings.strategy_studio_url.rstrip("/"),
+            timeout=60.0,
+        ) as client:
+            response = await client.request(
+                method,
+                path,
+                json=json_payload,
+                headers={"Accept": "application/json"},
+            )
+        if response.status_code >= 400:
+            raise RuntimeError(response.text.strip() or f"Strategy Studio request failed: {path}")
+        try:
+            return response.json()
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"Strategy Studio returned invalid JSON for {path}") from exc
+
+    @staticmethod
+    def _read_reference_doc(path: Path) -> str:
+        try:
+            return path.read_text(encoding="utf-8")
+        except Exception:
+            return ""

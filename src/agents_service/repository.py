@@ -158,6 +158,11 @@ class AgentChatSessionStore:
         await self._persist()
         return session.model_copy(deep=True)
 
+    async def save_session(self, session: AgentChatSession) -> AgentChatSession:
+        self._items[session.session_id] = session.model_copy(deep=True)
+        await self._persist()
+        return session.model_copy(deep=True)
+
     async def _persist(self) -> str:
         self._updated_at = _now()
         payload = {
@@ -220,6 +225,16 @@ class AgentRunStore:
         self._events[run.run_id] = [item.model_copy(deep=True) for item in events]
         await self._persist()
         return run.model_copy(deep=True)
+
+    async def update_run(self, run: AgentActionRun) -> AgentActionRun:
+        self._runs[run.run_id] = run.model_copy(deep=True)
+        await self._persist()
+        return run.model_copy(deep=True)
+
+    async def append_event(self, run_id: str, event: AgentRunEvent) -> AgentRunEvent:
+        self._events.setdefault(run_id, []).append(event.model_copy(deep=True))
+        await self._persist()
+        return event.model_copy(deep=True)
 
     async def _persist(self) -> str:
         self._updated_at = _now()

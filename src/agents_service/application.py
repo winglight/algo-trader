@@ -280,6 +280,7 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             registry_store=registry_store,
             session_store=session_store,
             run_store=run_store,
+            llm_service=llm_service,
         )
         app.state.llm_config_store = llm_config_store
         app.state.llm_template_store = llm_template_store

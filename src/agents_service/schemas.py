@@ -33,6 +33,28 @@ class AgentMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"] = "user"
     content: str
     created_at: str = Field(alias="createdAt")
+    actions: list["AgentUiAction"] = Field(default_factory=list)
+
+
+class AgentUiAction(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    action_id: str = Field(alias="actionId")
+    label: str
+    command: str
+    requires_confirmation: bool = Field(default=False, alias="requiresConfirmation")
+    variant: Literal["primary", "secondary"] = "secondary"
+
+
+class AgentArtifact(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    artifact_id: str = Field(alias="artifactId")
+    type: str
+    title: str
+    content: Any = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: str = Field(alias="createdAt")
 
 
 class AgentChatSession(BaseModel):
@@ -43,7 +65,7 @@ class AgentChatSession(BaseModel):
     title: str
     messages: list[AgentMessage] = Field(default_factory=list)
     state: str = "draft"
-    artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    artifacts: list[AgentArtifact] = Field(default_factory=list)
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
 
@@ -126,4 +148,3 @@ class HealthResponse(BaseModel):
     status: str
     service: str
     timestamp: datetime
-
