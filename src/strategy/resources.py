@@ -1411,11 +1411,49 @@ class StrategyMarketDataCoordinator:
 
     @staticmethod
     def _clone_subscriber_entry(entry: Any) -> dict[str, Any]:
+        def _normalize(payload: dict[str, Any]) -> dict[str, Any]:
+            if "owner_id" not in payload and "ownerId" in payload:
+                payload["owner_id"] = payload.get("ownerId")
+            if ("pushed_at" not in payload or payload.get("pushed_at") is None) and "pushedAt" in payload:
+                payload["pushed_at"] = payload.get("pushedAt")
+            if ("subscribed_at" not in payload or payload.get("subscribed_at") is None) and "subscribedAt" in payload:
+                payload["subscribed_at"] = payload.get("subscribedAt")
+            if ("timeframe" not in payload or payload.get("timeframe") is None) and "bar_timeframe" in payload:
+                payload["timeframe"] = payload.get("bar_timeframe")
+            attachments = payload.get("attachments")
+            if (
+                (payload.get("pushed_at") is None or payload.get("subscribed_at") is None or payload.get("timeframe") is None)
+                and isinstance(attachments, Sequence)
+                and not isinstance(attachments, (str, bytes, bytearray))
+            ):
+                latest_pushed: Any = payload.get("pushed_at")
+                earliest_subscribed: Any = payload.get("subscribed_at")
+                timeframe_value: Any = payload.get("timeframe")
+                for attachment in attachments:
+                    if not isinstance(attachment, Mapping):
+                        continue
+                    if timeframe_value is None:
+                        timeframe_value = attachment.get("timeframe") or attachment.get("bar_timeframe")
+                        attachment_metadata = attachment.get("metadata")
+                        if timeframe_value is None and isinstance(attachment_metadata, Mapping):
+                            timeframe_value = attachment_metadata.get("timeframe") or attachment_metadata.get("bar_timeframe")
+                    if latest_pushed is None:
+                        latest_pushed = attachment.get("pushed_at") or attachment.get("pushedAt")
+                    if earliest_subscribed is None:
+                        earliest_subscribed = attachment.get("subscribed_at") or attachment.get("subscribedAt")
+                if payload.get("timeframe") is None and timeframe_value is not None:
+                    payload["timeframe"] = timeframe_value
+                if payload.get("pushed_at") is None and latest_pushed is not None:
+                    payload["pushed_at"] = latest_pushed
+                if payload.get("subscribed_at") is None and earliest_subscribed is not None:
+                    payload["subscribed_at"] = earliest_subscribed
+            return payload
+
         if isinstance(entry, Mapping):
-            return {key: value for key, value in entry.items()}
+            return _normalize({key: value for key, value in entry.items()})
         model_dump = getattr(entry, "model_dump", None)
         if callable(model_dump):  # pragma: no cover - defensive for pydantic models
-            return dict(model_dump())
+            return _normalize(dict(model_dump()))
         payload: dict[str, Any] = {}
         for key in (
             "stream",
@@ -1425,14 +1463,18 @@ class StrategyMarketDataCoordinator:
             "reference_count",
             "name",
             "subscribed_at",
+            "subscribedAt",
             "pushed_at",
+            "pushedAt",
             "features",
             "attachments",
             "metadata",
+            "timeframe",
+            "bar_timeframe",
         ):
             if hasattr(entry, key):
                 payload[key] = getattr(entry, key)
-        return payload
+        return _normalize(payload)
 
     def _extract_owned_subscribers(self, entries: Sequence[Any] | None) -> list[dict[str, Any]]:
         owned: list[dict[str, Any]] = []
@@ -2344,6 +2386,7 @@ class StrategyMarketDataCoordinator:
             throttles=self._throttles,
             channels=channels,
             metadata=metadata_payload,
+            bar_timeframe=timeframe,
             force_restart=True,
         )
 
