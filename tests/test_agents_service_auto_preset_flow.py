@@ -110,6 +110,8 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
     assert artifact_types == ["strategy_intent", "preset_yaml", "preset_validation"]
     assert any("开始生成 `Preset YAML`" in message.content for message in final_session.messages)
     assert any("已生成并校验 Preset YAML" in message.content for message in final_session.messages)
+    preset_call_files = service._llm_service.calls[1]["variables"]["files"]  # type: ignore[attr-defined,index]
+    assert any(item["name"] == "strategy_intent.json" for item in preset_call_files)
 
     action_labels = [action.label for message in final_session.messages for action in message.actions]
     assert "查看进度" not in action_labels
@@ -158,7 +160,7 @@ async def test_failed_intent_run_exposes_retry_buttons_without_starting_preset(
     final_session = service.get_session(session.session_id)
     assert final_session.state == "failed"
     action_labels = [action.label for action in final_session.messages[-1].actions]
-    assert action_labels == ["生成 Strategy Intent", "生成 Preset YAML"]
+    assert action_labels == ["生成 Strategy Intent"]
     assert "查看进度" not in action_labels
     assert len(service.list_runs().items) == 1
     assert service.list_runs().items[0].action_id == "generate_strategy_intent"
