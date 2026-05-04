@@ -1633,6 +1633,68 @@
       "finishedAt": "2026-05-01T15:02:03.318454+00:00",
       "estimatedDurationMs": 28000,
       "error": "preset validation failed: [{'severity': 'error', 'path': 'preset', 'message': \"44 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.7.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.8.nodeId\\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.9.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.10.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.7.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.8.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.9.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.10.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]"
+    },
+    {
+      "runId": "agent-run-da0af33ed444",
+      "sessionId": "agent-session-685b451d5c32",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-01T15:05:15.304322+00:00",
+      "updatedAt": "2026-05-01T15:06:23.031006+00:00",
+      "startedAt": "2026-05-01T15:05:15.320330+00:00",
+      "finishedAt": "2026-05-01T15:06:23.031006+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "preset response did not return JSON object"
+    },
+    {
+      "runId": "agent-run-b9b3061df46c",
+      "sessionId": "agent-session-685b451d5c32",
+      "agentId": "strategy_studio_agent",
+      "actionId": "create_workflow_from_preset",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_preset",
+          "title": "Load preset",
+          "status": "completed"
+        },
+        {
+          "stepId": "prepare_parameters",
+          "title": "Resolve preset parameters",
+          "status": "completed"
+        },
+        {
+          "stepId": "call_strategy_studio",
+          "title": "Call Strategy Studio",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-01T15:08:09.383711+00:00",
+      "updatedAt": "2026-05-01T15:08:09.994979+00:00",
+      "startedAt": "2026-05-01T15:08:09.403593+00:00",
+      "finishedAt": "2026-05-01T15:08:09.994979+00:00",
+      "estimatedDurationMs": 20000,
+      "error": null
     }
   ],
   "events": {
@@ -4040,7 +4102,119 @@
         },
         "createdAt": "2026-05-01T15:02:03.318454+00:00"
       }
+    ],
+    "agent-run-da0af33ed444": [
+      {
+        "eventId": "evt-40c33d4210",
+        "runId": "agent-run-da0af33ed444",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-685b451d5c32",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-01T15:05:15.304322+00:00"
+      },
+      {
+        "eventId": "evt-e721d62d6a",
+        "runId": "agent-run-da0af33ed444",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T15:05:15.320330+00:00"
+      },
+      {
+        "eventId": "evt-ec998290fc",
+        "runId": "agent-run-da0af33ed444",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-01T15:05:15.350530+00:00"
+      },
+      {
+        "eventId": "evt-60018a4980",
+        "runId": "agent-run-da0af33ed444",
+        "kind": "run.failed",
+        "message": "preset response did not return JSON object",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "preset response did not return JSON object"
+        },
+        "createdAt": "2026-05-01T15:06:23.031006+00:00"
+      }
+    ],
+    "agent-run-b9b3061df46c": [
+      {
+        "eventId": "evt-6419dc5fb6",
+        "runId": "agent-run-b9b3061df46c",
+        "kind": "run.created",
+        "message": "Queued action create_workflow_from_preset for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-685b451d5c32",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-01T15:08:09.383711+00:00"
+      },
+      {
+        "eventId": "evt-f0dc57a07b",
+        "runId": "agent-run-b9b3061df46c",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-01T15:08:09.403593+00:00"
+      },
+      {
+        "eventId": "evt-08ebc8a89d",
+        "runId": "agent-run-b9b3061df46c",
+        "kind": "agent.preset.import.requested",
+        "message": "Importing preset into Strategy Studio",
+        "payload": {
+          "status": "running",
+          "progress": 45,
+          "error": null
+        },
+        "createdAt": "2026-05-01T15:08:09.415284+00:00"
+      },
+      {
+        "eventId": "evt-894f83c77f",
+        "runId": "agent-run-b9b3061df46c",
+        "kind": "agent.workflow.create.requested",
+        "message": "Creating workflow from imported preset",
+        "payload": {
+          "status": "running",
+          "progress": 75,
+          "error": null
+        },
+        "createdAt": "2026-05-01T15:08:09.440295+00:00"
+      },
+      {
+        "eventId": "evt-91fb8a753c",
+        "runId": "agent-run-b9b3061df46c",
+        "kind": "agent.workflow.created",
+        "message": "Workflow created from preset",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-01T15:08:09.994979+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-01T15:02:03.323141+00:00"
+  "updatedAt": "2026-05-01T15:08:10.000399+00:00"
 }

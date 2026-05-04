@@ -4916,9 +4916,219 @@
               "variant": "primary"
             }
           ]
+        },
+        {
+          "messageId": "msg-a2fcc63dde",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-01T15:05:15.284438+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-939a4162aa",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-01T15:05:15.312403+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-9685aee375",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset response did not return JSON object\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-01T15:06:23.054288+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-fc11b89cf3",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-01T15:06:40.147928+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-4d0c5ec79d",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent",
+          "createdAt": "2026-05-01T15:06:40.155691+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-8957c3529c",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"stock_swing_trend_breakout_research\",\"version\":\"1.0.0\",\"name\":\"Stock Swing Trend Breakout Research\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"workflow\":{\"workflowId\":\"stock_swing_trend_breakout_research\",\"name\":\"Stock Swing Trend Breakout Research\",\"metadata\":{\"mode\":\"research\",\"instrument\":\"stocks\",\"style\":\"swing_trend_breakout\",\"direction\":\"long_only\"},\"nodes\":[{\"id\":\"daily_bars\",\"type\":\"source.market_bars\",\"title\":\"Daily Market Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"1d\",\"lookbackBars\":260,\"dataMode\":\"historical\",\"instrument\":\"stock\"}},{\"id\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\"}},{\"id\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{}},{\"id\":\"indicator_pack\",\"type\":\"feature.indicator_pack\",\"title\":\"Daily Indicator Pack\",\"config\":{\"hmaLen\":20,\"rsiLen\":14,\"adxLen\":14,\"adxSmooth\":14,\"emaLengths\":[8],\"smaLengths\":[200],\"volumeLookbackBars\":20}},{\"id\":\"swing_signal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"Swing Signal Rule Engine\",\"config\":{\"mode\":\"research\",\"direction\":\"long_only\",\"rules\":{\"universeFilters\":{\"minMarketCapUsd\":1000000000,\"minPriceUsd\":5,\"minDayGainPct\":3,\"minDayVolume\":20000,\"preferredRelativeVolumeMin\":2},\"trendFilters\":{\"preferCloseAboveSma200\":true,\"requireMomentumNearEma8\":true,\"avoidExtendedAboveEma8\":true},\"entryPatterns\":[\"gap_breakout_with_volume\",\"downtrend_break_and_sma200_reclaim\",\"oversold_reclaim_ema8\"],\"entryTiming\":{\"preferredReviewWindow\":\"US regular session after 11:00 ET\",\"preferPullbackTo\":\"ema8\",\"allowChase\":false},\"exitRules\":{\"takeProfitReference\":\"daily_resistance\",\"scaleOutFraction\":0.25,\"trailWhenExtendedFrom\":\"ema8\"},\"riskRules\":{\"stopReference\":\"recent_daily_support\",\"oversoldReclaimStop\":\"entry_day_low_close_break\",\"qualityOverQuantity\":true}}}},{\"id\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Research Signal Guardrails\",\"config\":{\"mode\":\"research\",\"maxPositions\":3,\"allowLiveOrders\":false,\"requireManualReview\":true,\"maxNewSignalsPerRun\":5}},{\"id\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"mode\":\"research\",\"publishable\":false,\"requiresReview\":true}}],\"edges\":[{\"id\":\"e_daily_bars_to_indicator_pack\",\"from\":\"daily_bars\",\"fromPath\":\"$.data\",\"to\":\"indicator_pack\",\"toPath\":\"$.inputs.bars\"},{\"id\":\"e_indicator_pack_to_signal_rules\",\"from\":\"indicator_pack\",\"fromPath\":\"$.data\",\"to\":\"swing_signal_rules\",\"toPath\":\"$.inputs.features\"},{\"id\":\"e_signal_rules_to_guardrails_decision\",\"from\":\"swing_signal_rules\",\"fromPath\":\"$.data\",\"to\":\"signal_guardrails\",\"toPath\":\"$.inputs.decision\"},{\"id\":\"e_market_quote_to_guardrails_market\",\"from\":\"market_quote\",\"fromPath\":\"$.data\",\"to\":\"signal_guardrails\",\"toPath\":\"$.inputs.market\"},{\"id\":\"e_account_positions_to_guardrails_account\",\"from\":\"account_positions\",\"fromPath\":\"$.data\",\"to\":\"signal_guardrails\",\"toPath\":\"$.inputs.account\"},{\"id\":\"e_guardrails_to_trade_signal_batch\",\"from\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"to\":\"trade_signal_batch\",\"toPath\":\"$.inputs.decision\"}],\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"stocks\",\"timeframe\":\"1d\",\"duration\":\"260 D\",\"subscriptionTargets\":[{\"nodeId\":\"daily_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"1d\",\"dataMode\":\"historical\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"dataMode\":\"snapshot\"}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":false,\"requiresReview\":true,\"sourceNodeId\":\"trade_signal_batch\"}},\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Stock Symbol\",\"component\":\"text\",\"default\":\"SPY\"}]}},\"summary\":\"生成了一个 research 模式、需人工复核的股票波段趋势突破 Preset。\"}",
+          "createdAt": "2026-05-01T15:07:00.162210+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-573dbdcd08",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': \"26 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.2.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.0.nodeId\\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ... 'instrument': 'stock'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.nodeId\\n  Field required [type=missing, input_value={'id': 'market_quote', 't...'symbol': '{{symbol}}'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.nodeId\\n  Field required [type=missing, input_value={'id': 'account_positions...Snapshot', 'config': {}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.nodeId\\n  Field required [type=missing, input_value={'id': 'indicator_pack', ...olumeLookbackBars': 20}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.nodeId\\n  Field required [type=missing, input_value={'id': 'swing_signal_rule...yOverQuantity': True}}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.nodeId\\n  Field required [type=missing, input_value={'id': 'signal_guardrails...axNewSignalsPerRun': 5}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.nodeId\\n  Field required [type=missing, input_value={'id': 'trade_signal_batc...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_i...oPath': '$.inputs.bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_i...oPath': '$.inputs.bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_i...oPath': '$.inputs.bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_indicator_pack_...h': '$.inputs.features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_indicator_pack_...h': '$.inputs.features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_indicator_pack_...h': '$.inputs.features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_rules_to...h': '$.inputs.decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_signal_rules_to...h': '$.inputs.decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_signal_rules_to...h': '$.inputs.decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_market_quote_to...ath': '$.inputs.market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_market_quote_to...ath': '$.inputs.market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_market_quote_to...ath': '$.inputs.market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_account_positio...th': '$.inputs.account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_account_positio...th': '$.inputs.account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_account_positio...th': '$.inputs.account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_t...h': '$.inputs.decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_t...h': '$.inputs.decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_t...h': '$.inputs.decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]。请修正后重新发送。",
+          "createdAt": "2026-05-01T15:07:00.197423+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-fa95169cf6",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"stock_swing_trend_breakout_research\",\"version\":\"1.0.0\",\"name\":\"Stock Swing Trend Breakout Research\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Stock Symbol\",\"component\":\"text\",\"default\":\"SPY\"}]},\"workflow\":{\"workflowId\":\"stock_swing_trend_breakout_research\",\"name\":\"Stock Swing Trend Breakout Research\",\"metadata\":{\"mode\":\"research\",\"instrument\":\"stocks\",\"style\":\"swing_trend_breakout\",\"direction\":\"long_only\"},\"nodes\":[{\"nodeId\":\"daily_bars\",\"type\":\"source.market_bars\",\"title\":\"Daily Market Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"1d\",\"lookbackBars\":260,\"dataMode\":\"historical\",\"instrument\":\"stock\"}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\"}},{\"nodeId\":\"indicator_pack\",\"type\":\"feature.indicator_pack\",\"title\":\"Daily Indicator Pack\",\"config\":{\"hmaLen\":20,\"rsiLen\":14,\"adxLen\":14,\"adxSmooth\":14,\"emaLengths\":[8],\"smaLengths\":[200],\"volumeLookbackBars\":20}},{\"nodeId\":\"swing_signal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"Swing Signal Rule Engine\",\"config\":{\"mode\":\"research\",\"direction\":\"long_only\",\"rules\":{\"universeFilters\":{\"minMarketCapUsd\":1000000000,\"minPriceUsd\":5,\"minDayGainPct\":3,\"minDayVolume\":20000,\"preferredRelativeVolumeMin\":2},\"trendFilters\":{\"preferCloseAboveSma200\":true,\"requireMomentumNearEma8\":true,\"avoidExtendedAboveEma8\":true},\"entryPatterns\":[\"gap_breakout_with_volume\",\"downtrend_break_and_sma200_reclaim\",\"oversold_reclaim_ema8\"],\"entryTiming\":{\"preferredReviewWindow\":\"US regular session after 11:00 ET\",\"preferPullbackTo\":\"ema8\",\"allowChase\":false},\"exitRules\":{\"takeProfitReference\":\"daily_resistance\",\"scaleOutFraction\":0.25,\"trailWhenExtendedFrom\":\"ema8\"},\"riskRules\":{\"stopReference\":\"recent_daily_support\",\"oversoldReclaimStop\":\"entry_day_low_close_break\",\"qualityOverQuantity\":true}}}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Research Signal Guardrails\",\"config\":{\"mode\":\"research\",\"maxPositions\":3,\"allowLiveOrders\":false,\"requireManualReview\":true,\"maxNewSignalsPerRun\":5}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"mode\":\"research\",\"publishable\":false,\"requiresReview\":true}}],\"edges\":[{\"edgeId\":\"daily_bars_to_indicator_pack\",\"fromNodeId\":\"daily_bars\",\"fromPath\":\"$.data\",\"toNodeId\":\"indicator_pack\",\"toInputKey\":\"bars\"},{\"edgeId\":\"indicator_pack_to_signal_rules\",\"fromNodeId\":\"indicator_pack\",\"fromPath\":\"$.data\",\"toNodeId\":\"swing_signal_rules\",\"toInputKey\":\"features\"},{\"edgeId\":\"signal_rules_to_guardrails_decision\",\"fromNodeId\":\"swing_signal_rules\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"market_quote_to_guardrails_market\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_positions_to_guardrails_account\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_trade_signal_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"}],\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"stocks\",\"timeframe\":\"1d\",\"duration\":\"260 D\",\"subscriptionTargets\":[{\"nodeId\":\"daily_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"1d\",\"dataMode\":\"historical\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"symbol\":\"{{symbol}}\",\"dataMode\":\"snapshot\"}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":false,\"requiresReview\":true,\"sourceNodeId\":\"trade_signal_batch\"}}},\"summary\":\"修正为使用 nodeId、fromNodeId、toNodeId、toInputKey 和完整 subscriptionTargets 的 research 模式股票波段 Preset。\"}",
+          "createdAt": "2026-05-01T15:07:49.329634+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-f996937353",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-01T15:07:49.389342+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-d9d9546409",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-01T15:07:55.107237+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-c94b63019a",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent\npreset_yaml: Preset JSON\npreset_validation: Preset Validation",
+          "createdAt": "2026-05-01T15:07:55.116920+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-6c6a69b1e4",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-01T15:08:09.375160+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-5f856649af",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-01T15:08:09.392596+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-c951977840",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：Stock Swing Trend Breakout Research Workflow。",
+          "createdAt": "2026-05-01T15:08:10.005304+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-36bbfbfbeb",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-01T15:08:12.783526+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-3a44a28d4d",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent\npreset_yaml: Preset JSON\npreset_validation: Preset Validation\nworkflow_summary: Workflow Summary",
+          "createdAt": "2026-05-01T15:08:12.792735+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
         }
       ],
-      "state": "awaiting_manual_preset_yaml",
+      "state": "workflow_ready",
       "artifacts": [
         {
           "artifactId": "artifact-cf9bef304c",
@@ -4980,31 +5190,730 @@
           "createdAt": "2026-05-01T15:02:03.118159+00:00"
         },
         {
-          "artifactId": "artifact-370b8e1744",
+          "artifactId": "artifact-e316b22704",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "preset": {
+              "id": "stock_swing_trend_breakout_research",
+              "version": "1.0.0",
+              "name": "Stock Swing Trend Breakout Research",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true
+              },
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Stock Symbol",
+                    "component": "text",
+                    "default": "SPY"
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "stock_swing_trend_breakout_research",
+                "name": "Stock Swing Trend Breakout Research",
+                "metadata": {
+                  "mode": "research",
+                  "instrument": "stocks",
+                  "style": "swing_trend_breakout",
+                  "direction": "long_only"
+                },
+                "nodes": [
+                  {
+                    "nodeId": "daily_bars",
+                    "type": "source.market_bars",
+                    "title": "Daily Market Bars",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "1d",
+                      "lookbackBars": 260,
+                      "dataMode": "historical",
+                      "instrument": "stock"
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}"
+                    }
+                  },
+                  {
+                    "nodeId": "indicator_pack",
+                    "type": "feature.indicator_pack",
+                    "title": "Daily Indicator Pack",
+                    "config": {
+                      "hmaLen": 20,
+                      "rsiLen": 14,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "emaLengths": [
+                        8
+                      ],
+                      "smaLengths": [
+                        200
+                      ],
+                      "volumeLookbackBars": 20
+                    }
+                  },
+                  {
+                    "nodeId": "swing_signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Swing Signal Rule Engine",
+                    "config": {
+                      "mode": "research",
+                      "direction": "long_only",
+                      "rules": {
+                        "universeFilters": {
+                          "minMarketCapUsd": 1000000000,
+                          "minPriceUsd": 5,
+                          "minDayGainPct": 3,
+                          "minDayVolume": 20000,
+                          "preferredRelativeVolumeMin": 2
+                        },
+                        "trendFilters": {
+                          "preferCloseAboveSma200": true,
+                          "requireMomentumNearEma8": true,
+                          "avoidExtendedAboveEma8": true
+                        },
+                        "entryPatterns": [
+                          "gap_breakout_with_volume",
+                          "downtrend_break_and_sma200_reclaim",
+                          "oversold_reclaim_ema8"
+                        ],
+                        "entryTiming": {
+                          "preferredReviewWindow": "US regular session after 11:00 ET",
+                          "preferPullbackTo": "ema8",
+                          "allowChase": false
+                        },
+                        "exitRules": {
+                          "takeProfitReference": "daily_resistance",
+                          "scaleOutFraction": 0.25,
+                          "trailWhenExtendedFrom": "ema8"
+                        },
+                        "riskRules": {
+                          "stopReference": "recent_daily_support",
+                          "oversoldReclaimStop": "entry_day_low_close_break",
+                          "qualityOverQuantity": true
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Research Signal Guardrails",
+                    "config": {
+                      "mode": "research",
+                      "maxPositions": 3,
+                      "allowLiveOrders": false,
+                      "requireManualReview": true,
+                      "maxNewSignalsPerRun": 5
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "config": {
+                      "mode": "research",
+                      "publishable": false,
+                      "requiresReview": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "edgeId": "daily_bars_to_indicator_pack",
+                    "fromNodeId": "daily_bars",
+                    "fromPath": "$.data",
+                    "toNodeId": "indicator_pack",
+                    "toInputKey": "bars"
+                  },
+                  {
+                    "edgeId": "indicator_pack_to_signal_rules",
+                    "fromNodeId": "indicator_pack",
+                    "fromPath": "$.data",
+                    "toNodeId": "swing_signal_rules",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "edgeId": "signal_rules_to_guardrails_decision",
+                    "fromNodeId": "swing_signal_rules",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision"
+                  },
+                  {
+                    "edgeId": "market_quote_to_guardrails_market",
+                    "fromNodeId": "market_quote",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market"
+                  },
+                  {
+                    "edgeId": "account_positions_to_guardrails_account",
+                    "fromNodeId": "account_positions",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account"
+                  },
+                  {
+                    "edgeId": "guardrails_to_trade_signal_batch",
+                    "fromNodeId": "signal_guardrails",
+                    "fromPath": "$.data",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision"
+                  }
+                ],
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "instrument": "stocks",
+                  "timeframe": "1d",
+                  "duration": "260 D",
+                  "subscriptionTargets": [
+                    {
+                      "nodeId": "daily_bars",
+                      "nodeType": "source.market_bars",
+                      "symbol": "{{symbol}}",
+                      "timeframe": "1d",
+                      "dataMode": "historical"
+                    },
+                    {
+                      "nodeId": "market_quote",
+                      "nodeType": "source.market_quote",
+                      "symbol": "{{symbol}}",
+                      "dataMode": "snapshot"
+                    },
+                    {
+                      "nodeId": "account_positions",
+                      "nodeType": "source.account_positions",
+                      "symbol": "{{symbol}}",
+                      "dataMode": "snapshot"
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": false,
+                  "requiresReview": true,
+                  "sourceNodeId": "trade_signal_batch"
+                }
+              }
+            },
+            "summary": "修正为使用 nodeId、fromNodeId、toNodeId、toInputKey 和完整 subscriptionTargets 的 research 模式股票波段 Preset。"
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-01T15:07:49.371839+00:00"
+        },
+        {
+          "artifactId": "artifact-4e6a91ebf2",
           "type": "preset_validation",
           "title": "Preset Validation",
           "content": {
-            "ok": false,
-            "presetId": null,
-            "issues": [
-              {
-                "severity": "error",
-                "path": "preset",
-                "message": "44 validation errors for StrategyStudioPreset\nworkflow.nodes.0.nodeId\n  Field required [type=missing, input_value={'id': 'daily_bars', 'typ...nd_support_resistance'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.1.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_context_ba...me_trend_confirmation'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.2.nodeId\n  Field required [type=missing, input_value={'id': 'quote_snapshot', ..._and_session_snapshot'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.3.nodeId\n  Field required [type=missing, input_value={'id': 'news_fetch', 'typ...tive_catalyst_context'}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.4.nodeId\n  Field required [type=missing, input_value={'id': 'daily_indicators'...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.5.nodeId\n  Field required [type=missing, input_value={'id': 'weekly_indicators...lumeBaselineBars': 50}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.6.nodeId\n  Field required [type=missing, input_value={'id': 'news_sentiment', ...e, 'allowNoNews': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.7.nodeId\n  Field required [type=missing, input_value={'id': 'swing_decision', ...'{{review_after_et}}'}}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.8.nodeId\n  Field required [type=missing, input_value={'id': 'guardrails', 'typ...er or production use']}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.9.nodeId\n  Field required [type=missing, input_value={'id': 'signal_batch', 't...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.nodes.10.nodeId\n  Field required [type=missing, input_value={'id': 'trade_plan', 'typ...'requiresReview': True}}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.0.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_bars_to_d...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.1.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_bars_to_...ators', 'toKey': 'bars'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.2.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_fetch_to_n...nt', 'toKey': 'content'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toNodeId\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.3.toInputKey\n  Field required [type=missing, input_value={'id': 'e_daily_indicator...ey': 'daily_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toNodeId\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.4.toInputKey\n  Field required [type=missing, input_value={'id': 'e_weekly_indicato...y': 'weekly_indicators'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.5.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_decisi...oKey': 'quote_snapshot'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toNodeId\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.6.toInputKey\n  Field required [type=missing, input_value={'id': 'e_news_sentiment_...oKey': 'news_sentiment'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toNodeId\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.7.toInputKey\n  Field required [type=missing, input_value={'id': 'e_decision_to_gua...s', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toNodeId\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.8.toInputKey\n  Field required [type=missing, input_value={'id': 'e_quote_to_guardr...ils', 'toKey': 'market'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toNodeId\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.9.toInputKey\n  Field required [type=missing, input_value={'id': 'e_guardrails_to_s...h', 'toKey': 'decision'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.fromNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toNodeId\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\nworkflow.edges.10.toInputKey\n  Field required [type=missing, input_value={'id': 'e_signal_batch_to...n', 'toKey': 'strategy'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.12/v/missing"
-              }
-            ],
-            "normalizedPreset": null
+            "ok": true,
+            "presetId": "stock_swing_trend_breakout_research",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "stock_swing_trend_breakout_research",
+              "version": "1.0.0",
+              "name": "Stock Swing Trend Breakout Research",
+              "category": "general",
+              "description": null,
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true
+              },
+              "tags": [],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Stock Symbol",
+                    "component": "text",
+                    "default": "SPY"
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "stock_swing_trend_breakout_research",
+                "name": "Stock Swing Trend Breakout Research",
+                "category": "general",
+                "description": null,
+                "tags": [],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "1d",
+                  "duration": "260 D",
+                  "timezone": null,
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "1d",
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": false
+                },
+                "nodes": [
+                  {
+                    "nodeId": "daily_bars",
+                    "type": "source.market_bars",
+                    "title": "Daily Market Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "1d",
+                      "lookbackBars": 260,
+                      "dataMode": "historical",
+                      "instrument": "stock"
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}"
+                    }
+                  },
+                  {
+                    "nodeId": "indicator_pack",
+                    "type": "feature.indicator_pack",
+                    "title": "Daily Indicator Pack",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "hmaLen": 20,
+                      "rsiLen": 14,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "emaLengths": [
+                        8
+                      ],
+                      "smaLengths": [
+                        200
+                      ],
+                      "volumeLookbackBars": 20
+                    }
+                  },
+                  {
+                    "nodeId": "swing_signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Swing Signal Rule Engine",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "mode": "research",
+                      "direction": "long_only",
+                      "rules": {
+                        "universeFilters": {
+                          "minMarketCapUsd": 1000000000,
+                          "minPriceUsd": 5,
+                          "minDayGainPct": 3,
+                          "minDayVolume": 20000,
+                          "preferredRelativeVolumeMin": 2
+                        },
+                        "trendFilters": {
+                          "preferCloseAboveSma200": true,
+                          "requireMomentumNearEma8": true,
+                          "avoidExtendedAboveEma8": true
+                        },
+                        "entryPatterns": [
+                          "gap_breakout_with_volume",
+                          "downtrend_break_and_sma200_reclaim",
+                          "oversold_reclaim_ema8"
+                        ],
+                        "entryTiming": {
+                          "preferredReviewWindow": "US regular session after 11:00 ET",
+                          "preferPullbackTo": "ema8",
+                          "allowChase": false
+                        },
+                        "exitRules": {
+                          "takeProfitReference": "daily_resistance",
+                          "scaleOutFraction": 0.25,
+                          "trailWhenExtendedFrom": "ema8"
+                        },
+                        "riskRules": {
+                          "stopReference": "recent_daily_support",
+                          "oversoldReclaimStop": "entry_day_low_close_break",
+                          "qualityOverQuantity": true
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Research Signal Guardrails",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "mode": "research",
+                      "maxPositions": 3,
+                      "allowLiveOrders": false,
+                      "requireManualReview": true,
+                      "maxNewSignalsPerRun": 5
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "mode": "research",
+                      "publishable": false,
+                      "requiresReview": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "daily_bars",
+                    "toNodeId": "indicator_pack",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "indicator_pack",
+                    "toNodeId": "swing_signal_rules",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "swing_signal_rules",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "market_quote",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "account_positions",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "signal_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  }
+                ],
+                "outputNodeId": null,
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "mode": "research",
+                  "instrument": "stocks",
+                  "style": "swing_trend_breakout",
+                  "direction": "long_only"
+                }
+              },
+              "source": null,
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
           },
           "metadata": {
-            "runId": "agent-run-a141be9c8055",
+            "source": "manual_user_input",
             "contentType": "json"
           },
-          "createdAt": "2026-05-01T15:02:03.308550+00:00"
+          "createdAt": "2026-05-01T15:07:49.371880+00:00"
+        },
+        {
+          "artifactId": "artifact-da38c0b349",
+          "type": "workflow_summary",
+          "title": "Workflow Summary",
+          "content": {
+            "presetId": "stock_swing_trend_breakout_research",
+            "workflow": {
+              "workflowId": "wf-07f03ff3af",
+              "name": "Stock Swing Trend Breakout Research Workflow",
+              "category": "general",
+              "description": null,
+              "tags": [],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "timeframe": "1d",
+                "duration": "260 D",
+                "timezone": null,
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": "{{SYMBOL}}:bars:1d",
+                    "symbol": "{{symbol}}",
+                    "stream": "bars",
+                    "timeframe": "1d",
+                    "historyLookback": "260 D",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": false
+              },
+              "nodes": [
+                {
+                  "nodeId": "daily_bars",
+                  "type": "source.market_bars",
+                  "title": "Daily Market Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "1d",
+                    "lookbackBars": 260,
+                    "dataMode": "historical",
+                    "instrument": "stock"
+                  }
+                },
+                {
+                  "nodeId": "market_quote",
+                  "type": "source.market_quote",
+                  "title": "Market Quote Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}"
+                  }
+                },
+                {
+                  "nodeId": "account_positions",
+                  "type": "source.account_positions",
+                  "title": "Account Positions Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}"
+                  }
+                },
+                {
+                  "nodeId": "indicator_pack",
+                  "type": "feature.indicator_pack",
+                  "title": "Daily Indicator Pack",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "hmaLen": 20,
+                    "rsiLen": 14,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "emaLengths": [
+                      8
+                    ],
+                    "smaLengths": [
+                      200
+                    ],
+                    "volumeLookbackBars": 20
+                  }
+                },
+                {
+                  "nodeId": "swing_signal_rules",
+                  "type": "decision.signal_rule_engine",
+                  "title": "Swing Signal Rule Engine",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "mode": "research",
+                    "direction": "long_only",
+                    "rules": {
+                      "universeFilters": {
+                        "minMarketCapUsd": 1000000000,
+                        "minPriceUsd": 5,
+                        "minDayGainPct": 3,
+                        "minDayVolume": 20000,
+                        "preferredRelativeVolumeMin": 2
+                      },
+                      "trendFilters": {
+                        "preferCloseAboveSma200": true,
+                        "requireMomentumNearEma8": true,
+                        "avoidExtendedAboveEma8": true
+                      },
+                      "entryPatterns": [
+                        "gap_breakout_with_volume",
+                        "downtrend_break_and_sma200_reclaim",
+                        "oversold_reclaim_ema8"
+                      ],
+                      "entryTiming": {
+                        "preferredReviewWindow": "US regular session after 11:00 ET",
+                        "preferPullbackTo": "ema8",
+                        "allowChase": false
+                      },
+                      "exitRules": {
+                        "takeProfitReference": "daily_resistance",
+                        "scaleOutFraction": 0.25,
+                        "trailWhenExtendedFrom": "ema8"
+                      },
+                      "riskRules": {
+                        "stopReference": "recent_daily_support",
+                        "oversoldReclaimStop": "entry_day_low_close_break",
+                        "qualityOverQuantity": true
+                      }
+                    }
+                  }
+                },
+                {
+                  "nodeId": "signal_guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Research Signal Guardrails",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "mode": "research",
+                    "maxPositions": 3,
+                    "allowLiveOrders": false,
+                    "requireManualReview": true,
+                    "maxNewSignalsPerRun": 5
+                  }
+                },
+                {
+                  "nodeId": "trade_signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "mode": "research",
+                    "publishable": false,
+                    "requiresReview": true
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "daily_bars",
+                  "toNodeId": "indicator_pack",
+                  "toInputKey": "bars",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "indicator_pack",
+                  "toNodeId": "swing_signal_rules",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "swing_signal_rules",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "market_quote",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "market",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "account_positions",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "account",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "signal_guardrails",
+                  "toNodeId": "trade_signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                }
+              ],
+              "outputNodeId": null,
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "mode": "research",
+                "instrument": "stocks",
+                "style": "swing_trend_breakout",
+                "direction": "long_only"
+              }
+            },
+            "sourceWorkspaceId": "strategy-studio-20260424122950-c8a04c",
+            "updatedAt": "2026-05-01T15:08:09.530872+00:00"
+          },
+          "metadata": {
+            "runId": "agent-run-b9b3061df46c",
+            "presetId": "stock_swing_trend_breakout_research"
+          },
+          "createdAt": "2026-05-01T15:08:09.986481+00:00"
         }
       ],
       "createdAt": "2026-05-01T15:02:02.961593+00:00",
-      "updatedAt": "2026-05-01T15:02:03.328204+00:00"
+      "updatedAt": "2026-05-01T15:08:12.792735+00:00"
     }
   ],
-  "updatedAt": "2026-05-01T15:02:03.328287+00:00"
+  "updatedAt": "2026-05-01T15:08:12.793117+00:00"
 }
