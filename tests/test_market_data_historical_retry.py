@@ -39,6 +39,44 @@ class _RetryingHistoricalClient:
         ]
 
 
+class _RecordingHistoricalClient:
+    def __init__(self):
+        self.calls: list[dict[str, object]] = []
+
+    async def get_historical_data(
+        self,
+        contract,
+        *,
+        end_datetime=None,
+        duration=None,
+        bar_size=None,
+        what_to_show=None,
+        use_rth=None,
+    ):
+        self.calls.append(
+            {
+                "end_datetime": end_datetime,
+                "duration": duration,
+                "bar_size": bar_size,
+                "what_to_show": what_to_show,
+                "use_rth": use_rth,
+            }
+        )
+        end_dt = _parse_end_datetime(end_datetime)
+        return [
+            SimpleNamespace(
+                time=end_dt - timedelta(days=1),
+                open=1.0,
+                high=1.0,
+                low=1.0,
+                close=1.0,
+                volume=1.0,
+                wap=None,
+                count=None,
+            )
+        ]
+
+
 def _parse_end_datetime(value):
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -92,3 +130,46 @@ async def test_historical_fetch_retries_with_smaller_windows(monkeypatch):
 
     assert client.calls >= 2
     assert result
+
+
+@pytest.mark.asyncio
+async def test_daily_historical_fetch_uses_single_chunk_for_quarter_window(monkeypatch):
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    config = MarketDataSubscription(
+        symbol="TSLA",
+        sec_type="STK",
+        exchange="SMART",
+        enable_bars=False,
+        enable_dom=False,
+        enable_ticker=False,
+    )
+
+    async def fake_resolve_subscription(*args, **kwargs):
+        return config, None
+
+    async def fake_resolve_contract(cfg):
+        return SimpleNamespace()
+
+    client = _RecordingHistoricalClient()
+
+    async def fake_ensure_ib_client():
+        return client
+
+    monkeypatch.setattr(service, "_resolve_subscription", fake_resolve_subscription)
+    monkeypatch.setattr(service, "_resolve_contract", fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_ib_client", fake_ensure_ib_client)
+
+    start = datetime(2026, 1, 31, 15, 30, 49, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 1, 15, 30, 49, tzinfo=timezone.utc)
+    result = await service.fetch_direct_bars(
+        "TSLA",
+        timeframe="bar_1d",
+        start=start,
+        end=end,
+    )
+
+    assert result
+    assert len(client.calls) == 1
+    assert client.calls[0]["bar_size"] == "1 day"

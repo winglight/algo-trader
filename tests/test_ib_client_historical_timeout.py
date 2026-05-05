@@ -1,8 +1,11 @@
 import asyncio
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from src.ib.client import IBAsyncClient
+from src.ib import client as ib_client_module
 from src.common.ib_gateway import IBGatewaySettings
 from src.ib.exceptions import IBConnectionError
 
@@ -118,3 +121,39 @@ async def test_async_timeout_reconnects_when_client_is_disconnected(monkeypatch)
         await client._execute_with_reconnect_async(timeout_call)
 
     assert reconnect_reasons == ["async_call_timeout:timeout_call"]
+
+
+def test_build_historical_bar_falls_back_to_time_attribute() -> None:
+    bar = SimpleNamespace(
+        time="20260501",
+        open=1.0,
+        high=2.0,
+        low=0.5,
+        close=1.5,
+        volume=10,
+        wap=None,
+        barCount=None,
+    )
+
+    payload = ib_client_module._build_historical_bar(bar)
+
+    assert payload.time == datetime(2026, 5, 1, 4, 0, tzinfo=timezone.utc)
+    assert payload.close == 1.5
+
+
+def test_build_historical_bar_parses_date_objects() -> None:
+    bar = SimpleNamespace(
+        date=date(2026, 4, 2),
+        open=1.0,
+        high=2.0,
+        low=0.5,
+        close=1.5,
+        volume=10,
+        wap=None,
+        barCount=None,
+    )
+
+    payload = ib_client_module._build_historical_bar(bar)
+
+    assert payload.time == datetime(2026, 4, 2, 4, 0, tzinfo=timezone.utc)
+    assert payload.close == 1.5

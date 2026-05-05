@@ -497,6 +497,84 @@ async def test_get_historical_uses_ib_when_latest_window_missing_from_cache(monk
 
 
 @pytest.mark.asyncio
+async def test_get_historical_uses_ib_for_non_latest_cache_miss(monkeypatch) -> None:
+    start = datetime(2026, 1, 31, 15, 30, 49, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 1, 15, 30, 49, tzinfo=timezone.utc)
+    ib_items = [
+        {
+            "symbol": "TSLA",
+            "timestamp": datetime(2026, 2, 2, 21, 0, tzinfo=timezone.utc).isoformat(),
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": 10.0,
+        },
+        {
+            "symbol": "TSLA",
+            "timestamp": datetime(2026, 5, 1, 21, 0, tzinfo=timezone.utc).isoformat(),
+            "open": 199.0,
+            "high": 200.0,
+            "low": 198.0,
+            "close": 199.5,
+            "volume": 11.0,
+        },
+    ]
+
+    class _QueryService:
+        async def fetch_range(
+            self,
+            symbol: str,
+            *,
+            timeframe: str | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> list[dict[str, object]]:
+            raise MarketDataQueryError(
+                "missing",
+                status_code=HTTPStatus.NOT_FOUND,
+                reason="dataset_missing",
+            )
+
+    provider = SimpleNamespace(cache_bars=AsyncMock())
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(resources=SimpleNamespace(provider=provider))
+        )
+    )
+    schedule_backfill = AsyncMock()
+
+    fetch_ib_bars = AsyncMock(
+        return_value=market_routes._IBHistoricalFetchResult(items=ib_items)
+    )
+    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
+    monkeypatch.setattr(
+        "src.market_data.routes.market._schedule_historical_backfill_tasks",
+        schedule_backfill,
+    )
+
+    payload = await get_historical(
+        request,
+        symbol="TSLA",
+        timeframe="1d",
+        start=start,
+        end=end,
+        source=None,
+        timezone=None,
+        stream=False,
+        service=_QueryService(),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload["timeframe"] == "bar_1d"
+    assert payload["count"] == 2
+    assert payload["items"][0]["timestamp"] == ib_items[0]["timestamp"]
+    assert payload["items"][-1]["timestamp"] == ib_items[-1]["timestamp"]
+    provider.cache_bars.assert_awaited_once()
+    schedule_backfill.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
 
@@ -538,7 +616,7 @@ async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypa
         timeframe="bar_5m",
         start=now - timedelta(minutes=15),
         end=now,
-        source="ib",
+        source=None,
         timezone=None,
         stream=False,
         service=_QueryService(),

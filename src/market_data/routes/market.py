@@ -1001,6 +1001,19 @@ async def _historical_ib_fallback(
         timezone=timezone,
     )
     fallback_items = fetch_result.items
+    if fetch_result.timed_out:
+        await _schedule_historical_backfill_tasks(
+            request,
+            symbol=symbol,
+            timeframe=timeframe,
+            ranges=_detect_historical_gap_ranges(
+                timeframe=timeframe,
+                items=[],
+                request_start=start,
+                request_end=end,
+            ),
+            timezone=timezone,
+        )
     provider = _get_historical_provider(request)
     if provider is not None and fallback_items:
         normalized: list[dict[str, Any]] = []
@@ -1718,41 +1731,13 @@ async def get_historical(
                 )
         except MarketDataQueryError as exc:
             if _should_use_ib_fallback(exc):
-                items = await _supplement_latest_historical_bars(
+                return await _historical_ib_fallback(
                     request,
                     symbol=symbol,
                     timeframe=timeframe_value,
-                    cached_items=[],
                     start=start,
                     end=end,
                     timezone=timezone,
-                )
-                if items:
-                    return _build_historical_response(
-                        symbol=symbol,
-                        timeframe=timeframe_value,
-                        items=items,
-                        start=start,
-                        end=end,
-                    )
-                await _schedule_historical_backfill_tasks(
-                    request,
-                    symbol=symbol,
-                    timeframe=timeframe_value,
-                    ranges=_detect_historical_gap_ranges(
-                        timeframe=timeframe_value,
-                        items=[],
-                        request_start=start,
-                        request_end=end,
-                    ),
-                    timezone=timezone,
-                )
-                return _build_historical_response(
-                    symbol=symbol,
-                    timeframe=timeframe_value,
-                    items=[],
-                    start=start,
-                    end=end,
                 )
 
             detail: dict[str, object] = {"message": str(exc)}
