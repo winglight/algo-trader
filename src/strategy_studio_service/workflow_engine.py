@@ -541,6 +541,7 @@ class StrategyStudioWorkflowEngine:
                 category="risk",
                 description="根据账户与市场快照过滤 decision_result。",
                 inputKeys=["decision", "market", "account"],
+                optionalInputKeys=["market", "account"],
                 configSchema={"required": []},
                 uiSchema={"fields": [{"name": "maxPositions", "component": "number"}]},
                 outputSchema={"type": "object", "required": ["type", "data"]},
@@ -802,7 +803,8 @@ class StrategyStudioWorkflowEngine:
             definition = self._definitions.get(node.type)
             if definition is None:
                 continue
-            required_inputs = set(definition.input_keys)
+            optional_inputs = set(definition.optional_input_keys)
+            required_inputs = {key for key in definition.input_keys if key not in optional_inputs}
             missing_inputs = sorted(key for key in required_inputs if key not in incoming.get(node.node_id, []))
             for key in missing_inputs:
                 issues.append(
@@ -1348,7 +1350,7 @@ class StrategyStudioWorkflowEngine:
             "data": {
                 "symbol": payload.get("symbol"),
                 "timeframe": payload.get("timeframe"),
-                "rows": bars,
+                "bars": bars,
             },
             "meta": {
                 "source": payload.get("source"),
@@ -1827,6 +1829,9 @@ class StrategyStudioWorkflowEngine:
         if isinstance(payload, Mapping):
             data = payload.get("data")
             if isinstance(data, Mapping):
+                bars = data.get("bars")
+                if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
+                    return [dict(item) for item in bars if isinstance(item, Mapping)]
                 rows = data.get("rows")
                 if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
                     return [dict(item) for item in rows if isinstance(item, Mapping)]
