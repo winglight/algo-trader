@@ -15,7 +15,7 @@ import weakref
 from collections import defaultdict, deque
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Mapping, TypeVar, Generic
 
@@ -3460,11 +3460,13 @@ def _localize_ib_datetime(value: datetime) -> datetime:
 def _parse_ib_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         return _localize_ib_datetime(value)
+    if isinstance(value, date):
+        return _localize_ib_datetime(datetime(value.year, value.month, value.day))
     if isinstance(value, (int, float)):
         return datetime.fromtimestamp(float(value), tz=timezone.utc)
 
     text = str(value)
-    for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d", "%Y-%m-%d %H:%M:%S"):
+    for fmt in ("%Y%m%d %H:%M:%S", "%Y%m%d", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
         try:
             dt = datetime.strptime(text, fmt)
             return _localize_ib_datetime(dt)
@@ -3739,8 +3741,13 @@ def _optional_bool(value: Any) -> bool | None:
 
 
 def _build_historical_bar(bar: Any) -> HistoricalBar:
+    timestamp = getattr(bar, "date", None)
+    if timestamp in (None, ""):
+        timestamp = getattr(bar, "time", None)
+    if timestamp in (None, ""):
+        timestamp = datetime.now(timezone.utc)
     return HistoricalBar(
-        time=_parse_ib_datetime(getattr(bar, "date", datetime.now(timezone.utc))),
+        time=_parse_ib_datetime(timestamp),
         open=float(getattr(bar, "open", 0.0) or 0.0),
         high=float(getattr(bar, "high", 0.0) or 0.0),
         low=float(getattr(bar, "low", 0.0) or 0.0),

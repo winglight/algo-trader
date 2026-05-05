@@ -4277,11 +4277,26 @@ class MarketDataService:
 
         is_index_future = is_index_future_symbol(symbol)
         chunks: list[tuple[datetime, datetime]] = []
+        max_chunk_span = _historical_chunk_max_span(interval_td)
         
         if is_index_future:
-            chunks = list(iter_future_chunk_ranges(fetch_start, end_utc, interval_td))
-        elif (end_utc - fetch_start) > DEFAULT_HISTORY_MAX_SPAN:
-            chunks = list(iter_chunk_ranges(fetch_start, end_utc, interval_td))
+            chunks = list(
+                iter_future_chunk_ranges(
+                    fetch_start,
+                    end_utc,
+                    interval_td,
+                    max_span=max_chunk_span,
+                )
+            )
+        elif (end_utc - fetch_start) > max_chunk_span:
+            chunks = list(
+                iter_chunk_ranges(
+                    fetch_start,
+                    end_utc,
+                    interval_td,
+                    max_span=max_chunk_span,
+                )
+            )
         else:
             chunks = [(fetch_start, end_utc)]
 
@@ -6017,6 +6032,18 @@ def _duration_from_bounds(start: datetime, end: datetime) -> str:
         return f"{months} M"
     years = math.ceil(total_seconds / (365 * 86400))
     return f"{years} Y"
+
+
+def _historical_chunk_max_span(interval: timedelta) -> timedelta:
+    if interval <= timedelta(minutes=1):
+        return timedelta(days=30)
+    if interval <= timedelta(minutes=5):
+        return timedelta(days=90)
+    if interval <= timedelta(hours=1):
+        return timedelta(days=180)
+    if interval <= timedelta(days=1):
+        return timedelta(days=365)
+    return timedelta(days=730)
 
 
 def _timeframe_to_ib_bar_size(timeframe: str) -> str:
