@@ -1,5 +1,5 @@
 {
-  "selectedWorkspaceId": "strategy-studio-20260424122950-c8a04c",
+  "selectedWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
   "items": [
     {
       "workspaceId": "strategy-studio-20260424093842-7fbb6c",
@@ -39,7 +39,7 @@
         "strategyName": "Trend Coded Signal",
         "templateId": "stage_graph_spec",
         "online": false,
-        "lastSyncedAt": "2026-05-06T01:16:12.851Z"
+        "lastSyncedAt": "2026-05-06T12:15:12.394Z"
       },
       "workflowNodes": [
         {
@@ -133949,11 +133949,37 @@
           "tickerCacheKeyTemplate": "md:ticker:{symbol}",
           "domCacheKeyTemplate": "md:dom:{symbol}"
         },
-        "specHash": "6e28813c5fcc0001cdc5bd1f417575fc7b1f74e1f4ded435994f3834d0723a87"
+        "specHash": "b7593f40a383ace8bbd931d63acdd8e9de632447c04fa556c2fa1e05a09b97e2"
       },
-      "strategySpecHash": "ba0a2e8b392c0d9355f940df018461af52fdca2fd4cb59b1a97d0c56db069f78",
-      "strategySpecUpdatedAt": "2026-05-06T01:16:29.040019+00:00",
+      "strategySpecHash": "4e01004d1bcafc2147bcff031b9db56dfe5523c2953f416c5c0434fcf57651ff",
+      "strategySpecUpdatedAt": "2026-05-06T12:15:26.964161+00:00",
       "specDeployments": [
+        {
+          "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-0003",
+          "deployVersion": 3,
+          "workspaceId": "strategy-studio-20260424093842-7fbb6c",
+          "workflowId": "wf-cd1486ef67",
+          "workflowName": "Trend Coded Signal",
+          "schemaVersion": "2020-12",
+          "specHash": "b7593f40a383ace8bbd931d63acdd8e9de632447c04fa556c2fa1e05a09b97e2",
+          "deployedAt": "2026-05-06T12:15:26.965082+00:00",
+          "specDeployTopic": "studio.spec.deploy",
+          "changeNote": null,
+          "published": true
+        },
+        {
+          "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-0002",
+          "deployVersion": 2,
+          "workspaceId": "strategy-studio-20260424093842-7fbb6c",
+          "workflowId": "wf-cd1486ef67",
+          "workflowName": "Trend Coded Signal",
+          "schemaVersion": "2020-12",
+          "specHash": "7b223b42e4ed37d9d72e5d1deccba2d4e22c871a7105dfd85e5cfb85bccdca7a",
+          "deployedAt": "2026-05-06T11:50:28.709229+00:00",
+          "specDeployTopic": "studio.spec.deploy",
+          "changeNote": null,
+          "published": true
+        },
         {
           "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-0001",
           "deployVersion": 1,
@@ -159342,5 +159368,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-05-06T01:34:04.622028+00:00"
+  "updatedAt": "2026-05-06T12:15:26.966229+00:00"
 }

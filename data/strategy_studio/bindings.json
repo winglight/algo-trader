@@ -27,7 +27,7 @@
         "strategyName": "Trend Coded Signal",
         "templateId": "stage_graph_spec",
         "online": true,
-        "lastSyncedAt": "2026-05-06T01:16:35.098Z"
+        "lastSyncedAt": "2026-05-06T12:15:29.812Z"
       }
     },
     {
@@ -41,5 +41,5 @@
       }
     }
   ],
-  "updatedAt": "2026-05-06T01:57:19.150461+00:00"
+  "updatedAt": "2026-05-06T12:15:29.868242+00:00"
 }

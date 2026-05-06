@@ -23,6 +23,7 @@ from src.server.strategy import (
     StrategyParametersResponse,
     StrategyPerformancePayload,
     StrategyProcessingLogEntry,
+    StrategyRecordPayload,
     StrategyScheduleConfig,
     StrategyScheduleWindow,
     StrategyServiceClient,
@@ -1069,6 +1070,20 @@ def _handle_response_error(exc: StrategyServiceResponseError) -> HTTPException:
     return HTTPException(status_code=exc.status_code, detail=detail)
 
 
+def _build_missing_strategy_stop_response(strategy_id: str) -> StrategyDetailResponse:
+    return StrategyDetailResponse(
+        strategy=StrategyRecordPayload(
+            id=strategy_id,
+            name=str(strategy_id),
+            description=None,
+            file_path=None,
+            enabled=False,
+            active=False,
+            parameters=[],
+        )
+    )
+
+
 async def _execute_strategy_command(
     request: Request,
     strategy_id: str,
@@ -1090,6 +1105,8 @@ async def _execute_strategy_command(
             detail=str(exc),
         ) from exc
     except StrategyServiceResponseError as exc:
+        if action == "stop" and exc.status_code == status.HTTP_404_NOT_FOUND:
+            return _build_missing_strategy_stop_response(strategy_id)
         raise _handle_response_error(exc) from exc
     except AttributeError as exc:
         base_url = getattr(client, "_base_url", None)
@@ -1102,6 +1119,8 @@ async def _execute_strategy_command(
                     resp = await hc.post(f"/strategies/{strategy_id}/start", params=params)
                 else:
                     resp = await hc.post(f"/strategies/{strategy_id}/stop")
+                if action == "stop" and resp.status_code == status.HTTP_404_NOT_FOUND:
+                    return _build_missing_strategy_stop_response(strategy_id)
                 if resp.status_code >= 400:
                     raise HTTPException(status_code=resp.status_code, detail=None)
                 payload = resp.json()
@@ -2136,11 +2155,16 @@ async def stop_strategy(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
-    return await _execute_strategy_command(
-        request,
-        strategy_id,
-        action="stop",
-    )
+    try:
+        return await _execute_strategy_command(
+            request,
+            strategy_id,
+            action="stop",
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            return _build_missing_strategy_stop_response(strategy_id)
+        raise
 
 
 @router.delete(

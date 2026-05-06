@@ -408,8 +408,8 @@ class DomRuntimeTelemetryService:
         """Record receipt of data for the given strategy.
 
         The method updates the common counters, clears any pending data status,
-        and returns the normalised timestamp of the event.  It is intended to be
-        reused by other APIs that track data arrival.
+        and returns the receipt timestamp. It is intended to be reused by other
+        APIs that track data arrival.
         """
 
         key = self._normalise_strategy_id(strategy_id)
@@ -418,7 +418,7 @@ class DomRuntimeTelemetryService:
         now = self._now()
         event_ts = self._normalise_timestamp(timestamp) if timestamp else now
         session.last_dom_at = event_ts
-        session.last_payload_at = event_ts
+        session.last_payload_at = now
         session.processed_count += 1
         if subscription_id is not None:
             session.subscription_id = subscription_id
@@ -434,7 +434,7 @@ class DomRuntimeTelemetryService:
             if subscription_id is not None:
                 data_state.subscription_id = subscription_id
             data_state.last_data_at = event_ts
-            data_state.last_event_at = event_ts
+            data_state.last_event_at = now
             data_state.status_reason = None
             data_state.status_cause = None
             data_state.status_cause_code = None
@@ -832,7 +832,8 @@ class DomRuntimeTelemetryService:
                 session.initial_status_cause,
                 session.initial_status_code,
             )
-        delta = now - session.last_dom_at
+        last_activity_at = session.last_payload_at or session.last_dom_at
+        delta = now - last_activity_at
         if delta > self._stale_after:
             seconds = round(delta.total_seconds(), 1)
             message = session.stale_status_template.format(
