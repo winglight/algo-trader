@@ -19,7 +19,17 @@
         "online": false,
         "lastSyncedAt": "2026-04-24T12:29:50.764Z"
       }
+    },
+    {
+      "workflowId": "wf-cd1486ef67",
+      "binding": {
+        "strategyId": "18",
+        "strategyName": "Trend Coded Signal",
+        "templateId": "stage_graph_spec",
+        "online": true,
+        "lastSyncedAt": "2026-05-06T01:16:35.098Z"
+      }
     }
   ],
-  "updatedAt": "2026-05-06T00:39:12.964381+00:00"
+  "updatedAt": "2026-05-06T01:16:35.145001+00:00"
 }

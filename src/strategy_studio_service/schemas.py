@@ -123,6 +123,23 @@ class StrategyStudioWorkflowDefinition(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
+    @model_validator(mode="after")
+    def _normalize_market_bars_bindings(self) -> "StrategyStudioWorkflowDefinition":
+        bars_source_node_ids = {
+            node.node_id
+            for node in self.nodes
+            if node.type in {"input.market_bars", "source.market_bars"}
+        }
+        if not bars_source_node_ids:
+            return self
+        for edge in self.edges:
+            if edge.from_node_id not in bars_source_node_ids:
+                continue
+            normalized_path = str(edge.from_path or "$").strip() or "$"
+            if normalized_path in {"$.data.rows", "$.bars", "data.bars"}:
+                edge.from_path = "$.data.bars"
+        return self
+
 
 class StrategyStudioWorkflowValidationIssue(BaseModel):
     model_config = ConfigDict(populate_by_name=True)

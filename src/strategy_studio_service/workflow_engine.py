@@ -194,6 +194,15 @@ def _json_path_get(payload: Any, path: str) -> Any:
     return current
 
 
+def _unwrap_node_output_data(payload: Any) -> Mapping[str, Any] | None:
+    if not isinstance(payload, Mapping):
+        return None
+    data = payload.get("data")
+    if isinstance(data, Mapping):
+        return data
+    return payload
+
+
 def _wma_series(values: Sequence[float | None], period: int) -> list[float | None]:
     result: list[float | None] = []
     weights = list(range(1, period + 1))
@@ -406,7 +415,7 @@ class StrategyStudioWorkflowEngine:
                     {"name": "timeframe", "component": "select", "options": ["1m", "5m", "1h", "1d"]},
                     {"name": "lookbackBars", "component": "number"},
                 ]},
-                outputSchema={"type": "object", "required": ["symbol", "timeframe", "bars"]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
             ),
             "source.market_bars": StrategyStudioNodeDefinition(
                 nodeType="source.market_bars",
@@ -623,7 +632,7 @@ class StrategyStudioWorkflowEngine:
             ),
         }
         self._executors: dict[str, WorkflowExecutor] = {
-            "input.market_bars": self._execute_market_bars,
+            "input.market_bars": self._execute_input_market_bars,
             "source.market_bars": self._execute_source_market_bars,
             "source.market_quote": self._execute_market_quote,
             "source.option_chain": self._execute_option_chain,
@@ -1333,6 +1342,38 @@ class StrategyStudioWorkflowEngine:
             "minimumRequiredBars": required_lookback,
         }
 
+    def _build_market_bars_output(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        bars = [dict(item) for item in payload.get("bars", []) if isinstance(item, Mapping)]
+        return {
+            "type": "market_bars",
+            "data": {
+                "symbol": payload.get("symbol"),
+                "timeframe": payload.get("timeframe"),
+                "bars": bars,
+            },
+            "meta": {
+                "source": payload.get("source"),
+                "requestedBars": payload.get("requestedBars"),
+                "effectiveBars": payload.get("effectiveBars"),
+            },
+            "trace": {},
+            "artifacts": {},
+            "stats": {"rows": len(bars)},
+            "bars": bars,
+            "symbol": payload.get("symbol"),
+            "timeframe": payload.get("timeframe"),
+            "source": payload.get("source"),
+        }
+
+    async def _execute_input_market_bars(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        context: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        payload = await self._execute_market_bars(node, inputs, context)
+        return self._build_market_bars_output(payload)
+
     def _resolve_history_window_seconds(
         self,
         *,
@@ -1372,27 +1413,7 @@ class StrategyStudioWorkflowEngine:
         context: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         payload = await self._execute_market_bars(node, inputs, context)
-        bars = [dict(item) for item in payload.get("bars", []) if isinstance(item, Mapping)]
-        return {
-            "type": "market_bars",
-            "data": {
-                "symbol": payload.get("symbol"),
-                "timeframe": payload.get("timeframe"),
-                "bars": bars,
-            },
-            "meta": {
-                "source": payload.get("source"),
-                "requestedBars": payload.get("requestedBars"),
-                "effectiveBars": payload.get("effectiveBars"),
-            },
-            "trace": {},
-            "artifacts": {},
-            "stats": {"rows": len(bars)},
-            "bars": bars,
-            "symbol": payload.get("symbol"),
-            "timeframe": payload.get("timeframe"),
-            "source": payload.get("source"),
-        }
+        return self._build_market_bars_output(payload)
 
     async def _execute_market_quote(
         self,
@@ -1759,21 +1780,20 @@ class StrategyStudioWorkflowEngine:
         decision = inputs.get("decision")
         market = inputs.get("market")
         account = inputs.get("account")
-        if not isinstance(decision, Mapping) or not isinstance(decision.get("data"), Mapping):
+        decision_data = _unwrap_node_output_data(decision)
+        if not isinstance(decision_data, Mapping):
             raise RuntimeError("Signal guardrails requires decision_result input.")
-        data = dict(decision["data"])
+        data = dict(decision_data)
         market_price = None
-        if isinstance(market, Mapping):
-            snapshot = market.get("data")
-            if isinstance(snapshot, Mapping):
-                market_price = _coerce_float(snapshot.get("price"))
+        market_snapshot = _unwrap_node_output_data(market)
+        if isinstance(market_snapshot, Mapping):
+            market_price = _coerce_float(market_snapshot.get("price"))
         account_positions = []
-        if isinstance(account, Mapping):
-            snapshot = account.get("data")
-            if isinstance(snapshot, Mapping):
-                raw_positions = snapshot.get("positions")
-                if isinstance(raw_positions, Sequence) and not isinstance(raw_positions, (str, bytes)):
-                    account_positions = [dict(item) for item in raw_positions if isinstance(item, Mapping)]
+        account_snapshot = _unwrap_node_output_data(account)
+        if isinstance(account_snapshot, Mapping):
+            raw_positions = account_snapshot.get("positions")
+            if isinstance(raw_positions, Sequence) and not isinstance(raw_positions, (str, bytes)):
+                account_positions = [dict(item) for item in raw_positions if isinstance(item, Mapping)]
         max_positions = max(_coerce_int(node.config.get("maxPositions"), default=5), 1)
         if len(account_positions) >= max_positions:
             data["action"] = "HOLD"
@@ -1796,11 +1816,15 @@ class StrategyStudioWorkflowEngine:
         _: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         decision = inputs.get("decision")
-        if not isinstance(decision, Mapping) or not isinstance(decision.get("data"), Mapping):
+        decision_data = _unwrap_node_output_data(decision)
+        if not isinstance(decision_data, Mapping):
             raise RuntimeError("Trend guardrails requires decision_result input.")
-        signal_data = dict(decision["data"])
+        signal_data = dict(decision_data)
         result = evaluate_pre_entry_trend_risk(
-            decision=decision,
+            decision={
+                "type": "decision_result",
+                "data": dict(signal_data),
+            },
             signal={
                 "symbol": signal_data.get("symbol"),
                 "side": signal_data.get("action"),
@@ -1856,9 +1880,9 @@ class StrategyStudioWorkflowEngine:
         _: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         decision = inputs.get("decision")
-        if not isinstance(decision, Mapping):
+        data = _unwrap_node_output_data(decision)
+        if not isinstance(decision, Mapping) and not isinstance(data, Mapping):
             raise RuntimeError("Trade signal batch requires decision_result input.")
-        data = decision.get("data")
         if not isinstance(data, Mapping):
             raise RuntimeError("Trade signal batch requires decision_result.data.")
         action = str(data.get("action") or "HOLD").upper()
