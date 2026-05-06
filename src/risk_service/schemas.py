@@ -39,6 +39,8 @@ __all__ = [
     "RiskSpecSummaryResponse",
     "OrderEvaluationPayload",
     "OrderEvaluationResponse",
+    "PreEntryEvaluationPayload",
+    "PreEntryEvaluationResponse",
     "PositionEvaluationPayload",
     "PositionEvaluationResponse",
     "RiskEventModel",
@@ -432,6 +434,41 @@ class OrderEvaluationPayload(BaseModel):
             bullish_fractal_count=self.bullish_fractal_count,
             bearish_fractal_count=self.bearish_fractal_count,
         )
+
+
+class PreEntryEvaluationPayload(BaseModel):
+    signal_id: str | None = Field(default=None, alias="signalId")
+    strategy_id: str | None = Field(default=None, alias="strategyId")
+    symbol: str | None = None
+    side: str | None = None
+    intended_qty: float | None = Field(default=None, alias="intendedQty")
+    entry_style: str | None = Field(default=None, alias="entryStyle")
+    timestamp: str | None = None
+    decision: Mapping[str, Any] | None = None
+    signal_context: Mapping[str, Any] | None = Field(default=None, alias="signalContext")
+    features: Mapping[str, Any] | None = None
+    trend_features: Mapping[str, Any] | None = Field(default=None, alias="trendFeatures")
+    market: Mapping[str, Any] | None = None
+    execution: Mapping[str, Any] | None = None
+    context: Mapping[str, Any] | None = None
+    account: Mapping[str, Any] | None = None
+    config: Mapping[str, Any] | None = None
+
+
+class PreEntryEvaluationResponse(BaseModel):
+    signal_id: str | None = Field(default=None, alias="signalId")
+    strategy_id: str | None = Field(default=None, alias="strategyId")
+    symbol: str | None = None
+    decision: str
+    direction: str
+    score: float
+    confidence: float
+    effective_qty: float = Field(alias="effectiveQty")
+    actions: Mapping[str, Any] = Field(default_factory=dict)
+    reasons: Sequence[str] = Field(default_factory=tuple)
+    diagnostics: Mapping[str, Any] = Field(default_factory=dict)
+    scores: Mapping[str, float] = Field(default_factory=dict)
+    rule_results: Mapping[str, str] = Field(default_factory=dict, alias="ruleResults")
 
 
 class RiskActionModel(BaseModel):

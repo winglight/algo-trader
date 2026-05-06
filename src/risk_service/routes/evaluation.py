@@ -8,11 +8,14 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from src.common.orders import OrderSide
 from src.risk.engine import RiskDecision
+from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.global_state import GlobalRiskCache
 from src.risk_service.schemas import (
     OrderEvaluationPayload,
     OrderEvaluationResponse,
+    PreEntryEvaluationPayload,
+    PreEntryEvaluationResponse,
     PositionEvaluationPayload,
     PositionEvaluationResponse,
 )
@@ -250,6 +253,52 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
         payload.to_context(fallback_position=fallback_position)
     )
     return OrderEvaluationResponse.from_decision(decision)
+
+
+@router.post(
+    "/pre-entry/evaluate",
+    response_model=PreEntryEvaluationResponse,
+    summary="Evaluate a signal against pre-entry trend guardrails",
+)
+async def evaluate_pre_entry(
+    payload: PreEntryEvaluationPayload,
+    request: Request,
+) -> PreEntryEvaluationResponse:
+    _get_service(request)
+    signal = {
+        "symbol": payload.symbol,
+        "side": payload.side,
+        "intendedQty": payload.intended_qty,
+        "entryStyle": payload.entry_style,
+        "timestamp": payload.timestamp,
+    }
+    if isinstance(payload.signal_context, dict):
+        signal = {**signal, **payload.signal_context}
+    result = evaluate_pre_entry_trend_risk(
+        decision=payload.decision,
+        signal=signal,
+        features=payload.features,
+        trend_features=payload.trend_features,
+        market=payload.market,
+        execution=payload.execution,
+        context=payload.context or payload.account,
+        config=payload.config,
+    )
+    return PreEntryEvaluationResponse(
+        signalId=payload.signal_id,
+        strategyId=payload.strategy_id,
+        symbol=payload.symbol,
+        decision=result.decision,
+        direction=result.direction,
+        score=result.score,
+        confidence=result.confidence,
+        effectiveQty=result.effective_qty,
+        actions=result.actions,
+        reasons=result.reasons,
+        diagnostics=result.diagnostics,
+        scores=result.scores,
+        ruleResults=result.rule_results,
+    )
 
 
 @router.post(
