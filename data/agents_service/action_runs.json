@@ -1695,6 +1695,244 @@
       "finishedAt": "2026-05-01T15:08:09.994979+00:00",
       "estimatedDurationMs": 20000,
       "error": null
+    },
+    {
+      "runId": "agent-run-4426ae8aaa38",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-04T06:58:04.756327+00:00",
+      "updatedAt": "2026-05-04T07:03:45.955082+00:00",
+      "startedAt": "2026-05-04T06:58:04.853262+00:00",
+      "finishedAt": "2026-05-04T07:03:45.955082+00:00",
+      "estimatedDurationMs": 12000,
+      "error": "strategy intent did not return JSON object"
+    },
+    {
+      "runId": "agent-run-44433b96f8dc",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-04T07:04:27.722455+00:00",
+      "updatedAt": "2026-05-04T07:05:23.431945+00:00",
+      "startedAt": "2026-05-04T07:04:27.730356+00:00",
+      "finishedAt": "2026-05-04T07:05:23.431945+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "No valid response found for provider=chatgpt"
+    },
+    {
+      "runId": "agent-run-3b617d1c99d8",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "create_workflow_from_preset",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_preset",
+          "title": "Load preset",
+          "status": "completed"
+        },
+        {
+          "stepId": "prepare_parameters",
+          "title": "Resolve preset parameters",
+          "status": "completed"
+        },
+        {
+          "stepId": "call_strategy_studio",
+          "title": "Call Strategy Studio",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-04T07:09:04.655928+00:00",
+      "updatedAt": "2026-05-04T07:09:05.105390+00:00",
+      "startedAt": "2026-05-04T07:09:04.691766+00:00",
+      "finishedAt": "2026-05-04T07:09:05.105390+00:00",
+      "estimatedDurationMs": 20000,
+      "error": null
+    },
+    {
+      "runId": "agent-run-d8dec98066d9",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-04T07:25:36.190855+00:00",
+      "updatedAt": "2026-05-04T07:26:00.786710+00:00",
+      "startedAt": "2026-05-04T07:25:36.217280+00:00",
+      "finishedAt": "2026-05-04T07:26:00.786710+00:00",
+      "estimatedDurationMs": 12000,
+      "error": null
+    },
+    {
+      "runId": "agent-run-285c5069a455",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "running"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "pending"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-04T07:25:52.489457+00:00",
+      "updatedAt": "2026-05-04T07:25:52.539184+00:00",
+      "startedAt": "2026-05-04T07:25:52.505100+00:00",
+      "finishedAt": "2026-05-04T07:25:52.539184+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "strategy intent artifact is missing; cannot generate preset yaml"
+    },
+    {
+      "runId": "agent-run-2254d84275a3",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-04T07:26:00.811967+00:00",
+      "updatedAt": "2026-05-04T07:26:23.469361+00:00",
+      "startedAt": "2026-05-04T07:26:00.819831+00:00",
+      "finishedAt": "2026-05-04T07:26:23.469361+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "preset response did not return JSON object"
+    },
+    {
+      "runId": "agent-run-d569d32b193b",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-04T07:28:16.359153+00:00",
+      "updatedAt": "2026-05-04T07:28:16.515524+00:00",
+      "startedAt": "2026-05-04T07:28:16.372979+00:00",
+      "finishedAt": "2026-05-04T07:28:16.515524+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "preset response did not return JSON object"
+    },
+    {
+      "runId": "agent-run-5285b833cd18",
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "actionId": "create_workflow_from_preset",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_preset",
+          "title": "Load preset",
+          "status": "completed"
+        },
+        {
+          "stepId": "prepare_parameters",
+          "title": "Resolve preset parameters",
+          "status": "completed"
+        },
+        {
+          "stepId": "call_strategy_studio",
+          "title": "Call Strategy Studio",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-04T07:30:54.249224+00:00",
+      "updatedAt": "2026-05-04T07:30:54.487390+00:00",
+      "startedAt": "2026-05-04T07:30:54.269298+00:00",
+      "finishedAt": "2026-05-04T07:30:54.487390+00:00",
+      "estimatedDurationMs": 20000,
+      "error": null
     }
   ],
   "events": {
@@ -4214,7 +4452,395 @@
         },
         "createdAt": "2026-05-01T15:08:09.994979+00:00"
       }
+    ],
+    "agent-run-4426ae8aaa38": [
+      {
+        "eventId": "evt-3a267fdfd9",
+        "runId": "agent-run-4426ae8aaa38",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T06:58:04.756327+00:00"
+      },
+      {
+        "eventId": "evt-8ce3f692f0",
+        "runId": "agent-run-4426ae8aaa38",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T06:58:04.853262+00:00"
+      },
+      {
+        "eventId": "evt-79140449f3",
+        "runId": "agent-run-4426ae8aaa38",
+        "kind": "run.failed",
+        "message": "strategy intent did not return JSON object",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "strategy intent did not return JSON object"
+        },
+        "createdAt": "2026-05-04T07:03:45.955082+00:00"
+      }
+    ],
+    "agent-run-44433b96f8dc": [
+      {
+        "eventId": "evt-331ca2969d",
+        "runId": "agent-run-44433b96f8dc",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:04:27.722455+00:00"
+      },
+      {
+        "eventId": "evt-c5caa230fb",
+        "runId": "agent-run-44433b96f8dc",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:04:27.730356+00:00"
+      },
+      {
+        "eventId": "evt-c85b66797f",
+        "runId": "agent-run-44433b96f8dc",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:04:27.741071+00:00"
+      },
+      {
+        "eventId": "evt-b29f6a26aa",
+        "runId": "agent-run-44433b96f8dc",
+        "kind": "run.failed",
+        "message": "No valid response found for provider=chatgpt",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "No valid response found for provider=chatgpt"
+        },
+        "createdAt": "2026-05-04T07:05:23.431945+00:00"
+      }
+    ],
+    "agent-run-3b617d1c99d8": [
+      {
+        "eventId": "evt-a4eca5a9d0",
+        "runId": "agent-run-3b617d1c99d8",
+        "kind": "run.created",
+        "message": "Queued action create_workflow_from_preset for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:09:04.655928+00:00"
+      },
+      {
+        "eventId": "evt-4a04883a90",
+        "runId": "agent-run-3b617d1c99d8",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:09:04.691766+00:00"
+      },
+      {
+        "eventId": "evt-e10f587335",
+        "runId": "agent-run-3b617d1c99d8",
+        "kind": "agent.preset.import.requested",
+        "message": "Importing preset into Strategy Studio",
+        "payload": {
+          "status": "running",
+          "progress": 45,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:09:04.706954+00:00"
+      },
+      {
+        "eventId": "evt-c307abc610",
+        "runId": "agent-run-3b617d1c99d8",
+        "kind": "agent.workflow.create.requested",
+        "message": "Creating workflow from imported preset",
+        "payload": {
+          "status": "running",
+          "progress": 75,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:09:04.772143+00:00"
+      },
+      {
+        "eventId": "evt-1bd9799e91",
+        "runId": "agent-run-3b617d1c99d8",
+        "kind": "agent.workflow.created",
+        "message": "Workflow created from preset",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:09:05.105390+00:00"
+      }
+    ],
+    "agent-run-d8dec98066d9": [
+      {
+        "eventId": "evt-3136b30508",
+        "runId": "agent-run-d8dec98066d9",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:25:36.190855+00:00"
+      },
+      {
+        "eventId": "evt-3a71d4ab7a",
+        "runId": "agent-run-d8dec98066d9",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:25:36.217280+00:00"
+      },
+      {
+        "eventId": "evt-e5001bf4ee",
+        "runId": "agent-run-d8dec98066d9",
+        "kind": "artifact.created",
+        "message": "Strategy Intent generated",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:26:00.786710+00:00"
+      }
+    ],
+    "agent-run-285c5069a455": [
+      {
+        "eventId": "evt-6c2920c4ae",
+        "runId": "agent-run-285c5069a455",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:25:52.489457+00:00"
+      },
+      {
+        "eventId": "evt-904f199a22",
+        "runId": "agent-run-285c5069a455",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:25:52.505100+00:00"
+      },
+      {
+        "eventId": "evt-065eb000ea",
+        "runId": "agent-run-285c5069a455",
+        "kind": "run.failed",
+        "message": "strategy intent artifact is missing; cannot generate preset yaml",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "strategy intent artifact is missing; cannot generate preset yaml"
+        },
+        "createdAt": "2026-05-04T07:25:52.539184+00:00"
+      }
+    ],
+    "agent-run-2254d84275a3": [
+      {
+        "eventId": "evt-a90a7e3b46",
+        "runId": "agent-run-2254d84275a3",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:26:00.811967+00:00"
+      },
+      {
+        "eventId": "evt-0bfeefb2a4",
+        "runId": "agent-run-2254d84275a3",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:26:00.819831+00:00"
+      },
+      {
+        "eventId": "evt-e53062a560",
+        "runId": "agent-run-2254d84275a3",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:26:00.834167+00:00"
+      },
+      {
+        "eventId": "evt-6b28ac2489",
+        "runId": "agent-run-2254d84275a3",
+        "kind": "run.failed",
+        "message": "preset response did not return JSON object",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "preset response did not return JSON object"
+        },
+        "createdAt": "2026-05-04T07:26:23.469361+00:00"
+      }
+    ],
+    "agent-run-d569d32b193b": [
+      {
+        "eventId": "evt-bb6890f7b5",
+        "runId": "agent-run-d569d32b193b",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:28:16.359153+00:00"
+      },
+      {
+        "eventId": "evt-38c237d164",
+        "runId": "agent-run-d569d32b193b",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:28:16.372979+00:00"
+      },
+      {
+        "eventId": "evt-b1c61d61dc",
+        "runId": "agent-run-d569d32b193b",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:28:16.420818+00:00"
+      },
+      {
+        "eventId": "evt-b0c94acf21",
+        "runId": "agent-run-d569d32b193b",
+        "kind": "run.failed",
+        "message": "preset response did not return JSON object",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "preset response did not return JSON object"
+        },
+        "createdAt": "2026-05-04T07:28:16.515524+00:00"
+      }
+    ],
+    "agent-run-5285b833cd18": [
+      {
+        "eventId": "evt-5ae8d3ccb2",
+        "runId": "agent-run-5285b833cd18",
+        "kind": "run.created",
+        "message": "Queued action create_workflow_from_preset for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-7333c517c56d",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-04T07:30:54.249224+00:00"
+      },
+      {
+        "eventId": "evt-d4f3c7a1c0",
+        "runId": "agent-run-5285b833cd18",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:30:54.269298+00:00"
+      },
+      {
+        "eventId": "evt-12954dd3f4",
+        "runId": "agent-run-5285b833cd18",
+        "kind": "agent.preset.import.requested",
+        "message": "Importing preset into Strategy Studio",
+        "payload": {
+          "status": "running",
+          "progress": 45,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:30:54.333916+00:00"
+      },
+      {
+        "eventId": "evt-e3a6af6c93",
+        "runId": "agent-run-5285b833cd18",
+        "kind": "agent.workflow.create.requested",
+        "message": "Creating workflow from imported preset",
+        "payload": {
+          "status": "running",
+          "progress": 75,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:30:54.423073+00:00"
+      },
+      {
+        "eventId": "evt-afb0eede08",
+        "runId": "agent-run-5285b833cd18",
+        "kind": "agent.workflow.created",
+        "message": "Workflow created from preset",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-04T07:30:54.487390+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-01T15:08:10.000399+00:00"
+  "updatedAt": "2026-05-04T07:30:54.491718+00:00"
 }

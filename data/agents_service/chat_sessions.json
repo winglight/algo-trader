@@ -5913,7 +5913,1787 @@
       ],
       "createdAt": "2026-05-01T15:02:02.961593+00:00",
       "updatedAt": "2026-05-01T15:08:12.792735+00:00"
+    },
+    {
+      "sessionId": "agent-session-7333c517c56d",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-714c27da99",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-04T06:58:04.498487+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-dbeaa44092",
+          "role": "user",
+          "content": "# 五分钟顺势交易策略（5-Minute Trend Following Strategy）操作手册\n\n## I. 策略核心原理与前提\n\n**核心原理：** 顺势交易（Trend Following）。本策略认为，顺势交易比逆势交易（低买高卖）更具优势，因为它具有更高的胜率、更漂亮的盈亏比，并且产生的错误信号更少。\n\n**前提要求：** 交易者必须设置一套**严格的交易规则清单**，并具备对价格行为（Price Action）以及判断方向和动能的能力。\n\n## II. 多时间框分析与任务分配（Step 1）\n\n本策略采用双时间框（H1 和 M5）进行分析和执行：\n\n| 时间框 | 任务内容 | 详细说明 | 来源 |\n| :--- | :--- | :--- | :--- |\n| **高时间框 (H1 / 1小时)** | **结构、偏向和主力** | **第一步**：在 H1 图上寻找支撑（Support）和阻力（Resistance）位置（即交易结构）。通过观察 K 线走势，确定主要动能和交易偏向（做多或做空）。 | |\n| **低时间框 (M5 / 5分钟)** | **趋势和入场机会** | **第二步**：等待 H1 偏向确立后（例如，出现破位回调用），切换到 5 分钟图寻找具体的趋势和入场机会。 | |\n\n## III. 技术指标设置\n\n本策略依赖移动平均线（EMA）和相对强弱指数（RSI）来确认趋势和动能。\n\n| 指标名称 | 类型 | 设置参数 | 主要用途 | 来源 |\n| :--- | :--- | :--- | :--- | :--- |\n| **移动平均线** | EMA | 21, 50, 200 | 在 5 分钟图上确认多头或空头趋势是否已经出现。 | |\n| **相对强弱指数** | RSI | 标准设置 | 辅助判断动能的强度。 | |\n\n## IV. 5分钟图入场条件清单 (Step 2 - Step 4)\n\n在 H1 图确定交易偏向后，只有在 5 分钟图上满足以下所有入场条件时，才能执行交易。\n\n### A. 做空入场清单 (H1 偏向空头时)\n\n| 步骤 | 条件描述 | 详细执行要点（5分钟图） | 来源 |\n| :--- | :--- | :--- | :--- |\n| **Step 2A：趋势确认** | **EMA 呈空头排列** | EMA 顺序必须为：**EMA 21 在最下方，EMA 50 在中间，EMA 200 在最上方**。如果 EMA 顺序不一致，则趋势未确认，需等待。 | |\n| **Step 3A：动能确认** | **RSI 低于 50** | 相对强弱指数（RSI）必须**低于 50**，以确认下跌动能的强度。 | |\n| **Step 4A：K线入场** | **强动能 K 线出现并推开 EMA** | 价格必须出现一根具有**强动能的 K 线**，推动价格**脱离** EMA 区域（例如，推开 EMA 50 和 EMA 21）。 | |\n| **入场点** | **强动能 K 线后入场** | 在强动能 K 线推离 EMA 区域后，即可入场做空。 | |\n\n### B. 做多入场清单 (H1 偏向多头时)\n\n| 步骤 | 条件描述 | 详细执行要点（5分钟图） | 来源 |\n| :--- | :--- | :--- | :--- |\n| **Step 2B：趋势确认** | **EMA 呈多头排列** | EMA 顺序必须为：**EMA 21 在最上方，EMA 50 在中间，EMA 200 在最下方**。 | |\n| **Step 3B：动能确认** | **RSI 必须支持动能** | RSI 必须支持上涨动能。 | |\n| **Step 4B：K线入场** | **价格触及 EMA 后被推开** | 等待价格触及其中一个 EMA，然后被**强力推出去**（出现牛市强动能 K 线），确认多头趋势持续。 | |\n| **入场点** | **被推开后入场** | K 线确认推动后，即可入场做多。 | |\n\n## V. 退出策略与目标设置 (Step 5)\n\n### A. 止损 (Stop Loss / SL) 设置\n\n止损点（直升点）是风险管理的第一道防线，有两种设置方式：\n\n1.  **激进方式：** 将止损设置在距离入场点 5 到 10 个点的位置。\n2.  **保守/安全方式：** 这是最安全的做法。将止损设置在**所有靠近的结构之外**，包括那根作为入场信号的**大 K 线**以及**所有的 EMA**。\n\n### B. 止盈 (Take Profit / TP) 设置\n\n*   **初始目标：** 建议从简单的 **1:2 盈亏比**开始（即风险 $X，目标利润为 $2X）。\n*   **进阶目标：** 随着经验的积累，可以尝试追求更高的盈亏比。\n\n## VI. 风险控制与仓位管理 (Step 6)\n\n严格的风险管理是该策略能够持续盈利的关键。\n\n### A. 单笔交易风险\n\n*   **风险建议：** 单笔交易风险可以设置为 **1%**。\n*   **专业要求：** 如果是参与交易考试机构（Prop Firm）的考核，**单笔风险绝对不可超过 1%**。\n\n### B. 仓位管理与加仓（Rolling Profit）\n\n*   **加仓前提：** 允许在同一方向上加仓（增加仓位）。\n*   **安全加仓原则：** 在执行新的加仓操作之前，必须确保**上一笔交易已经实现平价保护**（即止损移动到了入场点），**或者上一笔交易已经出场**。\n*   **目的：** 这样做的目的是在**不增加整体风险**的情况下，尝试将利润越滚越大。\n\n### C. 交易纪律与心态管理\n\n*   **保持耐心：** 在 5 分钟图上，可能需要等待数小时才能等到 EMA 与趋势一致性的信号。\n*   **“安兵不动”：** 必须具备耐心等待的能力，如果当天没有符合所有规则的高质量交易机会，则**当天应避免交易**，等待第二天。\n*   **严格执行：** 必须严格执行风控和策略规则，只做方向清晰、符合顺势原则的交易。",
+          "createdAt": "2026-05-04T06:58:04.729108+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-b8b3a5f29f",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-04T06:58:04.795946+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-cf70424473",
+          "role": "assistant",
+          "content": "`generate_strategy_intent` 执行失败：strategy intent did not return JSON object\n你可以直接在对话框里发送符合预期结构的 JSON，系统会把它当作 `Strategy Intent` 结果继续往下执行。",
+          "createdAt": "2026-05-04T07:03:45.990662+00:00",
+          "actions": [
+            {
+              "actionId": "generate_strategy_intent",
+              "label": "重新生成 Strategy Intent",
+              "command": "/generate_strategy_intent",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "examples",
+              "label": "查看示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-5396a04643",
+          "role": "user",
+          "content": "{\"summary\":\"基于附件中的《五分钟顺势交易策略》操作手册：该策略以 H1 确定结构、支撑阻力、主方向和交易偏向，再在 M5 使用 EMA 21/50/200、RSI 和强动能 K 线确认顺势入场；默认以 MNQ 5分钟图执行，核心是只交易方向清晰、EMA 排列一致、动能确认且价格被强动能 K 线推离 EMA 区域的机会。\",\"market\":{\"symbols\":[\"MNQ\"],\"instrument\":\"futures\"},\"strategy\":{\"style\":\"trend\",\"direction\":\"long_only\",\"timeframe\":\"5m\"},\"rules\":{\"entry\":[\"先在 H1 图识别支撑、阻力、市场结构、主要动能和交易偏向；只有 H1 偏向多头时才允许寻找做多机会。\",\"切换到 M5 图后，EMA 必须呈多头排列：EMA21 在最上方，EMA50 在中间，EMA200 在最下方。\",\"RSI 必须支持上涨动能；附件未给出明确数值阈值，建议在实现中设置为 RSI > 50 作为默认多头动能确认。\",\"等待价格回踩或触及 EMA 区域后，被一根强动能多头 K 线明显推开。\",\"在强动能 K 线确认推动价格离开 EMA 区域后入场做多。\"],\"exit\":[\"止损可采用激进方式：距离入场点 5 到 10 点。\",\"更安全的止损方式：止损放在附近所有结构之外，包括入场信号大 K 线以及所有相关 EMA 之外。\",\"初始止盈目标采用 1:2 盈亏比，即风险为 X 时，目标利润为 2X。\",\"进阶模式可在经验积累后追求更高盈亏比。\",\"允许同方向加仓，但新加仓前必须确保上一笔交易已经移动止损到入场价实现平价保护，或者上一笔交易已经出场。\"],\"risk\":[\"单笔交易风险建议设置为账户权益的 1%。\",\"如果用于 Prop Firm 考核，单笔风险绝对不可超过 1%。\",\"如果没有满足所有规则的高质量机会，当天应避免交易。\",\"必须严格执行规则，只做方向清晰、符合顺势原则的交易。\",\"加仓必须遵守不增加整体风险的原则。\"]},\"constraints\":{\"max_trades_per_day\":null,\"session\":null},\"notes\":[\"附件同时包含做多和做空规则，但用户要求输出结构中 strategy.direction 为 long_only，因此本 JSON 仅保留 H1 多头偏向下的 M5 做多执行规则。\",\"附件未指定具体交易时段 session，也未指定每日最大交易次数 max_trades_per_day。\",\"附件强调在 5 分钟图上可能需要等待数小时，若当天没有符合规则的机会则不交易。\",\"信息来源：strategy_request.md \"]}",
+          "createdAt": "2026-05-04T07:04:27.690690+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-089ba2f927",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-04T07:04:27.714715+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-718ec37bdb",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：No valid response found for provider=chatgpt\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-04T07:05:23.450615+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-91b83529bf",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_long_trend_following\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Long Trend Following\",\"category\":\"signal\",\"description\":\"Draft research/paper preset for MNQ 5-minute long-only trend-following signals using direct 5m bars, H1 context bars, indicator features, signal rules, and guardrails.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"trend\",\"long-only\",\"5m\",\"draft\",\"research\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"instrument\",\"label\":\"Instrument\",\"component\":\"select\",\"default\":\"futures\",\"options\":[\"futures\"]},{\"name\":\"primary_timeframe\",\"label\":\"Primary Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"5m\"]},{\"name\":\"context_timeframe\",\"label\":\"Context Timeframe\",\"component\":\"select\",\"default\":\"1h\",\"options\":[\"1h\"]},{\"name\":\"primary_lookback_bars\",\"label\":\"Primary Lookback Bars\",\"component\":\"number\",\"default\":240},{\"name\":\"context_lookback_bars\",\"label\":\"Context Lookback Bars\",\"component\":\"number\",\"default\":120},{\"name\":\"rsi_len\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_len\",\"label\":\"ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_smooth\",\"label\":\"ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"hma_len\",\"label\":\"HMA Length\",\"component\":\"number\",\"default\":21},{\"name\":\"rsi_bull_threshold\",\"label\":\"RSI Bull Threshold\",\"component\":\"number\",\"default\":50},{\"name\":\"risk_per_trade_pct\",\"label\":\"Risk Per Trade %\",\"component\":\"number\",\"default\":1},{\"name\":\"max_positions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1},{\"name\":\"reward_risk_ratio\",\"label\":\"Reward/Risk Ratio\",\"component\":\"number\",\"default\":2},{\"name\":\"execution_mode\",\"label\":\"Execution Mode\",\"component\":\"select\",\"default\":\"research\",\"options\":[\"research\",\"paper\"]}]},\"workflow\":{\"workflowId\":\"mnq_5m_long_trend_following\",\"name\":\"MNQ 5m Long Trend Following\",\"description\":\"Minimal runnable Strategy Studio workflow for draft long-only MNQ 5m trend-following research or paper validation.\",\"metadata\":{\"strategyStyle\":\"trend\",\"direction\":\"long_only\",\"instrument\":\"futures\",\"reviewRequired\":true},\"nodes\":[{\"nodeId\":\"h1_context_bars\",\"type\":\"source.market_bars\",\"title\":\"H1 Context Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"lookbackBars\":\"{{context_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"m5_entry_bars\",\"type\":\"source.market_bars\",\"title\":\"M5 Entry Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"lookbackBars\":\"{{primary_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"dataMode\":\"snapshot\"}},{\"nodeId\":\"m5_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"M5 Indicator Features\",\"config\":{\"hmaLen\":\"{{hma_len}}\",\"rsiLen\":\"{{rsi_len}}\",\"adxLen\":\"{{adx_len}}\",\"adxSmooth\":\"{{adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"notes\":\"EMA 21/50/200 and H1 bias checks should be reviewed in the signal rule configuration before paper use.\"}},{\"nodeId\":\"long_signal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"Long Signal Rules\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"contextTimeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireContextBias\":\"bullish_or_neutral_reviewed\",\"requireEmaStack\":\"ema21_above_ema50_above_ema200\",\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"requirePullbackToEmaZone\":true,\"requireStrongBullMomentumCandle\":true},\"riskPlan\":{\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"rewardRiskRatio\":\"{{reward_risk_ratio}}\",\"stopPolicy\":\"structure_or_signal_candle_beyond_ema_zone\",\"positionPolicy\":\"single_position_until_breakeven_or_flat\"},\"reviewNotes\":[\"This preset is intentionally draft-only and should be validated against historical bars before paper deployment.\",\"Session and max trades per day were not specified, so they are not hardcoded.\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{max_positions}}\",\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"mode\":\"{{execution_mode}}\",\"allowLive\":false,\"requireReview\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"channel\":\"strategy_studio.trade_signals\",\"mode\":\"{{execution_mode}}\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\"}},{\"nodeId\":\"trade_plan\",\"type\":\"signal.trade_plan\",\"title\":\"Trade Plan\",\"config\":{\"mode\":\"{{execution_mode}}\",\"summaryFields\":[\"symbol\",\"direction\",\"entry\",\"stop\",\"target\",\"risk\",\"reason\"]}}],\"edges\":[{\"edgeId\":\"m5_bars_to_features\",\"from\":\"m5_entry_bars\",\"fromPath\":\"$.data.bars\",\"to\":\"m5_indicator_features\",\"toKey\":\"bars\"},{\"edgeId\":\"features_to_signal_rules\",\"from\":\"m5_indicator_features\",\"fromPath\":\"$.data\",\"to\":\"long_signal_rules\",\"toKey\":\"features\"},{\"edgeId\":\"signal_rules_to_guardrails\",\"from\":\"long_signal_rules\",\"fromPath\":\"$.data\",\"to\":\"signal_guardrails\",\"toKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails\",\"from\":\"market_quote\",\"fromPath\":\"$.data\",\"to\":\"signal_guardrails\",\"toKey\":\"market\"},{\"edgeId\":\"account_to_guardrails\",\"from\":\"account_positions\",\"fromPath\":\"$.data\",\"to\":\"signal_guardrails\",\"toKey\":\"account\"},{\"edgeId\":\"guardrails_to_batch\",\"from\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"to\":\"trade_signal_batch\",\"toKey\":\"decision\"},{\"edgeId\":\"batch_to_plan\",\"from\":\"trade_signal_batch\",\"fromPath\":\"$.data\",\"to\":\"trade_plan\",\"toKey\":\"strategy\"}],\"executionProfile\":{\"mode\":\"{{execution_mode}}\",\"environment\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"duration\":{\"lookbackBars\":\"{{primary_lookback_bars}}\"},\"subscriptionTargets\":[{\"nodeId\":\"h1_context_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{context_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{context_lookback_bars}}\"},{\"nodeId\":\"m5_entry_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{primary_lookback_bars}}\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"dataMode\":\"snapshot\"}],\"publish\":{\"enabled\":true,\"channel\":\"strategy_studio.trade_signals\",\"defaultMode\":\"research\"}},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"primaryNodeId\":\"trade_signal_batch\",\"reviewRequired\":true}}},\"summary\":\"已生成一个 draft 且 requires_review 的 MNQ 5m 多头顺势最小可运行 Preset，默认用于 research/paper 验证而非 live。\"}",
+          "createdAt": "2026-05-04T07:07:55.521854+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-4475981b6a",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': \"24 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.mode\\n  Input should be 'research', 'backtest', 'paper', 'live' or 'replay' [type=literal_error, input_value='{{execution_mode}}', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\\nworkflow.executionProfile.duration\\n  Input should be a valid string [type=string_type, input_value={'lookbackBars': '{{primary_lookback_bars}}'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/string_type\\nworkflow.executionProfile.subscriptionTargets.3.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_fe...tures', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_fe...tures', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_fe...tures', 'toKey': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'features_to_s...s', 'toKey': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'features_to_s...s', 'toKey': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'features_to_s...s', 'toKey': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'signal_rules_...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'signal_rules_...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'signal_rules_...s', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'quote_to_guar...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'quote_to_guar...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'quote_to_guar...ils', 'toKey': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'account_to_gu...ls', 'toKey': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'account_to_gu...ls', 'toKey': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'account_to_gu...ls', 'toKey': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to...h', 'toKey': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.fromNodeId\\n  Field required [type=missing, input_value={'edgeId': 'batch_to_plan...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toNodeId\\n  Field required [type=missing, input_value={'edgeId': 'batch_to_plan...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.6.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'batch_to_plan...n', 'toKey': 'strategy'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]。请修正后重新发送。",
+          "createdAt": "2026-05-04T07:07:55.609744+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-e2e35f3569",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_long_trend_following\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Long Trend Following\",\"category\":\"signal\",\"description\":\"Draft research preset for MNQ 5-minute long-only trend-following signals using direct 5m bars, H1 context bars, indicator features, signal rules, and guardrails.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"trend\",\"long-only\",\"5m\",\"draft\",\"research\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"instrument\",\"label\":\"Instrument\",\"component\":\"select\",\"default\":\"futures\",\"options\":[\"futures\"]},{\"name\":\"primary_timeframe\",\"label\":\"Primary Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"5m\"]},{\"name\":\"context_timeframe\",\"label\":\"Context Timeframe\",\"component\":\"select\",\"default\":\"1h\",\"options\":[\"1h\"]},{\"name\":\"primary_lookback_bars\",\"label\":\"Primary Lookback Bars\",\"component\":\"number\",\"default\":240},{\"name\":\"context_lookback_bars\",\"label\":\"Context Lookback Bars\",\"component\":\"number\",\"default\":120},{\"name\":\"rsi_len\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_len\",\"label\":\"ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_smooth\",\"label\":\"ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"hma_len\",\"label\":\"HMA Length\",\"component\":\"number\",\"default\":21},{\"name\":\"rsi_bull_threshold\",\"label\":\"RSI Bull Threshold\",\"component\":\"number\",\"default\":50},{\"name\":\"risk_per_trade_pct\",\"label\":\"Risk Per Trade %\",\"component\":\"number\",\"default\":1},{\"name\":\"max_positions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1},{\"name\":\"reward_risk_ratio\",\"label\":\"Reward/Risk Ratio\",\"component\":\"number\",\"default\":2}]},\"workflow\":{\"workflowId\":\"mnq_5m_long_trend_following\",\"name\":\"MNQ 5m Long Trend Following\",\"description\":\"Minimal runnable Strategy Studio workflow for draft long-only MNQ 5m trend-following research validation.\",\"metadata\":{\"strategyStyle\":\"trend\",\"direction\":\"long_only\",\"instrument\":\"futures\",\"reviewRequired\":true},\"nodes\":[{\"nodeId\":\"h1_context_bars\",\"type\":\"source.market_bars\",\"title\":\"H1 Context Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"lookbackBars\":\"{{context_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"m5_entry_bars\",\"type\":\"source.market_bars\",\"title\":\"M5 Entry Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"lookbackBars\":\"{{primary_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"m5_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"M5 Indicator Features\",\"config\":{\"hmaLen\":\"{{hma_len}}\",\"rsiLen\":\"{{rsi_len}}\",\"adxLen\":\"{{adx_len}}\",\"adxSmooth\":\"{{adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"notes\":\"EMA 21/50/200 and H1 bias checks are represented in the downstream signal rule config and require review before paper use.\"}},{\"nodeId\":\"long_signal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"Long Signal Rules\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"contextTimeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireContextBias\":\"bullish_or_neutral_reviewed\",\"requireEmaStack\":\"ema21_above_ema50_above_ema200\",\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"requirePullbackToEmaZone\":true,\"requireStrongBullMomentumCandle\":true},\"riskPlan\":{\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"rewardRiskRatio\":\"{{reward_risk_ratio}}\",\"stopPolicy\":\"structure_or_signal_candle_beyond_ema_zone\",\"positionPolicy\":\"single_position_until_breakeven_or_flat\"},\"reviewNotes\":[\"This preset is draft-only and should be validated against historical bars before paper deployment.\",\"Session and max trades per day were not specified, so they are not hardcoded.\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{max_positions}}\",\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"mode\":\"research\",\"allowLive\":false,\"requireReview\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"channel\":\"strategy_studio.trade_signals\",\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\"}},{\"nodeId\":\"trade_plan\",\"type\":\"signal.trade_plan\",\"title\":\"Trade Plan\",\"config\":{\"mode\":\"research\",\"summaryFields\":[\"symbol\",\"direction\",\"entry\",\"stop\",\"target\",\"risk\",\"reason\"]}}],\"edges\":[{\"edgeId\":\"m5_bars_to_features\",\"fromNodeId\":\"m5_entry_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"m5_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"features_to_signal_rules\",\"fromNodeId\":\"m5_indicator_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_rules\",\"toInputKey\":\"features\"},{\"edgeId\":\"signal_rules_to_guardrails\",\"fromNodeId\":\"long_signal_rules\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"},{\"edgeId\":\"batch_to_plan\",\"fromNodeId\":\"trade_signal_batch\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_plan\",\"toInputKey\":\"strategy\"}],\"executionProfile\":{\"mode\":\"research\",\"environment\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"duration\":\"{{primary_lookback_bars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"h1_context_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{context_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{context_lookback_bars}}\"},{\"nodeId\":\"m5_entry_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{primary_lookback_bars}}\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}],\"publish\":{\"enabled\":true,\"channel\":\"strategy_studio.trade_signals\",\"defaultMode\":\"research\"}},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"primaryNodeId\":\"trade_signal_batch\",\"reviewRequired\":true}}},\"summary\":\"已修正 executionProfile、subscriptionTargets 和 edges 字段，生成 research 默认的 draft Preset。\"}",
+          "createdAt": "2026-05-04T07:08:58.557243+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-f3d1405030",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-04T07:08:58.711057+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-edc7f361bf",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-04T07:09:04.630567+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-28cbebe0e5",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-04T07:09:04.675370+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-21c9516e09",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：MNQ 5m Long Trend Following Workflow。",
+          "createdAt": "2026-05-04T07:09:05.113009+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-1178304f4a",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-04T07:09:08.229459+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-86b05e9deb",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent\npreset_yaml: Preset JSON\npreset_validation: Preset Validation\nworkflow_summary: Workflow Summary",
+          "createdAt": "2026-05-04T07:09:08.254550+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-05c92b42d6",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_long_trend_following\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Long Trend Following\",\"category\":\"signal\",\"description\":\"Draft research preset for MNQ 5-minute long-only trend-following signals. The workflow explicitly makes H1 context the first gate before M5 entry-bar processing, then combines M5 features and H1 context into guarded trade signals.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"trend\",\"long-only\",\"5m\",\"h1-context\",\"draft\",\"research\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"instrument\",\"label\":\"Instrument\",\"component\":\"select\",\"default\":\"futures\",\"options\":[\"futures\"]},{\"name\":\"primary_timeframe\",\"label\":\"Primary Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"5m\"]},{\"name\":\"context_timeframe\",\"label\":\"Context Timeframe\",\"component\":\"select\",\"default\":\"1h\",\"options\":[\"1h\"]},{\"name\":\"primary_lookback_bars\",\"label\":\"Primary Lookback Bars\",\"component\":\"number\",\"default\":240},{\"name\":\"context_lookback_bars\",\"label\":\"Context Lookback Bars\",\"component\":\"number\",\"default\":120},{\"name\":\"rsi_len\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_len\",\"label\":\"ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_smooth\",\"label\":\"ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"hma_len\",\"label\":\"HMA Length\",\"component\":\"number\",\"default\":21},{\"name\":\"rsi_bull_threshold\",\"label\":\"RSI Bull Threshold\",\"component\":\"number\",\"default\":50},{\"name\":\"risk_per_trade_pct\",\"label\":\"Risk Per Trade %\",\"component\":\"number\",\"default\":1},{\"name\":\"max_positions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1},{\"name\":\"reward_risk_ratio\",\"label\":\"Reward/Risk Ratio\",\"component\":\"number\",\"default\":2}]},\"workflow\":{\"workflowId\":\"mnq_5m_long_trend_following\",\"name\":\"MNQ 5m Long Trend Following\",\"description\":\"Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.\",\"metadata\":{\"strategyStyle\":\"trend\",\"direction\":\"long_only\",\"instrument\":\"futures\",\"reviewRequired\":true,\"contextGate\":\"h1_context_gate\",\"primaryEntrySource\":\"m5_entry_bars\"},\"nodes\":[{\"nodeId\":\"h1_context_bars\",\"type\":\"source.market_bars\",\"title\":\"H1 Context Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"lookbackBars\":\"{{context_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"h1_context_gate\",\"type\":\"analysis.market_regime\",\"title\":\"H1 Context Gate\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"direction\":\"long_only\",\"requiredBias\":\"bullish\",\"purpose\":\"Gate M5 entry processing with H1 structure, support/resistance, and bullish trend context.\",\"rules\":{\"allowLongOnlyWhenContextBullish\":true,\"blockWhenContextBearish\":true,\"requiresReview\":true}}},{\"nodeId\":\"m5_entry_bars\",\"type\":\"source.market_bars\",\"title\":\"M5 Entry Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"lookbackBars\":\"{{primary_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\",\"dependsOnContextNodeId\":\"h1_context_gate\"}},{\"nodeId\":\"m5_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"M5 Indicator Features\",\"config\":{\"hmaLen\":\"{{hma_len}}\",\"rsiLen\":\"{{rsi_len}}\",\"adxLen\":\"{{adx_len}}\",\"adxSmooth\":\"{{adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"notes\":\"EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use.\"}},{\"nodeId\":\"long_signal_engine\",\"type\":\"decision.ee_signal_engine\",\"title\":\"Long Signal Engine\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"contextTimeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireContextGatePassed\":true,\"contextGateNodeId\":\"h1_context_gate\",\"requireEmaStack\":\"ema21_above_ema50_above_ema200\",\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"requirePullbackToEmaZone\":true,\"requireStrongBullMomentumCandle\":true},\"riskPlan\":{\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"rewardRiskRatio\":\"{{reward_risk_ratio}}\",\"stopPolicy\":\"structure_or_signal_candle_beyond_ema_zone\",\"positionPolicy\":\"single_position_until_breakeven_or_flat\"},\"reviewNotes\":[\"H1 context is now connected as the initial gate and also feeds the final decision node as analysis.\",\"This preset is draft-only and should be validated against historical bars before paper deployment.\",\"Session and max trades per day were not specified, so they are not hardcoded.\"]}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{max_positions}}\",\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"mode\":\"research\",\"allowLive\":false,\"requireReview\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"channel\":\"strategy_studio.trade_signals\",\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\"}},{\"nodeId\":\"trade_plan\",\"type\":\"signal.trade_plan\",\"title\":\"Trade Plan\",\"config\":{\"mode\":\"research\",\"summaryFields\":[\"symbol\",\"direction\",\"entry\",\"stop\",\"target\",\"risk\",\"reason\"]}}],\"edges\":[{\"edgeId\":\"h1_bars_to_context_gate\",\"fromNodeId\":\"h1_context_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"h1_context_gate\",\"toInputKey\":\"bars\"},{\"edgeId\":\"context_gate_to_m5_entry_bars\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"m5_entry_bars\",\"toInputKey\":\"precondition\"},{\"edgeId\":\"m5_bars_to_features\",\"fromNodeId\":\"m5_entry_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"m5_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"features_to_long_signal_engine\",\"fromNodeId\":\"m5_indicator_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"features\"},{\"edgeId\":\"context_gate_to_long_signal_engine\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"analysis\"},{\"edgeId\":\"long_signal_engine_to_guardrails\",\"fromNodeId\":\"long_signal_engine\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"},{\"edgeId\":\"batch_to_plan\",\"fromNodeId\":\"trade_signal_batch\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_plan\",\"toInputKey\":\"strategy\"}],\"executionProfile\":{\"mode\":\"research\",\"environment\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"duration\":\"{{primary_lookback_bars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"h1_context_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{context_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{context_lookback_bars}}\"},{\"nodeId\":\"m5_entry_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{primary_lookback_bars}}\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}],\"publish\":{\"enabled\":true,\"channel\":\"strategy_studio.trade_signals\",\"defaultMode\":\"research\"}},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"primaryNodeId\":\"trade_signal_batch\",\"reviewRequired\":true}}},\"summary\":\"已将 h1_context_bars 接入 H1 Context Gate，并显式连接到 m5_entry_bars 作为前置条件，同时把 H1 分析结果接入最终信号决策链路。\"}",
+          "createdAt": "2026-05-04T07:25:36.164736+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-080053bd44",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-04T07:25:36.198588+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-8ee41a086b",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-04T07:26:00.799493+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-25ecb0e9ab",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset response did not return JSON object\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-04T07:26:23.506066+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-d1b8af5efc",
+          "role": "user",
+          "content": "把下面的JSON preset定义转为yaml格式：\n{\"preset\":{\"id\":\"mnq_5m_long_trend_following\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Long Trend Following\",\"category\":\"signal\",\"description\":\"Draft research preset for MNQ 5-minute long-only trend-following signals. The workflow explicitly makes H1 context the first gate before M5 entry-bar processing, then combines M5 features and H1 context into guarded trade signals.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"trend\",\"long-only\",\"5m\",\"h1-context\",\"draft\",\"research\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"instrument\",\"label\":\"Instrument\",\"component\":\"select\",\"default\":\"futures\",\"options\":[\"futures\"]},{\"name\":\"primary_timeframe\",\"label\":\"Primary Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"5m\"]},{\"name\":\"context_timeframe\",\"label\":\"Context Timeframe\",\"component\":\"select\",\"default\":\"1h\",\"options\":[\"1h\"]},{\"name\":\"primary_lookback_bars\",\"label\":\"Primary Lookback Bars\",\"component\":\"number\",\"default\":240},{\"name\":\"context_lookback_bars\",\"label\":\"Context Lookback Bars\",\"component\":\"number\",\"default\":120},{\"name\":\"rsi_len\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_len\",\"label\":\"ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_smooth\",\"label\":\"ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"hma_len\",\"label\":\"HMA Length\",\"component\":\"number\",\"default\":21},{\"name\":\"rsi_bull_threshold\",\"label\":\"RSI Bull Threshold\",\"component\":\"number\",\"default\":50},{\"name\":\"risk_per_trade_pct\",\"label\":\"Risk Per Trade %\",\"component\":\"number\",\"default\":1},{\"name\":\"max_positions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1},{\"name\":\"reward_risk_ratio\",\"label\":\"Reward/Risk Ratio\",\"component\":\"number\",\"default\":2}]},\"workflow\":{\"workflowId\":\"mnq_5m_long_trend_following\",\"name\":\"MNQ 5m Long Trend Following\",\"description\":\"Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.\",\"metadata\":{\"strategyStyle\":\"trend\",\"direction\":\"long_only\",\"instrument\":\"futures\",\"reviewRequired\":true,\"contextGate\":\"h1_context_gate\",\"primaryEntrySource\":\"m5_entry_bars\"},\"nodes\":[{\"nodeId\":\"h1_context_bars\",\"type\":\"source.market_bars\",\"title\":\"H1 Context Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"lookbackBars\":\"{{context_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"h1_context_gate\",\"type\":\"analysis.market_regime\",\"title\":\"H1 Context Gate\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"direction\":\"long_only\",\"requiredBias\":\"bullish\",\"purpose\":\"Gate M5 entry processing with H1 structure, support/resistance, and bullish trend context.\",\"rules\":{\"allowLongOnlyWhenContextBullish\":true,\"blockWhenContextBearish\":true,\"requiresReview\":true}}},{\"nodeId\":\"m5_entry_bars\",\"type\":\"source.market_bars\",\"title\":\"M5 Entry Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"lookbackBars\":\"{{primary_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\",\"dependsOnContextNodeId\":\"h1_context_gate\"}},{\"nodeId\":\"m5_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"M5 Indicator Features\",\"config\":{\"hmaLen\":\"{{hma_len}}\",\"rsiLen\":\"{{rsi_len}}\",\"adxLen\":\"{{adx_len}}\",\"adxSmooth\":\"{{adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"notes\":\"EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use.\"}},{\"nodeId\":\"long_signal_engine\",\"type\":\"decision.ee_signal_engine\",\"title\":\"Long Signal Engine\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"contextTimeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireContextGatePassed\":true,\"contextGateNodeId\":\"h1_context_gate\",\"requireEmaStack\":\"ema21_above_ema50_above_ema200\",\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"requirePullbackToEmaZone\":true,\"requireStrongBullMomentumCandle\":true},\"riskPlan\":{\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"rewardRiskRatio\":\"{{reward_risk_ratio}}\",\"stopPolicy\":\"structure_or_signal_candle_beyond_ema_zone\",\"positionPolicy\":\"single_position_until_breakeven_or_flat\"},\"reviewNotes\":[\"H1 context is now connected as the initial gate and also feeds the final decision node as analysis.\",\"This preset is draft-only and should be validated against historical bars before paper deployment.\",\"Session and max trades per day were not specified, so they are not hardcoded.\"]}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{max_positions}}\",\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"mode\":\"research\",\"allowLive\":false,\"requireReview\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"channel\":\"strategy_studio.trade_signals\",\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\"}},{\"nodeId\":\"trade_plan\",\"type\":\"signal.trade_plan\",\"title\":\"Trade Plan\",\"config\":{\"mode\":\"research\",\"summaryFields\":[\"symbol\",\"direction\",\"entry\",\"stop\",\"target\",\"risk\",\"reason\"]}}],\"edges\":[{\"edgeId\":\"h1_bars_to_context_gate\",\"fromNodeId\":\"h1_context_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"h1_context_gate\",\"toInputKey\":\"bars\"},{\"edgeId\":\"context_gate_to_m5_entry_bars\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"m5_entry_bars\",\"toInputKey\":\"precondition\"},{\"edgeId\":\"m5_bars_to_features\",\"fromNodeId\":\"m5_entry_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"m5_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"features_to_long_signal_engine\",\"fromNodeId\":\"m5_indicator_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"features\"},{\"edgeId\":\"context_gate_to_long_signal_engine\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"analysis\"},{\"edgeId\":\"long_signal_engine_to_guardrails\",\"fromNodeId\":\"long_signal_engine\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"},{\"edgeId\":\"batch_to_plan\",\"fromNodeId\":\"trade_signal_batch\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_plan\",\"toInputKey\":\"strategy\"}],\"executionProfile\":{\"mode\":\"research\",\"environment\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"duration\":\"{{primary_lookback_bars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"h1_context_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{context_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{context_lookback_bars}}\"},{\"nodeId\":\"m5_entry_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{primary_lookback_bars}}\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}],\"publish\":{\"enabled\":true,\"channel\":\"strategy_studio.trade_signals\",\"defaultMode\":\"research\"}},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"primaryNodeId\":\"trade_signal_batch\",\"reviewRequired\":true}}},\"summary\":\"已将 h1_context_bars 接入 H1 Context Gate，并显式连接到 m5_entry_bars 作为前置条件，同时把 H1 分析结果接入最终信号决策链路。\"}",
+          "createdAt": "2026-05-04T07:27:39.899022+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-bac2d377b1",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': 'preset yaml must decode to an object'}]。请修正后重新发送。",
+          "createdAt": "2026-05-04T07:27:39.955992+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-337486d710",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-04T07:28:16.340356+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-34a1c2602c",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-04T07:28:16.365636+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-46b8223e59",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset response did not return JSON object\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-04T07:28:16.534068+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-83cfc5aaea",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_long_trend_following\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Long Trend Following\",\"category\":\"signal\",\"description\":\"Draft research preset for MNQ 5-minute long-only trend-following signals. The workflow explicitly makes H1 context the first gate before M5 entry-bar processing, then combines M5 features and H1 context into guarded trade signals.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"trend\",\"long-only\",\"5m\",\"h1-context\",\"draft\",\"research\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"instrument\",\"label\":\"Instrument\",\"component\":\"select\",\"default\":\"futures\",\"options\":[\"futures\"]},{\"name\":\"primary_timeframe\",\"label\":\"Primary Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"5m\"]},{\"name\":\"context_timeframe\",\"label\":\"Context Timeframe\",\"component\":\"select\",\"default\":\"1h\",\"options\":[\"1h\"]},{\"name\":\"primary_lookback_bars\",\"label\":\"Primary Lookback Bars\",\"component\":\"number\",\"default\":240},{\"name\":\"context_lookback_bars\",\"label\":\"Context Lookback Bars\",\"component\":\"number\",\"default\":120},{\"name\":\"rsi_len\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_len\",\"label\":\"ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"adx_smooth\",\"label\":\"ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"hma_len\",\"label\":\"HMA Length\",\"component\":\"number\",\"default\":21},{\"name\":\"rsi_bull_threshold\",\"label\":\"RSI Bull Threshold\",\"component\":\"number\",\"default\":50},{\"name\":\"risk_per_trade_pct\",\"label\":\"Risk Per Trade %\",\"component\":\"number\",\"default\":1},{\"name\":\"max_positions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1},{\"name\":\"reward_risk_ratio\",\"label\":\"Reward/Risk Ratio\",\"component\":\"number\",\"default\":2}]},\"workflow\":{\"workflowId\":\"mnq_5m_long_trend_following\",\"name\":\"MNQ 5m Long Trend Following\",\"description\":\"Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.\",\"metadata\":{\"strategyStyle\":\"trend\",\"direction\":\"long_only\",\"instrument\":\"futures\",\"reviewRequired\":true,\"contextGate\":\"h1_context_gate\",\"primaryEntrySource\":\"m5_entry_bars\"},\"nodes\":[{\"nodeId\":\"h1_context_bars\",\"type\":\"source.market_bars\",\"title\":\"H1 Context Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"lookbackBars\":\"{{context_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"h1_context_gate\",\"type\":\"analysis.market_regime\",\"title\":\"H1 Context Gate\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"direction\":\"long_only\",\"requiredBias\":\"bullish\",\"purpose\":\"Gate M5 entry processing with H1 structure, support/resistance, and bullish trend context.\",\"rules\":{\"allowLongOnlyWhenContextBullish\":true,\"blockWhenContextBearish\":true,\"requiresReview\":true}}},{\"nodeId\":\"m5_entry_bars\",\"type\":\"source.market_bars\",\"title\":\"M5 Entry Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"lookbackBars\":\"{{primary_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\",\"dependsOnContextNodeId\":\"h1_context_gate\"}},{\"nodeId\":\"m5_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"M5 Indicator Features\",\"config\":{\"hmaLen\":\"{{hma_len}}\",\"rsiLen\":\"{{rsi_len}}\",\"adxLen\":\"{{adx_len}}\",\"adxSmooth\":\"{{adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"notes\":\"EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use.\"}},{\"nodeId\":\"long_signal_engine\",\"type\":\"decision.ee_signal_engine\",\"title\":\"Long Signal Engine\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"contextTimeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireContextGatePassed\":true,\"contextGateNodeId\":\"h1_context_gate\",\"requireEmaStack\":\"ema21_above_ema50_above_ema200\",\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"requirePullbackToEmaZone\":true,\"requireStrongBullMomentumCandle\":true},\"riskPlan\":{\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"rewardRiskRatio\":\"{{reward_risk_ratio}}\",\"stopPolicy\":\"structure_or_signal_candle_beyond_ema_zone\",\"positionPolicy\":\"single_position_until_breakeven_or_flat\"},\"reviewNotes\":[\"H1 context is now connected as the initial gate and also feeds the final decision node as analysis.\",\"This preset is draft-only and should be validated against historical bars before paper deployment.\",\"Session and max trades per day were not specified, so they are not hardcoded.\"]}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{max_positions}}\",\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"mode\":\"research\",\"allowLive\":false,\"requireReview\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"channel\":\"strategy_studio.trade_signals\",\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\"}},{\"nodeId\":\"trade_plan\",\"type\":\"signal.trade_plan\",\"title\":\"Trade Plan\",\"config\":{\"mode\":\"research\",\"summaryFields\":[\"symbol\",\"direction\",\"entry\",\"stop\",\"target\",\"risk\",\"reason\"]}}],\"edges\":[{\"edgeId\":\"h1_bars_to_context_gate\",\"fromNodeId\":\"h1_context_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"h1_context_gate\",\"toInputKey\":\"bars\"},{\"edgeId\":\"context_gate_to_m5_entry_bars\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"m5_entry_bars\",\"toInputKey\":\"precondition\"},{\"edgeId\":\"m5_bars_to_features\",\"fromNodeId\":\"m5_entry_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"m5_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"features_to_long_signal_engine\",\"fromNodeId\":\"m5_indicator_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"features\"},{\"edgeId\":\"context_gate_to_long_signal_engine\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"analysis\"},{\"edgeId\":\"long_signal_engine_to_guardrails\",\"fromNodeId\":\"long_signal_engine\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"},{\"edgeId\":\"batch_to_plan\",\"fromNodeId\":\"trade_signal_batch\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_plan\",\"toInputKey\":\"strategy\"}],\"executionProfile\":{\"mode\":\"research\",\"environment\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"duration\":\"{{primary_lookback_bars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"h1_context_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{context_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{context_lookback_bars}}\"},{\"nodeId\":\"m5_entry_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{primary_lookback_bars}}\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}],\"publish\":{\"enabled\":true,\"channel\":\"strategy_studio.trade_signals\",\"defaultMode\":\"research\"}},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"primaryNodeId\":\"trade_signal_batch\",\"reviewRequired\":true}}},\"summary\":\"已将 h1_context_bars 接入 H1 Context Gate，并显式连接到 m5_entry_bars 作为前置条件，同时把 H1 分析结果接入最终信号决策链路。\"}",
+          "createdAt": "2026-05-04T07:28:33.670638+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-26a5e7daf8",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'nodes[1]', 'message': 'Node `h1_context_gate` is missing required input `content`.'}]。请修正后重新发送。",
+          "createdAt": "2026-05-04T07:28:33.741248+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-3e23b47338",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_long_trend_following\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Long Trend Following\",\"category\":\"signal\",\"description\":\"Draft research preset for MNQ 5-minute long-only trend-following signals. H1 context is evaluated first through H1 features and a context gate before M5 entry processing continues.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"trend\",\"long-only\",\"5m\",\"h1-context\",\"draft\",\"research\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"instrument\",\"label\":\"Instrument\",\"component\":\"select\",\"default\":\"futures\",\"options\":[\"futures\"]},{\"name\":\"primary_timeframe\",\"label\":\"Primary Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"5m\"]},{\"name\":\"context_timeframe\",\"label\":\"Context Timeframe\",\"component\":\"select\",\"default\":\"1h\",\"options\":[\"1h\"]},{\"name\":\"primary_lookback_bars\",\"label\":\"Primary Lookback Bars\",\"component\":\"number\",\"default\":240},{\"name\":\"context_lookback_bars\",\"label\":\"Context Lookback Bars\",\"component\":\"number\",\"default\":120},{\"name\":\"h1_hma_len\",\"label\":\"H1 HMA Length\",\"component\":\"number\",\"default\":55},{\"name\":\"h1_rsi_len\",\"label\":\"H1 RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"h1_adx_len\",\"label\":\"H1 ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"h1_adx_smooth\",\"label\":\"H1 ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"m5_hma_len\",\"label\":\"M5 HMA Length\",\"component\":\"number\",\"default\":21},{\"name\":\"m5_rsi_len\",\"label\":\"M5 RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"m5_adx_len\",\"label\":\"M5 ADX Length\",\"component\":\"number\",\"default\":14},{\"name\":\"m5_adx_smooth\",\"label\":\"M5 ADX Smooth\",\"component\":\"number\",\"default\":14},{\"name\":\"rsi_bull_threshold\",\"label\":\"RSI Bull Threshold\",\"component\":\"number\",\"default\":50},{\"name\":\"risk_per_trade_pct\",\"label\":\"Risk Per Trade %\",\"component\":\"number\",\"default\":1},{\"name\":\"max_positions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1},{\"name\":\"reward_risk_ratio\",\"label\":\"Reward/Risk Ratio\",\"component\":\"number\",\"default\":2}]},\"workflow\":{\"workflowId\":\"mnq_5m_long_trend_following\",\"name\":\"MNQ 5m Long Trend Following\",\"description\":\"Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.\",\"metadata\":{\"strategyStyle\":\"trend\",\"direction\":\"long_only\",\"instrument\":\"futures\",\"reviewRequired\":true,\"contextGate\":\"h1_context_gate\",\"primaryEntrySource\":\"m5_entry_bars\"},\"nodes\":[{\"nodeId\":\"h1_context_bars\",\"type\":\"source.market_bars\",\"title\":\"H1 Context Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"lookbackBars\":\"{{context_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\"}},{\"nodeId\":\"h1_context_features\",\"type\":\"feature.indicator_pack\",\"title\":\"H1 Context Features\",\"config\":{\"hmaLen\":\"{{h1_hma_len}}\",\"rsiLen\":\"{{h1_rsi_len}}\",\"adxLen\":\"{{h1_adx_len}}\",\"adxSmooth\":\"{{h1_adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"purpose\":\"Compute H1 context features before M5 entry processing.\"}},{\"nodeId\":\"h1_context_gate\",\"type\":\"decision.signal_rule_engine\",\"title\":\"H1 Context Gate\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireBullishContext\":true,\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"useAsPreconditionFor\":\"m5_entry_bars\",\"blockM5ProcessingWhenFailed\":true},\"reviewNotes\":[\"This gate represents the H1 structure and bullish context check before M5 entry processing.\",\"Support/resistance and structure interpretation should be reviewed before paper deployment.\"]}},{\"nodeId\":\"m5_entry_bars\",\"type\":\"source.market_bars\",\"title\":\"M5 Entry Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"lookbackBars\":\"{{primary_lookback_bars}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"historical\",\"dependsOnContextNodeId\":\"h1_context_gate\"}},{\"nodeId\":\"m5_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"M5 Indicator Features\",\"config\":{\"hmaLen\":\"{{m5_hma_len}}\",\"rsiLen\":\"{{m5_rsi_len}}\",\"adxLen\":\"{{m5_adx_len}}\",\"adxSmooth\":\"{{m5_adx_smooth}}\",\"include\":[\"rsi\",\"atr\",\"adx\",\"hma\"],\"notes\":\"EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use.\"}},{\"nodeId\":\"long_signal_engine\",\"type\":\"decision.ee_signal_engine\",\"title\":\"Long Signal Engine\",\"config\":{\"direction\":\"long_only\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{primary_timeframe}}\",\"contextTimeframe\":\"{{context_timeframe}}\",\"rules\":{\"allowShort\":false,\"requireContextGatePassed\":true,\"contextGateNodeId\":\"h1_context_gate\",\"requireEmaStack\":\"ema21_above_ema50_above_ema200\",\"requireRsiAbove\":\"{{rsi_bull_threshold}}\",\"requirePullbackToEmaZone\":true,\"requireStrongBullMomentumCandle\":true},\"riskPlan\":{\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"rewardRiskRatio\":\"{{reward_risk_ratio}}\",\"stopPolicy\":\"structure_or_signal_candle_beyond_ema_zone\",\"positionPolicy\":\"single_position_until_breakeven_or_flat\"},\"reviewNotes\":[\"H1 context is connected as the initial gate and also feeds the final decision node as analysis.\",\"This preset is draft-only and should be validated against historical bars before paper deployment.\",\"Session and max trades per day were not specified, so they are not hardcoded.\"]}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{max_positions}}\",\"riskPerTradePct\":\"{{risk_per_trade_pct}}\",\"mode\":\"research\",\"allowLive\":false,\"requireReview\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"channel\":\"strategy_studio.trade_signals\",\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\"}},{\"nodeId\":\"trade_plan\",\"type\":\"signal.trade_plan\",\"title\":\"Trade Plan\",\"config\":{\"mode\":\"research\",\"summaryFields\":[\"symbol\",\"direction\",\"entry\",\"stop\",\"target\",\"risk\",\"reason\"]}}],\"edges\":[{\"edgeId\":\"h1_bars_to_context_features\",\"fromNodeId\":\"h1_context_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"h1_context_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"h1_features_to_context_gate\",\"fromNodeId\":\"h1_context_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"h1_context_gate\",\"toInputKey\":\"features\"},{\"edgeId\":\"context_gate_to_m5_entry_bars\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"m5_entry_bars\",\"toInputKey\":\"precondition\"},{\"edgeId\":\"m5_bars_to_features\",\"fromNodeId\":\"m5_entry_bars\",\"fromPath\":\"$.data.bars\",\"toNodeId\":\"m5_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"m5_features_to_long_signal_engine\",\"fromNodeId\":\"m5_indicator_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"features\"},{\"edgeId\":\"h1_gate_to_long_signal_engine\",\"fromNodeId\":\"h1_context_gate\",\"fromPath\":\"$.data\",\"toNodeId\":\"long_signal_engine\",\"toInputKey\":\"analysis\"},{\"edgeId\":\"long_signal_engine_to_guardrails\",\"fromNodeId\":\"long_signal_engine\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"},{\"edgeId\":\"batch_to_plan\",\"fromNodeId\":\"trade_signal_batch\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_plan\",\"toInputKey\":\"strategy\"}],\"executionProfile\":{\"mode\":\"research\",\"environment\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"duration\":\"{{primary_lookback_bars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"h1_context_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{context_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{context_lookback_bars}}\"},{\"nodeId\":\"m5_entry_bars\",\"nodeType\":\"source.market_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"timeframe\":\"{{primary_timeframe}}\",\"dataMode\":\"historical\",\"lookbackBars\":\"{{primary_lookback_bars}}\"},{\"nodeId\":\"market_quote\",\"nodeType\":\"source.market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"nodeType\":\"source.account_positions\",\"symbol\":\"{{symbol}}\",\"instrument\":\"{{instrument}}\",\"dataMode\":\"snapshot\"}],\"publish\":{\"enabled\":true,\"channel\":\"strategy_studio.trade_signals\",\"defaultMode\":\"research\"}},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"primaryNodeId\":\"trade_signal_batch\",\"reviewRequired\":true}}},\"summary\":\"已移除需要 content 输入的 analysis.market_regime，改为 H1 bars → H1 features → H1 context gate → M5 entry bars 的前置条件链路。\"}",
+          "createdAt": "2026-05-04T07:30:24.090336+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-26b7c587b4",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-04T07:30:24.182833+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-affef1c3d3",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-04T07:30:54.215892+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-bee6bec934",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-04T07:30:54.255807+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-b652a329c6",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：MNQ 5m Long Trend Following Workflow。",
+          "createdAt": "2026-05-04T07:30:54.496280+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        }
+      ],
+      "state": "workflow_ready",
+      "artifacts": [
+        {
+          "artifactId": "artifact-f9fe3a1c0c",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "MNQ 5分钟多头顺势交易策略：先使用1小时H1上下文K线判断大级别市场结构与多头趋势环境，只有H1 Context Gate通过后，才处理5分钟M5入场K线与指标特征；最终结合M5指标、H1分析结果、行情快照和账户持仓，通过风控后生成研究模式下的交易信号批次与交易计划。",
+            "market": {
+              "symbols": [
+                "MNQ"
+              ],
+              "instrument": "futures"
+            },
+            "strategy": {
+              "style": "trend",
+              "direction": "long_only",
+              "timeframe": "5m"
+            },
+            "rules": {
+              "entry": [
+                "先获取H1 context bars，并通过H1 Context Gate判断是否满足多头背景。",
+                "H1背景必须偏多，若H1背景偏空则阻止M5入场处理。",
+                "H1 Context Gate通过后，才读取和处理M5 entry bars。",
+                "M5指标特征包括RSI、ATR、ADX、HMA。",
+                "入场要求EMA 21/50/200呈多头排列，即ema21_above_ema50_above_ema200。",
+                "RSI必须高于rsi_bull_threshold，默认50。",
+                "价格需要回踩EMA区域。",
+                "需要出现强多头动量K线。",
+                "最终信号引擎必须同时接收M5特征与H1上下文分析结果。"
+              ],
+              "exit": [
+                "止损策略采用结构位或信号K线越过EMA区域后的保护止损。",
+                "止盈目标按reward_risk_ratio计算，默认2R。",
+                "持仓策略为单一仓位，直到移动到保本或平仓后才允许新仓。"
+              ],
+              "risk": [
+                "仅允许做多，不允许做空。",
+                "单笔风险比例使用risk_per_trade_pct，默认1%。",
+                "最大持仓数量使用max_positions，默认1。",
+                "信号必须经过signal_guardrails风控节点。",
+                "allowLive为false，需要人工review。",
+                "默认运行模式为research，不直接用于live。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": null,
+              "session": null
+            },
+            "notes": [
+              "H1上下文节点已经不再孤立，而是作为最初始条件判断节点连接到H1 Context Gate。",
+              "H1 Context Gate显式连接到m5_entry_bars，作为M5入场处理的前置条件。",
+              "H1分析结果同时输入最终long_signal_engine，用于信号决策。",
+              "当前Preset为draft且requires_review，适合历史验证和研究，不适合直接实盘。",
+              "session和max_trades_per_day未在需求中指定，因此不应硬编码。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-d8dec98066d9"
+          },
+          "createdAt": "2026-05-04T07:26:00.766767+00:00"
+        },
+        {
+          "artifactId": "artifact-70871b13c8",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "preset": {
+              "id": "mnq_5m_long_trend_following",
+              "version": "1.0.0",
+              "name": "MNQ 5m Long Trend Following",
+              "category": "signal",
+              "description": "Draft research preset for MNQ 5-minute long-only trend-following signals. H1 context is evaluated first through H1 features and a context gate before M5 entry processing continues.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "source": "agent",
+              "tags": [
+                "mnq",
+                "futures",
+                "trend",
+                "long-only",
+                "5m",
+                "h1-context",
+                "draft",
+                "research"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "instrument",
+                    "label": "Instrument",
+                    "component": "select",
+                    "default": "futures",
+                    "options": [
+                      "futures"
+                    ]
+                  },
+                  {
+                    "name": "primary_timeframe",
+                    "label": "Primary Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "5m"
+                    ]
+                  },
+                  {
+                    "name": "context_timeframe",
+                    "label": "Context Timeframe",
+                    "component": "select",
+                    "default": "1h",
+                    "options": [
+                      "1h"
+                    ]
+                  },
+                  {
+                    "name": "primary_lookback_bars",
+                    "label": "Primary Lookback Bars",
+                    "component": "number",
+                    "default": 240
+                  },
+                  {
+                    "name": "context_lookback_bars",
+                    "label": "Context Lookback Bars",
+                    "component": "number",
+                    "default": 120
+                  },
+                  {
+                    "name": "h1_hma_len",
+                    "label": "H1 HMA Length",
+                    "component": "number",
+                    "default": 55
+                  },
+                  {
+                    "name": "h1_rsi_len",
+                    "label": "H1 RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "h1_adx_len",
+                    "label": "H1 ADX Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "h1_adx_smooth",
+                    "label": "H1 ADX Smooth",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "m5_hma_len",
+                    "label": "M5 HMA Length",
+                    "component": "number",
+                    "default": 21
+                  },
+                  {
+                    "name": "m5_rsi_len",
+                    "label": "M5 RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "m5_adx_len",
+                    "label": "M5 ADX Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "m5_adx_smooth",
+                    "label": "M5 ADX Smooth",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsi_bull_threshold",
+                    "label": "RSI Bull Threshold",
+                    "component": "number",
+                    "default": 50
+                  },
+                  {
+                    "name": "risk_per_trade_pct",
+                    "label": "Risk Per Trade %",
+                    "component": "number",
+                    "default": 1
+                  },
+                  {
+                    "name": "max_positions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  },
+                  {
+                    "name": "reward_risk_ratio",
+                    "label": "Reward/Risk Ratio",
+                    "component": "number",
+                    "default": 2
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "mnq_5m_long_trend_following",
+                "name": "MNQ 5m Long Trend Following",
+                "description": "Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.",
+                "metadata": {
+                  "strategyStyle": "trend",
+                  "direction": "long_only",
+                  "instrument": "futures",
+                  "reviewRequired": true,
+                  "contextGate": "h1_context_gate",
+                  "primaryEntrySource": "m5_entry_bars"
+                },
+                "nodes": [
+                  {
+                    "nodeId": "h1_context_bars",
+                    "type": "source.market_bars",
+                    "title": "H1 Context Bars",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{context_timeframe}}",
+                      "lookbackBars": "{{context_lookback_bars}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "h1_context_features",
+                    "type": "feature.indicator_pack",
+                    "title": "H1 Context Features",
+                    "config": {
+                      "hmaLen": "{{h1_hma_len}}",
+                      "rsiLen": "{{h1_rsi_len}}",
+                      "adxLen": "{{h1_adx_len}}",
+                      "adxSmooth": "{{h1_adx_smooth}}",
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "adx",
+                        "hma"
+                      ],
+                      "purpose": "Compute H1 context features before M5 entry processing."
+                    }
+                  },
+                  {
+                    "nodeId": "h1_context_gate",
+                    "type": "decision.signal_rule_engine",
+                    "title": "H1 Context Gate",
+                    "config": {
+                      "direction": "long_only",
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{context_timeframe}}",
+                      "rules": {
+                        "allowShort": false,
+                        "requireBullishContext": true,
+                        "requireRsiAbove": "{{rsi_bull_threshold}}",
+                        "useAsPreconditionFor": "m5_entry_bars",
+                        "blockM5ProcessingWhenFailed": true
+                      },
+                      "reviewNotes": [
+                        "This gate represents the H1 structure and bullish context check before M5 entry processing.",
+                        "Support/resistance and structure interpretation should be reviewed before paper deployment."
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "m5_entry_bars",
+                    "type": "source.market_bars",
+                    "title": "M5 Entry Bars",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{primary_timeframe}}",
+                      "lookbackBars": "{{primary_lookback_bars}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "historical",
+                      "dependsOnContextNodeId": "h1_context_gate"
+                    }
+                  },
+                  {
+                    "nodeId": "m5_indicator_features",
+                    "type": "feature.indicator_pack",
+                    "title": "M5 Indicator Features",
+                    "config": {
+                      "hmaLen": "{{m5_hma_len}}",
+                      "rsiLen": "{{m5_rsi_len}}",
+                      "adxLen": "{{m5_adx_len}}",
+                      "adxSmooth": "{{m5_adx_smooth}}",
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "adx",
+                        "hma"
+                      ],
+                      "notes": "EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use."
+                    }
+                  },
+                  {
+                    "nodeId": "long_signal_engine",
+                    "type": "decision.ee_signal_engine",
+                    "title": "Long Signal Engine",
+                    "config": {
+                      "direction": "long_only",
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{primary_timeframe}}",
+                      "contextTimeframe": "{{context_timeframe}}",
+                      "rules": {
+                        "allowShort": false,
+                        "requireContextGatePassed": true,
+                        "contextGateNodeId": "h1_context_gate",
+                        "requireEmaStack": "ema21_above_ema50_above_ema200",
+                        "requireRsiAbove": "{{rsi_bull_threshold}}",
+                        "requirePullbackToEmaZone": true,
+                        "requireStrongBullMomentumCandle": true
+                      },
+                      "riskPlan": {
+                        "riskPerTradePct": "{{risk_per_trade_pct}}",
+                        "rewardRiskRatio": "{{reward_risk_ratio}}",
+                        "stopPolicy": "structure_or_signal_candle_beyond_ema_zone",
+                        "positionPolicy": "single_position_until_breakeven_or_flat"
+                      },
+                      "reviewNotes": [
+                        "H1 context is connected as the initial gate and also feeds the final decision node as analysis.",
+                        "This preset is draft-only and should be validated against historical bars before paper deployment.",
+                        "Session and max trades per day were not specified, so they are not hardcoded."
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "config": {
+                      "maxPositions": "{{max_positions}}",
+                      "riskPerTradePct": "{{risk_per_trade_pct}}",
+                      "mode": "research",
+                      "allowLive": false,
+                      "requireReview": true
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "config": {
+                      "publishable": true,
+                      "channel": "strategy_studio.trade_signals",
+                      "mode": "research",
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}"
+                    }
+                  },
+                  {
+                    "nodeId": "trade_plan",
+                    "type": "signal.trade_plan",
+                    "title": "Trade Plan",
+                    "config": {
+                      "mode": "research",
+                      "summaryFields": [
+                        "symbol",
+                        "direction",
+                        "entry",
+                        "stop",
+                        "target",
+                        "risk",
+                        "reason"
+                      ]
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "edgeId": "h1_bars_to_context_features",
+                    "fromNodeId": "h1_context_bars",
+                    "fromPath": "$.data.bars",
+                    "toNodeId": "h1_context_features",
+                    "toInputKey": "bars"
+                  },
+                  {
+                    "edgeId": "h1_features_to_context_gate",
+                    "fromNodeId": "h1_context_features",
+                    "fromPath": "$.data",
+                    "toNodeId": "h1_context_gate",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "edgeId": "context_gate_to_m5_entry_bars",
+                    "fromNodeId": "h1_context_gate",
+                    "fromPath": "$.data",
+                    "toNodeId": "m5_entry_bars",
+                    "toInputKey": "precondition"
+                  },
+                  {
+                    "edgeId": "m5_bars_to_features",
+                    "fromNodeId": "m5_entry_bars",
+                    "fromPath": "$.data.bars",
+                    "toNodeId": "m5_indicator_features",
+                    "toInputKey": "bars"
+                  },
+                  {
+                    "edgeId": "m5_features_to_long_signal_engine",
+                    "fromNodeId": "m5_indicator_features",
+                    "fromPath": "$.data",
+                    "toNodeId": "long_signal_engine",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "edgeId": "h1_gate_to_long_signal_engine",
+                    "fromNodeId": "h1_context_gate",
+                    "fromPath": "$.data",
+                    "toNodeId": "long_signal_engine",
+                    "toInputKey": "analysis"
+                  },
+                  {
+                    "edgeId": "long_signal_engine_to_guardrails",
+                    "fromNodeId": "long_signal_engine",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision"
+                  },
+                  {
+                    "edgeId": "quote_to_guardrails",
+                    "fromNodeId": "market_quote",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market"
+                  },
+                  {
+                    "edgeId": "account_to_guardrails",
+                    "fromNodeId": "account_positions",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account"
+                  },
+                  {
+                    "edgeId": "guardrails_to_batch",
+                    "fromNodeId": "signal_guardrails",
+                    "fromPath": "$.data",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision"
+                  },
+                  {
+                    "edgeId": "batch_to_plan",
+                    "fromNodeId": "trade_signal_batch",
+                    "fromPath": "$.data",
+                    "toNodeId": "trade_plan",
+                    "toInputKey": "strategy"
+                  }
+                ],
+                "executionProfile": {
+                  "mode": "research",
+                  "environment": "research",
+                  "symbol": "{{symbol}}",
+                  "instrument": "{{instrument}}",
+                  "timeframe": "{{primary_timeframe}}",
+                  "duration": "{{primary_lookback_bars}} bars",
+                  "subscriptionTargets": [
+                    {
+                      "nodeId": "h1_context_bars",
+                      "nodeType": "source.market_bars",
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "timeframe": "{{context_timeframe}}",
+                      "dataMode": "historical",
+                      "lookbackBars": "{{context_lookback_bars}}"
+                    },
+                    {
+                      "nodeId": "m5_entry_bars",
+                      "nodeType": "source.market_bars",
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "timeframe": "{{primary_timeframe}}",
+                      "dataMode": "historical",
+                      "lookbackBars": "{{primary_lookback_bars}}"
+                    },
+                    {
+                      "nodeId": "market_quote",
+                      "nodeType": "source.market_quote",
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "snapshot"
+                    },
+                    {
+                      "nodeId": "account_positions",
+                      "nodeType": "source.account_positions",
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "snapshot"
+                    }
+                  ],
+                  "publish": {
+                    "enabled": true,
+                    "channel": "strategy_studio.trade_signals",
+                    "defaultMode": "research"
+                  }
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true,
+                  "primaryNodeId": "trade_signal_batch",
+                  "reviewRequired": true
+                }
+              }
+            },
+            "summary": "已移除需要 content 输入的 analysis.market_regime，改为 H1 bars → H1 features → H1 context gate → M5 entry bars 的前置条件链路。"
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-04T07:30:24.155015+00:00"
+        },
+        {
+          "artifactId": "artifact-3ce432eef4",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": true,
+            "presetId": "mnq_5m_long_trend_following",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "mnq_5m_long_trend_following",
+              "version": "1.0.0",
+              "name": "MNQ 5m Long Trend Following",
+              "category": "signal",
+              "description": "Draft research preset for MNQ 5-minute long-only trend-following signals. H1 context is evaluated first through H1 features and a context gate before M5 entry processing continues.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "tags": [
+                "mnq",
+                "futures",
+                "trend",
+                "long-only",
+                "5m",
+                "h1-context",
+                "draft",
+                "research"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "instrument",
+                    "label": "Instrument",
+                    "component": "select",
+                    "default": "futures",
+                    "options": [
+                      "futures"
+                    ]
+                  },
+                  {
+                    "name": "primary_timeframe",
+                    "label": "Primary Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "5m"
+                    ]
+                  },
+                  {
+                    "name": "context_timeframe",
+                    "label": "Context Timeframe",
+                    "component": "select",
+                    "default": "1h",
+                    "options": [
+                      "1h"
+                    ]
+                  },
+                  {
+                    "name": "primary_lookback_bars",
+                    "label": "Primary Lookback Bars",
+                    "component": "number",
+                    "default": 240
+                  },
+                  {
+                    "name": "context_lookback_bars",
+                    "label": "Context Lookback Bars",
+                    "component": "number",
+                    "default": 120
+                  },
+                  {
+                    "name": "h1_hma_len",
+                    "label": "H1 HMA Length",
+                    "component": "number",
+                    "default": 55
+                  },
+                  {
+                    "name": "h1_rsi_len",
+                    "label": "H1 RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "h1_adx_len",
+                    "label": "H1 ADX Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "h1_adx_smooth",
+                    "label": "H1 ADX Smooth",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "m5_hma_len",
+                    "label": "M5 HMA Length",
+                    "component": "number",
+                    "default": 21
+                  },
+                  {
+                    "name": "m5_rsi_len",
+                    "label": "M5 RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "m5_adx_len",
+                    "label": "M5 ADX Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "m5_adx_smooth",
+                    "label": "M5 ADX Smooth",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsi_bull_threshold",
+                    "label": "RSI Bull Threshold",
+                    "component": "number",
+                    "default": 50
+                  },
+                  {
+                    "name": "risk_per_trade_pct",
+                    "label": "Risk Per Trade %",
+                    "component": "number",
+                    "default": 1
+                  },
+                  {
+                    "name": "max_positions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  },
+                  {
+                    "name": "reward_risk_ratio",
+                    "label": "Reward/Risk Ratio",
+                    "component": "number",
+                    "default": 2
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "mnq_5m_long_trend_following",
+                "name": "MNQ 5m Long Trend Following",
+                "category": "general",
+                "description": "Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.",
+                "tags": [],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "{{context_timeframe}}",
+                  "duration": "{{primary_lookback_bars}} bars",
+                  "timezone": null,
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{context_timeframe}}",
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{primary_timeframe}}",
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "h1_context_bars",
+                    "type": "source.market_bars",
+                    "title": "H1 Context Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{context_timeframe}}",
+                      "lookbackBars": "{{context_lookback_bars}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "h1_context_features",
+                    "type": "feature.indicator_pack",
+                    "title": "H1 Context Features",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "hmaLen": "{{h1_hma_len}}",
+                      "rsiLen": "{{h1_rsi_len}}",
+                      "adxLen": "{{h1_adx_len}}",
+                      "adxSmooth": "{{h1_adx_smooth}}",
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "adx",
+                        "hma"
+                      ],
+                      "purpose": "Compute H1 context features before M5 entry processing."
+                    }
+                  },
+                  {
+                    "nodeId": "h1_context_gate",
+                    "type": "decision.signal_rule_engine",
+                    "title": "H1 Context Gate",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "direction": "long_only",
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{context_timeframe}}",
+                      "rules": {
+                        "allowShort": false,
+                        "requireBullishContext": true,
+                        "requireRsiAbove": "{{rsi_bull_threshold}}",
+                        "useAsPreconditionFor": "m5_entry_bars",
+                        "blockM5ProcessingWhenFailed": true
+                      },
+                      "reviewNotes": [
+                        "This gate represents the H1 structure and bullish context check before M5 entry processing.",
+                        "Support/resistance and structure interpretation should be reviewed before paper deployment."
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "m5_entry_bars",
+                    "type": "source.market_bars",
+                    "title": "M5 Entry Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{primary_timeframe}}",
+                      "lookbackBars": "{{primary_lookback_bars}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "historical",
+                      "dependsOnContextNodeId": "h1_context_gate"
+                    }
+                  },
+                  {
+                    "nodeId": "m5_indicator_features",
+                    "type": "feature.indicator_pack",
+                    "title": "M5 Indicator Features",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "hmaLen": "{{m5_hma_len}}",
+                      "rsiLen": "{{m5_rsi_len}}",
+                      "adxLen": "{{m5_adx_len}}",
+                      "adxSmooth": "{{m5_adx_smooth}}",
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "adx",
+                        "hma"
+                      ],
+                      "notes": "EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use."
+                    }
+                  },
+                  {
+                    "nodeId": "long_signal_engine",
+                    "type": "decision.ee_signal_engine",
+                    "title": "Long Signal Engine",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "direction": "long_only",
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{primary_timeframe}}",
+                      "contextTimeframe": "{{context_timeframe}}",
+                      "rules": {
+                        "allowShort": false,
+                        "requireContextGatePassed": true,
+                        "contextGateNodeId": "h1_context_gate",
+                        "requireEmaStack": "ema21_above_ema50_above_ema200",
+                        "requireRsiAbove": "{{rsi_bull_threshold}}",
+                        "requirePullbackToEmaZone": true,
+                        "requireStrongBullMomentumCandle": true
+                      },
+                      "riskPlan": {
+                        "riskPerTradePct": "{{risk_per_trade_pct}}",
+                        "rewardRiskRatio": "{{reward_risk_ratio}}",
+                        "stopPolicy": "structure_or_signal_candle_beyond_ema_zone",
+                        "positionPolicy": "single_position_until_breakeven_or_flat"
+                      },
+                      "reviewNotes": [
+                        "H1 context is connected as the initial gate and also feeds the final decision node as analysis.",
+                        "This preset is draft-only and should be validated against historical bars before paper deployment.",
+                        "Session and max trades per day were not specified, so they are not hardcoded."
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "maxPositions": "{{max_positions}}",
+                      "riskPerTradePct": "{{risk_per_trade_pct}}",
+                      "mode": "research",
+                      "allowLive": false,
+                      "requireReview": true
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "publishable": true,
+                      "channel": "strategy_studio.trade_signals",
+                      "mode": "research",
+                      "symbol": "{{symbol}}",
+                      "instrument": "{{instrument}}"
+                    }
+                  },
+                  {
+                    "nodeId": "trade_plan",
+                    "type": "signal.trade_plan",
+                    "title": "Trade Plan",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "mode": "research",
+                      "summaryFields": [
+                        "symbol",
+                        "direction",
+                        "entry",
+                        "stop",
+                        "target",
+                        "risk",
+                        "reason"
+                      ]
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "h1_context_bars",
+                    "toNodeId": "h1_context_features",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data.bars"
+                  },
+                  {
+                    "fromNodeId": "h1_context_features",
+                    "toNodeId": "h1_context_gate",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "h1_context_gate",
+                    "toNodeId": "m5_entry_bars",
+                    "toInputKey": "precondition",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "m5_entry_bars",
+                    "toNodeId": "m5_indicator_features",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data.bars"
+                  },
+                  {
+                    "fromNodeId": "m5_indicator_features",
+                    "toNodeId": "long_signal_engine",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "h1_context_gate",
+                    "toNodeId": "long_signal_engine",
+                    "toInputKey": "analysis",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "long_signal_engine",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "market_quote",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "account_positions",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "signal_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "trade_signal_batch",
+                    "toNodeId": "trade_plan",
+                    "toInputKey": "strategy",
+                    "fromPath": "$.data"
+                  }
+                ],
+                "outputNodeId": null,
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "strategyStyle": "trend",
+                  "direction": "long_only",
+                  "instrument": "futures",
+                  "reviewRequired": true,
+                  "contextGate": "h1_context_gate",
+                  "primaryEntrySource": "m5_entry_bars"
+                }
+              },
+              "source": "agent",
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-04T07:30:24.155042+00:00"
+        },
+        {
+          "artifactId": "artifact-f78fdac123",
+          "type": "workflow_summary",
+          "title": "Workflow Summary",
+          "content": {
+            "presetId": "mnq_5m_long_trend_following",
+            "workflow": {
+              "workflowId": "wf-d7145a7b6e",
+              "name": "MNQ 5m Long Trend Following Workflow",
+              "category": "general",
+              "description": "Minimal runnable Strategy Studio workflow with H1 context gating before M5 entry processing.",
+              "tags": [],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "timeframe": "{{context_timeframe}}",
+                "duration": "{{primary_lookback_bars}} bars",
+                "timezone": null,
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": "{{SYMBOL}}:bars:{{context_timeframe}}",
+                    "symbol": "{{symbol}}",
+                    "stream": "bars",
+                    "timeframe": "{{context_timeframe}}",
+                    "historyLookback": "{{primary_lookback_bars}} bars",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": true
+              },
+              "nodes": [
+                {
+                  "nodeId": "h1_context_bars",
+                  "type": "source.market_bars",
+                  "title": "H1 Context Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{context_timeframe}}",
+                    "lookbackBars": "{{context_lookback_bars}}",
+                    "instrument": "{{instrument}}",
+                    "dataMode": "historical"
+                  }
+                },
+                {
+                  "nodeId": "h1_context_features",
+                  "type": "feature.indicator_pack",
+                  "title": "H1 Context Features",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "hmaLen": "{{h1_hma_len}}",
+                    "rsiLen": "{{h1_rsi_len}}",
+                    "adxLen": "{{h1_adx_len}}",
+                    "adxSmooth": "{{h1_adx_smooth}}",
+                    "include": [
+                      "rsi",
+                      "atr",
+                      "adx",
+                      "hma"
+                    ],
+                    "purpose": "Compute H1 context features before M5 entry processing."
+                  }
+                },
+                {
+                  "nodeId": "h1_context_gate",
+                  "type": "decision.signal_rule_engine",
+                  "title": "H1 Context Gate",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "direction": "long_only",
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{context_timeframe}}",
+                    "rules": {
+                      "allowShort": false,
+                      "requireBullishContext": true,
+                      "requireRsiAbove": "{{rsi_bull_threshold}}",
+                      "useAsPreconditionFor": "m5_entry_bars",
+                      "blockM5ProcessingWhenFailed": true
+                    },
+                    "reviewNotes": [
+                      "This gate represents the H1 structure and bullish context check before M5 entry processing.",
+                      "Support/resistance and structure interpretation should be reviewed before paper deployment."
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "m5_entry_bars",
+                  "type": "source.market_bars",
+                  "title": "M5 Entry Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{primary_timeframe}}",
+                    "lookbackBars": "{{primary_lookback_bars}}",
+                    "instrument": "{{instrument}}",
+                    "dataMode": "historical",
+                    "dependsOnContextNodeId": "h1_context_gate"
+                  }
+                },
+                {
+                  "nodeId": "m5_indicator_features",
+                  "type": "feature.indicator_pack",
+                  "title": "M5 Indicator Features",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "hmaLen": "{{m5_hma_len}}",
+                    "rsiLen": "{{m5_rsi_len}}",
+                    "adxLen": "{{m5_adx_len}}",
+                    "adxSmooth": "{{m5_adx_smooth}}",
+                    "include": [
+                      "rsi",
+                      "atr",
+                      "adx",
+                      "hma"
+                    ],
+                    "notes": "EMA 21/50/200 stack and pullback-to-EMA-zone checks are represented in the downstream long signal engine config and require review before paper use."
+                  }
+                },
+                {
+                  "nodeId": "long_signal_engine",
+                  "type": "decision.ee_signal_engine",
+                  "title": "Long Signal Engine",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "direction": "long_only",
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{primary_timeframe}}",
+                    "contextTimeframe": "{{context_timeframe}}",
+                    "rules": {
+                      "allowShort": false,
+                      "requireContextGatePassed": true,
+                      "contextGateNodeId": "h1_context_gate",
+                      "requireEmaStack": "ema21_above_ema50_above_ema200",
+                      "requireRsiAbove": "{{rsi_bull_threshold}}",
+                      "requirePullbackToEmaZone": true,
+                      "requireStrongBullMomentumCandle": true
+                    },
+                    "riskPlan": {
+                      "riskPerTradePct": "{{risk_per_trade_pct}}",
+                      "rewardRiskRatio": "{{reward_risk_ratio}}",
+                      "stopPolicy": "structure_or_signal_candle_beyond_ema_zone",
+                      "positionPolicy": "single_position_until_breakeven_or_flat"
+                    },
+                    "reviewNotes": [
+                      "H1 context is connected as the initial gate and also feeds the final decision node as analysis.",
+                      "This preset is draft-only and should be validated against historical bars before paper deployment.",
+                      "Session and max trades per day were not specified, so they are not hardcoded."
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "market_quote",
+                  "type": "source.market_quote",
+                  "title": "Market Quote Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "{{instrument}}",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "account_positions",
+                  "type": "source.account_positions",
+                  "title": "Account Positions Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "{{instrument}}",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "signal_guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Signal Guardrails",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "maxPositions": "{{max_positions}}",
+                    "riskPerTradePct": "{{risk_per_trade_pct}}",
+                    "mode": "research",
+                    "allowLive": false,
+                    "requireReview": true
+                  }
+                },
+                {
+                  "nodeId": "trade_signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "publishable": true,
+                    "channel": "strategy_studio.trade_signals",
+                    "mode": "research",
+                    "symbol": "{{symbol}}",
+                    "instrument": "{{instrument}}"
+                  }
+                },
+                {
+                  "nodeId": "trade_plan",
+                  "type": "signal.trade_plan",
+                  "title": "Trade Plan",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "mode": "research",
+                    "summaryFields": [
+                      "symbol",
+                      "direction",
+                      "entry",
+                      "stop",
+                      "target",
+                      "risk",
+                      "reason"
+                    ]
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "h1_context_bars",
+                  "toNodeId": "h1_context_features",
+                  "toInputKey": "bars",
+                  "fromPath": "$.data.bars"
+                },
+                {
+                  "fromNodeId": "h1_context_features",
+                  "toNodeId": "h1_context_gate",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "h1_context_gate",
+                  "toNodeId": "m5_entry_bars",
+                  "toInputKey": "precondition",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "m5_entry_bars",
+                  "toNodeId": "m5_indicator_features",
+                  "toInputKey": "bars",
+                  "fromPath": "$.data.bars"
+                },
+                {
+                  "fromNodeId": "m5_indicator_features",
+                  "toNodeId": "long_signal_engine",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "h1_context_gate",
+                  "toNodeId": "long_signal_engine",
+                  "toInputKey": "analysis",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "long_signal_engine",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "market_quote",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "market",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "account_positions",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "account",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "signal_guardrails",
+                  "toNodeId": "trade_signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "trade_signal_batch",
+                  "toNodeId": "trade_plan",
+                  "toInputKey": "strategy",
+                  "fromPath": "$.data"
+                }
+              ],
+              "outputNodeId": null,
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "strategyStyle": "trend",
+                "direction": "long_only",
+                "instrument": "futures",
+                "reviewRequired": true,
+                "contextGate": "h1_context_gate",
+                "primaryEntrySource": "m5_entry_bars"
+              }
+            },
+            "sourceWorkspaceId": "strategy-studio-20260422233852-fa19b5",
+            "updatedAt": "2026-05-04T07:30:54.445746+00:00"
+          },
+          "metadata": {
+            "runId": "agent-run-5285b833cd18",
+            "presetId": "mnq_5m_long_trend_following"
+          },
+          "createdAt": "2026-05-04T07:30:54.473927+00:00"
+        }
+      ],
+      "createdAt": "2026-05-04T06:58:04.243996+00:00",
+      "updatedAt": "2026-05-04T07:30:54.496280+00:00"
     }
   ],
-  "updatedAt": "2026-05-01T15:08:12.793117+00:00"
+  "updatedAt": "2026-05-04T07:30:54.496900+00:00"
 }
