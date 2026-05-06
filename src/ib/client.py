@@ -1572,8 +1572,6 @@ class IBAsyncClient:
             try:
                 if not updated_bars:
                     return
-                if has_new_bar is False:
-                    return
                 latest = updated_bars[-1]
             except Exception:  # pragma: no cover - defensive
                 latest = getattr(bars, "last", None) or getattr(updated_bars, "last", None)
