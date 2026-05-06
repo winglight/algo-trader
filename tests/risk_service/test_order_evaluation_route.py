@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.orders import OrderSide
-from src.risk_service.routes.evaluation import evaluate_order
-from src.risk_service.schemas import OrderEvaluationPayload
+from src.risk_service.routes.evaluation import evaluate_order, evaluate_pre_entry
+from src.risk_service.schemas import OrderEvaluationPayload, PreEntryEvaluationPayload
 
 
 class _RiskServiceStub:
@@ -81,3 +81,60 @@ async def test_evaluate_order_returns_blocked_response_when_global_halt_active()
     assert response.events[0].metrics["trigger_daily_max_loss"] == 1
     assert risk_service.resolve_calls == ["MES"]
     assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_evaluate_pre_entry_returns_degrade_for_extended_but_aligned_setup() -> None:
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=object(),
+            )
+        )
+    )
+    payload = PreEntryEvaluationPayload(
+        symbol="MNQ",
+        side="BUY",
+        intendedQty=2.0,
+        timestamp="2026-03-11T14:42:00+00:00",
+        features={
+            "data": {
+                "latest": {
+                    "close": 103.4,
+                    "vwap": 100.0,
+                    "atr": 2.0,
+                    "adx": 24.0,
+                    "hma": 102.9,
+                }
+            }
+        },
+        trendFeatures={
+            "data": {
+                "latest": {
+                    "close": 204.0,
+                    "hma": 200.0,
+                }
+            }
+        },
+        execution={
+            "data": {
+                "spreadTicks": 1.0,
+                "estimatedSlippageTicks": 1.2,
+                "liquidityScore": 0.7,
+            }
+        },
+        config={
+            "allowThreshold": 0.8,
+            "degradeThreshold": 0.55,
+            "maxDistanceToVwapAtr": 1.2,
+            "degradePositionMultiplier": 0.5,
+        },
+    )
+
+    response = await evaluate_pre_entry(payload, request)
+
+    assert response.decision == "degrade"
+    assert response.direction == "long"
+    assert response.effective_qty == 1.0
+    assert response.actions["require_limit_order"] is True
+    assert response.rule_results["mtf_alignment"] == "pass"

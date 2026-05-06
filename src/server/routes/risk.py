@@ -21,6 +21,8 @@ from src.server.risk import (
     ExitSummaryResponse,
     OrderEvaluationRequest,
     OrderEvaluationResponse,
+    PreEntryEvaluationRequest,
+    PreEntryEvaluationResponse,
     PositionEvaluationRequest,
     PositionEvaluationResponse,
     RiskEventsResponse,
@@ -229,6 +231,28 @@ async def evaluate_order(
     client = _get_risk_client(request)
     try:
         return await client.evaluate_order(payload)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/pre-entry/evaluate",
+    response_model=PreEntryEvaluationResponse,
+    summary="Evaluate pre-entry trend guardrails",
+)
+async def evaluate_pre_entry(
+    payload: PreEntryEvaluationRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> PreEntryEvaluationResponse:
+    client = _get_risk_client(request)
+    try:
+        return await client.evaluate_pre_entry(payload)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

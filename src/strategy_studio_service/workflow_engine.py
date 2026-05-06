@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
+from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 
 from .builtin_nodes import (
     AnalysisMarketRegimeNode,
@@ -27,6 +28,7 @@ from .builtin_nodes import (
     ExecutionTradeSignalBatchNode,
     FeatureIndicatorPackNode,
     RiskSignalGuardrailsNode,
+    RiskTrendGuardrailsNode,
     SelectorSymbolRankerNode,
     SourceAccountPositionsNode,
     SourceMarketBarsNode,
@@ -546,6 +548,28 @@ class StrategyStudioWorkflowEngine:
                 uiSchema={"fields": [{"name": "maxPositions", "component": "number"}]},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
+            "risk.trend_guardrails": StrategyStudioNodeDefinition(
+                nodeType="risk.trend_guardrails",
+                title="Trend Guardrails",
+                category="risk",
+                description="在开仓前基于多周期趋势、regime、位置和执行质量对 decision_result 做 allow/degrade/block 评估。",
+                inputKeys=["decision", "features"],
+                optionalInputKeys=["trendFeatures", "market", "execution", "context", "account"],
+                configSchema={"required": []},
+                uiSchema={"fields": [
+                    {"name": "requireMtfAlignment", "component": "boolean"},
+                    {"name": "minAdx", "component": "number"},
+                    {"name": "maxDistanceToVwapAtr", "component": "number"},
+                    {"name": "maxSpreadTicks", "component": "number"},
+                    {"name": "maxEstimatedSlippageTicks", "component": "number"},
+                    {"name": "allowThreshold", "component": "number"},
+                    {"name": "degradeThreshold", "component": "number"},
+                    {"name": "degradePositionMultiplier", "component": "number"},
+                    {"name": "degradeRequireLimitOrder", "component": "boolean"},
+                    {"name": "degradeTtlSeconds", "component": "number"},
+                ]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
             "execution.trade_signal_batch": StrategyStudioNodeDefinition(
                 nodeType="execution.trade_signal_batch",
                 title="Trade Signal Batch",
@@ -613,6 +637,7 @@ class StrategyStudioWorkflowEngine:
             "decision.coded_signal": self._execute_coded_signal,
             "decision.ee_signal_engine": self._execute_ee_signal_engine,
             "risk.signal_guardrails": self._execute_signal_guardrails,
+            "risk.trend_guardrails": self._execute_trend_guardrails,
             "execution.trade_signal_batch": self._execute_trade_signal_batch,
             "source.account_positions": self._execute_account_positions,
             "strategy.trend_tracker": self._execute_trend_tracker,
@@ -668,6 +693,9 @@ class StrategyStudioWorkflowEngine:
         )
         self._framework_nodes["risk.signal_guardrails"] = RiskSignalGuardrailsNode(
             lambda node_ctx, inputs: self._run_framework_node("risk.signal_guardrails", node_ctx, inputs)
+        )
+        self._framework_nodes["risk.trend_guardrails"] = RiskTrendGuardrailsNode(
+            lambda node_ctx, inputs: self._run_framework_node("risk.trend_guardrails", node_ctx, inputs)
         )
         self._framework_nodes["execution.trade_signal_batch"] = ExecutionTradeSignalBatchNode(
             lambda node_ctx, inputs: self._run_framework_node("execution.trade_signal_batch", node_ctx, inputs)
@@ -1761,6 +1789,66 @@ class StrategyStudioWorkflowEngine:
             "stats": {"positions": len(account_positions)},
         }
 
+    async def _execute_trend_guardrails(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        decision = inputs.get("decision")
+        if not isinstance(decision, Mapping) or not isinstance(decision.get("data"), Mapping):
+            raise RuntimeError("Trend guardrails requires decision_result input.")
+        signal_data = dict(decision["data"])
+        result = evaluate_pre_entry_trend_risk(
+            decision=decision,
+            signal={
+                "symbol": signal_data.get("symbol"),
+                "side": signal_data.get("action"),
+                "intendedQty": signal_data.get("quantity") or signal_data.get("targetQuantity") or 1.0,
+                "timestamp": signal_data.get("timestamp"),
+            },
+            features=inputs.get("features"),
+            trend_features=inputs.get("trendFeatures"),
+            market=inputs.get("market"),
+            execution=inputs.get("execution"),
+            context=inputs.get("context") or inputs.get("account"),
+            config=node.config,
+        )
+        data = dict(signal_data)
+        data["preEntryRisk"] = result.to_payload()
+        if result.decision == "block":
+            data["action"] = "HOLD"
+            data["reason"] = "trend_guardrails blocked entry"
+        elif result.decision == "degrade":
+            actions = result.actions
+            multiplier = _coerce_float(actions.get("max_position_multiplier")) or 0.5
+            data["quantityMultiplier"] = multiplier
+            data["effectiveQuantity"] = result.effective_qty
+            if actions.get("require_limit_order"):
+                data["executionTarget"] = "limit"
+            max_slippage = _coerce_float(actions.get("cancel_if_slippage_gt_ticks"))
+            if max_slippage is not None:
+                data["maxSlippageTicks"] = max_slippage
+            ttl_seconds = _coerce_float(actions.get("ttl_seconds"))
+            if ttl_seconds is not None:
+                data["ttlSeconds"] = ttl_seconds
+            data["reason"] = "trend_guardrails degraded entry"
+        else:
+            data["reason"] = data.get("reason") or "trend_guardrails allowed entry"
+        return {
+            "type": "decision_result",
+            "data": data,
+            "meta": {"guardrailsApplied": True, "preEntryDecision": result.decision},
+            "trace": {"reasons": result.reasons},
+            "artifacts": {},
+            "stats": {
+                "score": result.score,
+                "allow": 1 if result.decision == "allow" else 0,
+                "degrade": 1 if result.decision == "degrade" else 0,
+                "block": 1 if result.decision == "block" else 0,
+            },
+        }
+
     async def _execute_trade_signal_batch(
         self,
         node: StrategyStudioWorkflowNode,
@@ -1791,6 +1879,11 @@ class StrategyStudioWorkflowEngine:
             "executionTarget",
             "metadata",
             "limitPrice",
+            "effectiveQuantity",
+            "quantityMultiplier",
+            "maxSlippageTicks",
+            "ttlSeconds",
+            "preEntryRisk",
         ):
             if key in data:
                 signal[key] = data.get(key)

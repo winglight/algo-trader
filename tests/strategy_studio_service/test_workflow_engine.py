@@ -86,6 +86,7 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
     assert "decision.signal_rule_engine" in node_types
     assert "execution.trade_signal_batch" in node_types
     assert "source.account_positions" in node_types
+    assert "risk.trend_guardrails" in node_types
 
 
 @pytest.mark.asyncio
@@ -221,6 +222,72 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
     else:
         raise AssertionError("async workflow run did not finish in time")
     assert refreshed_async_run.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_debug_run_trend_guardrails_returns_degraded_decision(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    debug_run = await service.debug_run_node(
+        "risk.trend_guardrails",
+        StrategyStudioNodeDebugRunRequest(
+            config={
+                "allowThreshold": 0.8,
+                "degradeThreshold": 0.55,
+                "maxDistanceToVwapAtr": 1.2,
+                "degradePositionMultiplier": 0.5,
+            },
+            resolvedInputs={
+                "decision": {
+                    "type": "decision_result",
+                    "data": {
+                        "symbol": "MNQ",
+                        "action": "BUY",
+                        "quantity": 2.0,
+                        "timestamp": "2026-03-11T14:42:00+00:00",
+                    },
+                },
+                "features": {
+                    "data": {
+                        "latest": {
+                            "close": 103.4,
+                            "vwap": 100.0,
+                            "atr": 2.0,
+                            "adx": 24.0,
+                            "hma": 102.9,
+                        }
+                    }
+                },
+                "trendFeatures": {
+                    "data": {
+                        "latest": {
+                            "close": 204.0,
+                            "hma": 200.0,
+                        }
+                    }
+                },
+                "execution": {
+                    "data": {
+                        "spreadTicks": 1.0,
+                        "estimatedSlippageTicks": 1.2,
+                        "liquidityScore": 0.7,
+                    }
+                },
+            },
+        ),
+    )
+
+    assert debug_run.status == "completed"
+    assert debug_run.output["data"]["preEntryRisk"]["decision"] == "degrade"
+    assert debug_run.output["data"]["executionTarget"] == "limit"
+    assert debug_run.output["data"]["effectiveQuantity"] == 1.0
 
 
 @pytest.mark.asyncio

@@ -658,6 +658,7 @@
       "installCount": 0
     },
     {
+      "presetId": "trend_coded",
       "version": "1.1.0",
       "name": "Trend Coded Signal",
       "category": "signal",
@@ -667,7 +668,6 @@
         "requires_review": true,
         "source": "system"
       },
-      "source": "system",
       "tags": [
         "demo",
         "coded-signal",
@@ -740,6 +740,7 @@
         ]
       },
       "workflow": {
+        "workflowId": "trend_coded",
         "name": "Trend Coded Signal",
         "category": "signal",
         "description": "Multi-timeframe trend workflow with breakout-only entries to reduce whipsaw pyramiding.",
@@ -760,6 +761,7 @@
           "maxConcurrency": 1,
           "subscriptionTargets": [
             {
+              "subscriptionId": null,
               "symbol": "{{symbol}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
@@ -925,10 +927,10 @@
           "starter": "trend_coded"
         }
       },
+      "source": "system",
       "createdBy": null,
-      "updatedAt": "2026-05-06T00:17:43.548129+00:00",
-      "installCount": 1,
-      "presetId": "trend_coded"
+      "updatedAt": "2026-05-06T00:40:37.661940+00:00",
+      "installCount": 2
     },
     {
       "presetId": "stock_swing_trend_breakout_research",
@@ -1181,5 +1183,5 @@
       "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-06T00:17:43.548153+00:00"
+  "updatedAt": "2026-05-06T00:40:37.662017+00:00"
 }

@@ -140,7 +140,7 @@
             "maxConcurrency": 1,
             "subscriptionTargets": [
               {
-                "subscriptionId": null,
+                "subscriptionId": "MNQ:bars:5m",
                 "symbol": "MNQ",
                 "stream": "bars",
                 "timeframe": "5m",
@@ -291,7 +291,7 @@
           }
         },
         {
-          "workflowId": "wf-0b3dc634cd",
+          "workflowId": "wf-cd1486ef67",
           "name": "Trend Coded Signal",
           "category": "signal",
           "description": "Multi-timeframe trend workflow with breakout-only entries to reduce whipsaw pyramiding.",
@@ -312,14 +312,14 @@
             "maxConcurrency": 1,
             "subscriptionTargets": [
               {
-                "subscriptionId": null,
+                "subscriptionId": "MNQ:bars:5m",
                 "symbol": "MNQ",
                 "stream": "bars",
                 "timeframe": "5m",
                 "historyLookback": "10d",
                 "realtimeRequired": true,
                 "metadata": {
-                  "source": "demo"
+                  "source": "execution_profile"
                 }
               }
             ]
@@ -330,22 +330,23 @@
           },
           "nodes": [
             {
-              "nodeId": "bars-source",
-              "type": "source.market_bars",
-              "title": "Market Bars",
-              "description": "Read primary market bars.",
+              "nodeId": "bars-source-primary",
+              "type": "input.market_bars",
+              "title": "Primary Market Bars",
+              "description": "Read primary trigger bars.",
               "enabled": true,
               "config": {
                 "symbol": "MNQ",
                 "timeframe": "5m",
-                "lookbackBars": 720
+                "lookbackBars": 720,
+                "historyLookback": "10d"
               }
             },
             {
-              "nodeId": "feature-pack",
+              "nodeId": "feature-pack-primary",
               "type": "feature.indicator_pack",
-              "title": "Indicator Pack",
-              "description": "Calculate baseline indicators.",
+              "title": "Primary Indicator Pack",
+              "description": "Calculate primary trigger indicators.",
               "enabled": true,
               "config": {
                 "hmaLen": 30,
@@ -355,14 +356,66 @@
               }
             },
             {
+              "nodeId": "bars-source-execution",
+              "type": "input.market_bars",
+              "title": "Execution Trend Bars",
+              "description": "Read execution trend bars for same-direction confirmation.",
+              "enabled": true,
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1h",
+                "lookbackBars": 360,
+                "historyLookback": "10d"
+              }
+            },
+            {
+              "nodeId": "feature-pack-execution",
+              "type": "feature.indicator_pack",
+              "title": "Execution Trend Features",
+              "description": "Calculate execution trend indicators.",
+              "enabled": true,
+              "config": {
+                "hmaLen": 21,
+                "rsiLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14
+              }
+            },
+            {
+              "nodeId": "bars-source-trend",
+              "type": "input.market_bars",
+              "title": "Macro Trend Bars",
+              "description": "Read higher timeframe bars for macro trend alignment.",
+              "enabled": true,
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1d",
+                "lookbackBars": 240,
+                "historyLookback": "10d"
+              }
+            },
+            {
+              "nodeId": "feature-pack-trend",
+              "type": "feature.indicator_pack",
+              "title": "Macro Trend Features",
+              "description": "Calculate higher timeframe trend indicators.",
+              "enabled": true,
+              "config": {
+                "hmaLen": 21,
+                "rsiLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14
+              }
+            },
+            {
               "nodeId": "coded-signal",
               "type": "decision.coded_signal",
               "title": "Coded Signal",
-              "description": "Implement entry logic in Python sandbox.",
+              "description": "Implement multi-timeframe breakout logic in Python sandbox.",
               "enabled": true,
               "config": {
                 "entryFunction": "generate_signal",
-                "sourceCode": "def generate_signal(inputs, config, helpers):\n    latest = helpers.get(\"latest\") or {}\n    close = helpers.get(\"coerce_float\")(latest.get(\"close\")) or 0.0\n    hma = helpers.get(\"coerce_float\")(latest.get(\"hma\")) or close\n    rsi = helpers.get(\"coerce_float\")(latest.get(\"rsi\")) or 50.0\n    action = \"BUY\" if close >= hma and rsi >= 50 else \"SELL\"\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.6,\n        \"reason\": \"trend_coded_preset\",\n    }\n"
+                "sourceCode": "def _feature_latest(payload):\n    if not isinstance(payload, dict):\n        return {}\n    data = payload.get(\"data\")\n    if not isinstance(data, dict):\n        return {}\n    latest = data.get(\"latest\")\n    return dict(latest) if isinstance(latest, dict) else {}\n\ndef _feature_bars(payload):\n    if not isinstance(payload, dict):\n        return []\n    artifacts = payload.get(\"artifacts\")\n    if isinstance(artifacts, dict):\n        bars = artifacts.get(\"bars\")\n        if isinstance(bars, list):\n            return [item for item in bars if isinstance(item, dict)]\n    data = payload.get(\"data\")\n    if isinstance(data, dict):\n        bars = data.get(\"bars\")\n        if isinstance(bars, list):\n            return [item for item in bars if isinstance(item, dict)]\n    bars = payload.get(\"bars\")\n    if isinstance(bars, list):\n        return [item for item in bars if isinstance(item, dict)]\n    return []\n\ndef _aligned_bias(latest, long_rsi, short_rsi):\n    close = _float(latest.get(\"close\"))\n    hma = _float(latest.get(\"hma\"))\n    rsi = _float(latest.get(\"rsi\"))\n    if close is None or hma is None or rsi is None:\n        return \"HOLD\"\n    if close >= hma and rsi >= long_rsi:\n        return \"BUY\"\n    if close < hma and rsi <= short_rsi:\n        return \"SELL\"\n    return \"HOLD\"\n\ndef _macro_bias(latest):\n    close = _float(latest.get(\"close\"))\n    hma = _float(latest.get(\"hma\"))\n    if close is None or hma is None:\n        return \"HOLD\"\n    return \"BUY\" if close >= hma else \"SELL\"\n\ndef _float(value):\n    return helpers[\"coerce_float\"](value)\n\ndef _fresh_breakout(bars, action, lookback):\n    if len(bars) < lookback + 1:\n        return False\n    recent = bars[-(lookback + 1):]\n    current = recent[-1]\n    previous = recent[:-1]\n    close = _float(current.get(\"close\"))\n    if close is None:\n        return False\n    if action == \"BUY\":\n        highs = [_float(item.get(\"high\")) for item in previous]\n        highs = [item for item in highs if item is not None]\n        return bool(highs) and close > max(highs)\n    lows = [_float(item.get(\"low\")) for item in previous]\n    lows = [item for item in lows if item is not None]\n    return bool(lows) and close < min(lows)\n\ndef generate_signal(inputs, config, helpers):\n    primary = _feature_latest(inputs.get(\"features\"))\n    execution = _feature_latest(inputs.get(\"executionFeatures\"))\n    trend = _feature_latest(inputs.get(\"trendFeatures\"))\n    primary_bars = _feature_bars(inputs.get(\"features\"))\n\n    breakout_lookback = int(config.get(\"breakout_lookback\") or 4)\n    min_primary_adx = _float(config.get(\"min_primary_adx\"))\n    primary_adx = _float(primary.get(\"adx\"))\n\n    primary_bias = _aligned_bias(primary, 55.0, 45.0)\n    execution_bias = _aligned_bias(execution, 52.0, 48.0)\n    trend_bias = _macro_bias(trend)\n\n    action = \"HOLD\"\n    reason = \"multi_timeframe_filter_blocked\"\n    if primary_bias != \"HOLD\" and primary_bias == execution_bias and primary_bias == trend_bias:\n        adx_ok = (\n            min_primary_adx is None\n            or primary_adx is None\n            or primary_adx >= min_primary_adx\n        )\n        breakout_ok = _fresh_breakout(\n            primary_bars,\n            primary_bias,\n            max(breakout_lookback, 2),\n        )\n        if adx_ok and breakout_ok:\n            action = primary_bias\n            reason = (\n                \"multi_timeframe_breakout_buy\"\n                if action == \"BUY\"\n                else \"multi_timeframe_breakout_sell\"\n            )\n\n    latest = dict(primary)\n    if not latest:\n        latest = helpers.get(\"latest\") or {}\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.74 if action != \"HOLD\" else 0.25,\n        \"reason\": reason,\n        \"latest\": latest,\n    }\n"
               }
             },
             {
@@ -376,15 +429,39 @@
           ],
           "edges": [
             {
-              "fromNodeId": "bars-source",
-              "toNodeId": "feature-pack",
+              "fromNodeId": "bars-source-primary",
+              "toNodeId": "feature-pack-primary",
               "toInputKey": "bars",
               "fromPath": "$.data.rows"
             },
             {
-              "fromNodeId": "feature-pack",
+              "fromNodeId": "feature-pack-primary",
               "toNodeId": "coded-signal",
               "toInputKey": "features",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "bars-source-execution",
+              "toNodeId": "feature-pack-execution",
+              "toInputKey": "bars",
+              "fromPath": "$.data.rows"
+            },
+            {
+              "fromNodeId": "feature-pack-execution",
+              "toNodeId": "coded-signal",
+              "toInputKey": "executionFeatures",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "bars-source-trend",
+              "toNodeId": "feature-pack-trend",
+              "toInputKey": "bars",
+              "fromPath": "$.data.rows"
+            },
+            {
+              "fromNodeId": "feature-pack-trend",
+              "toNodeId": "coded-signal",
+              "toInputKey": "trendFeatures",
               "fromPath": "$"
             },
             {
@@ -395,20 +472,55 @@
             }
           ],
           "outputNodeId": "trade-signal-batch",
-          "layout": {},
+          "layout": {
+            "nodes": {
+              "bars-source-primary": {
+                "x": -360.2590474883699,
+                "y": 14.943862511454398
+              },
+              "feature-pack-primary": {
+                "x": 34.237078954614546,
+                "y": 21.566454217175696
+              },
+              "bars-source-execution": {
+                "x": -364.10819221307014,
+                "y": 163.43335095751866
+              },
+              "feature-pack-trend": {
+                "x": -93.07919258844069,
+                "y": 335.58453200863426
+              },
+              "bars-source-trend": {
+                "x": -365.3242024271459,
+                "y": 334.01163632100884
+              },
+              "feature-pack-execution": {
+                "x": -66.12851573840146,
+                "y": 165.5764321508124
+              },
+              "trade-signal-batch": {
+                "x": 701.7760336149615,
+                "y": 326.889900637524
+              },
+              "coded-signal": {
+                "x": 388.29446306843556,
+                "y": 333.99034559569844
+              }
+            }
+          },
           "settings": {},
           "metadata": {
             "starter": "trend_coded"
           }
         }
       ],
-      "selectedWorkflowId": "wf-0b3dc634cd",
+      "selectedWorkflowId": "wf-cd1486ef67",
       "workflowRuns": {},
       "strategySpec": {
         "apiVersion": "winglight.trade/v0",
         "kind": "StrategySpec",
         "metadata": {
-          "workflowId": "wf-0b3dc634cd",
+          "workflowId": "wf-cd1486ef67",
           "name": "Trend Coded Signal",
           "schemaVersion": "2020-12",
           "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
@@ -416,9 +528,10 @@
           "tags": [
             "demo",
             "coded-signal",
-            "trend"
+            "trend",
+            "multi-timeframe"
           ],
-          "generatedAt": "2026-05-06T00:17:43.538463+00:00"
+          "generatedAt": "2026-05-06T00:40:37.647370+00:00"
         },
         "dataSubscriptionSpec": {
           "subscriptions": [
@@ -434,17 +547,6 @@
               }
             },
             {
-              "subscriptionId": "MNQ:bars:1d",
-              "symbol": "MNQ",
-              "stream": "bars",
-              "timeframe": "1d",
-              "historyLookback": "10d",
-              "realtimeRequired": true,
-              "metadata": {
-                "source": "technical.primary_interval"
-              }
-            },
-            {
               "subscriptionId": "MNQ:bars:1h",
               "symbol": "MNQ",
               "stream": "bars",
@@ -452,7 +554,18 @@
               "historyLookback": "10d",
               "realtimeRequired": true,
               "metadata": {
-                "source": "technical.execution_interval"
+                "source": "bars-source-execution"
+              }
+            },
+            {
+              "subscriptionId": "MNQ:bars:1d",
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "1d",
+              "historyLookback": "10d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "bars-source-trend"
               }
             }
           ]
@@ -492,22 +605,23 @@
         "stageGraphSpec": {
           "nodes": [
             {
-              "nodeId": "bars-source",
-              "type": "source.market_bars",
-              "title": "Market Bars",
+              "nodeId": "bars-source-primary",
+              "type": "input.market_bars",
+              "title": "Primary Market Bars",
               "enabled": true,
               "inputKeys": [],
-              "outputObjectType": "GenericObject",
+              "outputObjectType": "DataBundle",
               "config": {
                 "symbol": "MNQ",
                 "timeframe": "5m",
-                "lookbackBars": 720
+                "lookbackBars": 720,
+                "historyLookback": "10d"
               }
             },
             {
-              "nodeId": "feature-pack",
+              "nodeId": "feature-pack-primary",
               "type": "feature.indicator_pack",
-              "title": "Indicator Pack",
+              "title": "Primary Indicator Pack",
               "enabled": true,
               "inputKeys": [
                 "bars"
@@ -521,17 +635,79 @@
               }
             },
             {
+              "nodeId": "bars-source-execution",
+              "type": "input.market_bars",
+              "title": "Execution Trend Bars",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "DataBundle",
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1h",
+                "lookbackBars": 360,
+                "historyLookback": "10d"
+              }
+            },
+            {
+              "nodeId": "feature-pack-execution",
+              "type": "feature.indicator_pack",
+              "title": "Execution Trend Features",
+              "enabled": true,
+              "inputKeys": [
+                "bars"
+              ],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "hmaLen": 21,
+                "rsiLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14
+              }
+            },
+            {
+              "nodeId": "bars-source-trend",
+              "type": "input.market_bars",
+              "title": "Macro Trend Bars",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "DataBundle",
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1d",
+                "lookbackBars": 240,
+                "historyLookback": "10d"
+              }
+            },
+            {
+              "nodeId": "feature-pack-trend",
+              "type": "feature.indicator_pack",
+              "title": "Macro Trend Features",
+              "enabled": true,
+              "inputKeys": [
+                "bars"
+              ],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "hmaLen": 21,
+                "rsiLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14
+              }
+            },
+            {
               "nodeId": "coded-signal",
               "type": "decision.coded_signal",
               "title": "Coded Signal",
               "enabled": true,
               "inputKeys": [
-                "features"
+                "features",
+                "executionFeatures",
+                "trendFeatures"
               ],
               "outputObjectType": "GenericObject",
               "config": {
                 "entryFunction": "generate_signal",
-                "sourceCode": "def generate_signal(inputs, config, helpers):\n    latest = helpers.get(\"latest\") or {}\n    close = helpers.get(\"coerce_float\")(latest.get(\"close\")) or 0.0\n    hma = helpers.get(\"coerce_float\")(latest.get(\"hma\")) or close\n    rsi = helpers.get(\"coerce_float\")(latest.get(\"rsi\")) or 50.0\n    action = \"BUY\" if close >= hma and rsi >= 50 else \"SELL\"\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.6,\n        \"reason\": \"trend_coded_preset\",\n    }\n"
+                "sourceCode": "def _feature_latest(payload):\n    if not isinstance(payload, dict):\n        return {}\n    data = payload.get(\"data\")\n    if not isinstance(data, dict):\n        return {}\n    latest = data.get(\"latest\")\n    return dict(latest) if isinstance(latest, dict) else {}\n\ndef _feature_bars(payload):\n    if not isinstance(payload, dict):\n        return []\n    artifacts = payload.get(\"artifacts\")\n    if isinstance(artifacts, dict):\n        bars = artifacts.get(\"bars\")\n        if isinstance(bars, list):\n            return [item for item in bars if isinstance(item, dict)]\n    data = payload.get(\"data\")\n    if isinstance(data, dict):\n        bars = data.get(\"bars\")\n        if isinstance(bars, list):\n            return [item for item in bars if isinstance(item, dict)]\n    bars = payload.get(\"bars\")\n    if isinstance(bars, list):\n        return [item for item in bars if isinstance(item, dict)]\n    return []\n\ndef _aligned_bias(latest, long_rsi, short_rsi):\n    close = _float(latest.get(\"close\"))\n    hma = _float(latest.get(\"hma\"))\n    rsi = _float(latest.get(\"rsi\"))\n    if close is None or hma is None or rsi is None:\n        return \"HOLD\"\n    if close >= hma and rsi >= long_rsi:\n        return \"BUY\"\n    if close < hma and rsi <= short_rsi:\n        return \"SELL\"\n    return \"HOLD\"\n\ndef _macro_bias(latest):\n    close = _float(latest.get(\"close\"))\n    hma = _float(latest.get(\"hma\"))\n    if close is None or hma is None:\n        return \"HOLD\"\n    return \"BUY\" if close >= hma else \"SELL\"\n\ndef _float(value):\n    return helpers[\"coerce_float\"](value)\n\ndef _fresh_breakout(bars, action, lookback):\n    if len(bars) < lookback + 1:\n        return False\n    recent = bars[-(lookback + 1):]\n    current = recent[-1]\n    previous = recent[:-1]\n    close = _float(current.get(\"close\"))\n    if close is None:\n        return False\n    if action == \"BUY\":\n        highs = [_float(item.get(\"high\")) for item in previous]\n        highs = [item for item in highs if item is not None]\n        return bool(highs) and close > max(highs)\n    lows = [_float(item.get(\"low\")) for item in previous]\n    lows = [item for item in lows if item is not None]\n    return bool(lows) and close < min(lows)\n\ndef generate_signal(inputs, config, helpers):\n    primary = _feature_latest(inputs.get(\"features\"))\n    execution = _feature_latest(inputs.get(\"executionFeatures\"))\n    trend = _feature_latest(inputs.get(\"trendFeatures\"))\n    primary_bars = _feature_bars(inputs.get(\"features\"))\n\n    breakout_lookback = int(config.get(\"breakout_lookback\") or 4)\n    min_primary_adx = _float(config.get(\"min_primary_adx\"))\n    primary_adx = _float(primary.get(\"adx\"))\n\n    primary_bias = _aligned_bias(primary, 55.0, 45.0)\n    execution_bias = _aligned_bias(execution, 52.0, 48.0)\n    trend_bias = _macro_bias(trend)\n\n    action = \"HOLD\"\n    reason = \"multi_timeframe_filter_blocked\"\n    if primary_bias != \"HOLD\" and primary_bias == execution_bias and primary_bias == trend_bias:\n        adx_ok = (\n            min_primary_adx is None\n            or primary_adx is None\n            or primary_adx >= min_primary_adx\n        )\n        breakout_ok = _fresh_breakout(\n            primary_bars,\n            primary_bias,\n            max(breakout_lookback, 2),\n        )\n        if adx_ok and breakout_ok:\n            action = primary_bias\n            reason = (\n                \"multi_timeframe_breakout_buy\"\n                if action == \"BUY\"\n                else \"multi_timeframe_breakout_sell\"\n            )\n\n    latest = dict(primary)\n    if not latest:\n        latest = helpers.get(\"latest\") or {}\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.74 if action != \"HOLD\" else 0.25,\n        \"reason\": reason,\n        \"latest\": latest,\n    }\n"
               }
             },
             {
@@ -548,15 +724,39 @@
           ],
           "edges": [
             {
-              "fromNodeId": "bars-source",
-              "toNodeId": "feature-pack",
+              "fromNodeId": "bars-source-primary",
+              "toNodeId": "feature-pack-primary",
               "toInputKey": "bars",
               "fromPath": "$.data.rows"
             },
             {
-              "fromNodeId": "feature-pack",
+              "fromNodeId": "feature-pack-primary",
               "toNodeId": "coded-signal",
               "toInputKey": "features",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "bars-source-execution",
+              "toNodeId": "feature-pack-execution",
+              "toInputKey": "bars",
+              "fromPath": "$.data.rows"
+            },
+            {
+              "fromNodeId": "feature-pack-execution",
+              "toNodeId": "coded-signal",
+              "toInputKey": "executionFeatures",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "bars-source-trend",
+              "toNodeId": "feature-pack-trend",
+              "toInputKey": "bars",
+              "fromPath": "$.data.rows"
+            },
+            {
+              "fromNodeId": "feature-pack-trend",
+              "toNodeId": "coded-signal",
+              "toInputKey": "trendFeatures",
               "fromPath": "$"
             },
             {
@@ -588,10 +788,10 @@
           "tickerCacheKeyTemplate": "md:ticker:{symbol}",
           "domCacheKeyTemplate": "md:dom:{symbol}"
         },
-        "specHash": "03c765d5b0feea0f3c84dca43e26946910623942e098b0b3f1ca6f5f36a303fe"
+        "specHash": "61b30106461635112c36a0184666d54b80d707aa04d14cd87e03c6082d274007"
       },
-      "strategySpecHash": "03c765d5b0feea0f3c84dca43e26946910623942e098b0b3f1ca6f5f36a303fe",
-      "strategySpecUpdatedAt": "2026-05-06T00:17:43.538996+00:00",
+      "strategySpecHash": "61b30106461635112c36a0184666d54b80d707aa04d14cd87e03c6082d274007",
+      "strategySpecUpdatedAt": "2026-05-06T00:44:04.527300+00:00",
       "specDeployments": []
     },
     {
@@ -1587,5 +1787,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-05-06T00:32:33.836801+00:00"
+  "updatedAt": "2026-05-06T00:44:04.527329+00:00"
 }

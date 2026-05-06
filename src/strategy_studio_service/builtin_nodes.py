@@ -228,6 +228,32 @@ class RiskSignalGuardrailsNode(_RunnerBackedNode):
     )
 
 
+class RiskTrendGuardrailsNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.trend_guardrails",
+        title="Trend Guardrails",
+        category="risk",
+        description="在开仓前基于多周期趋势、regime、位置和执行质量对 decision_result 做 allow/degrade/block 评估。",
+        inputKeys=["decision", "features"],
+        optionalInputKeys=["trendFeatures", "market", "execution", "context", "account"],
+        configSchema={"required": []},
+        uiSchema={"fields": [
+            {"name": "requireMtfAlignment", "component": "boolean"},
+            {"name": "minAdx", "component": "number"},
+            {"name": "maxDistanceToVwapAtr", "component": "number"},
+            {"name": "maxSpreadTicks", "component": "number"},
+            {"name": "maxEstimatedSlippageTicks", "component": "number"},
+            {"name": "allowThreshold", "component": "number"},
+            {"name": "degradeThreshold", "component": "number"},
+            {"name": "degradePositionMultiplier", "component": "number"},
+            {"name": "degradeRequireLimitOrder", "component": "boolean"},
+            {"name": "degradeTtlSeconds", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
 class ExecutionTradeSignalBatchNode(_RunnerBackedNode):
     output_type = "trade_signal_batch"
     DEFINITION = StrategyStudioNodeDefinition(
