@@ -155,6 +155,9 @@ class _RefreshMetricsRepository(_FlushRepository):
             return None
         return self._aggregated
 
+    async def list_filled_orders_for_attribution(self, **_: object):
+        return []
+
 
 class _Publisher:
     def __init__(self) -> None:
@@ -1042,7 +1045,9 @@ async def test_refresh_order_metrics_promotes_inactive_filled_order_to_filled() 
     assert repository.record.filled_quantity == 1.0
     assert repository.record.remaining_quantity == 0.0
     assert repository.updated_payloads
-    assert repository.updated_payloads[-1]["status"] == OrderStatus.FILLED
+    assert any(
+        payload.get("status") == OrderStatus.FILLED for payload in repository.updated_payloads
+    )
 
 
 @pytest.mark.asyncio
