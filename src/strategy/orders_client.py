@@ -1125,7 +1125,13 @@ class StrategyOrderExecutor:
         recorder = self._exit_intent_recorder
         if recorder is None:
             return False
-        metadata = _ensure_mapping(order.get("metadata")) or {}
+        submission_payload = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        submission_metadata = _ensure_mapping(submission_payload.get("metadata")) or {}
+        order_metadata = _ensure_mapping(order.get("metadata")) or {}
+        metadata = {
+            **dict(order_metadata),
+            **dict(submission_metadata),
+        }
         strategy_type = getattr(strategy, "strategy_type", None)
         if isinstance(strategy_type, str) and strategy_type.strip():
             metadata.setdefault("strategy_type", strategy_type.strip())

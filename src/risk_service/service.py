@@ -1316,7 +1316,17 @@ class RiskService:
         decision_trace_id = str(
             payload.get("decision_trace_id") or f"dt_{uuid4().hex[:12]}"
         )
+        metadata = dict(payload.get("metadata") or {})
         action = str(payload.get("action") or payload.get("intent") or "unknown").strip()
+        metadata_exit_intent = self._to_text(
+            metadata.get("exit_intent") or metadata.get("exitIntent")
+        )
+        if (
+            metadata_exit_intent
+            and self._is_reverse_signal_action(metadata_exit_intent)
+            and not self._is_reverse_signal_action(action)
+        ):
+            action = metadata_exit_intent
         strategy_token = str(strategy_id or "unknown").strip() or "unknown"
         target_position_raw = payload.get("target_position")
         if target_position_raw is None:
@@ -1336,7 +1346,7 @@ class RiskService:
             "quantity": payload.get("quantity"),
             "target_position": target_position,
             "reason": payload.get("reason"),
-            "metadata": dict(payload.get("metadata") or {}),
+            "metadata": metadata,
         }
         sim_enabled = bool(self.settings.sim_service_enabled or self.settings.sim_service_dry_run)
         if sim_enabled:
