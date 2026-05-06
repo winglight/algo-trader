@@ -373,7 +373,7 @@ preset:
       - fromNodeId: bars-source
         toNodeId: coded-signal
         toInputKey: bars
-        fromPath: $.data.rows
+        fromPath: $.data.bars
       - fromNodeId: coded-signal
         toNodeId: trade-signal-batch
         toInputKey: decision
@@ -633,7 +633,7 @@ async def test_second_phase_nodes_can_run_signal_pipeline(tmp_path) -> None:
             ),
         ],
         edges=[
-            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.rows"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.bars"),
             StrategyStudioWorkflowEdge(fromNodeId="features", toNodeId="decision", toInputKey="features", fromPath="$"),
             StrategyStudioWorkflowEdge(fromNodeId="decision", toNodeId="signals", toInputKey="decision", fromPath="$"),
         ],
@@ -787,8 +787,8 @@ async def test_second_phase_nodes_can_run_symbol_screener_workflow(tmp_path) -> 
             StrategyStudioWorkflowNode(nodeId="ranker", type="selector.symbol_ranker", title="Ranker", config={}),
         ],
         edges=[
-            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.rows"),
-            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="analysis", toInputKey="bars", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="analysis", toInputKey="bars", fromPath="$.data.bars"),
             StrategyStudioWorkflowEdge(fromNodeId="news", toNodeId="analysis", toInputKey="content", fromPath="$"),
             StrategyStudioWorkflowEdge(fromNodeId="features", toNodeId="ranker", toInputKey="features", fromPath="$"),
             StrategyStudioWorkflowEdge(fromNodeId="analysis", toNodeId="ranker", toInputKey="analysis", fromPath="$"),

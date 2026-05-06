@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 import json
 import logging
 import time
@@ -106,6 +107,13 @@ _IB_BACKOFF_MAX_SECONDS = 300.0
 _IB_HISTORICAL_TIMEOUT_SECONDS = 45.0
 _IB_BACKOFF_INITIAL_SECONDS = 5.0
 _IB_HISTORICAL_BACKOFFS: dict[tuple[str, str], dict[str, float]] = {}
+_IB_HISTORICAL_BACKFILL_TASKS: dict[tuple[str, str, str, str], asyncio.Task[None]] = {}
+
+
+@dataclass(slots=True)
+class _IBHistoricalFetchResult:
+    items: list[dict[str, Any]]
+    timed_out: bool = False
 
 
 def _historical_backoff_key(symbol: str, timeframe: str) -> tuple[str, str]:
@@ -596,7 +604,7 @@ async def _fetch_ib_bars(
     start: datetime | None,
     end: datetime | None,
     timezone: str | None = None,
-) -> list[dict[str, Any]]:
+) -> _IBHistoricalFetchResult:
     now_mono = time.monotonic()
     next_allowed = _historical_backoff_next_allowed(symbol, timeframe)
     if now_mono < next_allowed:
@@ -610,7 +618,7 @@ async def _fetch_ib_bars(
                 "next_allowed_in_seconds": round(next_allowed - now_mono, 3),
             },
         )
-        return []
+        return _IBHistoricalFetchResult(items=[])
     market_service = _get_market_service(request)
     if market_service is None:
         raise HTTPException(
@@ -653,7 +661,7 @@ async def _fetch_ib_bars(
                 "items": len(items),
             },
         )
-        return items
+        return _IBHistoricalFetchResult(items=items)
     except TypeError:
         items = await asyncio.wait_for(
             market_service.fetch_direct_bars(
@@ -677,7 +685,7 @@ async def _fetch_ib_bars(
                 "items": len(items),
             },
         )
-        return items
+        return _IBHistoricalFetchResult(items=items)
     except asyncio.TimeoutError:
         _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
@@ -690,7 +698,7 @@ async def _fetch_ib_bars(
                 "timeout_seconds": timeout_seconds,
             },
         )
-        return []
+        return _IBHistoricalFetchResult(items=[], timed_out=True)
     except MarketDataServiceError as exc:
         cause = exc.__cause__
         if isinstance(cause, SymbolSubscriptionError):
@@ -704,7 +712,7 @@ async def _fetch_ib_bars(
                     "error": str(exc),
                 },
             )
-            return []
+            return _IBHistoricalFetchResult(items=[])
         next_delay = _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
             "IB historical request failed",
@@ -722,7 +730,7 @@ async def _fetch_ib_bars(
         # client because the cached data pipeline can still return an empty
         # result set. Returning an empty list keeps the response successful and
         # allows the UI to render without blocking on IB availability.
-        return []
+        return _IBHistoricalFetchResult(items=[])
     except IBError as exc:
         next_delay = _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
         LOGGER.warning(
@@ -736,7 +744,7 @@ async def _fetch_ib_bars(
                 "next_allowed_in_seconds": round(next_delay, 3),
             },
         )
-        return []
+        return _IBHistoricalFetchResult(items=[])
     except Exception as exc:
         if isinstance(exc, asyncio.CancelledError):
             raise
@@ -752,7 +760,7 @@ async def _fetch_ib_bars(
                 "next_allowed_in_seconds": round(next_delay, 3),
             },
         )
-        return []
+        return _IBHistoricalFetchResult(items=[])
 
 
 def _should_use_ib_fallback(exc: MarketDataQueryError) -> bool:
@@ -821,6 +829,160 @@ def _build_historical_response(
     }
 
 
+def _historical_backfill_task_key(
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+) -> tuple[str, str, str, str]:
+    return (
+        str(symbol or "").strip().upper(),
+        str(timeframe or "").strip().lower(),
+        ensure_utc_datetime(start).isoformat(),
+        ensure_utc_datetime(end).isoformat(),
+    )
+
+
+def _detect_historical_gap_ranges(
+    *,
+    timeframe: str,
+    items: Sequence[Mapping[str, Any]],
+    request_start: datetime | None,
+    request_end: datetime | None,
+) -> list[tuple[datetime, datetime]]:
+    if request_start is None or request_end is None:
+        return []
+
+    try:
+        interval_seconds = max(resolve_interval_spec(timeframe.replace("bar_", "")).seconds, 1)
+    except Exception:
+        return []
+
+    start_point = ensure_utc_datetime(request_start)
+    end_point = ensure_utc_datetime(request_end)
+    if start_point is None or end_point is None or end_point <= start_point:
+        return []
+
+    interval = timedelta(seconds=interval_seconds)
+    tolerance = interval * 2
+    timestamps = sorted(
+        parsed
+        for parsed in (_parse_record_timestamp(item) for item in items)
+        if parsed is not None
+    )
+    if not timestamps:
+        return [(start_point, end_point)]
+
+    missing: list[tuple[datetime, datetime]] = []
+    first = timestamps[0]
+    if first - start_point > tolerance:
+        missing.append((start_point, first))
+
+    previous = first
+    for current in timestamps[1:]:
+        if current - previous > tolerance:
+            missing.append((previous + interval, current))
+        previous = current
+
+    if end_point - timestamps[-1] > tolerance:
+        missing.append((timestamps[-1] + interval, end_point))
+
+    return [(start, end) for start, end in missing if end > start]
+
+
+async def _run_historical_backfill_task(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+    timezone: str | None = None,
+) -> None:
+    key = _historical_backfill_task_key(symbol, timeframe, start, end)
+    try:
+        fetch_result = await _fetch_ib_bars(
+            request,
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            timezone=timezone,
+        )
+        if not fetch_result.items:
+            LOGGER.info(
+                "Historical backfill task finished without new bars",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    "timed_out": fetch_result.timed_out,
+                },
+            )
+            return
+        await _cache_ib_historical_records(
+            request,
+            symbol=symbol,
+            timeframe=timeframe,
+            items=fetch_result.items,
+        )
+        LOGGER.info(
+            "Historical backfill task cached bars",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "items": len(fetch_result.items),
+            },
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        LOGGER.exception(
+            "Historical backfill task failed",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+            },
+        )
+    finally:
+        _IB_HISTORICAL_BACKFILL_TASKS.pop(key, None)
+
+
+async def _schedule_historical_backfill_tasks(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    ranges: Sequence[tuple[datetime, datetime]],
+    timezone: str | None = None,
+) -> None:
+    for start, end in ranges:
+        start_utc = ensure_utc_datetime(start)
+        end_utc = ensure_utc_datetime(end)
+        if start_utc is None or end_utc is None or end_utc <= start_utc:
+            continue
+        key = _historical_backfill_task_key(symbol, timeframe, start_utc, end_utc)
+        existing = _IB_HISTORICAL_BACKFILL_TASKS.get(key)
+        if existing is not None and not existing.done():
+            continue
+        task = asyncio.create_task(
+            _run_historical_backfill_task(
+                request,
+                symbol=symbol,
+                timeframe=timeframe,
+                start=start_utc,
+                end=end_utc,
+                timezone=timezone,
+            )
+        )
+        _IB_HISTORICAL_BACKFILL_TASKS[key] = task
+
+
 async def _historical_ib_fallback(
     request: Request,
     *,
@@ -830,7 +992,7 @@ async def _historical_ib_fallback(
     end: datetime | None,
     timezone: str | None = None,
 ) -> dict[str, object]:
-    fallback_items = await _fetch_ib_bars(
+    fetch_result = await _fetch_ib_bars(
         request,
         symbol=symbol,
         timeframe=timeframe,
@@ -838,6 +1000,20 @@ async def _historical_ib_fallback(
         end=end,
         timezone=timezone,
     )
+    fallback_items = fetch_result.items
+    if fetch_result.timed_out:
+        await _schedule_historical_backfill_tasks(
+            request,
+            symbol=symbol,
+            timeframe=timeframe,
+            ranges=_detect_historical_gap_ranges(
+                timeframe=timeframe,
+                items=[],
+                request_start=start,
+                request_end=end,
+            ),
+            timezone=timezone,
+        )
     provider = _get_historical_provider(request)
     if provider is not None and fallback_items:
         normalized: list[dict[str, Any]] = []
@@ -1008,7 +1184,7 @@ async def _supplement_latest_historical_bars(
     if refresh_start is None or refresh_start > end_point:
         return [dict(item) for item in cached_items]
 
-    refreshed_items = await _fetch_ib_bars(
+    fetch_result = await _fetch_ib_bars(
         request,
         symbol=symbol,
         timeframe=timeframe,
@@ -1016,7 +1192,16 @@ async def _supplement_latest_historical_bars(
         end=end_point,
         timezone=timezone,
     )
+    refreshed_items = fetch_result.items
     if not refreshed_items:
+        if fetch_result.timed_out:
+            await _schedule_historical_backfill_tasks(
+                request,
+                symbol=symbol,
+                timeframe=timeframe,
+                ranges=[(refresh_start, end_point)],
+                timezone=timezone,
+            )
         return [dict(item) for item in cached_items]
 
     await _cache_ib_historical_records(
@@ -1040,7 +1225,7 @@ async def _kline_ib_fallback(
 ) -> dict[str, object]:
     end_point = ensure_utc_datetime(end) or datetime.now(UTC)
     start_point = end_point - timedelta(seconds=duration_seconds)
-    fallback_items = await _fetch_ib_bars(
+    fetch_result = await _fetch_ib_bars(
         request,
         symbol=symbol,
         timeframe=timeframe,
@@ -1048,6 +1233,7 @@ async def _kline_ib_fallback(
         end=end_point,
         timezone=timezone,
     )
+    fallback_items = fetch_result.items
     aggregated_items = _aggregate_fallback_records(
         fallback_items,
         interval_seconds=interval_seconds,
@@ -1274,6 +1460,20 @@ async def _stream_historical_generator(
                 symbol, timeframe=timeframe, start=start, end=end
             )
             if items:
+                missing_ranges = _detect_historical_gap_ranges(
+                    timeframe=timeframe,
+                    items=items,
+                    request_start=start,
+                    request_end=end,
+                )
+                if missing_ranges:
+                    await _schedule_historical_backfill_tasks(
+                        request,
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        ranges=missing_ranges,
+                        timezone=timezone,
+                    )
                 response = _build_historical_response(
                     symbol=symbol,
                     timeframe=timeframe,
@@ -1328,6 +1528,18 @@ async def _stream_historical_generator(
         if time.monotonic() - start_mono > timeout_seconds:
             task.cancel()
             _advance_historical_backoff(symbol, timeframe, now_mono=now_mono)
+            await _schedule_historical_backfill_tasks(
+                request,
+                symbol=symbol,
+                timeframe=timeframe,
+                ranges=_detect_historical_gap_ranges(
+                    timeframe=timeframe,
+                    items=[],
+                    request_start=start,
+                    request_end=end,
+                ),
+                timezone=timezone,
+            )
             yield json.dumps({"error": "IB request timed out", "status_code": 504})
             return
         
@@ -1450,7 +1662,7 @@ async def get_historical(
             )
 
         if source_value == "ib":
-            items = await _fetch_ib_bars(
+            fetch_result = await _fetch_ib_bars(
                 request,
                 symbol=symbol,
                 timeframe=timeframe_value,
@@ -1458,6 +1670,27 @@ async def get_historical(
                 end=end,
                 timezone=timezone,
             )
+            items = fetch_result.items
+            if fetch_result.timed_out:
+                await _schedule_historical_backfill_tasks(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    ranges=_detect_historical_gap_ranges(
+                        timeframe=timeframe_value,
+                        items=[],
+                        request_start=start,
+                        request_end=end,
+                    ),
+                    timezone=timezone,
+                )
+            elif items:
+                await _cache_ib_historical_records(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    items=items,
+                )
             return _build_historical_response(
                 symbol=symbol,
                 timeframe=timeframe_value,
@@ -1472,6 +1705,20 @@ async def get_historical(
                 start=start,
                 end=end,
             )
+            missing_ranges = _detect_historical_gap_ranges(
+                timeframe=timeframe_value,
+                items=items,
+                request_start=start,
+                request_end=end,
+            )
+            if missing_ranges:
+                await _schedule_historical_backfill_tasks(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    ranges=missing_ranges,
+                    timezone=timezone,
+                )
             if not items:
                 items = await _supplement_latest_historical_bars(
                     request,
@@ -1484,29 +1731,13 @@ async def get_historical(
                 )
         except MarketDataQueryError as exc:
             if _should_use_ib_fallback(exc):
-                items = await _supplement_latest_historical_bars(
+                return await _historical_ib_fallback(
                     request,
                     symbol=symbol,
                     timeframe=timeframe_value,
-                    cached_items=[],
                     start=start,
                     end=end,
                     timezone=timezone,
-                )
-                if items:
-                    return _build_historical_response(
-                        symbol=symbol,
-                        timeframe=timeframe_value,
-                        items=items,
-                        start=start,
-                        end=end,
-                    )
-                return _build_historical_response(
-                    symbol=symbol,
-                    timeframe=timeframe_value,
-                    items=[],
-                    start=start,
-                    end=end,
                 )
 
             detail: dict[str, object] = {"message": str(exc)}

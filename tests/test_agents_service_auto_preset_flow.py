@@ -82,6 +82,28 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
                 model="test-model",
                 log_id=None,
             ),
+            LlmRunResult(
+                ok=True,
+                text=None,
+                json_payload={
+                    "preset": {
+                        "id": "mnq_trend_5m",
+                        "version": "1.0.0",
+                        "name": "MNQ Trend 5m",
+                        "lifecycle": {"status": "draft", "requires_review": True},
+                        "workflow": {
+                            "workflowId": "mnq_trend_5m",
+                            "name": "MNQ Trend 5m",
+                            "nodes": [{"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {}}],
+                            "edges": [],
+                        },
+                    }
+                },
+                error=None,
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            ),
         ],
     )
     scheduled: list[object] = []
@@ -110,11 +132,11 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
     assert artifact_types == ["strategy_intent", "preset_yaml", "preset_validation"]
     assert any("开始生成 `Preset`" in message.content for message in final_session.messages)
     assert any("已生成并校验 Preset" in message.content for message in final_session.messages)
-    assert len(service._llm_service.calls) == 1  # type: ignore[attr-defined]
+    assert len(service._llm_service.calls) == 2  # type: ignore[attr-defined]
     preset_artifact = next(item for item in final_session.artifacts if item.type == "preset_yaml")
     assert isinstance(preset_artifact.content, dict)
     assert preset_artifact.metadata.get("contentType") == "json"
-    assert preset_artifact.metadata.get("source") == "deterministic_builder"
+    assert preset_artifact.metadata.get("model") == "test-model"
     assert preset_artifact.content.get("workflow", {}).get("nodes")
 
     action_labels = [action.label for message in final_session.messages for action in message.actions]
@@ -201,3 +223,79 @@ def test_extract_preset_content_prefers_json_wrapped_preset_object() -> None:
     )
 
     assert result == {"id": "demo", "workflow": {}}
+
+
+@pytest.mark.asyncio
+async def test_failed_preset_validation_triggers_single_llm_repair_pass(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = await _build_service(
+        tmp_path,
+        [
+            LlmRunResult(
+                ok=True,
+                text=None,
+                json_payload={"summary": "MNQ trend", "market": {"symbols": ["MNQ"]}},
+                error=None,
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            ),
+            LlmRunResult(
+                ok=True,
+                text=None,
+                json_payload={"preset": {"id": "broken", "workflow": {"workflowId": "broken", "name": "Broken", "nodes": [], "edges": []}}},
+                error=None,
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            ),
+            LlmRunResult(
+                ok=True,
+                text=None,
+                json_payload={"preset": {"id": "fixed", "workflow": {"workflowId": "fixed", "name": "Fixed", "nodes": [], "edges": []}}},
+                error=None,
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            ),
+        ],
+    )
+    scheduled: list[object] = []
+    monkeypatch.setattr(asyncio, "create_task", lambda coro, *args, **kwargs: scheduled.append(coro))
+
+    validations = [
+        {"ok": False, "issues": [{"severity": "error", "path": "preset.workflow.nodes", "message": "missing nodes"}]},
+        {"ok": True, "issues": [], "normalizedPreset": {"id": "fixed", "workflow": {"workflowId": "fixed", "name": "Fixed", "nodes": [], "edges": []}}},
+    ]
+
+    async def fake_validate_preset_content(content: object, *, content_type: str) -> dict[str, object]:
+        result = dict(validations.pop(0))
+        result.setdefault("contentType", content_type)
+        if result.get("ok"):
+            result.setdefault("normalizedPreset", content)
+        return result
+
+    service._validate_preset_content = fake_validate_preset_content  # type: ignore[method-assign]
+
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None},
+        )()
+    )
+    await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": "帮我创建一个 MNQ 5m 趋势 preset，只做多，ADX>30。"})(),
+    )
+
+    await _drain_scheduled_tasks(scheduled)
+
+    final_session = service.get_session(session.session_id)
+    assert final_session.state == "preset_ready"
+    assert len(service._llm_service.calls) == 3  # type: ignore[attr-defined]
+    repair_call = service._llm_service.calls[-1]  # type: ignore[attr-defined]
+    repair_files = repair_call["variables"]["files"]
+    assert any(item["name"] == "preset_validation_errors.txt" for item in repair_files)
+    assert any(item["name"] == "failed_preset.json" for item in repair_files)
