@@ -419,38 +419,11 @@ class AgentsService:
         )
         node_registry = await self._fetch_strategy_studio_node_registry()
         llm_variables = self._build_preset_llm_variables_with_registry(session, node_registry)
-        prompt_result = await self._llm_service.run(
-            module="agents_preset_yaml",
-            variables={
-                **llm_variables,
-            },
-            request_id=f"{run.run_id}-preset-yaml",
-            max_attempts=1,
+        prompt_result, preset_content, validation = await self._generate_validated_preset_with_single_retry(
+            run=run,
+            session=session,
+            llm_variables=llm_variables,
         )
-        if not prompt_result.ok:
-            raise RuntimeError(prompt_result.error or "preset yaml generation failed")
-        preset_content = self._extract_preset_content(prompt_result.json_payload)
-        if not isinstance(preset_content, Mapping):
-            raise RuntimeError("preset response did not return JSON object")
-        validation = await self._validate_preset_content(preset_content, content_type="json")
-        normalized_preset = validation.get("normalizedPreset")
-        if isinstance(normalized_preset, Mapping):
-            preset_content = normalized_preset
-        if not bool(validation.get("ok")):
-            await self._save_artifact(
-                self._session_store.get_session(session.session_id),
-                AgentArtifact(
-                    artifactId=f"artifact-{uuid4().hex[:10]}",
-                    type="preset_validation",
-                    title="Preset Validation",
-                    content=validation,
-                    metadata={"runId": run.run_id, "contentType": "json"},
-                    createdAt=_now(),
-                ),
-                state="awaiting_manual_preset_yaml",
-            )
-            issues = validation.get("issues")
-            raise RuntimeError(f"preset validation failed: {issues}")
         artifacts = [
             AgentArtifact(
                 artifactId=f"artifact-{uuid4().hex[:10]}",
@@ -490,6 +463,124 @@ class AgentsService:
             ],
             state="preset_ready",
         )
+
+    async def _generate_validated_preset_with_single_retry(
+        self,
+        *,
+        run: AgentActionRun,
+        session: AgentChatSession,
+        llm_variables: Mapping[str, Any],
+    ) -> tuple[LlmRunResult, Mapping[str, Any], dict[str, Any]]:
+        prompt_result = await self._llm_service.run(
+            module="agents_preset_yaml",
+            variables=dict(llm_variables),
+            request_id=f"{run.run_id}-preset-yaml",
+            max_attempts=1,
+        )
+        if not prompt_result.ok:
+            raise RuntimeError(prompt_result.error or "preset yaml generation failed")
+        preset_content, validation = await self._extract_and_validate_preset_response(prompt_result)
+        if bool(validation.get("ok")):
+            return prompt_result, preset_content, validation
+
+        await self._update_run_state(
+            self._run_store.get_run(run.run_id),
+            status="running",
+            progress=70,
+            step_index=min(1, len(run.steps) - 1),
+            step_status="running",
+            event_kind="llm.retry_requested",
+            event_message="Preset validation failed; requesting one repair pass",
+        )
+        repair_variables = self._build_preset_repair_llm_variables(
+            llm_variables,
+            preset_content=preset_content,
+            validation=validation,
+        )
+        repaired_result = await self._llm_service.run(
+            module="agents_preset_yaml",
+            variables=repair_variables,
+            request_id=f"{run.run_id}-preset-yaml-repair",
+            max_attempts=1,
+        )
+        if not repaired_result.ok:
+            raise RuntimeError(repaired_result.error or "preset repair generation failed")
+        repaired_preset, repaired_validation = await self._extract_and_validate_preset_response(repaired_result)
+        if bool(repaired_validation.get("ok")):
+            return repaired_result, repaired_preset, repaired_validation
+
+        await self._save_artifact(
+            self._session_store.get_session(session.session_id),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="preset_validation",
+                title="Preset Validation",
+                content=repaired_validation,
+                metadata={"runId": run.run_id, "contentType": "json"},
+                createdAt=_now(),
+            ),
+            state="awaiting_manual_preset_yaml",
+        )
+        issues = repaired_validation.get("issues")
+        raise RuntimeError(f"preset validation failed after one repair pass: {issues}")
+
+    async def _extract_and_validate_preset_response(
+        self,
+        prompt_result: LlmRunResult,
+    ) -> tuple[Mapping[str, Any], dict[str, Any]]:
+        preset_content = self._extract_preset_content(prompt_result.json_payload)
+        if not isinstance(preset_content, Mapping):
+            raise RuntimeError("preset response did not return JSON object")
+        validation = await self._validate_preset_content(preset_content, content_type="json")
+        normalized_preset = validation.get("normalizedPreset")
+        if isinstance(normalized_preset, Mapping):
+            preset_content = normalized_preset
+        return preset_content, validation
+
+    def _build_preset_repair_llm_variables(
+        self,
+        llm_variables: Mapping[str, Any],
+        *,
+        preset_content: Mapping[str, Any],
+        validation: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        variables = dict(llm_variables)
+        files = [
+            dict(item)
+            for item in llm_variables.get("files", [])
+            if isinstance(item, Mapping)
+        ]
+        files.append(
+            {
+                "name": "failed_preset.json",
+                "content": json.dumps(preset_content, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
+        files.append(
+            {
+                "name": "preset_validation_errors.txt",
+                "content": self._format_preset_validation_report(validation),
+                "mime_type": "text/plain",
+            }
+        )
+        variables["preset_generation_hint"] = "Preset 校验失败，请修正附件中的校验错误后重新发送。"
+        variables["files"] = files
+        return variables
+
+    @staticmethod
+    def _format_preset_validation_report(validation: Mapping[str, Any]) -> str:
+        lines = ["Preset validation failed."]
+        for issue in validation.get("issues", []):
+            if not isinstance(issue, Mapping):
+                continue
+            severity = str(issue.get("severity") or "error").strip() or "error"
+            path = str(issue.get("path") or "preset").strip() or "preset"
+            message = str(issue.get("message") or "").strip() or "unknown validation error"
+            lines.append(f"[{severity}] {path}: {message}")
+        if len(lines) == 1:
+            lines.append("No structured issues were returned.")
+        return "\n".join(lines)
 
     async def _execute_create_workflow_from_preset(self, run: AgentActionRun, session: AgentChatSession) -> None:
         preset_artifact = self._latest_artifact(session, "preset_yaml")
@@ -1037,7 +1128,7 @@ class AgentsService:
                 }
             )
 
-        add_edge("market_bars", "indicator_pack", "bars", "data.bars")
+        add_edge("market_bars", "indicator_pack", "bars", "$.data.bars")
         add_edge("indicator_pack", "decision_engine", "features")
         add_edge("market_quote", "decision_engine", "market")
         add_edge("account_positions", "guardrails", "account")

@@ -363,6 +363,7 @@ class StrategyStudioNodeDefinition(BaseModel):
     category: str
     description: str
     input_keys: list[str] = Field(default_factory=list, alias="inputKeys")
+    optional_input_keys: list[str] = Field(default_factory=list, alias="optionalInputKeys")
     config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
     ui_schema: dict[str, Any] = Field(default_factory=dict, alias="uiSchema")
     output_schema: dict[str, Any] = Field(default_factory=dict, alias="outputSchema")

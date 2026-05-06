@@ -21,7 +21,7 @@ CORE_OUTPUT_TYPES = {
 }
 
 OUTPUT_CONTRACT_SCHEMAS: dict[str, dict[str, Any]] = {
-    "market_bars": {"data_keys": {"symbol", "timeframe", "rows"}},
+    "market_bars": {"data_keys": {"symbol", "timeframe", "bars"}},
     "market_snapshot": {"data_keys": set()},
     "content_bundle": {"data_keys": {"items"}},
     "feature_set": {"data_keys": {"latest"}},

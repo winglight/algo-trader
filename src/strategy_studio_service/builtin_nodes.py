@@ -221,6 +221,7 @@ class RiskSignalGuardrailsNode(_RunnerBackedNode):
         category="risk",
         description="根据账户与市场快照过滤 decision_result。",
         inputKeys=["decision", "market", "account"],
+        optionalInputKeys=["market", "account"],
         configSchema={"required": []},
         uiSchema={"fields": [{"name": "maxPositions", "component": "number"}]},
         outputSchema={"type": "object", "required": ["type", "data"]},
