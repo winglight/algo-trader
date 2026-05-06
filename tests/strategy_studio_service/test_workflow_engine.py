@@ -89,6 +89,32 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_preset_store_uses_json_catalog_as_single_default_source(tmp_path) -> None:
+    preset_store = StrategyStudioPresetStore(tmp_path / "presets-runtime.json")
+    await preset_store.initialize()
+
+    preset = preset_store.get_preset("trend_coded")
+
+    assert preset.version == "1.1.0"
+    node_ids = {node.node_id for node in preset.workflow.nodes}
+    assert "bars-source-execution" in node_ids
+    assert "bars-source-trend" in node_ids
+
+
+@pytest.mark.asyncio
+async def test_workflow_store_avoids_duplicate_workflows_file_when_workspace_store_exists(tmp_path) -> None:
+    workspace_store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow_store = StrategyStudioWorkflowDefinitionStore(
+        tmp_path / "workflows.json",
+        workspace_store=workspace_store,
+    )
+
+    await workflow_store.initialize()
+
+    assert not (tmp_path / "workflows.json").exists()
+
+
+@pytest.mark.asyncio
 async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
