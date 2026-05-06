@@ -1870,7 +1870,12 @@ class RiskEngine:
             if (rule.rule_type or "").strip().lower() == "strategy_exit":
                 config = self._extract_strategy_exit_config(rule.notes)
                 if config:
-                    raw_value = config.get("trailing_offset")
+                    exit_mode = self._to_text(config.get("exit_mode"))
+                    stop_loss_mode = self._to_text(config.get("stop_loss_mode"))
+                    if exit_mode in {"trail_atr", "trailing_atr"} and stop_loss_mode == "atr":
+                        raw_value = config.get("stop_loss_offset")
+                    else:
+                        raw_value = config.get("trailing_offset")
                     if raw_value is not None:
                         try:
                             candidate = float(raw_value)

@@ -30,7 +30,7 @@ def test_trail_atr_triggers_take_profit_for_short_position() -> None:
     events = list(engine.evaluate_position(context))
 
     assert any(any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions) for event in events)
-    assert any("take-profit price" in event.message for event in events)
+    assert any("take-profit threshold" in event.message for event in events)
 
 
 def test_trail_atr_triggers_initial_stop_loss_for_long_position() -> None:
@@ -58,7 +58,39 @@ def test_trail_atr_triggers_initial_stop_loss_for_long_position() -> None:
     events = list(engine.evaluate_position(context))
 
     assert any(any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions) for event in events)
-    assert any("ATR trailing stop" in event.message for event in events)
+    assert any("stop threshold" in event.message for event in events)
+
+
+def test_trail_atr_stop_uses_stop_loss_offset_instead_of_trailing_offset() -> None:
+    engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
+    rule = RiskRule(
+        id="mnq:trail-atr-offset-source",
+        symbol="MNQ",
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","stop_loss_mode":"atr",'
+            '"take_profit_mode":"atr","stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    engine.upsert_rule(rule)
+    context = PositionRiskContext(
+        symbol="MNQM26",
+        quantity=1.0,
+        avg_cost=100.0,
+        market_price=97.5,
+        daily_atr=2.0,
+    )
+
+    events = list(engine.evaluate_position(context))
+
+    assert any(
+        any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions)
+        for event in events
+    )
+    assert any("ATR trailing stop 98.00" in event.message for event in events)
 
 
 def test_trail_atr_falls_back_to_static_stop_when_atr_is_missing() -> None:
