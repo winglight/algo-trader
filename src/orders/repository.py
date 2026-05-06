@@ -807,7 +807,10 @@ class OrderRepository(BaseRepository):
         if "order_timestamp" in available:
             time_clauses.append("(order_timestamp BETWEEN ? AND ?)")
             params.extend([start_fmt, end_fmt])
-        elif "created_at" in available and not time_clauses:
+        if "created_at" in available:
+            # Newly-persisted orders can receive IB fill events before
+            # order_timestamp/executed_at have been populated. Keep created_at
+            # in the window so realtime matching does not miss those updates.
             time_clauses.append("(created_at BETWEEN ? AND ?)")
             params.extend([start_fmt, end_fmt])
 
