@@ -658,20 +658,21 @@
       "installCount": 0
     },
     {
-      "presetId": "trend_coded",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "name": "Trend Coded Signal",
       "category": "signal",
-      "description": "Demo preset for bars + indicator pack + coded signal + trade signal batch.",
+      "description": "Multi-timeframe trend preset with 5m trigger, 1h execution filter, 1d trend filter, and breakout gating to suppress repeated add-ons.",
       "lifecycle": {
         "status": "draft",
         "requires_review": true,
         "source": "system"
       },
+      "source": "system",
       "tags": [
         "demo",
         "coded-signal",
-        "trend"
+        "trend",
+        "multi-timeframe"
       ],
       "parameters": {
         "fields": [
@@ -699,18 +700,54 @@
             "label": "Duration",
             "component": "duration_input",
             "default": "10d"
+          },
+          {
+            "name": "execution_timeframe",
+            "label": "Execution Trend TF",
+            "component": "select",
+            "default": "1h",
+            "options": [
+              "15m",
+              "30m",
+              "1h",
+              "4h"
+            ]
+          },
+          {
+            "name": "trend_timeframe",
+            "label": "Macro Trend TF",
+            "component": "select",
+            "default": "1d",
+            "options": [
+              "1h",
+              "4h",
+              "1d",
+              "1w"
+            ]
+          },
+          {
+            "name": "breakout_lookback",
+            "label": "Breakout Lookback",
+            "component": "number",
+            "default": 4
+          },
+          {
+            "name": "min_primary_adx",
+            "label": "Min Primary ADX",
+            "component": "number",
+            "default": 18
           }
         ]
       },
       "workflow": {
-        "workflowId": "trend_coded",
         "name": "Trend Coded Signal",
         "category": "signal",
-        "description": "Demo preset for bars + feature pack + coded signal + trade signal batch.",
+        "description": "Multi-timeframe trend workflow with breakout-only entries to reduce whipsaw pyramiding.",
         "tags": [
           "demo",
           "coded-signal",
-          "trend"
+          "trend",
+          "multi-timeframe"
         ],
         "status": "draft",
         "entryWorkflow": true,
@@ -723,7 +760,6 @@
           "maxConcurrency": 1,
           "subscriptionTargets": [
             {
-              "subscriptionId": null,
               "symbol": "{{symbol}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
@@ -741,22 +777,23 @@
         },
         "nodes": [
           {
-            "nodeId": "bars-source",
-            "type": "source.market_bars",
-            "title": "Market Bars",
-            "description": "Read primary market bars.",
+            "nodeId": "bars-source-primary",
+            "type": "input.market_bars",
+            "title": "Primary Market Bars",
+            "description": "Read primary trigger bars.",
             "enabled": true,
             "config": {
               "symbol": "{{symbol}}",
               "timeframe": "{{timeframe}}",
-              "lookbackBars": 720
+              "lookbackBars": 720,
+              "historyLookback": "{{duration}}"
             }
           },
           {
-            "nodeId": "feature-pack",
+            "nodeId": "feature-pack-primary",
             "type": "feature.indicator_pack",
-            "title": "Indicator Pack",
-            "description": "Calculate baseline indicators.",
+            "title": "Primary Indicator Pack",
+            "description": "Calculate primary trigger indicators.",
             "enabled": true,
             "config": {
               "hmaLen": 30,
@@ -766,14 +803,66 @@
             }
           },
           {
+            "nodeId": "bars-source-execution",
+            "type": "input.market_bars",
+            "title": "Execution Trend Bars",
+            "description": "Read execution trend bars for same-direction confirmation.",
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{execution_timeframe}}",
+              "lookbackBars": 360,
+              "historyLookback": "{{duration}}"
+            }
+          },
+          {
+            "nodeId": "feature-pack-execution",
+            "type": "feature.indicator_pack",
+            "title": "Execution Trend Features",
+            "description": "Calculate execution trend indicators.",
+            "enabled": true,
+            "config": {
+              "hmaLen": 21,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14
+            }
+          },
+          {
+            "nodeId": "bars-source-trend",
+            "type": "input.market_bars",
+            "title": "Macro Trend Bars",
+            "description": "Read higher timeframe bars for macro trend alignment.",
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{trend_timeframe}}",
+              "lookbackBars": 240,
+              "historyLookback": "{{duration}}"
+            }
+          },
+          {
+            "nodeId": "feature-pack-trend",
+            "type": "feature.indicator_pack",
+            "title": "Macro Trend Features",
+            "description": "Calculate higher timeframe trend indicators.",
+            "enabled": true,
+            "config": {
+              "hmaLen": 21,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14
+            }
+          },
+          {
             "nodeId": "coded-signal",
             "type": "decision.coded_signal",
             "title": "Coded Signal",
-            "description": "Implement entry logic in Python sandbox.",
+            "description": "Implement multi-timeframe breakout logic in Python sandbox.",
             "enabled": true,
             "config": {
               "entryFunction": "generate_signal",
-              "sourceCode": "def generate_signal(inputs, config, helpers):\n    latest = helpers.get(\"latest\") or {}\n    close = helpers.get(\"coerce_float\")(latest.get(\"close\")) or 0.0\n    hma = helpers.get(\"coerce_float\")(latest.get(\"hma\")) or close\n    rsi = helpers.get(\"coerce_float\")(latest.get(\"rsi\")) or 50.0\n    action = \"BUY\" if close >= hma and rsi >= 50 else \"SELL\"\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.6,\n        \"reason\": \"trend_coded_preset\",\n    }\n"
+              "sourceCode": "def _feature_latest(payload):\n    if not isinstance(payload, dict):\n        return {}\n    data = payload.get(\"data\")\n    if not isinstance(data, dict):\n        return {}\n    latest = data.get(\"latest\")\n    return dict(latest) if isinstance(latest, dict) else {}\n\ndef _feature_bars(payload):\n    if not isinstance(payload, dict):\n        return []\n    artifacts = payload.get(\"artifacts\")\n    if isinstance(artifacts, dict):\n        bars = artifacts.get(\"bars\")\n        if isinstance(bars, list):\n            return [item for item in bars if isinstance(item, dict)]\n    data = payload.get(\"data\")\n    if isinstance(data, dict):\n        bars = data.get(\"bars\")\n        if isinstance(bars, list):\n            return [item for item in bars if isinstance(item, dict)]\n    bars = payload.get(\"bars\")\n    if isinstance(bars, list):\n        return [item for item in bars if isinstance(item, dict)]\n    return []\n\ndef _aligned_bias(latest, long_rsi, short_rsi):\n    close = _float(latest.get(\"close\"))\n    hma = _float(latest.get(\"hma\"))\n    rsi = _float(latest.get(\"rsi\"))\n    if close is None or hma is None or rsi is None:\n        return \"HOLD\"\n    if close >= hma and rsi >= long_rsi:\n        return \"BUY\"\n    if close < hma and rsi <= short_rsi:\n        return \"SELL\"\n    return \"HOLD\"\n\ndef _macro_bias(latest):\n    close = _float(latest.get(\"close\"))\n    hma = _float(latest.get(\"hma\"))\n    if close is None or hma is None:\n        return \"HOLD\"\n    return \"BUY\" if close >= hma else \"SELL\"\n\ndef _float(value):\n    return helpers[\"coerce_float\"](value)\n\ndef _fresh_breakout(bars, action, lookback):\n    if len(bars) < lookback + 1:\n        return False\n    recent = bars[-(lookback + 1):]\n    current = recent[-1]\n    previous = recent[:-1]\n    close = _float(current.get(\"close\"))\n    if close is None:\n        return False\n    if action == \"BUY\":\n        highs = [_float(item.get(\"high\")) for item in previous]\n        highs = [item for item in highs if item is not None]\n        return bool(highs) and close > max(highs)\n    lows = [_float(item.get(\"low\")) for item in previous]\n    lows = [item for item in lows if item is not None]\n    return bool(lows) and close < min(lows)\n\ndef generate_signal(inputs, config, helpers):\n    primary = _feature_latest(inputs.get(\"features\"))\n    execution = _feature_latest(inputs.get(\"executionFeatures\"))\n    trend = _feature_latest(inputs.get(\"trendFeatures\"))\n    primary_bars = _feature_bars(inputs.get(\"features\"))\n\n    breakout_lookback = int(config.get(\"breakout_lookback\") or 4)\n    min_primary_adx = _float(config.get(\"min_primary_adx\"))\n    primary_adx = _float(primary.get(\"adx\"))\n\n    primary_bias = _aligned_bias(primary, 55.0, 45.0)\n    execution_bias = _aligned_bias(execution, 52.0, 48.0)\n    trend_bias = _macro_bias(trend)\n\n    action = \"HOLD\"\n    reason = \"multi_timeframe_filter_blocked\"\n    if primary_bias != \"HOLD\" and primary_bias == execution_bias and primary_bias == trend_bias:\n        adx_ok = (\n            min_primary_adx is None\n            or primary_adx is None\n            or primary_adx >= min_primary_adx\n        )\n        breakout_ok = _fresh_breakout(\n            primary_bars,\n            primary_bias,\n            max(breakout_lookback, 2),\n        )\n        if adx_ok and breakout_ok:\n            action = primary_bias\n            reason = (\n                \"multi_timeframe_breakout_buy\"\n                if action == \"BUY\"\n                else \"multi_timeframe_breakout_sell\"\n            )\n\n    latest = dict(primary)\n    if not latest:\n        latest = helpers.get(\"latest\") or {}\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.74 if action != \"HOLD\" else 0.25,\n        \"reason\": reason,\n        \"latest\": latest,\n    }\n"
             }
           },
           {
@@ -787,15 +876,39 @@
         ],
         "edges": [
           {
-            "fromNodeId": "bars-source",
-            "toNodeId": "feature-pack",
+            "fromNodeId": "bars-source-primary",
+            "toNodeId": "feature-pack-primary",
             "toInputKey": "bars",
             "fromPath": "$.data.rows"
           },
           {
-            "fromNodeId": "feature-pack",
+            "fromNodeId": "feature-pack-primary",
             "toNodeId": "coded-signal",
             "toInputKey": "features",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "bars-source-execution",
+            "toNodeId": "feature-pack-execution",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "feature-pack-execution",
+            "toNodeId": "coded-signal",
+            "toInputKey": "executionFeatures",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "bars-source-trend",
+            "toNodeId": "feature-pack-trend",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "feature-pack-trend",
+            "toNodeId": "coded-signal",
+            "toInputKey": "trendFeatures",
             "fromPath": "$"
           },
           {
@@ -812,10 +925,10 @@
           "starter": "trend_coded"
         }
       },
-      "source": "system",
       "createdBy": null,
-      "updatedAt": null,
-      "installCount": 0
+      "updatedAt": "2026-05-06T00:17:43.548129+00:00",
+      "installCount": 1,
+      "presetId": "trend_coded"
     },
     {
       "presetId": "stock_swing_trend_breakout_research",
@@ -1068,5 +1181,5 @@
       "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-05T14:31:03.844677+00:00"
+  "updatedAt": "2026-05-06T00:17:43.548153+00:00"
 }

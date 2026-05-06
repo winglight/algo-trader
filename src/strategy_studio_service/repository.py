@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
-import yaml
-
 from src.database import BaseRepository
 
 from .schemas import (
@@ -700,7 +698,8 @@ class StrategyStudioWorkflowDefinitionStore:
         self._selected_workflow_id: str | None = None
         self._updated_at: str | None = None
         self._loaded_from_file = False
-        self._load_from_file()
+        if self._workspace_store is None:
+            self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -836,8 +835,9 @@ class StrategyStudioWorkflowDefinitionStore:
             else:
                 self._updated_at = await self._repository.save(payload)
             payload["updatedAt"] = self._updated_at
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if self._workspace_store is None:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return self._updated_at
 
     def _load_from_file(self) -> None:
@@ -1107,7 +1107,7 @@ class StrategyStudioPresetStore:
                 self._decode_payload(payload)
                 self._updated_at = updated_at
         if not self._presets:
-            self._seed_default_presets()
+            self._seed_default_presets_from_json()
         await self._persist()
 
     def list_presets(self) -> list[StrategyStudioPreset]:
@@ -1137,20 +1137,21 @@ class StrategyStudioPresetStore:
         self._presets[preset_id] = preset
         await self._persist()
 
-    def _seed_default_presets(self) -> None:
-        preset_dir = Path(__file__).resolve().parents[2] / "data" / "strategy_studio" / "presets"
-        if not preset_dir.exists():
+    def _seed_default_presets_from_json(self) -> None:
+        default_path = resolve_strategy_studio_preset_path()
+        if not default_path.exists() or default_path == self._path:
             return
-        for preset_path in sorted(preset_dir.glob("*.yaml")):
-            try:
-                payload = yaml.safe_load(preset_path.read_text(encoding="utf-8")) or {}
-                preset = _preset_from_payload(payload)
-            except Exception:
-                LOGGER.warning("Failed to load Strategy Studio preset from %s", preset_path)
-                continue
+        try:
+            payload = json.loads(default_path.read_text(encoding="utf-8"))
+        except Exception:
+            LOGGER.warning("Failed to load Strategy Studio default presets from %s", default_path)
+            return
+        if not isinstance(payload, Mapping):
+            return
+        self._decode_payload(payload)
+        for preset in self._presets.values():
             if not preset.updated_at:
                 preset.updated_at = datetime.now(UTC).isoformat()
-            self._presets[preset.preset_id] = preset
 
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:
         self._presets = {}
@@ -1161,7 +1162,7 @@ class StrategyStudioPresetStore:
             if not isinstance(item, Mapping):
                 continue
             try:
-                preset = StrategyStudioPreset.model_validate(item)
+                preset = _preset_from_payload(item)
             except Exception:
                 continue
             self._presets[preset.preset_id] = preset
@@ -1204,7 +1205,12 @@ def resolve_strategy_studio_workspace_path(path_value: str | None = None) -> Pat
 
 
 def resolve_strategy_studio_workflow_path(path_value: str | None = None) -> Path:
-    candidate = path_value or os.environ.get("STRATEGY_STUDIO_WORKFLOW_PATH") or "data/strategy_studio/workflows.json"
+    candidate = (
+        path_value
+        or os.environ.get("STRATEGY_STUDIO_WORKFLOW_PATH")
+        or os.environ.get("STRATEGY_STUDIO_WORKSPACE_PATH")
+        or "data/strategy_studio/workspace.json"
+    )
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
