@@ -29,7 +29,17 @@
         "online": true,
         "lastSyncedAt": "2026-05-06T01:16:35.098Z"
       }
+    },
+    {
+      "workflowId": "wf-711aaf2f36",
+      "binding": {
+        "strategyId": "20",
+        "strategyName": "Stock Swing Trend Breakout Research",
+        "templateId": "stage_graph_spec",
+        "online": false,
+        "lastSyncedAt": "2026-05-06T01:33:54.860Z"
+      }
     }
   ],
-  "updatedAt": "2026-05-06T01:16:35.145001+00:00"
+  "updatedAt": "2026-05-06T01:33:54.907156+00:00"
 }

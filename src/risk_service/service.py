@@ -1348,6 +1348,7 @@ class RiskService:
             "reason": payload.get("reason"),
             "metadata": metadata,
         }
+        immediate_exit_intent = bool(symbol and self._is_immediate_exit_intent(action))
         sim_enabled = bool(self.settings.sim_service_enabled or self.settings.sim_service_dry_run)
         if sim_enabled:
             simulation = await self._simulate_exit_intent(
@@ -1362,7 +1363,11 @@ class RiskService:
                 exec_plan_id = self._to_text(simulation.get("exec_plan_id"))
                 if exec_plan_id:
                     normalised["exec_plan_id"] = exec_plan_id
-                if self.settings.sim_service_enabled and not self.settings.sim_service_dry_run:
+                if (
+                    self.settings.sim_service_enabled
+                    and not self.settings.sim_service_dry_run
+                    and not immediate_exit_intent
+                ):
                     order = await self._submit_strategy_intent_order(
                         symbol=symbol,
                         strategy_id=strategy_id,
@@ -1399,7 +1404,7 @@ class RiskService:
                 target_position=target_position,
                 action=action or "target_position",
             )
-        if symbol and self._is_immediate_exit_intent(action):
+        if immediate_exit_intent:
             control = await self._resolve_strategy_exit_control(
                 symbol=symbol,
                 strategy_id=strategy_token,
