@@ -151,6 +151,9 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
 
     assert response.run.status == "completed"
     assert len(response.run.node_runs) == 3
+    bars_output = next(node.output for node in response.run.node_runs if node.node_id == "bars-source")
+    assert bars_output["type"] == "market_bars"
+    assert isinstance(bars_output["data"]["bars"], list)
     assert response.run.output is not None
     assert response.run.output["status"] == "ready"
     assert response.run.output["latestSignal"]["action"] == "BUY"
@@ -819,6 +822,104 @@ def generate_signal(inputs, config, helpers):
 
 
 @pytest.mark.asyncio
+async def test_signal_guardrails_accepts_unwrapped_data_inputs(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-unwrapped-guardrails",
+        name="Unwrapped Guardrails",
+        category="signal",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "sourceCode": """
+def generate_signal(inputs, config, helpers):
+    return {
+        "action": "BUY",
+        "symbol": "SPY",
+        "confidence": 0.82,
+        "price": 505.5,
+        "reason": "coded_signal",
+    }
+""",
+                },
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="market",
+                type="source.market_quote",
+                title="Market",
+                config={"symbol": "SPY"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="account",
+                type="source.account_positions",
+                title="Account",
+                config={"symbol": "SPY"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="guardrails",
+                type="risk.signal_guardrails",
+                title="Guardrails",
+                config={"maxPositions": 3},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="signals",
+                type="execution.trade_signal_batch",
+                title="Signals",
+                config={},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="decision",
+                toNodeId="guardrails",
+                toInputKey="decision",
+                fromPath="$.data",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="market",
+                toNodeId="guardrails",
+                toInputKey="market",
+                fromPath="$.data",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="account",
+                toNodeId="guardrails",
+                toInputKey="account",
+                fromPath="$.data",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="guardrails",
+                toNodeId="signals",
+                toInputKey="decision",
+                fromPath="$.data",
+            ),
+        ],
+        outputNodeId="signals",
+    )
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(workflow=workflow)
+    )
+
+    assert response.run.status == "completed"
+    assert response.run.output["type"] == "trade_signal_batch"
+    signal = response.run.output["data"]["signals"][0]
+    assert signal["symbol"] == "SPY"
+    assert signal["action"] == "BUY"
+    assert signal["entryPrice"] == 505.5
+
+
+@pytest.mark.asyncio
 async def test_second_phase_nodes_can_run_news_sentiment_workflow(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
@@ -909,3 +1010,23 @@ async def test_second_phase_nodes_can_run_symbol_screener_workflow(tmp_path) -> 
     assert response.run.status == "completed"
     assert response.run.output["type"] == "selection_result"
     assert response.run.output["data"]["candidates"]
+
+
+@pytest.mark.asyncio
+async def test_market_bars_edges_are_normalized_to_data_bars_on_load(tmp_path) -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-normalize-bars",
+            "name": "Normalize Bars",
+            "nodes": [
+                {"nodeId": "bars", "type": "input.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.rows"},
+            ],
+            "outputNodeId": "features",
+        }
+    )
+
+    assert workflow.edges[0].from_path == "$.data.bars"
