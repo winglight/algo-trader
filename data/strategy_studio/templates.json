@@ -1,0 +1,179 @@
+{
+  "items": [
+    {
+      "templateId": "tpl_trend_tracker",
+      "name": "Trend Tracker",
+      "category": "signal",
+      "description": "趋势跟踪信号模板，输出 trade_signal_batch。",
+      "workflowJson": {
+        "workflowId": "trend-tracker-v1",
+        "name": "TrendTracker Strategy Workflow",
+        "category": "general",
+        "description": "基于 TrendTracker Pine Script 的 Strategy Studio DAG 工作流。",
+        "tags": [
+          "strategy-studio",
+          "trend-tracker",
+          "pinescript"
+        ],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "MNQ",
+          "timeframe": "5m",
+          "duration": null,
+          "timezone": null,
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "5m",
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "execution_profile"
+              }
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "generic_object",
+          "publishable": false
+        },
+        "nodes": [
+          {
+            "nodeId": "bars-source",
+            "type": "input.market_bars",
+            "title": "Market Bars",
+            "description": "读取回测/研究所需的 K 线输入。",
+            "enabled": true,
+            "config": {
+              "symbol": "MNQ",
+              "timeframe": "5m",
+              "lookbackBars": 720
+            }
+          },
+          {
+            "nodeId": "trend-tracker",
+            "type": "strategy.trend_tracker",
+            "title": "TrendTracker Engine",
+            "description": "执行 TrendTracker 2.0 Pro 策略逻辑并产出信号。",
+            "enabled": true,
+            "config": {
+              "hmaLen": 30,
+              "rsiLen": 14,
+              "rsiMid": 50.0,
+              "minBarsConfirm": 1,
+              "useAdxFilter": true,
+              "adxLen": 14,
+              "adxSmooth": 14,
+              "adxThresh": 15.0,
+              "useBasicFilter": true,
+              "minBarsBetweenSig": 8,
+              "useAtrNormSlope": true,
+              "slopeLookback": 4,
+              "atrLenSlope": 14,
+              "autoSlopeThresh": true,
+              "autoLen": 600,
+              "autoPct": 75.0,
+              "capMult": 1.8,
+              "capFloor": 6.0,
+              "strongSlopePct": 10.0,
+              "strongRsiThresh": 30.0,
+              "volSpikeMult": 1.5,
+              "trendHystPct": 2.0,
+              "useReentry": false,
+              "reSlopeMult": 1.5,
+              "minBarsSinceLastSig": 1,
+              "cooldownBars": 24,
+              "maxSignalsDay": 3,
+              "revSlopeMult": 1.2,
+              "revAdxMin": 18.0,
+              "revPct": 60.0,
+              "atrLenTrade": 14,
+              "useScaledTP": true,
+              "tp1Mult": 0.8,
+              "tp2Mult": 1.6,
+              "tp3Mult": 2.4,
+              "slMult": 0.6,
+              "tp1Pct": 33,
+              "tp2Pct": 33,
+              "tp3Pct": 34,
+              "enterNextBarAfterClose": true
+            }
+          },
+          {
+            "nodeId": "trade-plan",
+            "type": "signal.trade_plan",
+            "title": "Trade Plan",
+            "description": "将策略输出标准化为 Strategy Studio 可消费的交易计划。",
+            "enabled": true,
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "bars-source",
+            "toNodeId": "trend-tracker",
+            "toInputKey": "bars",
+            "fromPath": "$.bars"
+          },
+          {
+            "fromNodeId": "trend-tracker",
+            "toNodeId": "trade-plan",
+            "toInputKey": "strategy",
+            "fromPath": "$"
+          }
+        ],
+        "outputNodeId": "trade-plan",
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "strategySourcePath": "docs/strategy/strategy_idea/trend_tracker_strategy.pinescript",
+          "strategySourceType": "pinescript"
+        }
+      },
+      "parameterSchema": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Symbol",
+            "component": "text",
+            "default": "MNQ"
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "options": [
+              "1m",
+              "5m",
+              "15m",
+              "1h",
+              "1d"
+            ],
+            "default": "5m"
+          },
+          {
+            "name": "duration",
+            "label": "Duration",
+            "component": "duration_input",
+            "default": "30d"
+          }
+        ]
+      },
+      "previewImage": null,
+      "author": "system",
+      "version": "1.0.0",
+      "installCount": 0,
+      "tags": [
+        "signal",
+        "trend",
+        "starter"
+      ]
+    }
+  ],
+  "updatedAt": "2026-04-25T00:49:29.325178+00:00"
+}

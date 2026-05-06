@@ -1,0 +1,35 @@
+{
+  "items": [
+    {
+      "workflowId": "wf-4fafe2bfe0",
+      "binding": {
+        "strategyId": null,
+        "strategyName": null,
+        "templateId": "stage_graph_spec",
+        "online": false,
+        "lastSyncedAt": null
+      }
+    },
+    {
+      "workflowId": "wf-89b3066ed0",
+      "binding": {
+        "strategyId": "18",
+        "strategyName": "Trend Coded Signal",
+        "templateId": "stage_graph_spec",
+        "online": false,
+        "lastSyncedAt": "2026-04-22T23:41:37.829Z"
+      }
+    },
+    {
+      "workflowId": "wf-3f9e024ed7",
+      "binding": {
+        "strategyId": "19",
+        "strategyName": "Options Key Level Retest",
+        "templateId": "stage_graph_spec",
+        "online": false,
+        "lastSyncedAt": "2026-04-24T12:29:50.764Z"
+      }
+    }
+  ],
+  "updatedAt": "2026-05-05T14:31:02.913266+00:00"
+}

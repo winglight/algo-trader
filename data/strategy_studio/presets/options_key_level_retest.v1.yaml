@@ -1,0 +1,168 @@
+preset:
+  id: options_key_level_retest
+  version: 1.0.0
+  name: Options Key Level Retest
+  category: signal
+  description: SPY/QQQ/IWM options workflow using key levels, EMA alignment and option selection.
+  lifecycle:
+    status: draft
+    requires_review: true
+    source: system
+  source: system
+  tags: [demo, options, key-levels, ema]
+  parameters:
+    fields:
+      - name: symbol
+        label: Underlying
+        component: select
+        default: SPY
+        options: [SPY, QQQ, IWM]
+      - name: timeframe
+        label: Timeframe
+        component: select
+        default: 2m
+        options: [1m, 2m, 5m, 15m]
+      - name: duration
+        label: Duration
+        component: duration_input
+        default: 5d
+  workflow:
+    name: Options Key Level Retest
+    category: signal
+    description: Key-level options workflow for liquid ETF underlyings.
+    tags: [demo, options, key-levels, ema]
+    status: draft
+    entryWorkflow: true
+    executionProfile:
+      mode: paper
+      symbol: "{{symbol}}"
+      timeframe: "{{timeframe}}"
+      duration: "{{duration}}"
+      timezone: America/New_York
+      maxConcurrency: 1
+      subscriptionTargets:
+        - symbol: "{{symbol}}"
+          stream: bars
+          timeframe: "{{timeframe}}"
+          historyLookback: "{{duration}}"
+          realtimeRequired: true
+          metadata:
+            source: options_key_level_retest
+            includeExtendedHours: true
+    outputContract:
+      type: trade_signal_batch
+      publishable: true
+    nodes:
+      - nodeId: underlying-bars
+        type: source.market_bars
+        title: Underlying Bars
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          timeframe: "{{timeframe}}"
+          lookbackBars: 720
+          includeExtendedHours: true
+      - nodeId: ema-features
+        type: feature.indicator_pack
+        title: EMA Features
+        enabled: true
+        config:
+          hmaLen: 30
+          rsiLen: 14
+          adxLen: 14
+          adxSmooth: 14
+          emaPeriods: [13, 48, 200]
+      - nodeId: option-chain
+        type: source.option_chain
+        title: Option Chain
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          expirations: [0DTE, 1DTE]
+          strikeWindowPct: 2
+          includeGreeks: true
+      - nodeId: market-quote
+        type: source.market_quote
+        title: Market Quote
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+      - nodeId: account-positions
+        type: source.account_positions
+        title: Account Positions
+        enabled: true
+        config:
+          maxPositionsPerSymbol: 1
+      - nodeId: key-level-options-signal
+        type: decision.coded_signal
+        title: Key Level Options Signal
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          underlyingSymbol: "{{symbol}}"
+          entryFunction: generate_signal
+          sourceCode: |
+            def generate_signal(inputs, config, helpers):
+                bars_payload = inputs.get("features") or {}
+                option_chain = inputs.get("option_chain") or {}
+                signal = {
+                    "action": "HOLD",
+                    "symbol": config.get("symbol") or "SPY",
+                    "confidence": 0.35,
+                    "reason": "preset_placeholder_logic",
+                }
+                contracts = ((option_chain.get("data") or {}).get("contracts")) if isinstance(option_chain, dict) else None
+                if isinstance(contracts, list) and contracts:
+                    signal["contract"] = contracts[0]
+                return signal
+      - nodeId: signal-guardrails
+        type: risk.signal_guardrails
+        title: Signal Guardrails
+        enabled: true
+        config:
+          maxPositions: 1
+          maxTradesPerDay: 3
+          avoidFirstMinutesAfterOpen: 5
+      - nodeId: trade-signal-batch
+        type: execution.trade_signal_batch
+        title: Trade Signal Batch
+        enabled: true
+        config:
+          defaultOrderType: LIMIT
+    edges:
+      - fromNodeId: underlying-bars
+        toNodeId: ema-features
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: ema-features
+        toNodeId: key-level-options-signal
+        toInputKey: features
+        fromPath: $
+      - fromNodeId: option-chain
+        toNodeId: key-level-options-signal
+        toInputKey: option_chain
+        fromPath: $
+      - fromNodeId: key-level-options-signal
+        toNodeId: signal-guardrails
+        toInputKey: decision
+        fromPath: $
+      - fromNodeId: market-quote
+        toNodeId: signal-guardrails
+        toInputKey: market
+        fromPath: $
+      - fromNodeId: account-positions
+        toNodeId: signal-guardrails
+        toInputKey: account
+        fromPath: $
+      - fromNodeId: signal-guardrails
+        toNodeId: trade-signal-batch
+        toInputKey: decision
+        fromPath: $
+    outputNodeId: trade-signal-batch
+    layout: {}
+    settings:
+      orderRouting:
+        instrument: OPT
+        allowedUnderlyings: [SPY, QQQ, IWM]
+    metadata:
+      starter: options_key_level_retest

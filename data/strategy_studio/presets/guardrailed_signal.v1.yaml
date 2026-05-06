@@ -1,0 +1,140 @@
+preset:
+  id: guardrailed_signal
+  version: 1.0.0
+  name: Guardrailed Signal
+  category: signal
+  description: Demo preset for coded signal with quote/account guardrails.
+  lifecycle:
+    status: draft
+    requires_review: true
+    source: system
+  source: system
+  tags: [demo, guardrails, risk]
+  parameters:
+    fields:
+      - name: symbol
+        label: Symbol
+        component: text
+        default: MNQ
+      - name: timeframe
+        label: Timeframe
+        component: select
+        default: 5m
+        options: [1m, 5m, 15m, 1h, 1d]
+      - name: duration
+        label: Duration
+        component: duration_input
+        default: 10d
+  workflow:
+    name: Guardrailed Signal
+    category: signal
+    description: Demo preset for coded signal with quote/account guardrails.
+    tags: [demo, guardrails, risk]
+    status: draft
+    entryWorkflow: true
+    executionProfile:
+      mode: research
+      symbol: "{{symbol}}"
+      timeframe: "{{timeframe}}"
+      duration: "{{duration}}"
+      timezone: America/New_York
+      maxConcurrency: 1
+      subscriptionTargets:
+        - symbol: "{{symbol}}"
+          stream: bars
+          timeframe: "{{timeframe}}"
+          historyLookback: "{{duration}}"
+          realtimeRequired: true
+          metadata:
+            source: demo
+    outputContract:
+      type: trade_signal_batch
+      publishable: true
+    nodes:
+      - nodeId: bars-source
+        type: source.market_bars
+        title: Market Bars
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          timeframe: "{{timeframe}}"
+          lookbackBars: 720
+      - nodeId: feature-pack
+        type: feature.indicator_pack
+        title: Indicator Pack
+        enabled: true
+        config:
+          hmaLen: 34
+          rsiLen: 14
+          adxLen: 14
+          adxSmooth: 14
+      - nodeId: coded-signal
+        type: decision.coded_signal
+        title: Coded Signal
+        enabled: true
+        config:
+          entryFunction: generate_signal
+          sourceCode: |
+            def generate_signal(inputs, config, helpers):
+                latest = helpers.get("latest") or {}
+                close = helpers.get("coerce_float")(latest.get("close")) or 0.0
+                hma = helpers.get("coerce_float")(latest.get("hma")) or close
+                action = "BUY" if close >= hma else "SELL"
+                return {
+                    "action": action,
+                    "symbol": config.get("symbol") or "MNQ",
+                    "confidence": 0.55,
+                    "reason": "guardrailed_signal_preset",
+                }
+      - nodeId: market-quote
+        type: source.market_quote
+        title: Market Quote
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+      - nodeId: account-positions
+        type: source.account_positions
+        title: Account Positions
+        enabled: true
+        config: {}
+      - nodeId: signal-guardrails
+        type: risk.signal_guardrails
+        title: Signal Guardrails
+        enabled: true
+        config:
+          maxPositions: 2
+      - nodeId: trade-signal-batch
+        type: execution.trade_signal_batch
+        title: Trade Signal Batch
+        enabled: true
+        config: {}
+    edges:
+      - fromNodeId: bars-source
+        toNodeId: feature-pack
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: feature-pack
+        toNodeId: coded-signal
+        toInputKey: features
+        fromPath: $
+      - fromNodeId: coded-signal
+        toNodeId: signal-guardrails
+        toInputKey: decision
+        fromPath: $
+      - fromNodeId: market-quote
+        toNodeId: signal-guardrails
+        toInputKey: market
+        fromPath: $
+      - fromNodeId: account-positions
+        toNodeId: signal-guardrails
+        toInputKey: account
+        fromPath: $
+      - fromNodeId: signal-guardrails
+        toNodeId: trade-signal-batch
+        toInputKey: decision
+        fromPath: $
+    outputNodeId: trade-signal-batch
+    layout: {}
+    settings: {}
+    metadata:
+      starter: guardrailed_signal

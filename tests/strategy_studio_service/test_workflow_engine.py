@@ -280,6 +280,12 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     )
     assert installed.workflow.name == "Installed Trend Tracker"
     assert installed.workflow.execution_profile.symbol == "ES"
+    installed_node_ids = {node.node_id for node in installed.workflow.nodes}
+    assert "bars-source-execution" in installed_node_ids
+    assert "bars-source-trend" in installed_node_ids
+    coded_signal = next(node for node in installed.workflow.nodes if node.node_id == "coded-signal")
+    assert "executionFeatures" in str(coded_signal.config.get("sourceCode") or "")
+    assert "trendFeatures" in str(coded_signal.config.get("sourceCode") or "")
 
 
 @pytest.mark.asyncio

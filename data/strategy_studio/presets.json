@@ -1,0 +1,1072 @@
+{
+  "items": [
+    {
+      "presetId": "guardrailed_signal",
+      "version": "1.0.0",
+      "name": "Guardrailed Signal",
+      "category": "signal",
+      "description": "Demo preset for coded signal with quote/account guardrails.",
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true,
+        "source": "system"
+      },
+      "tags": [
+        "demo",
+        "guardrails",
+        "risk"
+      ],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Symbol",
+            "component": "text",
+            "default": "MNQ"
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "default": "5m",
+            "options": [
+              "1m",
+              "5m",
+              "15m",
+              "1h",
+              "1d"
+            ]
+          },
+          {
+            "name": "duration",
+            "label": "Duration",
+            "component": "duration_input",
+            "default": "10d"
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "guardrailed_signal",
+        "name": "Guardrailed Signal",
+        "category": "signal",
+        "description": "Demo preset for coded signal with quote/account guardrails.",
+        "tags": [
+          "demo",
+          "guardrails",
+          "risk"
+        ],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "{{symbol}}",
+          "timeframe": "{{timeframe}}",
+          "duration": "{{duration}}",
+          "timezone": "America/New_York",
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "demo"
+              }
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": true
+        },
+        "nodes": [
+          {
+            "nodeId": "bars-source",
+            "type": "source.market_bars",
+            "title": "Market Bars",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{timeframe}}",
+              "lookbackBars": 720
+            }
+          },
+          {
+            "nodeId": "feature-pack",
+            "type": "feature.indicator_pack",
+            "title": "Indicator Pack",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "hmaLen": 34,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14
+            }
+          },
+          {
+            "nodeId": "coded-signal",
+            "type": "decision.coded_signal",
+            "title": "Coded Signal",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "entryFunction": "generate_signal",
+              "sourceCode": "def generate_signal(inputs, config, helpers):\n    latest = helpers.get(\"latest\") or {}\n    close = helpers.get(\"coerce_float\")(latest.get(\"close\")) or 0.0\n    hma = helpers.get(\"coerce_float\")(latest.get(\"hma\")) or close\n    action = \"BUY\" if close >= hma else \"SELL\"\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.55,\n        \"reason\": \"guardrailed_signal_preset\",\n    }\n"
+            }
+          },
+          {
+            "nodeId": "market-quote",
+            "type": "source.market_quote",
+            "title": "Market Quote",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}"
+            }
+          },
+          {
+            "nodeId": "account-positions",
+            "type": "source.account_positions",
+            "title": "Account Positions",
+            "description": null,
+            "enabled": true,
+            "config": {}
+          },
+          {
+            "nodeId": "signal-guardrails",
+            "type": "risk.signal_guardrails",
+            "title": "Signal Guardrails",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "maxPositions": 2
+            }
+          },
+          {
+            "nodeId": "trade-signal-batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": null,
+            "enabled": true,
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "bars-source",
+            "toNodeId": "feature-pack",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "feature-pack",
+            "toNodeId": "coded-signal",
+            "toInputKey": "features",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "coded-signal",
+            "toNodeId": "signal-guardrails",
+            "toInputKey": "decision",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "market-quote",
+            "toNodeId": "signal-guardrails",
+            "toInputKey": "market",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "account-positions",
+            "toNodeId": "signal-guardrails",
+            "toInputKey": "account",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "signal-guardrails",
+            "toNodeId": "trade-signal-batch",
+            "toInputKey": "decision",
+            "fromPath": "$"
+          }
+        ],
+        "outputNodeId": "trade-signal-batch",
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "starter": "guardrailed_signal"
+        }
+      },
+      "source": "system",
+      "createdBy": null,
+      "updatedAt": null,
+      "installCount": 0
+    },
+    {
+      "presetId": "news_regime",
+      "version": "1.0.0",
+      "name": "News Regime",
+      "category": "signal",
+      "description": "Demo preset for bars + news + regime + EE signal engine.",
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true,
+        "source": "system"
+      },
+      "tags": [
+        "demo",
+        "news",
+        "regime"
+      ],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Symbol",
+            "component": "text",
+            "default": "MNQ"
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "default": "5m",
+            "options": [
+              "1m",
+              "5m",
+              "15m",
+              "1h",
+              "1d"
+            ]
+          },
+          {
+            "name": "duration",
+            "label": "Duration",
+            "component": "duration_input",
+            "default": "10d"
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "news_regime",
+        "name": "News Regime",
+        "category": "signal",
+        "description": "Demo preset for bars + news + regime + EE signal engine.",
+        "tags": [
+          "demo",
+          "news",
+          "regime"
+        ],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "{{symbol}}",
+          "timeframe": "{{timeframe}}",
+          "duration": "{{duration}}",
+          "timezone": "America/New_York",
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "demo"
+              }
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": true
+        },
+        "nodes": [
+          {
+            "nodeId": "bars-source",
+            "type": "source.market_bars",
+            "title": "Market Bars",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{timeframe}}",
+              "lookbackBars": 720
+            }
+          },
+          {
+            "nodeId": "news-fetch",
+            "type": "content.news_fetch",
+            "title": "News Fetch",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}"
+            }
+          },
+          {
+            "nodeId": "market-regime",
+            "type": "analysis.market_regime",
+            "title": "Market Regime",
+            "description": null,
+            "enabled": true,
+            "config": {}
+          },
+          {
+            "nodeId": "feature-pack",
+            "type": "feature.indicator_pack",
+            "title": "Indicator Pack",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "hmaLen": 21,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14
+            }
+          },
+          {
+            "nodeId": "ee-signal",
+            "type": "decision.ee_signal_engine",
+            "title": "EE Signal Engine",
+            "description": null,
+            "enabled": true,
+            "config": {}
+          },
+          {
+            "nodeId": "trade-signal-batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": null,
+            "enabled": true,
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "bars-source",
+            "toNodeId": "market-regime",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "news-fetch",
+            "toNodeId": "market-regime",
+            "toInputKey": "content",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "bars-source",
+            "toNodeId": "feature-pack",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "feature-pack",
+            "toNodeId": "ee-signal",
+            "toInputKey": "features",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "market-regime",
+            "toNodeId": "ee-signal",
+            "toInputKey": "analysis",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "ee-signal",
+            "toNodeId": "trade-signal-batch",
+            "toInputKey": "decision",
+            "fromPath": "$"
+          }
+        ],
+        "outputNodeId": "trade-signal-batch",
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "starter": "news_regime"
+        }
+      },
+      "source": "system",
+      "createdBy": null,
+      "updatedAt": null,
+      "installCount": 0
+    },
+    {
+      "presetId": "options_key_level_retest",
+      "version": "1.0.0",
+      "name": "Options Key Level Retest",
+      "category": "signal",
+      "description": "SPY/QQQ/IWM options workflow using key levels, EMA alignment and option selection.",
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true,
+        "source": "system"
+      },
+      "tags": [
+        "demo",
+        "options",
+        "key-levels",
+        "ema"
+      ],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Underlying",
+            "component": "select",
+            "default": "SPY",
+            "options": [
+              "SPY",
+              "QQQ",
+              "IWM"
+            ]
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "default": "2m",
+            "options": [
+              "1m",
+              "2m",
+              "5m",
+              "15m"
+            ]
+          },
+          {
+            "name": "duration",
+            "label": "Duration",
+            "component": "duration_input",
+            "default": "5d"
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "options_key_level_retest",
+        "name": "Options Key Level Retest",
+        "category": "signal",
+        "description": "Key-level options workflow for liquid ETF underlyings.",
+        "tags": [
+          "demo",
+          "options",
+          "key-levels",
+          "ema"
+        ],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "paper",
+          "symbol": "{{symbol}}",
+          "timeframe": "{{timeframe}}",
+          "duration": "{{duration}}",
+          "timezone": "America/New_York",
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "options_key_level_retest",
+                "includeExtendedHours": true
+              }
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": true
+        },
+        "nodes": [
+          {
+            "nodeId": "underlying-bars",
+            "type": "source.market_bars",
+            "title": "Underlying Bars",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{timeframe}}",
+              "lookbackBars": 720,
+              "includeExtendedHours": true
+            }
+          },
+          {
+            "nodeId": "ema-features",
+            "type": "feature.indicator_pack",
+            "title": "EMA Features",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "hmaLen": 30,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14,
+              "emaPeriods": [
+                13,
+                48,
+                200
+              ]
+            }
+          },
+          {
+            "nodeId": "option-chain",
+            "type": "source.option_chain",
+            "title": "Option Chain",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "expirations": [
+                "0DTE",
+                "1DTE"
+              ],
+              "strikeWindowPct": 2,
+              "includeGreeks": true
+            }
+          },
+          {
+            "nodeId": "market-quote",
+            "type": "source.market_quote",
+            "title": "Market Quote",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}"
+            }
+          },
+          {
+            "nodeId": "account-positions",
+            "type": "source.account_positions",
+            "title": "Account Positions",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "maxPositionsPerSymbol": 1
+            }
+          },
+          {
+            "nodeId": "key-level-options-signal",
+            "type": "decision.coded_signal",
+            "title": "Key Level Options Signal",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "underlyingSymbol": "{{symbol}}",
+              "entryFunction": "generate_signal",
+              "sourceCode": "def generate_signal(inputs, config, helpers):\n    bars_payload = inputs.get(\"features\") or {}\n    option_chain = inputs.get(\"option_chain\") or {}\n    signal = {\n        \"action\": \"HOLD\",\n        \"symbol\": config.get(\"symbol\") or \"SPY\",\n        \"confidence\": 0.35,\n        \"reason\": \"preset_placeholder_logic\",\n    }\n    contracts = ((option_chain.get(\"data\") or {}).get(\"contracts\")) if isinstance(option_chain, dict) else None\n    if isinstance(contracts, list) and contracts:\n        signal[\"contract\"] = contracts[0]\n    return signal\n"
+            }
+          },
+          {
+            "nodeId": "signal-guardrails",
+            "type": "risk.signal_guardrails",
+            "title": "Signal Guardrails",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "maxPositions": 1,
+              "maxTradesPerDay": 3,
+              "avoidFirstMinutesAfterOpen": 5
+            }
+          },
+          {
+            "nodeId": "trade-signal-batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "defaultOrderType": "LIMIT"
+            }
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "underlying-bars",
+            "toNodeId": "ema-features",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "ema-features",
+            "toNodeId": "key-level-options-signal",
+            "toInputKey": "features",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "option-chain",
+            "toNodeId": "key-level-options-signal",
+            "toInputKey": "option_chain",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "key-level-options-signal",
+            "toNodeId": "signal-guardrails",
+            "toInputKey": "decision",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "market-quote",
+            "toNodeId": "signal-guardrails",
+            "toInputKey": "market",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "account-positions",
+            "toNodeId": "signal-guardrails",
+            "toInputKey": "account",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "signal-guardrails",
+            "toNodeId": "trade-signal-batch",
+            "toInputKey": "decision",
+            "fromPath": "$"
+          }
+        ],
+        "outputNodeId": "trade-signal-batch",
+        "layout": {},
+        "settings": {
+          "orderRouting": {
+            "instrument": "OPT",
+            "allowedUnderlyings": [
+              "SPY",
+              "QQQ",
+              "IWM"
+            ]
+          }
+        },
+        "metadata": {
+          "starter": "options_key_level_retest"
+        }
+      },
+      "source": "system",
+      "createdBy": null,
+      "updatedAt": null,
+      "installCount": 0
+    },
+    {
+      "presetId": "trend_coded",
+      "version": "1.0.0",
+      "name": "Trend Coded Signal",
+      "category": "signal",
+      "description": "Demo preset for bars + indicator pack + coded signal + trade signal batch.",
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true,
+        "source": "system"
+      },
+      "tags": [
+        "demo",
+        "coded-signal",
+        "trend"
+      ],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Symbol",
+            "component": "text",
+            "default": "MNQ"
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "default": "5m",
+            "options": [
+              "1m",
+              "5m",
+              "15m",
+              "1h",
+              "1d"
+            ]
+          },
+          {
+            "name": "duration",
+            "label": "Duration",
+            "component": "duration_input",
+            "default": "10d"
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "trend_coded",
+        "name": "Trend Coded Signal",
+        "category": "signal",
+        "description": "Demo preset for bars + feature pack + coded signal + trade signal batch.",
+        "tags": [
+          "demo",
+          "coded-signal",
+          "trend"
+        ],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "{{symbol}}",
+          "timeframe": "{{timeframe}}",
+          "duration": "{{duration}}",
+          "timezone": "America/New_York",
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "demo"
+              }
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": true
+        },
+        "nodes": [
+          {
+            "nodeId": "bars-source",
+            "type": "source.market_bars",
+            "title": "Market Bars",
+            "description": "Read primary market bars.",
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{timeframe}}",
+              "lookbackBars": 720
+            }
+          },
+          {
+            "nodeId": "feature-pack",
+            "type": "feature.indicator_pack",
+            "title": "Indicator Pack",
+            "description": "Calculate baseline indicators.",
+            "enabled": true,
+            "config": {
+              "hmaLen": 30,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14
+            }
+          },
+          {
+            "nodeId": "coded-signal",
+            "type": "decision.coded_signal",
+            "title": "Coded Signal",
+            "description": "Implement entry logic in Python sandbox.",
+            "enabled": true,
+            "config": {
+              "entryFunction": "generate_signal",
+              "sourceCode": "def generate_signal(inputs, config, helpers):\n    latest = helpers.get(\"latest\") or {}\n    close = helpers.get(\"coerce_float\")(latest.get(\"close\")) or 0.0\n    hma = helpers.get(\"coerce_float\")(latest.get(\"hma\")) or close\n    rsi = helpers.get(\"coerce_float\")(latest.get(\"rsi\")) or 50.0\n    action = \"BUY\" if close >= hma and rsi >= 50 else \"SELL\"\n    return {\n        \"action\": action,\n        \"symbol\": config.get(\"symbol\") or \"MNQ\",\n        \"confidence\": 0.6,\n        \"reason\": \"trend_coded_preset\",\n    }\n"
+            }
+          },
+          {
+            "nodeId": "trade-signal-batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": "Normalize decision output to publishable signals.",
+            "enabled": true,
+            "config": {}
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "bars-source",
+            "toNodeId": "feature-pack",
+            "toInputKey": "bars",
+            "fromPath": "$.data.rows"
+          },
+          {
+            "fromNodeId": "feature-pack",
+            "toNodeId": "coded-signal",
+            "toInputKey": "features",
+            "fromPath": "$"
+          },
+          {
+            "fromNodeId": "coded-signal",
+            "toNodeId": "trade-signal-batch",
+            "toInputKey": "decision",
+            "fromPath": "$"
+          }
+        ],
+        "outputNodeId": "trade-signal-batch",
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "starter": "trend_coded"
+        }
+      },
+      "source": "system",
+      "createdBy": null,
+      "updatedAt": null,
+      "installCount": 0
+    },
+    {
+      "presetId": "stock_swing_trend_breakout_research",
+      "version": "1.0.0",
+      "name": "Stock Swing Trend Breakout Research",
+      "category": "general",
+      "description": null,
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true
+      },
+      "tags": [],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Stock Symbol",
+            "component": "text",
+            "default": "SPY"
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "stock_swing_trend_breakout_research",
+        "name": "Stock Swing Trend Breakout Research",
+        "category": "general",
+        "description": null,
+        "tags": [],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "{{symbol}}",
+          "timeframe": "1d",
+          "duration": "260 D",
+          "timezone": null,
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": "1d",
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": false
+        },
+        "nodes": [
+          {
+            "nodeId": "daily_bars",
+            "type": "source.market_bars",
+            "title": "Daily Market Bars",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "1d",
+              "lookbackBars": 260,
+              "dataMode": "historical",
+              "instrument": "stock"
+            }
+          },
+          {
+            "nodeId": "market_quote",
+            "type": "source.market_quote",
+            "title": "Market Quote Snapshot",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}"
+            }
+          },
+          {
+            "nodeId": "account_positions",
+            "type": "source.account_positions",
+            "title": "Account Positions Snapshot",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}"
+            }
+          },
+          {
+            "nodeId": "indicator_pack",
+            "type": "feature.indicator_pack",
+            "title": "Daily Indicator Pack",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "hmaLen": 20,
+              "rsiLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14,
+              "emaLengths": [
+                8
+              ],
+              "smaLengths": [
+                200
+              ],
+              "volumeLookbackBars": 20
+            }
+          },
+          {
+            "nodeId": "swing_signal_rules",
+            "type": "decision.signal_rule_engine",
+            "title": "Swing Signal Rule Engine",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "mode": "research",
+              "direction": "long_only",
+              "rules": {
+                "universeFilters": {
+                  "minMarketCapUsd": 1000000000,
+                  "minPriceUsd": 5,
+                  "minDayGainPct": 3,
+                  "minDayVolume": 20000,
+                  "preferredRelativeVolumeMin": 2
+                },
+                "trendFilters": {
+                  "preferCloseAboveSma200": true,
+                  "requireMomentumNearEma8": true,
+                  "avoidExtendedAboveEma8": true
+                },
+                "entryPatterns": [
+                  "gap_breakout_with_volume",
+                  "downtrend_break_and_sma200_reclaim",
+                  "oversold_reclaim_ema8"
+                ],
+                "entryTiming": {
+                  "preferredReviewWindow": "US regular session after 11:00 ET",
+                  "preferPullbackTo": "ema8",
+                  "allowChase": false
+                },
+                "exitRules": {
+                  "takeProfitReference": "daily_resistance",
+                  "scaleOutFraction": 0.25,
+                  "trailWhenExtendedFrom": "ema8"
+                },
+                "riskRules": {
+                  "stopReference": "recent_daily_support",
+                  "oversoldReclaimStop": "entry_day_low_close_break",
+                  "qualityOverQuantity": true
+                }
+              }
+            }
+          },
+          {
+            "nodeId": "signal_guardrails",
+            "type": "risk.signal_guardrails",
+            "title": "Research Signal Guardrails",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "mode": "research",
+              "maxPositions": 3,
+              "allowLiveOrders": false,
+              "requireManualReview": true,
+              "maxNewSignalsPerRun": 5
+            }
+          },
+          {
+            "nodeId": "trade_signal_batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "mode": "research",
+              "publishable": false,
+              "requiresReview": true
+            }
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "daily_bars",
+            "toNodeId": "indicator_pack",
+            "toInputKey": "bars",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "indicator_pack",
+            "toNodeId": "swing_signal_rules",
+            "toInputKey": "features",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "swing_signal_rules",
+            "toNodeId": "signal_guardrails",
+            "toInputKey": "decision",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "market_quote",
+            "toNodeId": "signal_guardrails",
+            "toInputKey": "market",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "account_positions",
+            "toNodeId": "signal_guardrails",
+            "toInputKey": "account",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "signal_guardrails",
+            "toNodeId": "trade_signal_batch",
+            "toInputKey": "decision",
+            "fromPath": "$.data"
+          }
+        ],
+        "outputNodeId": null,
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "mode": "research",
+          "instrument": "stocks",
+          "style": "swing_trend_breakout",
+          "direction": "long_only"
+        }
+      },
+      "source": null,
+      "createdBy": null,
+      "updatedAt": "2026-05-01T15:17:48.920632+00:00",
+      "installCount": 2
+    }
+  ],
+  "updatedAt": "2026-05-05T14:31:03.844677+00:00"
+}

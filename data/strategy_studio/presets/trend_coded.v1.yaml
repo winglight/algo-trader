@@ -1,0 +1,294 @@
+preset:
+  id: trend_coded
+  version: 1.1.0
+  name: Trend Coded Signal
+  category: signal
+  description: Multi-timeframe trend preset with 5m trigger, 1h execution filter, 1d trend filter, and breakout gating to suppress repeated add-ons.
+  lifecycle:
+    status: draft
+    requires_review: true
+    source: system
+  source: system
+  tags:
+    - demo
+    - coded-signal
+    - trend
+    - multi-timeframe
+  parameters:
+    fields:
+      - name: symbol
+        label: Symbol
+        component: text
+        default: MNQ
+      - name: timeframe
+        label: Timeframe
+        component: select
+        default: 5m
+        options: [1m, 5m, 15m, 1h, 1d]
+      - name: duration
+        label: Duration
+        component: duration_input
+        default: 10d
+      - name: execution_timeframe
+        label: Execution Trend TF
+        component: select
+        default: 1h
+        options: [15m, 30m, 1h, 4h]
+      - name: trend_timeframe
+        label: Macro Trend TF
+        component: select
+        default: 1d
+        options: [1h, 4h, 1d, 1w]
+      - name: breakout_lookback
+        label: Breakout Lookback
+        component: number
+        default: 4
+      - name: min_primary_adx
+        label: Min Primary ADX
+        component: number
+        default: 18
+  workflow:
+    name: Trend Coded Signal
+    category: signal
+    description: Multi-timeframe trend workflow with breakout-only entries to reduce whipsaw pyramiding.
+    tags: [demo, coded-signal, trend, multi-timeframe]
+    status: draft
+    entryWorkflow: true
+    executionProfile:
+      mode: research
+      symbol: "{{symbol}}"
+      timeframe: "{{timeframe}}"
+      duration: "{{duration}}"
+      timezone: America/New_York
+      maxConcurrency: 1
+      subscriptionTargets:
+        - symbol: "{{symbol}}"
+          stream: bars
+          timeframe: "{{timeframe}}"
+          historyLookback: "{{duration}}"
+          realtimeRequired: true
+          metadata:
+            source: demo
+    outputContract:
+      type: trade_signal_batch
+      publishable: true
+    nodes:
+      - nodeId: bars-source-primary
+        type: input.market_bars
+        title: Primary Market Bars
+        description: Read primary trigger bars.
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          timeframe: "{{timeframe}}"
+          lookbackBars: 720
+          historyLookback: "{{duration}}"
+      - nodeId: feature-pack-primary
+        type: feature.indicator_pack
+        title: Primary Indicator Pack
+        description: Calculate primary trigger indicators.
+        enabled: true
+        config:
+          hmaLen: 30
+          rsiLen: 14
+          adxLen: 14
+          adxSmooth: 14
+      - nodeId: bars-source-execution
+        type: input.market_bars
+        title: Execution Trend Bars
+        description: Read execution trend bars for same-direction confirmation.
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          timeframe: "{{execution_timeframe}}"
+          lookbackBars: 360
+          historyLookback: "{{duration}}"
+      - nodeId: feature-pack-execution
+        type: feature.indicator_pack
+        title: Execution Trend Features
+        description: Calculate execution trend indicators.
+        enabled: true
+        config:
+          hmaLen: 21
+          rsiLen: 14
+          adxLen: 14
+          adxSmooth: 14
+      - nodeId: bars-source-trend
+        type: input.market_bars
+        title: Macro Trend Bars
+        description: Read higher timeframe bars for macro trend alignment.
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          timeframe: "{{trend_timeframe}}"
+          lookbackBars: 240
+          historyLookback: "{{duration}}"
+      - nodeId: feature-pack-trend
+        type: feature.indicator_pack
+        title: Macro Trend Features
+        description: Calculate higher timeframe trend indicators.
+        enabled: true
+        config:
+          hmaLen: 21
+          rsiLen: 14
+          adxLen: 14
+          adxSmooth: 14
+      - nodeId: coded-signal
+        type: decision.coded_signal
+        title: Coded Signal
+        description: Implement multi-timeframe breakout logic in Python sandbox.
+        enabled: true
+        config:
+          entryFunction: generate_signal
+          sourceCode: |
+            def _feature_latest(payload):
+                if not isinstance(payload, dict):
+                    return {}
+                data = payload.get("data")
+                if not isinstance(data, dict):
+                    return {}
+                latest = data.get("latest")
+                return dict(latest) if isinstance(latest, dict) else {}
+
+            def _feature_bars(payload):
+                if not isinstance(payload, dict):
+                    return []
+                artifacts = payload.get("artifacts")
+                if isinstance(artifacts, dict):
+                    bars = artifacts.get("bars")
+                    if isinstance(bars, list):
+                        return [item for item in bars if isinstance(item, dict)]
+                data = payload.get("data")
+                if isinstance(data, dict):
+                    bars = data.get("bars")
+                    if isinstance(bars, list):
+                        return [item for item in bars if isinstance(item, dict)]
+                bars = payload.get("bars")
+                if isinstance(bars, list):
+                    return [item for item in bars if isinstance(item, dict)]
+                return []
+
+            def _aligned_bias(latest, long_rsi, short_rsi):
+                close = _float(latest.get("close"))
+                hma = _float(latest.get("hma"))
+                rsi = _float(latest.get("rsi"))
+                if close is None or hma is None or rsi is None:
+                    return "HOLD"
+                if close >= hma and rsi >= long_rsi:
+                    return "BUY"
+                if close < hma and rsi <= short_rsi:
+                    return "SELL"
+                return "HOLD"
+
+            def _macro_bias(latest):
+                close = _float(latest.get("close"))
+                hma = _float(latest.get("hma"))
+                if close is None or hma is None:
+                    return "HOLD"
+                return "BUY" if close >= hma else "SELL"
+
+            def _float(value):
+                return helpers["coerce_float"](value)
+
+            def _fresh_breakout(bars, action, lookback):
+                if len(bars) < lookback + 1:
+                    return False
+                recent = bars[-(lookback + 1):]
+                current = recent[-1]
+                previous = recent[:-1]
+                close = _float(current.get("close"))
+                if close is None:
+                    return False
+                if action == "BUY":
+                    highs = [_float(item.get("high")) for item in previous]
+                    highs = [item for item in highs if item is not None]
+                    return bool(highs) and close > max(highs)
+                lows = [_float(item.get("low")) for item in previous]
+                lows = [item for item in lows if item is not None]
+                return bool(lows) and close < min(lows)
+
+            def generate_signal(inputs, config, helpers):
+                primary = _feature_latest(inputs.get("features"))
+                execution = _feature_latest(inputs.get("executionFeatures"))
+                trend = _feature_latest(inputs.get("trendFeatures"))
+                primary_bars = _feature_bars(inputs.get("features"))
+
+                breakout_lookback = int(config.get("breakout_lookback") or 4)
+                min_primary_adx = _float(config.get("min_primary_adx"))
+                primary_adx = _float(primary.get("adx"))
+
+                primary_bias = _aligned_bias(primary, 55.0, 45.0)
+                execution_bias = _aligned_bias(execution, 52.0, 48.0)
+                trend_bias = _macro_bias(trend)
+
+                action = "HOLD"
+                reason = "multi_timeframe_filter_blocked"
+                if primary_bias != "HOLD" and primary_bias == execution_bias and primary_bias == trend_bias:
+                    adx_ok = (
+                        min_primary_adx is None
+                        or primary_adx is None
+                        or primary_adx >= min_primary_adx
+                    )
+                    breakout_ok = _fresh_breakout(
+                        primary_bars,
+                        primary_bias,
+                        max(breakout_lookback, 2),
+                    )
+                    if adx_ok and breakout_ok:
+                        action = primary_bias
+                        reason = (
+                            "multi_timeframe_breakout_buy"
+                            if action == "BUY"
+                            else "multi_timeframe_breakout_sell"
+                        )
+
+                latest = dict(primary)
+                if not latest:
+                    latest = helpers.get("latest") or {}
+                return {
+                    "action": action,
+                    "symbol": config.get("symbol") or "MNQ",
+                    "confidence": 0.74 if action != "HOLD" else 0.25,
+                    "reason": reason,
+                    "latest": latest,
+                }
+      - nodeId: trade-signal-batch
+        type: execution.trade_signal_batch
+        title: Trade Signal Batch
+        description: Normalize decision output to publishable signals.
+        enabled: true
+        config: {}
+    edges:
+      - fromNodeId: bars-source-primary
+        toNodeId: feature-pack-primary
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: feature-pack-primary
+        toNodeId: coded-signal
+        toInputKey: features
+        fromPath: $
+      - fromNodeId: bars-source-execution
+        toNodeId: feature-pack-execution
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: feature-pack-execution
+        toNodeId: coded-signal
+        toInputKey: executionFeatures
+        fromPath: $
+      - fromNodeId: bars-source-trend
+        toNodeId: feature-pack-trend
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: feature-pack-trend
+        toNodeId: coded-signal
+        toInputKey: trendFeatures
+        fromPath: $
+      - fromNodeId: coded-signal
+        toNodeId: trade-signal-batch
+        toInputKey: decision
+        fromPath: $
+    outputNodeId: trade-signal-batch
+    layout: {}
+    settings: {}
+    metadata:
+      starter: trend_coded

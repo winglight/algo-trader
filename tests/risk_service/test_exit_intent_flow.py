@@ -72,6 +72,61 @@ async def test_reverse_intent_triggers_close_order_when_position_exists() -> Non
 
 
 @pytest.mark.asyncio
+async def test_reverse_exit_intent_in_metadata_overrides_generic_close_action() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 21000,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq-shared",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes=(
+                'exit_config: {"template_id":"shared","strategy_signal_exit_enabled":false,'
+                '"reverse_signal_policy":"close_only"}'
+            ),
+            db_id=10,
+        )
+    )
+
+    await service.record_strategy_intent(
+        {
+            "symbol": "MNQ",
+            "strategy_id": "18",
+            "action": "close_position",
+            "side": "SELL",
+            "metadata": {"exit_intent": "reverse_signal", "strategy_name": "Trend Coded Signal"},
+        }
+    )
+
+    assert orders.submissions == []
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    assert summary["items"][0]["stats"]["intercepted_orders"] == 1
+    assert summary["items"][0]["stats"]["blocked_orders"] == 1
+
+
+@pytest.mark.asyncio
 async def test_reverse_intent_is_intercepted_when_position_is_flat() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     orders = _DummyOrdersClient()

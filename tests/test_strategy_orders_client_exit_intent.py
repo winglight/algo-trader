@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MappingProxyType
 
 import pytest
 
@@ -387,6 +388,58 @@ async def test_stage_graph_spec_reverse_signal_is_delegated_to_risk() -> None:
     assert delegated_payloads[0]["action"] == "reverse_signal"
     assert delegated_payloads[0]["reason"] == "price_above_hma_and_rsi_strong"
     assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_stage_graph_spec_reverse_signal_uses_submission_metadata_when_order_is_immutable() -> None:
+    strategy = _DummyStrategy(name="Trend Coded Signal")
+    strategy.strategy_type = "stage_graph_spec"
+    delegated_payloads = []
+
+    async def _recorder(payload):
+        delegated_payloads.append(payload)
+
+    executor = StrategyOrderExecutor(
+        _DummyClient(),  # type: ignore[arg-type]
+        exit_intent_recorder=_recorder,
+    )
+
+    immutable_order = MappingProxyType(
+        {
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "type": "MARKET",
+            "reason": "price_above_hma_and_rsi_strong",
+            "metadata": {
+                "signal_source": "stage_graph_spec",
+                "workflow_id": "wf-immutable-reverse",
+            },
+        }
+    )
+    submission = OrderSubmissionRequest(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        raw_payload={
+            "metadata": {
+                "signal_source": "stage_graph_spec",
+                "workflow_id": "wf-immutable-reverse",
+                "exit_intent": "reverse_signal",
+            }
+        },
+    )
+
+    delegated = await executor._delegate_exit_intent(  # noqa: SLF001
+        strategy,
+        order=immutable_order,
+        submission=submission,
+    )
+
+    assert delegated is True
+    assert len(delegated_payloads) == 1
+    assert delegated_payloads[0]["action"] == "reverse_signal"
+    assert delegated_payloads[0]["metadata"]["exit_intent"] == "reverse_signal"
 
 
 @pytest.mark.asyncio

@@ -1,0 +1,121 @@
+preset:
+  id: news_regime
+  version: 1.0.0
+  name: News Regime
+  category: signal
+  description: Demo preset for bars + news + regime + EE signal engine.
+  lifecycle:
+    status: draft
+    requires_review: true
+    source: system
+  source: system
+  tags: [demo, news, regime]
+  parameters:
+    fields:
+      - name: symbol
+        label: Symbol
+        component: text
+        default: MNQ
+      - name: timeframe
+        label: Timeframe
+        component: select
+        default: 5m
+        options: [1m, 5m, 15m, 1h, 1d]
+      - name: duration
+        label: Duration
+        component: duration_input
+        default: 10d
+  workflow:
+    name: News Regime
+    category: signal
+    description: Demo preset for bars + news + regime + EE signal engine.
+    tags: [demo, news, regime]
+    status: draft
+    entryWorkflow: true
+    executionProfile:
+      mode: research
+      symbol: "{{symbol}}"
+      timeframe: "{{timeframe}}"
+      duration: "{{duration}}"
+      timezone: America/New_York
+      maxConcurrency: 1
+      subscriptionTargets:
+        - symbol: "{{symbol}}"
+          stream: bars
+          timeframe: "{{timeframe}}"
+          historyLookback: "{{duration}}"
+          realtimeRequired: true
+          metadata:
+            source: demo
+    outputContract:
+      type: trade_signal_batch
+      publishable: true
+    nodes:
+      - nodeId: bars-source
+        type: source.market_bars
+        title: Market Bars
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+          timeframe: "{{timeframe}}"
+          lookbackBars: 720
+      - nodeId: news-fetch
+        type: content.news_fetch
+        title: News Fetch
+        enabled: true
+        config:
+          symbol: "{{symbol}}"
+      - nodeId: market-regime
+        type: analysis.market_regime
+        title: Market Regime
+        enabled: true
+        config: {}
+      - nodeId: feature-pack
+        type: feature.indicator_pack
+        title: Indicator Pack
+        enabled: true
+        config:
+          hmaLen: 21
+          rsiLen: 14
+          adxLen: 14
+          adxSmooth: 14
+      - nodeId: ee-signal
+        type: decision.ee_signal_engine
+        title: EE Signal Engine
+        enabled: true
+        config: {}
+      - nodeId: trade-signal-batch
+        type: execution.trade_signal_batch
+        title: Trade Signal Batch
+        enabled: true
+        config: {}
+    edges:
+      - fromNodeId: bars-source
+        toNodeId: market-regime
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: news-fetch
+        toNodeId: market-regime
+        toInputKey: content
+        fromPath: $
+      - fromNodeId: bars-source
+        toNodeId: feature-pack
+        toInputKey: bars
+        fromPath: $.data.rows
+      - fromNodeId: feature-pack
+        toNodeId: ee-signal
+        toInputKey: features
+        fromPath: $
+      - fromNodeId: market-regime
+        toNodeId: ee-signal
+        toInputKey: analysis
+        fromPath: $
+      - fromNodeId: ee-signal
+        toNodeId: trade-signal-batch
+        toInputKey: decision
+        fromPath: $
+    outputNodeId: trade-signal-batch
+    layout: {}
+    settings: {}
+    metadata:
+      starter: news_regime
