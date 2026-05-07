@@ -3665,7 +3665,21 @@ class OrderExecutionService:
                 refreshed = await self._repository.update_fill_fields(fill.exec_id, **updates)
                 if refreshed is not None:
                     stored_timestamp = self._ensure_aware_datetime(refreshed.fill_time)
+                    try:
+                        await self._refresh_order_metrics(order.id)
+                    except Exception:
+                        LOGGER.warning(
+                            "Failed to refresh order metrics after fill replay",
+                            extra={"orders.id": order.id, "exec_id": fill.exec_id},
+                        )
                     return True, stored_timestamp, fill_tracked, False
+            try:
+                await self._refresh_order_metrics(order.id)
+            except Exception:
+                LOGGER.warning(
+                    "Failed to refresh order metrics after duplicate fill replay",
+                    extra={"orders.id": order.id, "exec_id": fill.exec_id},
+                )
             return False, stored_timestamp, fill_tracked, False
 
         # Guard against stale terminal orders absorbing unrelated fills when

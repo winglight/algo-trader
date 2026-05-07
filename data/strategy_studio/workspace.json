@@ -3,8 +3,8 @@
   "items": [
     {
       "workspaceId": "strategy-studio-20260424093842-7fbb6c",
-      "name": "Combined RSI Pivot Reversal MNQ 5m",
-      "strategyName": "Combined RSI Pivot Reversal MNQ 5m",
+      "name": "MNQ 5m Buy the Dip Mean Reversion",
+      "strategyName": "MNQ 5m Buy the Dip Mean Reversion",
       "notes": null,
       "watchlistSymbols": [],
       "screener": {
@@ -35,11 +35,11 @@
         "mode": "paper"
       },
       "binding": {
-        "strategyId": "22",
-        "strategyName": "Combined RSI Pivot Reversal MNQ 5m",
+        "strategyId": "23",
+        "strategyName": "MNQ 5m Buy the Dip Mean Reversion",
         "templateId": "stage_graph_spec",
         "online": false,
-        "lastSyncedAt": "2026-05-07T08:21:36.844Z"
+        "lastSyncedAt": "2026-05-07T09:17:12.356Z"
       },
       "workflowNodes": [
         {
@@ -120,11 +120,17 @@
       "stageRuns": {},
       "workflowDefinitions": [
         {
-          "workflowId": "wf-4ab5b40193",
-          "name": "Combined RSI Pivot Reversal MNQ 5m",
+          "workflowId": "wf-bffbe35b6a",
+          "name": "MNQ 5m Buy the Dip Mean Reversion",
           "category": "general",
-          "description": null,
-          "tags": [],
+          "description": "Draft research workflow for MNQ 5m long-only buy-the-dip mean reversion signal generation with quote and account guardrails.",
+          "tags": [
+            "mnq",
+            "futures",
+            "5m",
+            "mean-reversion",
+            "research"
+          ],
           "status": "draft",
           "entryWorkflow": true,
           "executionProfile": {
@@ -132,7 +138,7 @@
             "symbol": "MNQ",
             "timeframe": "5m",
             "duration": "300 bars",
-            "timezone": "",
+            "timezone": "America/New_York",
             "maxConcurrency": 1,
             "subscriptionTargets": [
               {
@@ -154,10 +160,10 @@
           },
           "nodes": [
             {
-              "nodeId": "m5_bars",
+              "nodeId": "mnq_5m_bars",
               "type": "source.market_bars",
               "title": "MNQ 5m Bars",
-              "description": null,
+              "description": "Historical 5m bars used for research-mode feature calculation.",
               "enabled": true,
               "config": {
                 "symbol": "MNQ",
@@ -168,10 +174,10 @@
               }
             },
             {
-              "nodeId": "market_quote",
+              "nodeId": "mnq_quote_snapshot",
               "type": "source.market_quote",
-              "title": "Market Quote Snapshot",
-              "description": null,
+              "title": "MNQ Quote Snapshot",
+              "description": "Ticker/quote snapshot used by guardrails for execution-quality checks.",
               "enabled": true,
               "config": {
                 "symbol": "MNQ",
@@ -180,10 +186,10 @@
               }
             },
             {
-              "nodeId": "account_positions",
+              "nodeId": "account_positions_snapshot",
               "type": "source.account_positions",
               "title": "Account Positions Snapshot",
-              "description": null,
+              "description": "Account and position snapshot used by guardrails to prevent unsafe signal output.",
               "enabled": true,
               "config": {
                 "symbol": "MNQ",
@@ -192,10 +198,10 @@
               }
             },
             {
-              "nodeId": "indicator_pack",
+              "nodeId": "intraday_indicator_features",
               "type": "feature.indicator_pack",
-              "title": "RSI ATR Feature Pack",
-              "description": null,
+              "title": "Intraday Indicator Features",
+              "description": "Computes baseline RSI, ATR, and OHLCV-derived features for the mean reversion rule engine.",
               "enabled": true,
               "config": {
                 "rsiLen": 14,
@@ -206,66 +212,77 @@
                 "include": [
                   "rsi",
                   "atr",
-                  "ohlcv"
+                  "ohlcv",
+                  "vwap_context",
+                  "volume_context"
                 ]
               }
             },
             {
-              "nodeId": "rsi_pivot_reversal_rules",
+              "nodeId": "buy_the_dip_signal_rules",
               "type": "decision.signal_rule_engine",
-              "title": "RSI Pivot Reversal Rules",
-              "description": null,
+              "title": "Buy the Dip Signal Rules",
+              "description": "Long-only mean reversion decision rules for oversold intraday reversal conditions.",
               "enabled": true,
               "config": {
-                "strategyType": "combined_rsi_pivot_reversal",
-                "direction": "long_short",
+                "strategyType": "mnq_5m_buy_the_dip_mean_reversion",
+                "direction": "long_only",
                 "entryRules": [
                   {
                     "side": "long",
+                    "orderType": "limit",
                     "conditions": [
-                      "rsi <= 30",
-                      "confirmed_pivot_low(left=3, right=3)",
-                      "close breaks above pivot confirmation level"
-                    ]
-                  },
-                  {
-                    "side": "short",
-                    "conditions": [
-                      "rsi >= 70",
-                      "confirmed_pivot_high(left=3, right=3)",
-                      "close breaks below pivot confirmation level"
-                    ]
+                      "price below VWAP lower band by at least 1.5 ATR",
+                      "RSI(14) < 25",
+                      "current volume > 1.5 × average volume over 20 bars",
+                      "price makes a lower low while CVD does not make a lower low",
+                      "session window allows entries",
+                      "reversal candle confirmation is present",
+                      "bid/ask recovery confirms selling pressure exhaustion"
+                    ],
+                    "execution": {
+                      "limitReference": "signal_bar_low_plus_offset",
+                      "limitOffsetPoints": 2,
+                      "reviewRequired": true
+                    }
                   }
                 ],
                 "exitRules": [
                   {
                     "side": "long",
                     "conditions": [
-                      "stop below active pivot low or ATR stop",
-                      "take profit at 2R",
-                      "opposite RSI pivot reversal signal"
-                    ]
-                  },
-                  {
-                    "side": "short",
-                    "conditions": [
-                      "stop above active pivot high or ATR stop",
-                      "take profit at 2R",
-                      "opposite RSI pivot reversal signal"
+                      "fixed stop loss at approximately 12 points",
+                      "fixed take profit at approximately 15 points",
+                      "optional profit exit when price reverts to VWAP midline",
+                      "move stop to breakeven after price advances 12 points",
+                      "time exit after 30 minutes if no stop or target is reached"
                     ]
                   }
                 ],
                 "riskModel": {
-                  "stopType": "pivot_or_atr",
-                  "atrLen": 14,
-                  "stopAtrMultiplier": 1.5,
-                  "takeProfitRMultiple": 2,
-                  "reverseOnOppositeSignal": false
+                  "maxTradesPerDay": 3,
+                  "maxPositions": 1,
+                  "riskPerTradePct": 0.5,
+                  "dailyLossLimitPct": 1,
+                  "allowAveragingDown": false,
+                  "requireLimitOrder": true,
+                  "requireStopLoss": true,
+                  "pauseDuringHighVolatility": true,
+                  "pauseAroundMajorNews": true
+                },
+                "sessionFilter": {
+                  "timezone": "America/New_York",
+                  "allowedWindows": [
+                    "09:30-10:30",
+                    "15:00-16:00"
+                  ]
                 },
                 "guards": [
-                  "ignore RSI extremes without confirmed pivot structure",
-                  "require price confirmation after pivot",
-                  "avoid pyramiding by default"
+                  "block entries outside configured intraday windows",
+                  "block entries without explicit stop loss",
+                  "block averaging down",
+                  "block signals when account position guardrail is exceeded",
+                  "keep workflow in research mode by default"
                 ]
               }
             },
@@ -273,21 +290,22 @@
               "nodeId": "signal_guardrails",
               "type": "risk.signal_guardrails",
               "title": "Signal Guardrails",
-              "description": null,
+              "description": "Filters decision output using quote and account snapshots before standardizing signal output.",
               "enabled": true,
               "config": {
                 "maxPositions": 1,
                 "allowNewPositions": true,
                 "requireStopLoss": true,
                 "defaultOrderType": "limit",
-                "mode": "research_guardrail"
+                "mode": "research_guardrail",
+                "reviewRequired": true
               }
             },
             {
               "nodeId": "trade_signal_batch",
               "type": "execution.trade_signal_batch",
               "title": "Trade Signal Batch",
-              "description": null,
+              "description": "Standardized trade signal batch output for review and downstream paper workflow testing.",
               "enabled": true,
               "config": {
                 "publishable": true,
@@ -299,31 +317,31 @@
           ],
           "edges": [
             {
-              "fromNodeId": "m5_bars",
-              "toNodeId": "indicator_pack",
+              "fromNodeId": "mnq_5m_bars",
+              "toNodeId": "intraday_indicator_features",
               "toInputKey": "bars",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "indicator_pack",
-              "toNodeId": "rsi_pivot_reversal_rules",
+              "fromNodeId": "intraday_indicator_features",
+              "toNodeId": "buy_the_dip_signal_rules",
               "toInputKey": "features",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "rsi_pivot_reversal_rules",
+              "fromNodeId": "buy_the_dip_signal_rules",
               "toNodeId": "signal_guardrails",
               "toInputKey": "decision",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "market_quote",
+              "fromNodeId": "mnq_quote_snapshot",
               "toNodeId": "signal_guardrails",
               "toInputKey": "market",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "account_positions",
+              "fromNodeId": "account_positions_snapshot",
               "toNodeId": "signal_guardrails",
               "toInputKey": "account",
               "fromPath": "$.data"
@@ -335,88 +353,55 @@
               "fromPath": "$.data"
             }
           ],
-          "outputNodeId": null,
+          "outputNodeId": "trade_signal_batch",
           "layout": {
             "nodes": {
-              "m5_bars": {
-                "x": -319.65187199503606,
-                "y": 156.72283773910078
-              },
-              "market_quote": {
-                "x": 272.3672560660788,
-                "y": 445.4450286494491
-              },
-              "account_positions": {
-                "x": 234.95702403675102,
-                "y": 303.41506342803393
-              },
-              "indicator_pack": {
-                "x": -33.35318027366027,
-                "y": 173.5989930790291
-              },
-              "rsi_pivot_reversal_rules": {
-                "x": 242.6133292633519,
-                "y": 172
+              "mnq_5m_bars": {
+                "x": -234.2641509433962,
+                "y": 181.43396226415092
               },
               "trade_signal_batch": {
-                "x": 854.8233577528856,
-                "y": 170.9241066341876
+                "x": 955.0960436099808,
+                "y": 169.61267742847096
+              },
+              "signal_guardrails": {
+                "x": 652.1090340059156,
+                "y": 166.18827254810085
+              },
+              "buy_the_dip_signal_rules": {
+                "x": 313.9645009854453,
+                "y": 172
+              },
+              "account_positions_snapshot": {
+                "x": 317.9347055217148,
+                "y": 347.7705248865202
+              },
+              "mnq_quote_snapshot": {
+                "x": 336.2427895510587,
+                "y": 500.2791827014283
               }
             }
           },
           "settings": {},
           "metadata": {
             "instrument": "futures",
-            "style": "reversal",
-            "direction": "long_short",
-            "reviewRequired": true
+            "style": "mean_reversion",
+            "direction": "long_only",
+            "timeframe": "5m",
+            "reviewRequired": true,
+            "defaultMode": "research",
+            "riskProfile": "draft_research_only"
           }
         }
       ],
-      "selectedWorkflowId": "wf-4ab5b40193",
+      "selectedWorkflowId": "wf-bffbe35b6a",
       "workflowRuns": {
-        "workflow-run-20260507080215020151-d3d1b8": {
-          "runId": "workflow-run-20260507080215020151-d3d1b8",
-          "workflowId": "wf-4ab5b40193",
-          "status": "failed",
-          "startedAt": "2026-05-07T08:02:15.593723+00:00",
-          "finishedAt": "2026-05-07T08:02:16.163970+00:00",
-          "outputNodeId": null,
-          "output": null,
-          "nodeRuns": [],
-          "validationIssues": [],
-          "error": "Unsupported JSON path: data"
-        },
-        "workflow-run-20260507080315619020-035e8a": {
-          "runId": "workflow-run-20260507080315619020-035e8a",
-          "workflowId": "wf-4ab5b40193",
-          "status": "failed",
-          "startedAt": "2026-05-07T08:03:16.189153+00:00",
-          "finishedAt": "2026-05-07T08:03:16.751867+00:00",
-          "outputNodeId": null,
-          "output": null,
-          "nodeRuns": [],
-          "validationIssues": [],
-          "error": "Unsupported JSON path: data"
-        },
-        "workflow-run-20260507080415657616-963d4b": {
-          "runId": "workflow-run-20260507080415657616-963d4b",
-          "workflowId": "wf-4ab5b40193",
-          "status": "failed",
-          "startedAt": "2026-05-07T08:04:16.211265+00:00",
-          "finishedAt": "2026-05-07T08:04:16.792806+00:00",
-          "outputNodeId": null,
-          "output": null,
-          "nodeRuns": [],
-          "validationIssues": [],
-          "error": "Unsupported JSON path: data"
-        },
-        "workflow-run-20260507081326202507-300766": {
-          "runId": "workflow-run-20260507081326202507-300766",
-          "workflowId": "wf-4ab5b40193",
+        "workflow-run-20260507091657043500-9c5ced": {
+          "runId": "workflow-run-20260507091657043500-9c5ced",
+          "workflowId": "wf-bffbe35b6a",
           "status": "completed",
-          "startedAt": "2026-05-07T08:13:26.202537+00:00",
-          "finishedAt": "2026-05-07T08:13:26.266218+00:00",
+          "startedAt": "2026-05-07T09:16:59.229220+00:00",
+          "finishedAt": "2026-05-07T09:16:59.646518+00:00",
           "outputNodeId": "trade_signal_batch",
           "output": {
             "type": "trade_signal_batch",
@@ -435,7 +420,7 @@
           },
           "nodeRuns": [
             {
-              "nodeId": "m5_bars",
+              "nodeId": "mnq_5m_bars",
               "nodeType": "source.market_bars",
               "status": "completed",
               "inputs": {},
@@ -445,110 +430,6 @@
                   "symbol": "MNQ",
                   "timeframe": "5m",
                   "bars": [
-                    {
-                      "timestamp": "2026-05-06T07:15:00Z",
-                      "open": 28318.25,
-                      "high": 28324,
-                      "low": 28310.25,
-                      "close": 28318.5,
-                      "volume": 1939
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:20:00Z",
-                      "open": 28318.25,
-                      "high": 28333.75,
-                      "low": 28307.5,
-                      "close": 28332.25,
-                      "volume": 2868
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:25:00Z",
-                      "open": 28331.75,
-                      "high": 28333.5,
-                      "low": 28320,
-                      "close": 28328,
-                      "volume": 1586
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:30:00Z",
-                      "open": 28328.75,
-                      "high": 28336,
-                      "low": 28316.75,
-                      "close": 28334.5,
-                      "volume": 2165
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:35:00Z",
-                      "open": 28334.25,
-                      "high": 28340,
-                      "low": 28330.5,
-                      "close": 28334,
-                      "volume": 1422
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:40:00Z",
-                      "open": 28334,
-                      "high": 28339.25,
-                      "low": 28329.25,
-                      "close": 28338.25,
-                      "volume": 1259
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:45:00Z",
-                      "open": 28338.75,
-                      "high": 28351.25,
-                      "low": 28334.5,
-                      "close": 28349.75,
-                      "volume": 2784
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:50:00Z",
-                      "open": 28349.75,
-                      "high": 28350,
-                      "low": 28335.5,
-                      "close": 28338.25,
-                      "volume": 1974
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:55:00Z",
-                      "open": 28338.25,
-                      "high": 28348,
-                      "low": 28333.75,
-                      "close": 28347,
-                      "volume": 1829
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:00:00Z",
-                      "open": 28347.75,
-                      "high": 28357,
-                      "low": 28341.5,
-                      "close": 28345.75,
-                      "volume": 3885
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:05:00Z",
-                      "open": 28347,
-                      "high": 28364.25,
-                      "low": 28342.25,
-                      "close": 28351.25,
-                      "volume": 3676
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:10:00Z",
-                      "open": 28351.75,
-                      "high": 28364.25,
-                      "low": 28342.5,
-                      "close": 28348.75,
-                      "volume": 2900
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:15:00Z",
-                      "open": 28347.75,
-                      "high": 28350,
-                      "low": 28335.75,
-                      "close": 28335.75,
-                      "volume": 2125
-                    },
                     {
                       "timestamp": "2026-05-06T08:20:00Z",
                       "open": 28335.75,
@@ -2732,6 +2613,70 @@
                       "low": 28777.5,
                       "close": 28789.25,
                       "volume": 1459
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:05:00Z",
+                      "open": 28812,
+                      "high": 28814.75,
+                      "low": 28782.25,
+                      "close": 28792,
+                      "volume": 3969
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:10:00Z",
+                      "open": 28791.75,
+                      "high": 28791.75,
+                      "low": 28762.25,
+                      "close": 28764.25,
+                      "volume": 2862
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:15:00Z",
+                      "open": 28768.5,
+                      "high": 28771.25,
+                      "low": 28735.75,
+                      "close": 28751.25,
+                      "volume": 4902
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:20:00Z",
+                      "open": 28750.75,
+                      "high": 28765.5,
+                      "low": 28749.25,
+                      "close": 28763.75,
+                      "volume": 2629
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:25:00Z",
+                      "open": 28762.75,
+                      "high": 28764.75,
+                      "low": 28732,
+                      "close": 28747.5,
+                      "volume": 5187
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:30:00Z",
+                      "open": 28747,
+                      "high": 28760.25,
+                      "low": 28743.75,
+                      "close": 28746,
+                      "volume": 1823
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:35:00Z",
+                      "open": 28746.25,
+                      "high": 28764.5,
+                      "low": 28744.25,
+                      "close": 28758.75,
+                      "volume": 2531
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:40:00Z",
+                      "open": 28759.75,
+                      "high": 28760,
+                      "low": 28751.75,
+                      "close": 28755,
+                      "volume": 257
                     }
                   ]
                 },
@@ -2743,113 +2688,9 @@
                 "trace": {},
                 "artifacts": {},
                 "stats": {
-                  "rows": 286
+                  "rows": 281
                 },
                 "bars": [
-                  {
-                    "timestamp": "2026-05-06T07:15:00Z",
-                    "open": 28318.25,
-                    "high": 28324,
-                    "low": 28310.25,
-                    "close": 28318.5,
-                    "volume": 1939
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:20:00Z",
-                    "open": 28318.25,
-                    "high": 28333.75,
-                    "low": 28307.5,
-                    "close": 28332.25,
-                    "volume": 2868
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:25:00Z",
-                    "open": 28331.75,
-                    "high": 28333.5,
-                    "low": 28320,
-                    "close": 28328,
-                    "volume": 1586
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:30:00Z",
-                    "open": 28328.75,
-                    "high": 28336,
-                    "low": 28316.75,
-                    "close": 28334.5,
-                    "volume": 2165
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:35:00Z",
-                    "open": 28334.25,
-                    "high": 28340,
-                    "low": 28330.5,
-                    "close": 28334,
-                    "volume": 1422
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:40:00Z",
-                    "open": 28334,
-                    "high": 28339.25,
-                    "low": 28329.25,
-                    "close": 28338.25,
-                    "volume": 1259
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:45:00Z",
-                    "open": 28338.75,
-                    "high": 28351.25,
-                    "low": 28334.5,
-                    "close": 28349.75,
-                    "volume": 2784
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:50:00Z",
-                    "open": 28349.75,
-                    "high": 28350,
-                    "low": 28335.5,
-                    "close": 28338.25,
-                    "volume": 1974
-                  },
-                  {
-                    "timestamp": "2026-05-06T07:55:00Z",
-                    "open": 28338.25,
-                    "high": 28348,
-                    "low": 28333.75,
-                    "close": 28347,
-                    "volume": 1829
-                  },
-                  {
-                    "timestamp": "2026-05-06T08:00:00Z",
-                    "open": 28347.75,
-                    "high": 28357,
-                    "low": 28341.5,
-                    "close": 28345.75,
-                    "volume": 3885
-                  },
-                  {
-                    "timestamp": "2026-05-06T08:05:00Z",
-                    "open": 28347,
-                    "high": 28364.25,
-                    "low": 28342.25,
-                    "close": 28351.25,
-                    "volume": 3676
-                  },
-                  {
-                    "timestamp": "2026-05-06T08:10:00Z",
-                    "open": 28351.75,
-                    "high": 28364.25,
-                    "low": 28342.5,
-                    "close": 28348.75,
-                    "volume": 2900
-                  },
-                  {
-                    "timestamp": "2026-05-06T08:15:00Z",
-                    "open": 28347.75,
-                    "high": 28350,
-                    "low": 28335.75,
-                    "close": 28335.75,
-                    "volume": 2125
-                  },
                   {
                     "timestamp": "2026-05-06T08:20:00Z",
                     "open": 28335.75,
@@ -5033,6 +4874,70 @@
                     "low": 28777.5,
                     "close": 28789.25,
                     "volume": 1459
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:05:00Z",
+                    "open": 28812,
+                    "high": 28814.75,
+                    "low": 28782.25,
+                    "close": 28792,
+                    "volume": 3969
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:10:00Z",
+                    "open": 28791.75,
+                    "high": 28791.75,
+                    "low": 28762.25,
+                    "close": 28764.25,
+                    "volume": 2862
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:15:00Z",
+                    "open": 28768.5,
+                    "high": 28771.25,
+                    "low": 28735.75,
+                    "close": 28751.25,
+                    "volume": 4902
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:20:00Z",
+                    "open": 28750.75,
+                    "high": 28765.5,
+                    "low": 28749.25,
+                    "close": 28763.75,
+                    "volume": 2629
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:25:00Z",
+                    "open": 28762.75,
+                    "high": 28764.75,
+                    "low": 28732,
+                    "close": 28747.5,
+                    "volume": 5187
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:30:00Z",
+                    "open": 28747,
+                    "high": 28760.25,
+                    "low": 28743.75,
+                    "close": 28746,
+                    "volume": 1823
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:35:00Z",
+                    "open": 28746.25,
+                    "high": 28764.5,
+                    "low": 28744.25,
+                    "close": 28758.75,
+                    "volume": 2531
+                  },
+                  {
+                    "timestamp": "2026-05-07T08:40:00Z",
+                    "open": 28759.75,
+                    "high": 28760,
+                    "low": 28751.75,
+                    "close": 28755,
+                    "volume": 257
                   }
                 ],
                 "symbol": "MNQ",
@@ -5064,12 +4969,12 @@
                 }
               },
               "error": null,
-              "durationMs": 61.939,
-              "startedAt": "2026-05-07T08:13:26.202630+00:00",
-              "finishedAt": "2026-05-07T08:13:26.264569+00:00"
+              "durationMs": 408.69899999999996,
+              "startedAt": "2026-05-07T09:16:59.229469+00:00",
+              "finishedAt": "2026-05-07T09:16:59.638168+00:00"
             },
             {
-              "nodeId": "market_quote",
+              "nodeId": "mnq_quote_snapshot",
               "nodeType": "source.market_quote",
               "status": "completed",
               "inputs": {},
@@ -5080,7 +4985,7 @@
                   "price": 0,
                   "bid": 0,
                   "ask": 0,
-                  "timestamp": "2026-05-07T08:13:26.264627+00:00"
+                  "timestamp": "2026-05-07T09:16:59.638451+00:00"
                 },
                 "meta": {
                   "snapshotType": "quote"
@@ -5112,12 +5017,12 @@
                 }
               },
               "error": null,
-              "durationMs": 0.029,
-              "startedAt": "2026-05-07T08:13:26.264603+00:00",
-              "finishedAt": "2026-05-07T08:13:26.264632+00:00"
+              "durationMs": 0.11699999999999999,
+              "startedAt": "2026-05-07T09:16:59.638350+00:00",
+              "finishedAt": "2026-05-07T09:16:59.638467+00:00"
             },
             {
-              "nodeId": "account_positions",
+              "nodeId": "account_positions_snapshot",
               "nodeType": "source.account_positions",
               "status": "completed",
               "inputs": {},
@@ -5157,12 +5062,12 @@
                 }
               },
               "error": null,
-              "durationMs": 0.020999999999999998,
-              "startedAt": "2026-05-07T08:13:26.264642+00:00",
-              "finishedAt": "2026-05-07T08:13:26.264663+00:00"
+              "durationMs": 0.045000000000000005,
+              "startedAt": "2026-05-07T09:16:59.638503+00:00",
+              "finishedAt": "2026-05-07T09:16:59.638548+00:00"
             },
             {
-              "nodeId": "indicator_pack",
+              "nodeId": "intraday_indicator_features",
               "nodeType": "feature.indicator_pack",
               "status": "completed",
               "inputs": {
@@ -5170,110 +5075,6 @@
                   "symbol": "MNQ",
                   "timeframe": "5m",
                   "bars": [
-                    {
-                      "timestamp": "2026-05-06T07:15:00Z",
-                      "open": 28318.25,
-                      "high": 28324,
-                      "low": 28310.25,
-                      "close": 28318.5,
-                      "volume": 1939
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:20:00Z",
-                      "open": 28318.25,
-                      "high": 28333.75,
-                      "low": 28307.5,
-                      "close": 28332.25,
-                      "volume": 2868
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:25:00Z",
-                      "open": 28331.75,
-                      "high": 28333.5,
-                      "low": 28320,
-                      "close": 28328,
-                      "volume": 1586
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:30:00Z",
-                      "open": 28328.75,
-                      "high": 28336,
-                      "low": 28316.75,
-                      "close": 28334.5,
-                      "volume": 2165
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:35:00Z",
-                      "open": 28334.25,
-                      "high": 28340,
-                      "low": 28330.5,
-                      "close": 28334,
-                      "volume": 1422
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:40:00Z",
-                      "open": 28334,
-                      "high": 28339.25,
-                      "low": 28329.25,
-                      "close": 28338.25,
-                      "volume": 1259
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:45:00Z",
-                      "open": 28338.75,
-                      "high": 28351.25,
-                      "low": 28334.5,
-                      "close": 28349.75,
-                      "volume": 2784
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:50:00Z",
-                      "open": 28349.75,
-                      "high": 28350,
-                      "low": 28335.5,
-                      "close": 28338.25,
-                      "volume": 1974
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:55:00Z",
-                      "open": 28338.25,
-                      "high": 28348,
-                      "low": 28333.75,
-                      "close": 28347,
-                      "volume": 1829
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:00:00Z",
-                      "open": 28347.75,
-                      "high": 28357,
-                      "low": 28341.5,
-                      "close": 28345.75,
-                      "volume": 3885
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:05:00Z",
-                      "open": 28347,
-                      "high": 28364.25,
-                      "low": 28342.25,
-                      "close": 28351.25,
-                      "volume": 3676
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:10:00Z",
-                      "open": 28351.75,
-                      "high": 28364.25,
-                      "low": 28342.5,
-                      "close": 28348.75,
-                      "volume": 2900
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:15:00Z",
-                      "open": 28347.75,
-                      "high": 28350,
-                      "low": 28335.75,
-                      "close": 28335.75,
-                      "volume": 2125
-                    },
                     {
                       "timestamp": "2026-05-06T08:20:00Z",
                       "open": 28335.75,
@@ -7457,6 +7258,70 @@
                       "low": 28777.5,
                       "close": 28789.25,
                       "volume": 1459
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:05:00Z",
+                      "open": 28812,
+                      "high": 28814.75,
+                      "low": 28782.25,
+                      "close": 28792,
+                      "volume": 3969
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:10:00Z",
+                      "open": 28791.75,
+                      "high": 28791.75,
+                      "low": 28762.25,
+                      "close": 28764.25,
+                      "volume": 2862
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:15:00Z",
+                      "open": 28768.5,
+                      "high": 28771.25,
+                      "low": 28735.75,
+                      "close": 28751.25,
+                      "volume": 4902
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:20:00Z",
+                      "open": 28750.75,
+                      "high": 28765.5,
+                      "low": 28749.25,
+                      "close": 28763.75,
+                      "volume": 2629
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:25:00Z",
+                      "open": 28762.75,
+                      "high": 28764.75,
+                      "low": 28732,
+                      "close": 28747.5,
+                      "volume": 5187
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:30:00Z",
+                      "open": 28747,
+                      "high": 28760.25,
+                      "low": 28743.75,
+                      "close": 28746,
+                      "volume": 1823
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:35:00Z",
+                      "open": 28746.25,
+                      "high": 28764.5,
+                      "low": 28744.25,
+                      "close": 28758.75,
+                      "volume": 2531
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:40:00Z",
+                      "open": 28759.75,
+                      "high": 28760,
+                      "low": 28751.75,
+                      "close": 28755,
+                      "volume": 257
                     }
                   ]
                 }
@@ -7465,15 +7330,15 @@
                 "type": "feature_set",
                 "data": {
                   "latest": {
-                    "hma": 28792.28867965368,
-                    "rsi": 62.28667351822153,
-                    "atr": 18.661727282809643,
-                    "plusDi": 26.719861463886286,
-                    "minusDi": 12.53921749104688,
-                    "adx": 36.19068959619976,
-                    "close": 28789.25
+                    "hma": 28752.699393939394,
+                    "rsi": 49.59403601647558,
+                    "atr": 20.49429828407474,
+                    "plusDi": 19.95877063804122,
+                    "minusDi": 21.969523082291943,
+                    "adx": 25.37855217283513,
+                    "close": 28755
                   },
-                  "rows": 286,
+                  "rows": 281,
                   "symbol": null
                 },
                 "meta": {
@@ -7491,110 +7356,6 @@
                 "artifacts": {
                   "bars": [
                     {
-                      "timestamp": "2026-05-06T07:15:00Z",
-                      "open": 28318.25,
-                      "high": 28324,
-                      "low": 28310.25,
-                      "close": 28318.5,
-                      "volume": 1939
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:20:00Z",
-                      "open": 28318.25,
-                      "high": 28333.75,
-                      "low": 28307.5,
-                      "close": 28332.25,
-                      "volume": 2868
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:25:00Z",
-                      "open": 28331.75,
-                      "high": 28333.5,
-                      "low": 28320,
-                      "close": 28328,
-                      "volume": 1586
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:30:00Z",
-                      "open": 28328.75,
-                      "high": 28336,
-                      "low": 28316.75,
-                      "close": 28334.5,
-                      "volume": 2165
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:35:00Z",
-                      "open": 28334.25,
-                      "high": 28340,
-                      "low": 28330.5,
-                      "close": 28334,
-                      "volume": 1422
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:40:00Z",
-                      "open": 28334,
-                      "high": 28339.25,
-                      "low": 28329.25,
-                      "close": 28338.25,
-                      "volume": 1259
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:45:00Z",
-                      "open": 28338.75,
-                      "high": 28351.25,
-                      "low": 28334.5,
-                      "close": 28349.75,
-                      "volume": 2784
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:50:00Z",
-                      "open": 28349.75,
-                      "high": 28350,
-                      "low": 28335.5,
-                      "close": 28338.25,
-                      "volume": 1974
-                    },
-                    {
-                      "timestamp": "2026-05-06T07:55:00Z",
-                      "open": 28338.25,
-                      "high": 28348,
-                      "low": 28333.75,
-                      "close": 28347,
-                      "volume": 1829
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:00:00Z",
-                      "open": 28347.75,
-                      "high": 28357,
-                      "low": 28341.5,
-                      "close": 28345.75,
-                      "volume": 3885
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:05:00Z",
-                      "open": 28347,
-                      "high": 28364.25,
-                      "low": 28342.25,
-                      "close": 28351.25,
-                      "volume": 3676
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:10:00Z",
-                      "open": 28351.75,
-                      "high": 28364.25,
-                      "low": 28342.5,
-                      "close": 28348.75,
-                      "volume": 2900
-                    },
-                    {
-                      "timestamp": "2026-05-06T08:15:00Z",
-                      "open": 28347.75,
-                      "high": 28350,
-                      "low": 28335.75,
-                      "close": 28335.75,
-                      "volume": 2125
-                    },
-                    {
                       "timestamp": "2026-05-06T08:20:00Z",
                       "open": 28335.75,
                       "high": 28337.75,
@@ -9777,11 +9538,75 @@
                       "low": 28777.5,
                       "close": 28789.25,
                       "volume": 1459
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:05:00Z",
+                      "open": 28812,
+                      "high": 28814.75,
+                      "low": 28782.25,
+                      "close": 28792,
+                      "volume": 3969
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:10:00Z",
+                      "open": 28791.75,
+                      "high": 28791.75,
+                      "low": 28762.25,
+                      "close": 28764.25,
+                      "volume": 2862
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:15:00Z",
+                      "open": 28768.5,
+                      "high": 28771.25,
+                      "low": 28735.75,
+                      "close": 28751.25,
+                      "volume": 4902
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:20:00Z",
+                      "open": 28750.75,
+                      "high": 28765.5,
+                      "low": 28749.25,
+                      "close": 28763.75,
+                      "volume": 2629
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:25:00Z",
+                      "open": 28762.75,
+                      "high": 28764.75,
+                      "low": 28732,
+                      "close": 28747.5,
+                      "volume": 5187
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:30:00Z",
+                      "open": 28747,
+                      "high": 28760.25,
+                      "low": 28743.75,
+                      "close": 28746,
+                      "volume": 1823
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:35:00Z",
+                      "open": 28746.25,
+                      "high": 28764.5,
+                      "low": 28744.25,
+                      "close": 28758.75,
+                      "volume": 2531
+                    },
+                    {
+                      "timestamp": "2026-05-07T08:40:00Z",
+                      "open": 28759.75,
+                      "high": 28760,
+                      "low": 28751.75,
+                      "close": 28755,
+                      "volume": 257
                     }
                   ]
                 },
                 "stats": {
-                  "rows": 286
+                  "rows": 281
                 }
               },
               "metrics": {
@@ -9807,26 +9632,26 @@
                 }
               },
               "error": null,
-              "durationMs": 1.409,
-              "startedAt": "2026-05-07T08:13:26.264682+00:00",
-              "finishedAt": "2026-05-07T08:13:26.266091+00:00"
+              "durationMs": 7.247,
+              "startedAt": "2026-05-07T09:16:59.638588+00:00",
+              "finishedAt": "2026-05-07T09:16:59.645835+00:00"
             },
             {
-              "nodeId": "rsi_pivot_reversal_rules",
+              "nodeId": "buy_the_dip_signal_rules",
               "nodeType": "decision.signal_rule_engine",
               "status": "completed",
               "inputs": {
                 "features": {
                   "latest": {
-                    "hma": 28792.28867965368,
-                    "rsi": 62.28667351822153,
-                    "atr": 18.661727282809643,
-                    "plusDi": 26.719861463886286,
-                    "minusDi": 12.53921749104688,
-                    "adx": 36.19068959619976,
-                    "close": 28789.25
+                    "hma": 28752.699393939394,
+                    "rsi": 49.59403601647558,
+                    "atr": 20.49429828407474,
+                    "plusDi": 19.95877063804122,
+                    "minusDi": 21.969523082291943,
+                    "adx": 25.37855217283513,
+                    "close": 28755
                   },
-                  "rows": 286,
+                  "rows": 281,
                   "symbol": null
                 }
               },
@@ -9838,7 +9663,7 @@
                   "confidence": 0.4,
                   "price": null,
                   "entryPrice": null,
-                  "timestamp": "2026-05-07T08:13:26.266137+00:00",
+                  "timestamp": "2026-05-07T09:16:59.646196+00:00",
                   "reason": "signal_rule_engine"
                 },
                 "meta": {
@@ -9873,9 +9698,9 @@
                 }
               },
               "error": null,
-              "durationMs": 0.034999999999999996,
-              "startedAt": "2026-05-07T08:13:26.266108+00:00",
-              "finishedAt": "2026-05-07T08:13:26.266143+00:00"
+              "durationMs": 0.135,
+              "startedAt": "2026-05-07T09:16:59.646078+00:00",
+              "finishedAt": "2026-05-07T09:16:59.646213+00:00"
             },
             {
               "nodeId": "signal_guardrails",
@@ -9888,7 +9713,7 @@
                   "confidence": 0.4,
                   "price": null,
                   "entryPrice": null,
-                  "timestamp": "2026-05-07T08:13:26.266137+00:00",
+                  "timestamp": "2026-05-07T09:16:59.646196+00:00",
                   "reason": "signal_rule_engine"
                 },
                 "market": {
@@ -9896,7 +9721,7 @@
                   "price": 0,
                   "bid": 0,
                   "ask": 0,
-                  "timestamp": "2026-05-07T08:13:26.264627+00:00"
+                  "timestamp": "2026-05-07T09:16:59.638451+00:00"
                 },
                 "account": {
                   "positions": [],
@@ -9911,7 +9736,7 @@
                   "confidence": 0.4,
                   "price": null,
                   "entryPrice": null,
-                  "timestamp": "2026-05-07T08:13:26.266137+00:00",
+                  "timestamp": "2026-05-07T09:16:59.646196+00:00",
                   "reason": "signal_rule_engine",
                   "marketPrice": 0
                 },
@@ -9949,9 +9774,9 @@
                 }
               },
               "error": null,
-              "durationMs": 0.019,
-              "startedAt": "2026-05-07T08:13:26.266160+00:00",
-              "finishedAt": "2026-05-07T08:13:26.266179+00:00"
+              "durationMs": 0.056,
+              "startedAt": "2026-05-07T09:16:59.646271+00:00",
+              "finishedAt": "2026-05-07T09:16:59.646327+00:00"
             },
             {
               "nodeId": "trade_signal_batch",
@@ -9964,7 +9789,7 @@
                   "confidence": 0.4,
                   "price": null,
                   "entryPrice": null,
-                  "timestamp": "2026-05-07T08:13:26.266137+00:00",
+                  "timestamp": "2026-05-07T09:16:59.646196+00:00",
                   "reason": "signal_rule_engine",
                   "marketPrice": 0
                 }
@@ -10008,54 +9833,32 @@
                 }
               },
               "error": null,
-              "durationMs": 0.016,
-              "startedAt": "2026-05-07T08:13:26.266189+00:00",
-              "finishedAt": "2026-05-07T08:13:26.266205+00:00"
+              "durationMs": 0.05,
+              "startedAt": "2026-05-07T09:16:59.646359+00:00",
+              "finishedAt": "2026-05-07T09:16:59.646409+00:00"
             }
           ],
           "validationIssues": [],
           "error": null
-        },
-        "workflow-run-20260507082010070789-1765f2": {
-          "runId": "workflow-run-20260507082010070789-1765f2",
-          "workflowId": "wf-4ab5b40193",
-          "status": "failed",
-          "startedAt": "2026-05-07T08:20:11.042641+00:00",
-          "finishedAt": "2026-05-07T08:20:11.042817+00:00",
-          "outputNodeId": null,
-          "output": null,
-          "nodeRuns": [],
-          "validationIssues": [
-            {
-              "severity": "error",
-              "path": "edges[0].fromPath",
-              "message": "Edge from data source node `m5_bars` must use `$.data` or a child path under `$.data`; received `data`."
-            },
-            {
-              "severity": "error",
-              "path": "edges[3].fromPath",
-              "message": "Edge from data source node `market_quote` must use `$.data` or a child path under `$.data`; received `data`."
-            },
-            {
-              "severity": "error",
-              "path": "edges[4].fromPath",
-              "message": "Edge from data source node `account_positions` must use `$.data` or a child path under `$.data`; received `data`."
-            }
-          ],
-          "error": "Workflow validation failed."
         }
       },
       "strategySpec": {
         "apiVersion": "winglight.trade/v0",
         "kind": "StrategySpec",
         "metadata": {
-          "workflowId": "wf-4ab5b40193",
-          "name": "Combined RSI Pivot Reversal MNQ 5m",
+          "workflowId": "wf-bffbe35b6a",
+          "name": "MNQ 5m Buy the Dip Mean Reversion",
           "schemaVersion": "2020-12",
           "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
           "owner": "strategy_studio",
-          "tags": [],
-          "generatedAt": "2026-05-07T08:00:48.124801+00:00"
+          "tags": [
+            "mnq",
+            "futures",
+            "5m",
+            "mean-reversion",
+            "research"
+          ],
+          "generatedAt": "2026-05-07T09:16:28.605730+00:00"
         },
         "dataSubscriptionSpec": {
           "subscriptions": [
@@ -10129,7 +9932,7 @@
         "stageGraphSpec": {
           "nodes": [
             {
-              "nodeId": "m5_bars",
+              "nodeId": "mnq_5m_bars",
               "type": "source.market_bars",
               "title": "MNQ 5m Bars",
               "enabled": true,
@@ -10144,9 +9947,9 @@
               }
             },
             {
-              "nodeId": "market_quote",
+              "nodeId": "mnq_quote_snapshot",
               "type": "source.market_quote",
-              "title": "Market Quote Snapshot",
+              "title": "MNQ Quote Snapshot",
               "enabled": true,
               "inputKeys": [],
               "outputObjectType": "GenericObject",
@@ -10157,7 +9960,7 @@
               }
             },
             {
-              "nodeId": "account_positions",
+              "nodeId": "account_positions_snapshot",
               "type": "source.account_positions",
               "title": "Account Positions Snapshot",
               "enabled": true,
@@ -10170,9 +9973,9 @@
               }
             },
             {
-              "nodeId": "indicator_pack",
+              "nodeId": "intraday_indicator_features",
               "type": "feature.indicator_pack",
-              "title": "RSI ATR Feature Pack",
+              "title": "Intraday Indicator Features",
               "enabled": true,
               "inputKeys": [
                 "bars"
@@ -10187,69 +9990,80 @@
                 "include": [
                   "rsi",
                   "atr",
-                  "ohlcv"
+                  "ohlcv",
+                  "vwap_context",
+                  "volume_context"
                 ]
               }
             },
             {
-              "nodeId": "rsi_pivot_reversal_rules",
+              "nodeId": "buy_the_dip_signal_rules",
               "type": "decision.signal_rule_engine",
-              "title": "RSI Pivot Reversal Rules",
+              "title": "Buy the Dip Signal Rules",
               "enabled": true,
               "inputKeys": [
                 "features"
               ],
               "outputObjectType": "GenericObject",
               "config": {
-                "strategyType": "combined_rsi_pivot_reversal",
-                "direction": "long_short",
+                "strategyType": "mnq_5m_buy_the_dip_mean_reversion",
+                "direction": "long_only",
                 "entryRules": [
                   {
                     "side": "long",
+                    "orderType": "limit",
                     "conditions": [
-                      "rsi <= 30",
-                      "confirmed_pivot_low(left=3, right=3)",
-                      "close breaks above pivot confirmation level"
-                    ]
-                  },
-                  {
-                    "side": "short",
-                    "conditions": [
-                      "rsi >= 70",
-                      "confirmed_pivot_high(left=3, right=3)",
-                      "close breaks below pivot confirmation level"
-                    ]
+                      "price below VWAP lower band by at least 1.5 ATR",
+                      "RSI(14) < 25",
+                      "current volume > 1.5 × average volume over 20 bars",
+                      "price makes a lower low while CVD does not make a lower low",
+                      "session window allows entries",
+                      "reversal candle confirmation is present",
+                      "bid/ask recovery confirms selling pressure exhaustion"
+                    ],
+                    "execution": {
+                      "limitReference": "signal_bar_low_plus_offset",
+                      "limitOffsetPoints": 2,
+                      "reviewRequired": true
+                    }
                   }
                 ],
                 "exitRules": [
                   {
                     "side": "long",
                     "conditions": [
-                      "stop below active pivot low or ATR stop",
-                      "take profit at 2R",
-                      "opposite RSI pivot reversal signal"
-                    ]
-                  },
-                  {
-                    "side": "short",
-                    "conditions": [
-                      "stop above active pivot high or ATR stop",
-                      "take profit at 2R",
-                      "opposite RSI pivot reversal signal"
+                      "fixed stop loss at approximately 12 points",
+                      "fixed take profit at approximately 15 points",
+                      "optional profit exit when price reverts to VWAP midline",
+                      "move stop to breakeven after price advances 12 points",
+                      "time exit after 30 minutes if no stop or target is reached"
                     ]
                   }
                 ],
                 "riskModel": {
-                  "stopType": "pivot_or_atr",
-                  "atrLen": 14,
-                  "stopAtrMultiplier": 1.5,
-                  "takeProfitRMultiple": 2,
-                  "reverseOnOppositeSignal": false
+                  "maxTradesPerDay": 3,
+                  "maxPositions": 1,
+                  "riskPerTradePct": 0.5,
+                  "dailyLossLimitPct": 1,
+                  "allowAveragingDown": false,
+                  "requireLimitOrder": true,
+                  "requireStopLoss": true,
+                  "pauseDuringHighVolatility": true,
+                  "pauseAroundMajorNews": true
+                },
+                "sessionFilter": {
+                  "timezone": "America/New_York",
+                  "allowedWindows": [
+                    "09:30-10:30",
+                    "15:00-16:00"
+                  ]
                 },
                 "guards": [
-                  "ignore RSI extremes without confirmed pivot structure",
-                  "require price confirmation after pivot",
-                  "avoid pyramiding by default"
+                  "block entries outside configured intraday windows",
+                  "block entries without explicit stop loss",
+                  "block averaging down",
+                  "block signals when account position guardrail is exceeded",
+                  "keep workflow in research mode by default"
                 ]
               }
             },
@@ -10269,7 +10083,8 @@
                 "allowNewPositions": true,
                 "requireStopLoss": true,
                 "defaultOrderType": "limit",
-                "mode": "research_guardrail"
+                "mode": "research_guardrail",
+                "reviewRequired": true
               }
             },
             {
@@ -10291,31 +10106,31 @@
           ],
           "edges": [
             {
-              "fromNodeId": "m5_bars",
-              "toNodeId": "indicator_pack",
+              "fromNodeId": "mnq_5m_bars",
+              "toNodeId": "intraday_indicator_features",
               "toInputKey": "bars",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "indicator_pack",
-              "toNodeId": "rsi_pivot_reversal_rules",
+              "fromNodeId": "intraday_indicator_features",
+              "toNodeId": "buy_the_dip_signal_rules",
               "toInputKey": "features",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "rsi_pivot_reversal_rules",
+              "fromNodeId": "buy_the_dip_signal_rules",
               "toNodeId": "signal_guardrails",
               "toInputKey": "decision",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "market_quote",
+              "fromNodeId": "mnq_quote_snapshot",
               "toNodeId": "signal_guardrails",
               "toInputKey": "market",
               "fromPath": "$.data"
             },
             {
-              "fromNodeId": "account_positions",
+              "fromNodeId": "account_positions_snapshot",
               "toNodeId": "signal_guardrails",
               "toInputKey": "account",
               "fromPath": "$.data"
@@ -10327,7 +10142,7 @@
               "fromPath": "$.data"
             }
           ],
-          "outputNodeId": null
+          "outputNodeId": "trade_signal_batch"
         },
         "riskManagementSpec": {
           "strategyRules": [],
@@ -10349,11 +10164,24 @@
           "tickerCacheKeyTemplate": "md:ticker:{symbol}",
           "domCacheKeyTemplate": "md:dom:{symbol}"
         },
-        "specHash": "a8555519dc314907acd21ba1a162e24c078d8ec6246b70bc1fe5a0fd0a2bdbf4"
+        "specHash": "09eefd8bdf4e9a20a2d5803232c0662ec36cffdd05eaba82c4bfd94c733ae8c1"
       },
-      "strategySpecHash": "fac0064faa4343030ee63d546b8252a17a9a185d2b0194dd6d1b42d16cbae92c",
-      "strategySpecUpdatedAt": "2026-05-07T08:22:01.316099+00:00",
+      "strategySpecHash": "c2a16ed85628c7e0e4fd586485a0719bde60285d61edb9718bdd3981e8911ae4",
+      "strategySpecUpdatedAt": "2026-05-07T09:17:21.372920+00:00",
       "specDeployments": [
+        {
+          "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-wf-bffbe35b6a-0001",
+          "deployVersion": 1,
+          "workspaceId": "strategy-studio-20260424093842-7fbb6c",
+          "workflowId": "wf-bffbe35b6a",
+          "workflowName": "MNQ 5m Buy the Dip Mean Reversion",
+          "schemaVersion": "2020-12",
+          "specHash": "09eefd8bdf4e9a20a2d5803232c0662ec36cffdd05eaba82c4bfd94c733ae8c1",
+          "deployedAt": "2026-05-07T09:17:21.373111+00:00",
+          "specDeployTopic": "studio.spec.deploy",
+          "changeNote": null,
+          "published": true
+        },
         {
           "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-0004",
           "deployVersion": 4,
@@ -35781,5 +35609,5 @@
       ]
     }
   ],
-  "updatedAt": "2026-05-07T08:22:01.316628+00:00"
+  "updatedAt": "2026-05-07T09:17:21.373358+00:00"
 }

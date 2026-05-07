@@ -545,28 +545,29 @@ class AgentsService:
         validation: Mapping[str, Any],
     ) -> dict[str, Any]:
         variables = dict(llm_variables)
-        files = [
-            dict(item)
-            for item in llm_variables.get("files", [])
-            if isinstance(item, Mapping)
-        ]
-        files.append(
-            {
-                "name": "failed_preset.json",
-                "content": json.dumps(preset_content, ensure_ascii=False, indent=2),
-                "mime_type": "application/json",
-            }
+        base_hint = str(llm_variables.get("preset_generation_hint") or "").strip()
+        repair_hint = self._build_preset_repair_hint(
+            preset_content=preset_content,
+            validation=validation,
         )
-        files.append(
-            {
-                "name": "preset_validation_errors.txt",
-                "content": self._format_preset_validation_report(validation),
-                "mime_type": "text/plain",
-            }
+        variables["preset_generation_hint"] = "\n".join(
+            part for part in [base_hint, repair_hint] if part
         )
-        variables["preset_generation_hint"] = "Preset 校验失败，请修正附件中的校验错误后重新发送。"
-        variables["files"] = files
         return variables
+
+    def _build_preset_repair_hint(
+        self,
+        *,
+        preset_content: Mapping[str, Any],
+        validation: Mapping[str, Any],
+    ) -> str:
+        return (
+            "Preset 首次校验失败。请继续只依据既有 4 个附件生成修正版，不要新增附件引用。\n"
+            "你必须修复以下校验问题：\n"
+            f"{self._format_preset_validation_report(validation)}\n"
+            "上一次失败的 preset JSON 如下，请在此基础上修正并返回完整新对象：\n"
+            f"{json.dumps(preset_content, ensure_ascii=False, indent=2)}"
+        )
 
     @staticmethod
     def _format_preset_validation_report(validation: Mapping[str, Any]) -> str:

@@ -2021,6 +2021,213 @@
       "finishedAt": "2026-05-07T07:59:59.826206+00:00",
       "estimatedDurationMs": 20000,
       "error": null
+    },
+    {
+      "runId": "agent-run-bec2b2d75273",
+      "sessionId": "agent-session-b70f106ff599",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-07T08:43:20.211288+00:00",
+      "updatedAt": "2026-05-07T08:50:50.984834+00:00",
+      "startedAt": "2026-05-07T08:43:20.236506+00:00",
+      "finishedAt": "2026-05-07T08:50:50.984834+00:00",
+      "estimatedDurationMs": 12000,
+      "error": null
+    },
+    {
+      "runId": "agent-run-ea58b481e3f8",
+      "sessionId": "agent-session-b70f106ff599",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-07T08:50:51.010820+00:00",
+      "updatedAt": "2026-05-07T08:51:39.318640+00:00",
+      "startedAt": "2026-05-07T08:50:51.016627+00:00",
+      "finishedAt": "2026-05-07T08:51:39.318640+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "Attachment upload verification failed"
+    },
+    {
+      "runId": "agent-run-1442c123a6dc",
+      "sessionId": "agent-session-b70f106ff599",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-07T08:54:17.904842+00:00",
+      "updatedAt": "2026-05-07T08:55:15.356111+00:00",
+      "startedAt": "2026-05-07T08:54:17.928666+00:00",
+      "finishedAt": "2026-05-07T08:55:15.356111+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"7 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.2.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_in...ack', 'toInput': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'indicator_pac..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'reversal_rule..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'market_quote_...s', 'toInput': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'account_posit...', 'toInput': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]"
+    },
+    {
+      "runId": "agent-run-dc55b6d4917e",
+      "sessionId": "agent-session-b70f106ff599",
+      "agentId": "strategy_studio_agent",
+      "actionId": "create_workflow_from_preset",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_preset",
+          "title": "Load preset",
+          "status": "completed"
+        },
+        {
+          "stepId": "prepare_parameters",
+          "title": "Resolve preset parameters",
+          "status": "completed"
+        },
+        {
+          "stepId": "call_strategy_studio",
+          "title": "Call Strategy Studio",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-07T08:56:53.709907+00:00",
+      "updatedAt": "2026-05-07T08:56:53.900402+00:00",
+      "startedAt": "2026-05-07T08:56:53.732988+00:00",
+      "finishedAt": "2026-05-07T08:56:53.900402+00:00",
+      "estimatedDurationMs": 20000,
+      "error": null
+    },
+    {
+      "runId": "agent-run-f8d488c872d1",
+      "sessionId": "agent-session-187569c7117c",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_strategy_intent",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "draft_artifact",
+          "title": "Draft strategy intent artifact",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-07T09:05:23.587925+00:00",
+      "updatedAt": "2026-05-07T09:05:23.736383+00:00",
+      "startedAt": "2026-05-07T09:05:23.625858+00:00",
+      "finishedAt": "2026-05-07T09:05:23.736383+00:00",
+      "estimatedDurationMs": 12000,
+      "error": null
+    },
+    {
+      "runId": "agent-run-ca6128787552",
+      "sessionId": "agent-session-187569c7117c",
+      "agentId": "strategy_studio_agent",
+      "actionId": "generate_preset_yaml",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "parse_intent",
+          "title": "Parse user intent",
+          "status": "completed"
+        },
+        {
+          "stepId": "generate_preset_yaml",
+          "title": "Generate preset YAML",
+          "status": "running"
+        },
+        {
+          "stepId": "prepare_review",
+          "title": "Prepare review package",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-07T09:05:23.762860+00:00",
+      "updatedAt": "2026-05-07T09:06:25.854788+00:00",
+      "startedAt": "2026-05-07T09:05:23.768665+00:00",
+      "finishedAt": "2026-05-07T09:06:25.854788+00:00",
+      "estimatedDurationMs": 28000,
+      "error": "preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"2 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.1.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='quote', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\\nworkflow.executionProfile.subscriptionTargets.2.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='account_positions', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\"}]"
+    },
+    {
+      "runId": "agent-run-a5468efebb85",
+      "sessionId": "agent-session-187569c7117c",
+      "agentId": "strategy_studio_agent",
+      "actionId": "create_workflow_from_preset",
+      "status": "completed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_preset",
+          "title": "Load preset",
+          "status": "completed"
+        },
+        {
+          "stepId": "prepare_parameters",
+          "title": "Resolve preset parameters",
+          "status": "completed"
+        },
+        {
+          "stepId": "call_strategy_studio",
+          "title": "Call Strategy Studio",
+          "status": "completed"
+        }
+      ],
+      "createdAt": "2026-05-07T09:10:02.507623+00:00",
+      "updatedAt": "2026-05-07T09:10:02.801569+00:00",
+      "startedAt": "2026-05-07T09:10:02.564677+00:00",
+      "finishedAt": "2026-05-07T09:10:02.801569+00:00",
+      "estimatedDurationMs": 20000,
+      "error": null
     }
   ],
   "events": {
@@ -5078,7 +5285,381 @@
         },
         "createdAt": "2026-05-07T07:59:59.826206+00:00"
       }
+    ],
+    "agent-run-bec2b2d75273": [
+      {
+        "eventId": "evt-0d5b01da13",
+        "runId": "agent-run-bec2b2d75273",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-b70f106ff599",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T08:43:20.211288+00:00"
+      },
+      {
+        "eventId": "evt-77d3ee0552",
+        "runId": "agent-run-bec2b2d75273",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:43:20.236506+00:00"
+      },
+      {
+        "eventId": "evt-fd08022e0b",
+        "runId": "agent-run-bec2b2d75273",
+        "kind": "artifact.created",
+        "message": "Strategy Intent generated",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:50:50.984834+00:00"
+      }
+    ],
+    "agent-run-ea58b481e3f8": [
+      {
+        "eventId": "evt-5bfdd23c84",
+        "runId": "agent-run-ea58b481e3f8",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-b70f106ff599",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T08:50:51.010820+00:00"
+      },
+      {
+        "eventId": "evt-e61d6ede41",
+        "runId": "agent-run-ea58b481e3f8",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:50:51.016627+00:00"
+      },
+      {
+        "eventId": "evt-170371418e",
+        "runId": "agent-run-ea58b481e3f8",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:50:51.025038+00:00"
+      },
+      {
+        "eventId": "evt-5d3e326c31",
+        "runId": "agent-run-ea58b481e3f8",
+        "kind": "run.failed",
+        "message": "Attachment upload verification failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "Attachment upload verification failed"
+        },
+        "createdAt": "2026-05-07T08:51:39.318640+00:00"
+      }
+    ],
+    "agent-run-1442c123a6dc": [
+      {
+        "eventId": "evt-610bb8aacc",
+        "runId": "agent-run-1442c123a6dc",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-b70f106ff599",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T08:54:17.904842+00:00"
+      },
+      {
+        "eventId": "evt-7b937d1689",
+        "runId": "agent-run-1442c123a6dc",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:54:17.928666+00:00"
+      },
+      {
+        "eventId": "evt-42215b818f",
+        "runId": "agent-run-1442c123a6dc",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:54:17.939905+00:00"
+      },
+      {
+        "eventId": "evt-509f61e808",
+        "runId": "agent-run-1442c123a6dc",
+        "kind": "llm.retry_requested",
+        "message": "Preset validation failed; requesting one repair pass",
+        "payload": {
+          "status": "running",
+          "progress": 70,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:54:48.793802+00:00"
+      },
+      {
+        "eventId": "evt-8b056a098a",
+        "runId": "agent-run-1442c123a6dc",
+        "kind": "run.failed",
+        "message": "preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"7 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.2.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_in...ack', 'toInput': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'indicator_pac..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'reversal_rule..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'market_quote_...s', 'toInput': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'account_posit...', 'toInput': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"7 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.2.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_in...ack', 'toInput': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'indicator_pac..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'reversal_rule..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'market_quote_...s', 'toInput': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'account_posit...', 'toInput': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]"
+        },
+        "createdAt": "2026-05-07T08:55:15.356111+00:00"
+      }
+    ],
+    "agent-run-dc55b6d4917e": [
+      {
+        "eventId": "evt-1532d8c68b",
+        "runId": "agent-run-dc55b6d4917e",
+        "kind": "run.created",
+        "message": "Queued action create_workflow_from_preset for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-b70f106ff599",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T08:56:53.709907+00:00"
+      },
+      {
+        "eventId": "evt-f658202246",
+        "runId": "agent-run-dc55b6d4917e",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:56:53.732988+00:00"
+      },
+      {
+        "eventId": "evt-c088118808",
+        "runId": "agent-run-dc55b6d4917e",
+        "kind": "agent.preset.import.requested",
+        "message": "Importing preset into Strategy Studio",
+        "payload": {
+          "status": "running",
+          "progress": 45,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:56:53.755173+00:00"
+      },
+      {
+        "eventId": "evt-c97acf097e",
+        "runId": "agent-run-dc55b6d4917e",
+        "kind": "agent.workflow.create.requested",
+        "message": "Creating workflow from imported preset",
+        "payload": {
+          "status": "running",
+          "progress": 75,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:56:53.794140+00:00"
+      },
+      {
+        "eventId": "evt-b4f19acbdf",
+        "runId": "agent-run-dc55b6d4917e",
+        "kind": "agent.workflow.created",
+        "message": "Workflow created from preset",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-07T08:56:53.900402+00:00"
+      }
+    ],
+    "agent-run-f8d488c872d1": [
+      {
+        "eventId": "evt-097bc20818",
+        "runId": "agent-run-f8d488c872d1",
+        "kind": "run.created",
+        "message": "Queued action generate_strategy_intent for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-187569c7117c",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T09:05:23.587925+00:00"
+      },
+      {
+        "eventId": "evt-6be169a085",
+        "runId": "agent-run-f8d488c872d1",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:05:23.625858+00:00"
+      },
+      {
+        "eventId": "evt-b918d2ed71",
+        "runId": "agent-run-f8d488c872d1",
+        "kind": "artifact.created",
+        "message": "Strategy Intent generated",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:05:23.736383+00:00"
+      }
+    ],
+    "agent-run-ca6128787552": [
+      {
+        "eventId": "evt-e09d4046f0",
+        "runId": "agent-run-ca6128787552",
+        "kind": "run.created",
+        "message": "Queued action generate_preset_yaml for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-187569c7117c",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T09:05:23.762860+00:00"
+      },
+      {
+        "eventId": "evt-8683e993ae",
+        "runId": "agent-run-ca6128787552",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:05:23.768665+00:00"
+      },
+      {
+        "eventId": "evt-fbc509b8fa",
+        "runId": "agent-run-ca6128787552",
+        "kind": "llm.requested",
+        "message": "Generating preset YAML",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:05:23.778963+00:00"
+      },
+      {
+        "eventId": "evt-64a2534668",
+        "runId": "agent-run-ca6128787552",
+        "kind": "llm.retry_requested",
+        "message": "Preset validation failed; requesting one repair pass",
+        "payload": {
+          "status": "running",
+          "progress": 70,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:05:23.899010+00:00"
+      },
+      {
+        "eventId": "evt-e3365ccdaf",
+        "runId": "agent-run-ca6128787552",
+        "kind": "run.failed",
+        "message": "preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"2 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.1.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='quote', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\\nworkflow.executionProfile.subscriptionTargets.2.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='account_positions', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\"}]",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"2 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.1.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='quote', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\\nworkflow.executionProfile.subscriptionTargets.2.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='account_positions', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\"}]"
+        },
+        "createdAt": "2026-05-07T09:06:25.854788+00:00"
+      }
+    ],
+    "agent-run-a5468efebb85": [
+      {
+        "eventId": "evt-85ee4122d5",
+        "runId": "agent-run-a5468efebb85",
+        "kind": "run.created",
+        "message": "Queued action create_workflow_from_preset for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-187569c7117c",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-07T09:10:02.507623+00:00"
+      },
+      {
+        "eventId": "evt-84d4506ab5",
+        "runId": "agent-run-a5468efebb85",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:10:02.564677+00:00"
+      },
+      {
+        "eventId": "evt-f9937cfce6",
+        "runId": "agent-run-a5468efebb85",
+        "kind": "agent.preset.import.requested",
+        "message": "Importing preset into Strategy Studio",
+        "payload": {
+          "status": "running",
+          "progress": 45,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:10:02.587437+00:00"
+      },
+      {
+        "eventId": "evt-6b19551279",
+        "runId": "agent-run-a5468efebb85",
+        "kind": "agent.workflow.create.requested",
+        "message": "Creating workflow from imported preset",
+        "payload": {
+          "status": "running",
+          "progress": 75,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:10:02.670917+00:00"
+      },
+      {
+        "eventId": "evt-22db9ac54b",
+        "runId": "agent-run-a5468efebb85",
+        "kind": "agent.workflow.created",
+        "message": "Workflow created from preset",
+        "payload": {
+          "status": "completed",
+          "progress": 100,
+          "error": null
+        },
+        "createdAt": "2026-05-07T09:10:02.801569+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-07T07:59:59.830251+00:00"
+  "updatedAt": "2026-05-07T09:10:02.811040+00:00"
 }

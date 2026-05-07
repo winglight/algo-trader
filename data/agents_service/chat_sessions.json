@@ -8881,7 +8881,2574 @@
       ],
       "createdAt": "2026-05-07T07:44:15.356403+00:00",
       "updatedAt": "2026-05-07T08:00:01.197680+00:00"
+    },
+    {
+      "sessionId": "agent-session-b70f106ff599",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-f521ce8a96",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-07T08:43:20.143549+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-074ed17190",
+          "role": "user",
+          "content": "## 🧭 **MNQ 日内 Buy the Dip 策略蓝图**\n\n**目标：**\n在纳斯达克微型期货（MNQ）上，通过捕捉日内短期超跌反弹，实现稳定的中频收益。\n**频率：** 每天 1～3 次\n**风格：** 反向短线 / 均值回归\n**核心理念：** 小亏 + 高纪律 + 高频复利\n\n---\n\n### Ⅰ. 策略架构（Strategy Architecture）\n\n```mermaid\nflowchart TD\nA[监控行情流] --> B{触发条件成立?}\nB -->|否| A\nB -->|是| C[确认信号检测]\nC -->|通过| D[入场执行: Buy the Dip]\nC -->|未通过| A\nD --> E[止盈/止损监控]\nE -->|Hit Stop| F[记录亏损 -> 结束交易]\nE -->|Hit TP| G[记录盈利 -> 等待新信号]\nF --> H[更新日志与统计]\nG --> H\nH --> A\n```\n\n---\n\n### Ⅱ. 策略触发模块（Entry Conditions）\n\n| 模块         | 条件                               | 说明       |\n| :--------- | :------------------------------- | :------- |\n| **价格触发**   | 当前价格低于 VWAP 下轨 1.5×ATR           | 确认明显超跌   |\n| **RSI 信号** | RSI(14) < 25                     | 量化超卖状态   |\n| **成交量信号**  | 当前成交量 > 最近 20 根均值的 1.5 倍         | 市场情绪极端   |\n| **CVD 背离** | 价格创新低而 CVD 未创新低                  | 主动卖盘动能衰竭 |\n| **时间过滤**   | 仅限 9:30–10:30 与 15:00–16:00 (ET) | 避免中段无效震荡 |\n\n✅ **触发逻辑（简写）**\n\n```python\nif price < vwap - 1.5 * atr and rsi < 25 and cvd_divergence():\n    signal = \"BUY_DIP\"\n```\n\n---\n\n### Ⅲ. 确认与执行模块（Confirmation & Execution）\n\n| 类型         | 方法                                | 说明     |\n| :--------- | :-------------------------------- | :----- |\n| **反转确认**   | 当前K线为 Pinbar / Engulfing / Hammer | 捕捉底部形态 |\n| **成交密度确认** | Bid/Ask 比值 < 0.4 后恢复至 > 0.6       | 探底反转   |\n| **挂单执行**   | 限价单设在信号K线最低点上方2点                  | 控制滑点   |\n| **仓位规模**   | 固定风险模型：每单风险 ≤ 账户权益 × 0.5%         | 严控损失   |\n| **交易次数限制** | 每日 ≤ 3 次                          | 防止过度交易 |\n\n✅ **执行逻辑（伪代码）**\n\n```python\nrisk_per_trade = account_balance * 0.005\nstop_loss_points = 12\nposition_size = risk_per_trade / (stop_loss_points * mnq_tick_value)\nplace_limit_order(price=signal_low + 2, size=position_size)\n```\n\n---\n\n### Ⅳ. 出场与风控模块（Exit & Risk Control）\n\n| 类型           | 条件                         | 说明        |\n| :----------- | :------------------------- | :-------- |\n| **止损**       | 固定 10–15 点 或 结构低点下方 10 点   | 保证系统期望值为正 |\n| **止盈**       | 固定 R:R ≥ 1:1.2 或触及 VWAP 均线 | 动态平仓      |\n| **尾随止损（可选）** | 价格 > 入场价 + 12 点后，止损上移至盈亏平衡 | 锁定收益      |\n| **风控机制**     | 当天累计亏损 ≥ 账户 1% 时停止交易       | 限制情绪化复仇交易 |\n| **异常检测**     | 若波动率 > 2× 平均ATR 或 IV激增     | 自动暂停策略    |\n\n✅ **退出逻辑**\n\n```python\ntake_profit = entry_price + 15\nstop_loss = entry_price - 12\nif price >= take_profit or price <= stop_loss:\n    close_position()\n```\n\n---\n\n### Ⅴ. 绩效与优化指标（Performance Metrics）\n\n| 指标                    | 目标范围          | 优化方向           |\n| :-------------------- | :------------ | :------------- |\n| **胜率 (Win Rate)**     | 55–65%        | 通过CVD+VWAP过滤提升 |\n| **平均盈亏比 (R:R)**       | ≥ 1.2         | 固定止盈与短止损配合     |\n| **期望收益 (Expectancy)** | 每笔 ≥ +0.1R    | 形成长期正向期望       |\n| **日内最大亏损**            | ≤ 账户 1.0%     | 保护本金           |\n| **交易频率**              | 平均 1.5 次/日    | 保持高质量信号        |\n| **年化收益目标**            | 60%–120%（单账户） | 高纪律执行下实现       |\n\n---\n\n### ⚙️ 附：策略参数建议\n\n| 参数项      | 默认值                | 说明        |\n| :------- | :----------------- | :-------- |\n| ATR 长度   | 14                 | 波动基准      |\n| VWAP 重置  | 日内滚动               | 对应开盘至当前时间 |\n| RSI 超卖阈值 | 25                 | 可根据波动微调   |\n| 止损距离     | 10–15 点            | 结构化止损     |\n| 止盈距离     | 15–20 点            | 保证正期望     |\n| 最大持仓时间   | 30 分钟              | 超时退出      |\n| 过滤事件     | CPI、FOMC、公报发布前后1小时 | 暂停策略执行    |\n\n---\n\n### 🧠 结论总结\n\n> * **MNQ Buy the Dip 是一个高频中性偏多策略。**\n> * 其收益来源于**均值回归+微结构反弹**，不是趋势。\n> * 成功关键在于**固定频率（≤3次/天）**、**小止损**、**不摊平**。\n> * 在高波动但非单边的市场中（如FOMC前后、科技股震荡期）表现尤佳。\n> * 若结合 VWAP/CVD/ATR 通道信号 + 自动风控模块，可以达到准机构化的稳定收益率。",
+          "createdAt": "2026-05-07T08:43:20.191864+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-d03a96fc93",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-07T08:43:20.219852+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-e34f43223f",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-07T08:50:50.998268+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-75c23edcf2",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：Attachment upload verification failed\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-07T08:51:39.339741+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-422a15cca3",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_intraday_buy_the_dip_research_v1\",\"version\":\"1.0.0\",\"name\":\"MNQ Intraday Buy the Dip Research Preset\",\"description\":\"MNQ 5m 日内均值回归做多 Preset，用于在 research/paper 模式下研究价格相对 VWAP/ATR 明显超跌后的反弹信号，并通过风控节点过滤交易决策。\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"type\":\"string\",\"default\":\"MNQ\",\"required\":true},{\"name\":\"timeframe\",\"label\":\"Primary Timeframe\",\"type\":\"string\",\"default\":\"5m\",\"required\":true},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"type\":\"number\",\"default\":240,\"required\":true},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"type\":\"number\",\"default\":14,\"required\":true},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"type\":\"number\",\"default\":14,\"required\":true},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold Threshold\",\"type\":\"number\",\"default\":25,\"required\":true},{\"name\":\"vwapAtrDistance\",\"label\":\"VWAP ATR Distance\",\"type\":\"number\",\"default\":1.5,\"required\":true},{\"name\":\"volumeMultiplier\",\"label\":\"Volume Multiplier\",\"type\":\"number\",\"default\":1.5,\"required\":true},{\"name\":\"maxTradesPerDay\",\"label\":\"Max Trades Per Day\",\"type\":\"number\",\"default\":3,\"required\":true},{\"name\":\"maxRiskPctPerTrade\",\"label\":\"Max Risk Percent Per Trade\",\"type\":\"number\",\"default\":0.5,\"required\":true},{\"name\":\"dailyLossLimitPct\",\"label\":\"Daily Loss Limit Percent\",\"type\":\"number\",\"default\":1.0,\"required\":true},{\"name\":\"stopLossPoints\",\"label\":\"Stop Loss Points\",\"type\":\"number\",\"default\":12,\"required\":true},{\"name\":\"takeProfitPoints\",\"label\":\"Take Profit Points\",\"type\":\"number\",\"default\":15,\"required\":true},{\"name\":\"maxHoldingMinutes\",\"label\":\"Max Holding Minutes\",\"type\":\"number\",\"default\":30,\"required\":true},{\"name\":\"entryLimitOffsetPoints\",\"label\":\"Entry Limit Offset Points Above Signal Low\",\"type\":\"number\",\"default\":2,\"required\":true}]},\"workflow\":{\"workflowId\":\"mnq_intraday_buy_the_dip_research_v1\",\"name\":\"MNQ Intraday Buy the Dip Research Workflow\",\"description\":\"Research workflow for MNQ 5m long-only buy-the-dip mean reversion signals.\",\"metadata\":{\"instrument\":\"futures\",\"strategyStyle\":\"mean_reversion\",\"direction\":\"long_only\",\"reviewRequired\":true},\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"1M\",\"subscriptionTargets\":[{\"nodeId\":\"mnq_5m_bars\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"dataMode\":\"historical\"},{\"nodeId\":\"mnq_quote_snapshot\",\"symbol\":\"{{symbol}}\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions_snapshot\",\"symbol\":\"{{symbol}}\",\"dataMode\":\"snapshot\"}]},\"nodes\":[{\"nodeId\":\"mnq_5m_bars\",\"nodeType\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\"}},{\"nodeId\":\"mnq_quote_snapshot\",\"nodeType\":\"source.market_quote\",\"title\":\"MNQ Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\"}},{\"nodeId\":\"account_positions_snapshot\",\"nodeType\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{}},{\"nodeId\":\"intraday_indicator_pack\",\"nodeType\":\"feature.indicator_pack\",\"title\":\"Intraday Indicator Pack\",\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"adxLen\":14,\"adxSmooth\":14,\"hmaLen\":21,\"atrLen\":\"{{atrLen}}\",\"customFeatures\":{\"vwap\":true,\"atr\":true,\"rsi\":true,\"volumeAverageLength\":20,\"cvdDivergence\":true,\"reversalCandlePatterns\":[\"pinbar\",\"engulfing\",\"hammer\"],\"bidAskRecovery\":true}}},{\"nodeId\":\"buy_the_dip_rule_engine\",\"nodeType\":\"decision.signal_rule_engine\",\"title\":\"Buy the Dip Rule Engine\",\"config\":{\"direction\":\"long_only\",\"style\":\"mean_reversion\",\"entryRules\":[{\"ruleId\":\"price_below_vwap_lower_band\",\"description\":\"Price is below VWAP lower band by ATR distance threshold.\",\"parameters\":{\"vwapAtrDistance\":\"{{vwapAtrDistance}}\"}},{\"ruleId\":\"rsi_deep_oversold\",\"description\":\"RSI is below oversold threshold.\",\"parameters\":{\"rsiOversold\":\"{{rsiOversold}}\"}},{\"ruleId\":\"volume_expansion\",\"description\":\"Current volume is above recent average volume multiplier.\",\"parameters\":{\"volumeMultiplier\":\"{{volumeMultiplier}}\",\"averageLength\":20}},{\"ruleId\":\"cvd_bullish_divergence\",\"description\":\"Price makes a lower low while CVD does not make a lower low.\",\"parameters\":{\"enabled\":true}},{\"ruleId\":\"session_filter\",\"description\":\"Allow signals only during the configured high-volatility windows.\",\"parameters\":{\"timezone\":\"America/New_York\",\"sessions\":[\"09:30-10:30\",\"15:00-16:00\"]}},{\"ruleId\":\"reversal_candle_confirmation\",\"description\":\"Require bottom reversal candle confirmation.\",\"parameters\":{\"patterns\":[\"pinbar\",\"engulfing\",\"hammer\"]}},{\"ruleId\":\"bid_ask_recovery\",\"description\":\"Require bid/ask ratio recovery after sell pressure exhaustion.\",\"parameters\":{\"initialMaxRatio\":0.4,\"recoveryMinRatio\":0.6}}],\"orderIntent\":{\"side\":\"BUY\",\"orderType\":\"LIMIT\",\"limitPriceRule\":\"signal_low_plus_offset_points\",\"limitOffsetPoints\":\"{{entryLimitOffsetPoints}}\"},\"exitIntent\":{\"stopLossPoints\":\"{{stopLossPoints}}\",\"takeProfitPoints\":\"{{takeProfitPoints}}\",\"moveStopToBreakevenAfterPoints\":12,\"maxHoldingMinutes\":\"{{maxHoldingMinutes}}\",\"vwapMeanReversionTakeProfit\":true}}},{\"nodeId\":\"signal_guardrails\",\"nodeType\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":1,\"maxTradesPerDay\":\"{{maxTradesPerDay}}\",\"maxRiskPctPerTrade\":\"{{maxRiskPctPerTrade}}\",\"dailyLossLimitPct\":\"{{dailyLossLimitPct}}\",\"allowAveragingDown\":false,\"blockWhenVolatilityAboveAtrMultiple\":2.0,\"eventRiskBlockList\":[\"CPI\",\"FOMC\",\"major_economic_release\"],\"eventRiskPauseMinutesBefore\":60,\"eventRiskPauseMinutesAfter\":60,\"requiresLimitOrder\":true}},{\"nodeId\":\"trade_signal_batch\",\"nodeType\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"defaultMode\":\"research\",\"requiresReview\":true}}],\"edges\":[{\"edgeId\":\"bars_to_indicator_pack\",\"fromNodeId\":\"mnq_5m_bars\",\"fromPath\":\"data.bars\",\"toNodeId\":\"intraday_indicator_pack\",\"toInputKey\":\"bars\"},{\"edgeId\":\"features_to_buy_the_dip_rules\",\"fromNodeId\":\"intraday_indicator_pack\",\"fromPath\":\"data.features\",\"toNodeId\":\"buy_the_dip_rule_engine\",\"toInputKey\":\"features\"},{\"edgeId\":\"decision_to_guardrails\",\"fromNodeId\":\"buy_the_dip_rule_engine\",\"fromPath\":\"data.decision\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"quote_to_guardrails_market\",\"fromNodeId\":\"mnq_quote_snapshot\",\"fromPath\":\"data.market\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_to_guardrails_account\",\"fromNodeId\":\"account_positions_snapshot\",\"fromPath\":\"data.account\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guarded_decision_to_trade_signal_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"data.decision\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"}],\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"nodeId\":\"trade_signal_batch\",\"fromPath\":\"data\"}}},\"summary\":\"生成了一个 research 默认、需人工复核的 MNQ 5m Buy the Dip 最小可运行 Preset。\"}",
+          "createdAt": "2026-05-07T08:53:21.850731+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-aaaa8eefce",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': \"7 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.type\\n  Field required [type=missing, input_value={'nodeId': 'mnq_5m_bars',...s': '{{lookbackBars}}'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.type\\n  Field required [type=missing, input_value={'nodeId': 'mnq_quote_sna...'symbol': '{{symbol}}'}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.type\\n  Field required [type=missing, input_value={'nodeId': 'account_posit...Snapshot', 'config': {}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.type\\n  Field required [type=missing, input_value={'nodeId': 'intraday_indi...bidAskRecovery': True}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.type\\n  Field required [type=missing, input_value={'nodeId': 'buy_the_dip_r...sionTakeProfit': True}}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.5.type\\n  Field required [type=missing, input_value={'nodeId': 'signal_guardr...uiresLimitOrder': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.6.type\\n  Field required [type=missing, input_value={'nodeId': 'trade_signal_...'requiresReview': True}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]。请修正后重新发送。",
+          "createdAt": "2026-05-07T08:53:21.899063+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-1cc0620fd9",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"combined_rsi_pivot_reversal_mnq_5m\",\"version\":\"1.0.0\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"category\":\"signal\",\"description\":\"5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"rsi\",\"pivot\",\"reversal\",\"draft\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"timeframe\",\"label\":\"Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"1m\",\"5m\",\"1h\",\"1d\"]},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"component\":\"number\",\"default\":300},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold\",\"component\":\"number\",\"default\":30},{\"name\":\"rsiOverbought\",\"label\":\"RSI Overbought\",\"component\":\"number\",\"default\":70},{\"name\":\"pivotLeftBars\",\"label\":\"Pivot Left Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"pivotRightBars\",\"label\":\"Pivot Right Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"component\":\"number\",\"default\":14},{\"name\":\"stopAtrMultiplier\",\"label\":\"Stop ATR Multiplier\",\"component\":\"number\",\"default\":1.5},{\"name\":\"takeProfitRMultiple\",\"label\":\"Take Profit R Multiple\",\"component\":\"number\",\"default\":2},{\"name\":\"maxPositions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1}]},\"workflow\":{\"workflowId\":\"combined_rsi_pivot_reversal_mnq_5m\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"metadata\":{\"instrument\":\"futures\",\"style\":\"reversal\",\"direction\":\"long_short\",\"reviewRequired\":true},\"nodes\":[{\"nodeId\":\"mnq_5m_bars\",\"type\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\",\"instrument\":\"futures\",\"dataMode\":\"historical\"}},{\"nodeId\":\"mnq_quote_snapshot\",\"type\":\"source.market_quote\",\"title\":\"MNQ Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions_snapshot\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"intraday_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"Intraday Indicator Features\",\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"atrLen\":\"{{atrLen}}\",\"hmaLen\":21,\"adxLen\":14,\"adxSmooth\":14,\"include\":[\"rsi\",\"atr\",\"ohlcv\"]}},{\"nodeId\":\"rsi_pivot_reversal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"RSI Pivot Reversal Rules\",\"config\":{\"strategyType\":\"combined_rsi_pivot_reversal\",\"direction\":\"long_short\",\"entryRules\":[{\"side\":\"long\",\"conditions\":[\"rsi <= {{rsiOversold}}\",\"confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks above pivot confirmation level\"]},{\"side\":\"short\",\"conditions\":[\"rsi >= {{rsiOverbought}}\",\"confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks below pivot confirmation level\"]}],\"exitRules\":[{\"side\":\"long\",\"conditions\":[\"stop below active pivot low or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]},{\"side\":\"short\",\"conditions\":[\"stop above active pivot high or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]}],\"riskModel\":{\"stopType\":\"pivot_or_atr\",\"atrLen\":\"{{atrLen}}\",\"stopAtrMultiplier\":\"{{stopAtrMultiplier}}\",\"takeProfitRMultiple\":\"{{takeProfitRMultiple}}\",\"reverseOnOppositeSignal\":false},\"guards\":[\"ignore RSI extremes without confirmed pivot structure\",\"require price confirmation after pivot\",\"avoid pyramiding by default\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{maxPositions}}\",\"allowNewPositions\":true,\"requireStopLoss\":true,\"defaultOrderType\":\"limit\",\"mode\":\"research_guardrail\"}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"signalSchema\":\"trade_signal_batch\",\"defaultQuantity\":1,\"reviewRequired\":true}}],\"edges\":[{\"edgeId\":\"mnq_5m_bars_to_intraday_indicator_features\",\"fromNodeId\":\"mnq_5m_bars\",\"fromPath\":\"data\",\"toNodeId\":\"intraday_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"intraday_indicator_features_to_rsi_pivot_reversal_rules\",\"fromNodeId\":\"intraday_indicator_features\",\"fromPath\":\"data\",\"toNodeId\":\"rsi_pivot_reversal_rules\",\"toInputKey\":\"features\"},{\"edgeId\":\"rsi_pivot_reversal_rules_to_signal_guardrails\",\"fromNodeId\":\"rsi_pivot_reversal_rules\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"mnq_quote_snapshot_to_signal_guardrails\",\"fromNodeId\":\"mnq_quote_snapshot\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_positions_snapshot_to_signal_guardrails\",\"fromNodeId\":\"account_positions_snapshot\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"signal_guardrails_to_trade_signal_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"}],\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"{{lookbackBars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"mnq_5m_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"dataMode\":\"historical\"},{\"nodeId\":\"mnq_quote_snapshot\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions_snapshot\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"nodeId\":\"trade_signal_batch\"}}},\"summary\":\"修正了 workflow.nodes 全部缺失 type 字段的问题，并保留显式 fromPath、toInputKey 与 research 默认模式。\"}",
+          "createdAt": "2026-05-07T08:54:09.116168+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-7a0389293b",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'edges[0].fromPath', 'message': 'Edge from data source node `mnq_5m_bars` must use `$.data` or a child path under `$.data`; received `data`.'}, {'severity': 'error', 'path': 'edges[3].fromPath', 'message': 'Edge from data source node `mnq_quote_snapshot` must use `$.data` or a child path under `$.data`; received `data`.'}, {'severity': 'error', 'path': 'edges[4].fromPath', 'message': 'Edge from data source node `account_positions_snapshot` must use `$.data` or a child path under `$.data`; received `data`.'}]。请修正后重新发送。",
+          "createdAt": "2026-05-07T08:54:09.159877+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-53fe97fe57",
+          "role": "user",
+          "content": "/generate_preset_yaml",
+          "createdAt": "2026-05-07T08:54:17.882262+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-12e54e9c6b",
+          "role": "assistant",
+          "content": "已开始执行 `generate_preset_yaml`。",
+          "createdAt": "2026-05-07T08:54:17.913532+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-7f602a5474",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"7 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.2.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_in...ack', 'toInput': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'indicator_pac..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'reversal_rule..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'market_quote_...s', 'toInput': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'account_posit...', 'toInput': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-07T08:55:15.367242+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-d6297e1b63",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"combined_rsi_pivot_reversal_mnq_5m\",\"version\":\"1.0.0\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"category\":\"signal\",\"description\":\"5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"rsi\",\"pivot\",\"reversal\",\"draft\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"timeframe\",\"label\":\"Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"1m\",\"5m\",\"1h\",\"1d\"]},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"component\":\"number\",\"default\":300},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold\",\"component\":\"number\",\"default\":30},{\"name\":\"rsiOverbought\",\"label\":\"RSI Overbought\",\"component\":\"number\",\"default\":70},{\"name\":\"pivotLeftBars\",\"label\":\"Pivot Left Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"pivotRightBars\",\"label\":\"Pivot Right Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"component\":\"number\",\"default\":14},{\"name\":\"stopAtrMultiplier\",\"label\":\"Stop ATR Multiplier\",\"component\":\"number\",\"default\":1.5},{\"name\":\"takeProfitRMultiple\",\"label\":\"Take Profit R Multiple\",\"component\":\"number\",\"default\":2},{\"name\":\"maxPositions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1}]},\"workflow\":{\"workflowId\":\"combined_rsi_pivot_reversal_mnq_5m\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"metadata\":{\"instrument\":\"futures\",\"style\":\"reversal\",\"direction\":\"long_short\",\"reviewRequired\":true},\"nodes\":[{\"nodeId\":\"mnq_5m_bars\",\"type\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\",\"instrument\":\"futures\",\"dataMode\":\"historical\"}},{\"nodeId\":\"mnq_quote_snapshot\",\"type\":\"source.market_quote\",\"title\":\"MNQ Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions_snapshot\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"intraday_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"Intraday Indicator Features\",\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"atrLen\":\"{{atrLen}}\",\"hmaLen\":21,\"adxLen\":14,\"adxSmooth\":14,\"include\":[\"rsi\",\"atr\",\"ohlcv\"]}},{\"nodeId\":\"rsi_pivot_reversal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"RSI Pivot Reversal Rules\",\"config\":{\"strategyType\":\"combined_rsi_pivot_reversal\",\"direction\":\"long_short\",\"entryRules\":[{\"side\":\"long\",\"conditions\":[\"rsi <= {{rsiOversold}}\",\"confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks above pivot confirmation level\"]},{\"side\":\"short\",\"conditions\":[\"rsi >= {{rsiOverbought}}\",\"confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks below pivot confirmation level\"]}],\"exitRules\":[{\"side\":\"long\",\"conditions\":[\"stop below active pivot low or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]},{\"side\":\"short\",\"conditions\":[\"stop above active pivot high or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]}],\"riskModel\":{\"stopType\":\"pivot_or_atr\",\"atrLen\":\"{{atrLen}}\",\"stopAtrMultiplier\":\"{{stopAtrMultiplier}}\",\"takeProfitRMultiple\":\"{{takeProfitRMultiple}}\",\"reverseOnOppositeSignal\":false},\"guards\":[\"ignore RSI extremes without confirmed pivot structure\",\"require price confirmation after pivot\",\"avoid pyramiding by default\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{maxPositions}}\",\"allowNewPositions\":true,\"requireStopLoss\":true,\"defaultOrderType\":\"limit\",\"mode\":\"research_guardrail\"}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"signalSchema\":\"trade_signal_batch\",\"defaultQuantity\":1,\"reviewRequired\":true}}],\"edges\":[{\"edgeId\":\"mnq_5m_bars_to_intraday_indicator_features\",\"fromNodeId\":\"mnq_5m_bars\",\"fromPath\":\"$.data\",\"toNodeId\":\"intraday_indicator_features\",\"toInputKey\":\"bars\"},{\"edgeId\":\"intraday_indicator_features_to_rsi_pivot_reversal_rules\",\"fromNodeId\":\"intraday_indicator_features\",\"fromPath\":\"$.data\",\"toNodeId\":\"rsi_pivot_reversal_rules\",\"toInputKey\":\"features\"},{\"edgeId\":\"rsi_pivot_reversal_rules_to_signal_guardrails\",\"fromNodeId\":\"rsi_pivot_reversal_rules\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"mnq_quote_snapshot_to_signal_guardrails\",\"fromNodeId\":\"mnq_quote_snapshot\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_positions_snapshot_to_signal_guardrails\",\"fromNodeId\":\"account_positions_snapshot\",\"fromPath\":\"$.data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"signal_guardrails_to_trade_signal_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"$.data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"}],\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"{{lookbackBars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"mnq_5m_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"dataMode\":\"historical\"},{\"nodeId\":\"mnq_quote_snapshot\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions_snapshot\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"nodeId\":\"trade_signal_batch\"}}},\"summary\":\"修正了所有 edge.fromPath 为 JSONPath 格式 $.data，满足 source 节点输出路径校验。\"}",
+          "createdAt": "2026-05-07T08:55:43.305497+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-59ff93208a",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-07T08:55:43.380971+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-d66751d2ec",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-07T08:56:53.687485+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-365ecb3511",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-07T08:56:53.719633+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-4e71de63a0",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：Combined RSI Pivot Reversal MNQ 5m Workflow。",
+          "createdAt": "2026-05-07T08:56:53.916089+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        }
+      ],
+      "state": "workflow_ready",
+      "artifacts": [
+        {
+          "artifactId": "artifact-795cccad69",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "MNQ 日内 Buy the Dip 策略：在 MNQ 5m 周期中捕捉日内短期超跌后的均值回归反弹机会。策略核心是等待价格明显偏离 VWAP、RSI 深度超卖、成交量放大、CVD 出现卖压衰竭背离，并经过反转K线和盘口恢复确认后，以限价单做多。该策略不是趋势跟随，而是纪律化的日内反向短线/均值回归策略。",
+            "market": {
+              "symbols": [
+                "MNQ"
+              ],
+              "instrument": "futures"
+            },
+            "strategy": {
+              "style": "mean_reversion",
+              "direction": "long_only",
+              "timeframe": "5m"
+            },
+            "rules": {
+              "entry": [
+                "价格触发：当前价格低于 VWAP 下轨 1.5×ATR，表示价格出现明显日内超跌。",
+                "RSI 过滤：RSI(14) < 25，用于确认进入深度超卖区域。",
+                "成交量过滤：当前成交量大于最近 20 根K线平均成交量的 1.5 倍，表示市场出现极端情绪或抛售放量。",
+                "CVD 背离：价格创新低，但 CVD 未创新低，表示主动卖盘动能可能衰竭。",
+                "时间过滤：仅在美东时间 9:30–10:30 与 15:00–16:00 允许触发信号，避免日内中段低质量震荡。",
+                "反转确认：触发条件成立后，需要当前K线出现 Pinbar、Engulfing 或 Hammer 等底部反转形态。",
+                "盘口确认：Bid/Ask 比值先低于 0.4 后恢复到高于 0.6，表示探底后买盘恢复。",
+                "执行方式：确认通过后，在信号K线最低点上方 2 点挂买入限价单，控制滑点。"
+              ],
+              "exit": [
+                "固定止损：默认止损距离约 12 点，也可使用 10–15 点区间。",
+                "结构止损：可将止损设置在反转结构低点下方约 10 点，避免正常波动扫损。",
+                "固定止盈：默认止盈距离约 15 点，也可使用 15–20 点区间。",
+                "盈亏比要求：每笔交易目标 R:R 不低于 1:1.2。",
+                "动态止盈：价格触及 VWAP 均线时可作为获利平仓条件。",
+                "尾随保护：当价格相对入场价上涨超过 12 点后，可将止损上移至盈亏平衡。",
+                "时间退出：最大持仓时间为 30 分钟，超时未达止盈或止损则退出。"
+              ],
+              "risk": [
+                "单笔风险不超过账户权益的 0.5%。",
+                "每日最多交易 3 次，防止过度交易。",
+                "当天累计亏损达到或超过账户权益 1% 时，停止当日交易。",
+                "禁止摊平亏损仓位，策略只允许纪律化单次 Buy the Dip 入场。",
+                "当波动率超过平均 ATR 的 2 倍或 IV 明显激增时，自动暂停策略。",
+                "CPI、FOMC 或重要公报发布前后 1 小时暂停策略执行。",
+                "该策略适合高波动但非单边下跌的市场环境，不适合在强趋势下盲目抄底。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": 3,
+              "session": "09:30-10:30 ET; 15:00-16:00 ET"
+            },
+            "notes": [
+              "策略频率目标为每天 1–3 次，平均约 1.5 次/日。",
+              "目标胜率为 55%–65%，主要依赖 CVD、VWAP、RSI 与成交量过滤提升信号质量。",
+              "期望每笔交易收益不低于 +0.1R。",
+              "核心收益来源是均值回归与微结构反弹，不是趋势延续。",
+              "默认参数：ATR 长度 14，RSI 超卖阈值 25，VWAP 使用日内滚动重置，止损 10–15 点，止盈 15–20 点，最大持仓 30 分钟。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-bec2b2d75273"
+          },
+          "createdAt": "2026-05-07T08:50:50.953266+00:00"
+        },
+        {
+          "artifactId": "artifact-dbfcbd343e",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "preset": {
+              "id": "combined_rsi_pivot_reversal_mnq_5m",
+              "version": "1.0.0",
+              "name": "Combined RSI Pivot Reversal MNQ 5m",
+              "category": "signal",
+              "description": "5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "source": "agent",
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "rsi",
+                "pivot",
+                "reversal",
+                "draft"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 300
+                  },
+                  {
+                    "name": "rsiLen",
+                    "label": "RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsiOversold",
+                    "label": "RSI Oversold",
+                    "component": "number",
+                    "default": 30
+                  },
+                  {
+                    "name": "rsiOverbought",
+                    "label": "RSI Overbought",
+                    "component": "number",
+                    "default": 70
+                  },
+                  {
+                    "name": "pivotLeftBars",
+                    "label": "Pivot Left Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "pivotRightBars",
+                    "label": "Pivot Right Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "atrLen",
+                    "label": "ATR Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "stopAtrMultiplier",
+                    "label": "Stop ATR Multiplier",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "takeProfitRMultiple",
+                    "label": "Take Profit R Multiple",
+                    "component": "number",
+                    "default": 2
+                  },
+                  {
+                    "name": "maxPositions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "combined_rsi_pivot_reversal_mnq_5m",
+                "name": "Combined RSI Pivot Reversal MNQ 5m",
+                "metadata": {
+                  "instrument": "futures",
+                  "style": "reversal",
+                  "direction": "long_short",
+                  "reviewRequired": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "mnq_5m_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookbackBars}}",
+                      "instrument": "futures",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "mnq_quote_snapshot",
+                    "type": "source.market_quote",
+                    "title": "MNQ Quote Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions_snapshot",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "intraday_indicator_features",
+                    "type": "feature.indicator_pack",
+                    "title": "Intraday Indicator Features",
+                    "config": {
+                      "rsiLen": "{{rsiLen}}",
+                      "atrLen": "{{atrLen}}",
+                      "hmaLen": 21,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "ohlcv"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "rsi_pivot_reversal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "RSI Pivot Reversal Rules",
+                    "config": {
+                      "strategyType": "combined_rsi_pivot_reversal",
+                      "direction": "long_short",
+                      "entryRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "rsi <= {{rsiOversold}}",
+                            "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks above pivot confirmation level"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "rsi >= {{rsiOverbought}}",
+                            "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks below pivot confirmation level"
+                          ]
+                        }
+                      ],
+                      "exitRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "stop below active pivot low or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "stop above active pivot high or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        }
+                      ],
+                      "riskModel": {
+                        "stopType": "pivot_or_atr",
+                        "atrLen": "{{atrLen}}",
+                        "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                        "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                        "reverseOnOppositeSignal": false
+                      },
+                      "guards": [
+                        "ignore RSI extremes without confirmed pivot structure",
+                        "require price confirmation after pivot",
+                        "avoid pyramiding by default"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "config": {
+                      "maxPositions": "{{maxPositions}}",
+                      "allowNewPositions": true,
+                      "requireStopLoss": true,
+                      "defaultOrderType": "limit",
+                      "mode": "research_guardrail"
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "config": {
+                      "publishable": true,
+                      "signalSchema": "trade_signal_batch",
+                      "defaultQuantity": 1,
+                      "reviewRequired": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "edgeId": "mnq_5m_bars_to_intraday_indicator_features",
+                    "fromNodeId": "mnq_5m_bars",
+                    "fromPath": "$.data",
+                    "toNodeId": "intraday_indicator_features",
+                    "toInputKey": "bars"
+                  },
+                  {
+                    "edgeId": "intraday_indicator_features_to_rsi_pivot_reversal_rules",
+                    "fromNodeId": "intraday_indicator_features",
+                    "fromPath": "$.data",
+                    "toNodeId": "rsi_pivot_reversal_rules",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "edgeId": "rsi_pivot_reversal_rules_to_signal_guardrails",
+                    "fromNodeId": "rsi_pivot_reversal_rules",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision"
+                  },
+                  {
+                    "edgeId": "mnq_quote_snapshot_to_signal_guardrails",
+                    "fromNodeId": "mnq_quote_snapshot",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market"
+                  },
+                  {
+                    "edgeId": "account_positions_snapshot_to_signal_guardrails",
+                    "fromNodeId": "account_positions_snapshot",
+                    "fromPath": "$.data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account"
+                  },
+                  {
+                    "edgeId": "signal_guardrails_to_trade_signal_batch",
+                    "fromNodeId": "signal_guardrails",
+                    "fromPath": "$.data",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision"
+                  }
+                ],
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "instrument": "futures",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookbackBars}} bars",
+                  "subscriptionTargets": [
+                    {
+                      "nodeId": "mnq_5m_bars",
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "timeframe": "{{timeframe}}",
+                      "dataMode": "historical"
+                    },
+                    {
+                      "nodeId": "mnq_quote_snapshot",
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    },
+                    {
+                      "nodeId": "account_positions_snapshot",
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true,
+                  "nodeId": "trade_signal_batch"
+                }
+              }
+            },
+            "summary": "修正了所有 edge.fromPath 为 JSONPath 格式 $.data，满足 source 节点输出路径校验。"
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-07T08:55:43.351192+00:00"
+        },
+        {
+          "artifactId": "artifact-61e55af06d",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": true,
+            "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+              "version": "1.0.0",
+              "name": "Combined RSI Pivot Reversal MNQ 5m",
+              "category": "signal",
+              "description": "5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "rsi",
+                "pivot",
+                "reversal",
+                "draft"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 300
+                  },
+                  {
+                    "name": "rsiLen",
+                    "label": "RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsiOversold",
+                    "label": "RSI Oversold",
+                    "component": "number",
+                    "default": 30
+                  },
+                  {
+                    "name": "rsiOverbought",
+                    "label": "RSI Overbought",
+                    "component": "number",
+                    "default": 70
+                  },
+                  {
+                    "name": "pivotLeftBars",
+                    "label": "Pivot Left Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "pivotRightBars",
+                    "label": "Pivot Right Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "atrLen",
+                    "label": "ATR Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "stopAtrMultiplier",
+                    "label": "Stop ATR Multiplier",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "takeProfitRMultiple",
+                    "label": "Take Profit R Multiple",
+                    "component": "number",
+                    "default": 2
+                  },
+                  {
+                    "name": "maxPositions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "combined_rsi_pivot_reversal_mnq_5m",
+                "name": "Combined RSI Pivot Reversal MNQ 5m",
+                "category": "general",
+                "description": null,
+                "tags": [],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookbackBars}} bars",
+                  "timezone": null,
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{timeframe}}",
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "mnq_5m_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookbackBars}}",
+                      "instrument": "futures",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "mnq_quote_snapshot",
+                    "type": "source.market_quote",
+                    "title": "MNQ Quote Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions_snapshot",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "intraday_indicator_features",
+                    "type": "feature.indicator_pack",
+                    "title": "Intraday Indicator Features",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "rsiLen": "{{rsiLen}}",
+                      "atrLen": "{{atrLen}}",
+                      "hmaLen": 21,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "ohlcv"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "rsi_pivot_reversal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "RSI Pivot Reversal Rules",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "strategyType": "combined_rsi_pivot_reversal",
+                      "direction": "long_short",
+                      "entryRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "rsi <= {{rsiOversold}}",
+                            "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks above pivot confirmation level"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "rsi >= {{rsiOverbought}}",
+                            "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks below pivot confirmation level"
+                          ]
+                        }
+                      ],
+                      "exitRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "stop below active pivot low or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "stop above active pivot high or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        }
+                      ],
+                      "riskModel": {
+                        "stopType": "pivot_or_atr",
+                        "atrLen": "{{atrLen}}",
+                        "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                        "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                        "reverseOnOppositeSignal": false
+                      },
+                      "guards": [
+                        "ignore RSI extremes without confirmed pivot structure",
+                        "require price confirmation after pivot",
+                        "avoid pyramiding by default"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "maxPositions": "{{maxPositions}}",
+                      "allowNewPositions": true,
+                      "requireStopLoss": true,
+                      "defaultOrderType": "limit",
+                      "mode": "research_guardrail"
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "publishable": true,
+                      "signalSchema": "trade_signal_batch",
+                      "defaultQuantity": 1,
+                      "reviewRequired": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "mnq_5m_bars",
+                    "toNodeId": "intraday_indicator_features",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "intraday_indicator_features",
+                    "toNodeId": "rsi_pivot_reversal_rules",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "rsi_pivot_reversal_rules",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "mnq_quote_snapshot",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "account_positions_snapshot",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "signal_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  }
+                ],
+                "outputNodeId": null,
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "instrument": "futures",
+                  "style": "reversal",
+                  "direction": "long_short",
+                  "reviewRequired": true
+                }
+              },
+              "source": "agent",
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-07T08:55:43.351234+00:00"
+        },
+        {
+          "artifactId": "artifact-8c99d5690e",
+          "type": "workflow_summary",
+          "title": "Workflow Summary",
+          "content": {
+            "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+            "workflow": {
+              "workflowId": "wf-e36f5eecd5",
+              "name": "Combined RSI Pivot Reversal MNQ 5m Workflow",
+              "category": "general",
+              "description": null,
+              "tags": [],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "timeframe": "{{timeframe}}",
+                "duration": "{{lookbackBars}} bars",
+                "timezone": null,
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": "{{SYMBOL}}:bars:{{timeframe}}",
+                    "symbol": "{{symbol}}",
+                    "stream": "bars",
+                    "timeframe": "{{timeframe}}",
+                    "historyLookback": "{{lookbackBars}} bars",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": true
+              },
+              "nodes": [
+                {
+                  "nodeId": "mnq_5m_bars",
+                  "type": "source.market_bars",
+                  "title": "MNQ 5m Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "lookbackBars": "{{lookbackBars}}",
+                    "instrument": "futures",
+                    "dataMode": "historical"
+                  }
+                },
+                {
+                  "nodeId": "mnq_quote_snapshot",
+                  "type": "source.market_quote",
+                  "title": "MNQ Quote Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "futures",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "account_positions_snapshot",
+                  "type": "source.account_positions",
+                  "title": "Account Positions Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "futures",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "intraday_indicator_features",
+                  "type": "feature.indicator_pack",
+                  "title": "Intraday Indicator Features",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "rsiLen": "{{rsiLen}}",
+                    "atrLen": "{{atrLen}}",
+                    "hmaLen": 21,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "include": [
+                      "rsi",
+                      "atr",
+                      "ohlcv"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "rsi_pivot_reversal_rules",
+                  "type": "decision.signal_rule_engine",
+                  "title": "RSI Pivot Reversal Rules",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "strategyType": "combined_rsi_pivot_reversal",
+                    "direction": "long_short",
+                    "entryRules": [
+                      {
+                        "side": "long",
+                        "conditions": [
+                          "rsi <= {{rsiOversold}}",
+                          "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                          "close breaks above pivot confirmation level"
+                        ]
+                      },
+                      {
+                        "side": "short",
+                        "conditions": [
+                          "rsi >= {{rsiOverbought}}",
+                          "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                          "close breaks below pivot confirmation level"
+                        ]
+                      }
+                    ],
+                    "exitRules": [
+                      {
+                        "side": "long",
+                        "conditions": [
+                          "stop below active pivot low or ATR stop",
+                          "take profit at {{takeProfitRMultiple}}R",
+                          "opposite RSI pivot reversal signal"
+                        ]
+                      },
+                      {
+                        "side": "short",
+                        "conditions": [
+                          "stop above active pivot high or ATR stop",
+                          "take profit at {{takeProfitRMultiple}}R",
+                          "opposite RSI pivot reversal signal"
+                        ]
+                      }
+                    ],
+                    "riskModel": {
+                      "stopType": "pivot_or_atr",
+                      "atrLen": "{{atrLen}}",
+                      "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                      "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                      "reverseOnOppositeSignal": false
+                    },
+                    "guards": [
+                      "ignore RSI extremes without confirmed pivot structure",
+                      "require price confirmation after pivot",
+                      "avoid pyramiding by default"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "signal_guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Signal Guardrails",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "maxPositions": "{{maxPositions}}",
+                    "allowNewPositions": true,
+                    "requireStopLoss": true,
+                    "defaultOrderType": "limit",
+                    "mode": "research_guardrail"
+                  }
+                },
+                {
+                  "nodeId": "trade_signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "publishable": true,
+                    "signalSchema": "trade_signal_batch",
+                    "defaultQuantity": 1,
+                    "reviewRequired": true
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "mnq_5m_bars",
+                  "toNodeId": "intraday_indicator_features",
+                  "toInputKey": "bars",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "intraday_indicator_features",
+                  "toNodeId": "rsi_pivot_reversal_rules",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "rsi_pivot_reversal_rules",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "mnq_quote_snapshot",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "market",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "account_positions_snapshot",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "account",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "signal_guardrails",
+                  "toNodeId": "trade_signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                }
+              ],
+              "outputNodeId": null,
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "instrument": "futures",
+                "style": "reversal",
+                "direction": "long_short",
+                "reviewRequired": true
+              }
+            },
+            "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
+            "updatedAt": "2026-05-07T08:56:53.831557+00:00"
+          },
+          "metadata": {
+            "runId": "agent-run-dc55b6d4917e",
+            "presetId": "combined_rsi_pivot_reversal_mnq_5m"
+          },
+          "createdAt": "2026-05-07T08:56:53.888155+00:00"
+        }
+      ],
+      "createdAt": "2026-05-07T08:43:20.125479+00:00",
+      "updatedAt": "2026-05-07T08:56:53.916089+00:00"
+    },
+    {
+      "sessionId": "agent-session-187569c7117c",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-874002a7df",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-07T09:05:23.509681+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-2d4afb4a76",
+          "role": "user",
+          "content": "## 🧭 **MNQ 日内 Buy the Dip 策略蓝图**\n\n**目标：**\n在纳斯达克微型期货（MNQ）上，通过捕捉日内短期超跌反弹，实现稳定的中频收益。\n**频率：** 每天 1～3 次\n**风格：** 反向短线 / 均值回归\n**核心理念：** 小亏 + 高纪律 + 高频复利\n\n---\n\n### Ⅰ. 策略架构（Strategy Architecture）\n\n```mermaid\nflowchart TD\nA[监控行情流] --> B{触发条件成立?}\nB -->|否| A\nB -->|是| C[确认信号检测]\nC -->|通过| D[入场执行: Buy the Dip]\nC -->|未通过| A\nD --> E[止盈/止损监控]\nE -->|Hit Stop| F[记录亏损 -> 结束交易]\nE -->|Hit TP| G[记录盈利 -> 等待新信号]\nF --> H[更新日志与统计]\nG --> H\nH --> A\n```\n\n---\n\n### Ⅱ. 策略触发模块（Entry Conditions）\n\n| 模块         | 条件                               | 说明       |\n| :--------- | :------------------------------- | :------- |\n| **价格触发**   | 当前价格低于 VWAP 下轨 1.5×ATR           | 确认明显超跌   |\n| **RSI 信号** | RSI(14) < 25                     | 量化超卖状态   |\n| **成交量信号**  | 当前成交量 > 最近 20 根均值的 1.5 倍         | 市场情绪极端   |\n| **CVD 背离** | 价格创新低而 CVD 未创新低                  | 主动卖盘动能衰竭 |\n| **时间过滤**   | 仅限 9:30–10:30 与 15:00–16:00 (ET) | 避免中段无效震荡 |\n\n✅ **触发逻辑（简写）**\n\n```python\nif price < vwap - 1.5 * atr and rsi < 25 and cvd_divergence():\n    signal = \"BUY_DIP\"\n```\n\n---\n\n### Ⅲ. 确认与执行模块（Confirmation & Execution）\n\n| 类型         | 方法                                | 说明     |\n| :--------- | :-------------------------------- | :----- |\n| **反转确认**   | 当前K线为 Pinbar / Engulfing / Hammer | 捕捉底部形态 |\n| **成交密度确认** | Bid/Ask 比值 < 0.4 后恢复至 > 0.6       | 探底反转   |\n| **挂单执行**   | 限价单设在信号K线最低点上方2点                  | 控制滑点   |\n| **仓位规模**   | 固定风险模型：每单风险 ≤ 账户权益 × 0.5%         | 严控损失   |\n| **交易次数限制** | 每日 ≤ 3 次                          | 防止过度交易 |\n\n✅ **执行逻辑（伪代码）**\n\n```python\nrisk_per_trade = account_balance * 0.005\nstop_loss_points = 12\nposition_size = risk_per_trade / (stop_loss_points * mnq_tick_value)\nplace_limit_order(price=signal_low + 2, size=position_size)\n```\n\n---\n\n### Ⅳ. 出场与风控模块（Exit & Risk Control）\n\n| 类型           | 条件                         | 说明        |\n| :----------- | :------------------------- | :-------- |\n| **止损**       | 固定 10–15 点 或 结构低点下方 10 点   | 保证系统期望值为正 |\n| **止盈**       | 固定 R:R ≥ 1:1.2 或触及 VWAP 均线 | 动态平仓      |\n| **尾随止损（可选）** | 价格 > 入场价 + 12 点后，止损上移至盈亏平衡 | 锁定收益      |\n| **风控机制**     | 当天累计亏损 ≥ 账户 1% 时停止交易       | 限制情绪化复仇交易 |\n| **异常检测**     | 若波动率 > 2× 平均ATR 或 IV激增     | 自动暂停策略    |\n\n✅ **退出逻辑**\n\n```python\ntake_profit = entry_price + 15\nstop_loss = entry_price - 12\nif price >= take_profit or price <= stop_loss:\n    close_position()\n```\n\n---\n\n### Ⅴ. 绩效与优化指标（Performance Metrics）\n\n| 指标                    | 目标范围          | 优化方向           |\n| :-------------------- | :------------ | :------------- |\n| **胜率 (Win Rate)**     | 55–65%        | 通过CVD+VWAP过滤提升 |\n| **平均盈亏比 (R:R)**       | ≥ 1.2         | 固定止盈与短止损配合     |\n| **期望收益 (Expectancy)** | 每笔 ≥ +0.1R    | 形成长期正向期望       |\n| **日内最大亏损**            | ≤ 账户 1.0%     | 保护本金           |\n| **交易频率**              | 平均 1.5 次/日    | 保持高质量信号        |\n| **年化收益目标**            | 60%–120%（单账户） | 高纪律执行下实现       |\n\n---\n\n### ⚙️ 附：策略参数建议\n\n| 参数项      | 默认值                | 说明        |\n| :------- | :----------------- | :-------- |\n| ATR 长度   | 14                 | 波动基准      |\n| VWAP 重置  | 日内滚动               | 对应开盘至当前时间 |\n| RSI 超卖阈值 | 25                 | 可根据波动微调   |\n| 止损距离     | 10–15 点            | 结构化止损     |\n| 止盈距离     | 15–20 点            | 保证正期望     |\n| 最大持仓时间   | 30 分钟              | 超时退出      |\n| 过滤事件     | CPI、FOMC、公报发布前后1小时 | 暂停策略执行    |\n\n---\n\n### 🧠 结论总结\n\n> * **MNQ Buy the Dip 是一个高频中性偏多策略。**\n> * 其收益来源于**均值回归+微结构反弹**，不是趋势。\n> * 成功关键在于**固定频率（≤3次/天）**、**小止损**、**不摊平**。\n> * 在高波动但非单边的市场中（如FOMC前后、科技股震荡期）表现尤佳。\n> * 若结合 VWAP/CVD/ATR 通道信号 + 自动风控模块，可以达到准机构化的稳定收益率。",
+          "createdAt": "2026-05-07T09:05:23.569431+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-0ae8eab1d3",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-07T09:05:23.602464+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-db441cacd5",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-07T09:05:23.749512+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-67b8b3e7c6",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset validation failed after one repair pass: [{'severity': 'error', 'path': 'preset', 'message': \"2 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.1.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='quote', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\\nworkflow.executionProfile.subscriptionTargets.2.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='account_positions', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\"}]\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-07T09:06:25.874507+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-c813d44f7d",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_buy_the_dip_mean_reversion\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Buy the Dip Mean Reversion\",\"category\":\"signal\",\"description\":\"MNQ 5m intraday long-only mean reversion preset that looks for oversold VWAP/ATR deviation, RSI exhaustion, volume pressure, CVD divergence, reversal confirmation, and guardrailed limit-entry trade signal output.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"mean-reversion\",\"buy-the-dip\",\"rsi\",\"vwap\",\"atr\",\"draft\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"timeframe\",\"label\":\"Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"1m\",\"5m\",\"1h\",\"1d\"]},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"component\":\"number\",\"default\":300},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold Threshold\",\"component\":\"number\",\"default\":25},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"component\":\"number\",\"default\":14},{\"name\":\"vwapAtrDeviation\",\"label\":\"VWAP ATR Deviation\",\"component\":\"number\",\"default\":1.5},{\"name\":\"volumeLookbackBars\",\"label\":\"Volume Lookback Bars\",\"component\":\"number\",\"default\":20},{\"name\":\"volumeSpikeMultiplier\",\"label\":\"Volume Spike Multiplier\",\"component\":\"number\",\"default\":1.5},{\"name\":\"entryLimitOffsetPoints\",\"label\":\"Entry Limit Offset Points\",\"component\":\"number\",\"default\":2},{\"name\":\"stopLossPoints\",\"label\":\"Stop Loss Points\",\"component\":\"number\",\"default\":12},{\"name\":\"takeProfitPoints\",\"label\":\"Take Profit Points\",\"component\":\"number\",\"default\":15},{\"name\":\"breakevenTriggerPoints\",\"label\":\"Breakeven Trigger Points\",\"component\":\"number\",\"default\":12},{\"name\":\"maxHoldingMinutes\",\"label\":\"Max Holding Minutes\",\"component\":\"number\",\"default\":30},{\"name\":\"maxTradesPerDay\",\"label\":\"Max Trades Per Day\",\"component\":\"number\",\"default\":3},{\"name\":\"maxPositions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1}]},\"workflow\":{\"workflowId\":\"mnq_5m_buy_the_dip_mean_reversion\",\"name\":\"MNQ 5m Buy the Dip Mean Reversion\",\"category\":\"general\",\"description\":\"Draft research workflow for MNQ 5m long-only buy-the-dip mean reversion signal generation with quote and account guardrails.\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"mean-reversion\",\"research\"],\"status\":\"draft\",\"entryWorkflow\":true,\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"{{lookbackBars}} bars\",\"timezone\":\"America/New_York\",\"maxConcurrency\":1,\"subscriptionTargets\":[{\"subscriptionId\":\"mnq_5m_bars_subscription\",\"nodeId\":\"mnq_5m_bars\",\"symbol\":\"{{symbol}}\",\"stream\":\"bars\",\"timeframe\":\"{{timeframe}}\",\"historyLookback\":\"{{lookbackBars}} bars\",\"realtimeRequired\":false,\"metadata\":{\"instrument\":\"futures\",\"sourceNodeId\":\"mnq_5m_bars\"}},{\"subscriptionId\":\"mnq_quote_snapshot_subscription\",\"nodeId\":\"mnq_quote_snapshot\",\"symbol\":\"{{symbol}}\",\"stream\":\"quote\",\"timeframe\":null,\"historyLookback\":null,\"realtimeRequired\":false,\"metadata\":{\"instrument\":\"futures\",\"sourceNodeId\":\"mnq_quote_snapshot\"}},{\"subscriptionId\":\"account_positions_snapshot_subscription\",\"nodeId\":\"account_positions_snapshot\",\"symbol\":\"{{symbol}}\",\"stream\":\"account_positions\",\"timeframe\":null,\"historyLookback\":null,\"realtimeRequired\":false,\"metadata\":{\"instrument\":\"futures\",\"sourceNodeId\":\"account_positions_snapshot\"}}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true},\"nodes\":[{\"nodeId\":\"mnq_5m_bars\",\"type\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"description\":\"Historical 5m bars used for research-mode feature calculation.\",\"enabled\":true,\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\",\"instrument\":\"futures\",\"dataMode\":\"historical\"}},{\"nodeId\":\"mnq_quote_snapshot\",\"type\":\"source.market_quote\",\"title\":\"MNQ Quote Snapshot\",\"description\":\"Quote snapshot used by guardrails for execution-quality checks.\",\"enabled\":true,\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions_snapshot\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"description\":\"Account and position snapshot used by guardrails to prevent unsafe signal output.\",\"enabled\":true,\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"intraday_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"Intraday Indicator Features\",\"description\":\"Computes baseline RSI, ATR, and OHLCV-derived features for the mean reversion rule engine.\",\"enabled\":true,\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"atrLen\":\"{{atrLen}}\",\"hmaLen\":21,\"adxLen\":14,\"adxSmooth\":14,\"include\":[\"rsi\",\"atr\",\"ohlcv\",\"vwap_context\",\"volume_context\"]}},{\"nodeId\":\"buy_the_dip_signal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"Buy the Dip Signal Rules\",\"description\":\"Long-only mean reversion decision rules for oversold intraday reversal conditions.\",\"enabled\":true,\"config\":{\"strategyType\":\"mnq_5m_buy_the_dip_mean_reversion\",\"direction\":\"long_only\",\"entryRules\":[{\"side\":\"long\",\"orderType\":\"limit\",\"conditions\":[\"price below VWAP lower band by at least {{vwapAtrDeviation}} ATR\",\"RSI({{rsiLen}}) < {{rsiOversold}}\",\"current volume > {{volumeSpikeMultiplier}} × average volume over {{volumeLookbackBars}} bars\",\"price makes a lower low while CVD does not make a lower low\",\"session window allows entries\",\"reversal candle confirmation is present\",\"bid/ask recovery confirms selling pressure exhaustion\"],\"execution\":{\"limitReference\":\"signal_bar_low_plus_offset\",\"limitOffsetPoints\":\"{{entryLimitOffsetPoints}}\",\"reviewRequired\":true}}],\"exitRules\":[{\"side\":\"long\",\"conditions\":[\"fixed stop loss at approximately {{stopLossPoints}} points\",\"fixed take profit at approximately {{takeProfitPoints}} points\",\"optional profit exit when price reverts to VWAP midline\",\"move stop to breakeven after price advances {{breakevenTriggerPoints}} points\",\"time exit after {{maxHoldingMinutes}} minutes if no stop or target is reached\"]}],\"riskModel\":{\"maxTradesPerDay\":\"{{maxTradesPerDay}}\",\"maxPositions\":\"{{maxPositions}}\",\"riskPerTradePct\":0.5,\"dailyLossLimitPct\":1,\"allowAveragingDown\":false,\"requireLimitOrder\":true,\"requireStopLoss\":true,\"pauseDuringHighVolatility\":true,\"pauseAroundMajorNews\":true},\"sessionFilter\":{\"timezone\":\"America/New_York\",\"allowedWindows\":[\"09:30-10:30\",\"15:00-16:00\"]},\"guards\":[\"block entries outside configured intraday windows\",\"block entries without explicit stop loss\",\"block averaging down\",\"block signals when account position guardrail is exceeded\",\"keep workflow in research mode by default\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"description\":\"Filters decision output using quote and account snapshots before standardizing signal output.\",\"enabled\":true,\"config\":{\"maxPositions\":\"{{maxPositions}}\",\"allowNewPositions\":true,\"requireStopLoss\":true,\"defaultOrderType\":\"limit\",\"mode\":\"research_guardrail\",\"reviewRequired\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"description\":\"Standardized trade signal batch output for review and downstream paper workflow testing.\",\"enabled\":true,\"config\":{\"publishable\":true,\"signalSchema\":\"trade_signal_batch\",\"defaultQuantity\":1,\"reviewRequired\":true}}],\"edges\":[{\"fromNodeId\":\"mnq_5m_bars\",\"toNodeId\":\"intraday_indicator_features\",\"toInputKey\":\"bars\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"intraday_indicator_features\",\"toNodeId\":\"buy_the_dip_signal_rules\",\"toInputKey\":\"features\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"buy_the_dip_signal_rules\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"mnq_quote_snapshot\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"account_positions_snapshot\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"signal_guardrails\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\",\"fromPath\":\"$.data\"}],\"outputNodeId\":\"trade_signal_batch\",\"layout\":{},\"settings\":{},\"metadata\":{\"instrument\":\"futures\",\"style\":\"mean_reversion\",\"direction\":\"long_only\",\"timeframe\":\"5m\",\"reviewRequired\":true,\"defaultMode\":\"research\",\"riskProfile\":\"draft_research_only\"}}},\"summary\":\"已修正 source 节点边的 fromPath 为 $.data，并生成 MNQ 5m Buy the Dip 均值回归研究模式 Preset。\"}",
+          "createdAt": "2026-05-07T09:08:45.103584+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-45407a9922",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': \"2 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.1.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='quote', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\\nworkflow.executionProfile.subscriptionTargets.2.stream\\n  Input should be 'bars', 'ticker', 'dom', 'news', 'calendar' or 'custom' [type=literal_error, input_value='account_positions', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.12/v/literal_error\"}]。请修正后重新发送。",
+          "createdAt": "2026-05-07T09:08:45.168258+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-2710d93184",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"mnq_5m_buy_the_dip_mean_reversion\",\"version\":\"1.0.0\",\"name\":\"MNQ 5m Buy the Dip Mean Reversion\",\"category\":\"signal\",\"description\":\"MNQ 5m intraday long-only mean reversion preset that looks for oversold VWAP/ATR deviation, RSI exhaustion, volume pressure, CVD divergence, reversal confirmation, and guardrailed limit-entry trade signal output.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"mean-reversion\",\"buy-the-dip\",\"rsi\",\"vwap\",\"atr\",\"draft\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"timeframe\",\"label\":\"Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"1m\",\"5m\",\"1h\",\"1d\"]},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"component\":\"number\",\"default\":300},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold Threshold\",\"component\":\"number\",\"default\":25},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"component\":\"number\",\"default\":14},{\"name\":\"vwapAtrDeviation\",\"label\":\"VWAP ATR Deviation\",\"component\":\"number\",\"default\":1.5},{\"name\":\"volumeLookbackBars\",\"label\":\"Volume Lookback Bars\",\"component\":\"number\",\"default\":20},{\"name\":\"volumeSpikeMultiplier\",\"label\":\"Volume Spike Multiplier\",\"component\":\"number\",\"default\":1.5},{\"name\":\"entryLimitOffsetPoints\",\"label\":\"Entry Limit Offset Points\",\"component\":\"number\",\"default\":2},{\"name\":\"stopLossPoints\",\"label\":\"Stop Loss Points\",\"component\":\"number\",\"default\":12},{\"name\":\"takeProfitPoints\",\"label\":\"Take Profit Points\",\"component\":\"number\",\"default\":15},{\"name\":\"breakevenTriggerPoints\",\"label\":\"Breakeven Trigger Points\",\"component\":\"number\",\"default\":12},{\"name\":\"maxHoldingMinutes\",\"label\":\"Max Holding Minutes\",\"component\":\"number\",\"default\":30},{\"name\":\"maxTradesPerDay\",\"label\":\"Max Trades Per Day\",\"component\":\"number\",\"default\":3},{\"name\":\"maxPositions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1}]},\"workflow\":{\"workflowId\":\"mnq_5m_buy_the_dip_mean_reversion\",\"name\":\"MNQ 5m Buy the Dip Mean Reversion\",\"category\":\"general\",\"description\":\"Draft research workflow for MNQ 5m long-only buy-the-dip mean reversion signal generation with quote and account guardrails.\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"mean-reversion\",\"research\"],\"status\":\"draft\",\"entryWorkflow\":true,\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"{{lookbackBars}} bars\",\"timezone\":\"America/New_York\",\"maxConcurrency\":1,\"subscriptionTargets\":[{\"subscriptionId\":\"mnq_5m_bars_subscription\",\"nodeId\":\"mnq_5m_bars\",\"symbol\":\"{{symbol}}\",\"stream\":\"bars\",\"timeframe\":\"{{timeframe}}\",\"historyLookback\":\"{{lookbackBars}} bars\",\"realtimeRequired\":false,\"metadata\":{\"instrument\":\"futures\",\"sourceNodeId\":\"mnq_5m_bars\"}},{\"subscriptionId\":\"mnq_ticker_snapshot_subscription\",\"nodeId\":\"mnq_quote_snapshot\",\"symbol\":\"{{symbol}}\",\"stream\":\"ticker\",\"timeframe\":null,\"historyLookback\":null,\"realtimeRequired\":false,\"metadata\":{\"instrument\":\"futures\",\"sourceNodeId\":\"mnq_quote_snapshot\",\"snapshotKind\":\"quote\"}},{\"subscriptionId\":\"account_positions_snapshot_subscription\",\"nodeId\":\"account_positions_snapshot\",\"symbol\":\"{{symbol}}\",\"stream\":\"custom\",\"timeframe\":null,\"historyLookback\":null,\"realtimeRequired\":false,\"metadata\":{\"instrument\":\"futures\",\"sourceNodeId\":\"account_positions_snapshot\",\"snapshotKind\":\"account_positions\"}}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true},\"nodes\":[{\"nodeId\":\"mnq_5m_bars\",\"type\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"description\":\"Historical 5m bars used for research-mode feature calculation.\",\"enabled\":true,\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\",\"instrument\":\"futures\",\"dataMode\":\"historical\"}},{\"nodeId\":\"mnq_quote_snapshot\",\"type\":\"source.market_quote\",\"title\":\"MNQ Quote Snapshot\",\"description\":\"Ticker/quote snapshot used by guardrails for execution-quality checks.\",\"enabled\":true,\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions_snapshot\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"description\":\"Account and position snapshot used by guardrails to prevent unsafe signal output.\",\"enabled\":true,\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"intraday_indicator_features\",\"type\":\"feature.indicator_pack\",\"title\":\"Intraday Indicator Features\",\"description\":\"Computes baseline RSI, ATR, and OHLCV-derived features for the mean reversion rule engine.\",\"enabled\":true,\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"atrLen\":\"{{atrLen}}\",\"hmaLen\":21,\"adxLen\":14,\"adxSmooth\":14,\"include\":[\"rsi\",\"atr\",\"ohlcv\",\"vwap_context\",\"volume_context\"]}},{\"nodeId\":\"buy_the_dip_signal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"Buy the Dip Signal Rules\",\"description\":\"Long-only mean reversion decision rules for oversold intraday reversal conditions.\",\"enabled\":true,\"config\":{\"strategyType\":\"mnq_5m_buy_the_dip_mean_reversion\",\"direction\":\"long_only\",\"entryRules\":[{\"side\":\"long\",\"orderType\":\"limit\",\"conditions\":[\"price below VWAP lower band by at least {{vwapAtrDeviation}} ATR\",\"RSI({{rsiLen}}) < {{rsiOversold}}\",\"current volume > {{volumeSpikeMultiplier}} × average volume over {{volumeLookbackBars}} bars\",\"price makes a lower low while CVD does not make a lower low\",\"session window allows entries\",\"reversal candle confirmation is present\",\"bid/ask recovery confirms selling pressure exhaustion\"],\"execution\":{\"limitReference\":\"signal_bar_low_plus_offset\",\"limitOffsetPoints\":\"{{entryLimitOffsetPoints}}\",\"reviewRequired\":true}}],\"exitRules\":[{\"side\":\"long\",\"conditions\":[\"fixed stop loss at approximately {{stopLossPoints}} points\",\"fixed take profit at approximately {{takeProfitPoints}} points\",\"optional profit exit when price reverts to VWAP midline\",\"move stop to breakeven after price advances {{breakevenTriggerPoints}} points\",\"time exit after {{maxHoldingMinutes}} minutes if no stop or target is reached\"]}],\"riskModel\":{\"maxTradesPerDay\":\"{{maxTradesPerDay}}\",\"maxPositions\":\"{{maxPositions}}\",\"riskPerTradePct\":0.5,\"dailyLossLimitPct\":1,\"allowAveragingDown\":false,\"requireLimitOrder\":true,\"requireStopLoss\":true,\"pauseDuringHighVolatility\":true,\"pauseAroundMajorNews\":true},\"sessionFilter\":{\"timezone\":\"America/New_York\",\"allowedWindows\":[\"09:30-10:30\",\"15:00-16:00\"]},\"guards\":[\"block entries outside configured intraday windows\",\"block entries without explicit stop loss\",\"block averaging down\",\"block signals when account position guardrail is exceeded\",\"keep workflow in research mode by default\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"description\":\"Filters decision output using quote and account snapshots before standardizing signal output.\",\"enabled\":true,\"config\":{\"maxPositions\":\"{{maxPositions}}\",\"allowNewPositions\":true,\"requireStopLoss\":true,\"defaultOrderType\":\"limit\",\"mode\":\"research_guardrail\",\"reviewRequired\":true}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"description\":\"Standardized trade signal batch output for review and downstream paper workflow testing.\",\"enabled\":true,\"config\":{\"publishable\":true,\"signalSchema\":\"trade_signal_batch\",\"defaultQuantity\":1,\"reviewRequired\":true}}],\"edges\":[{\"fromNodeId\":\"mnq_5m_bars\",\"toNodeId\":\"intraday_indicator_features\",\"toInputKey\":\"bars\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"intraday_indicator_features\",\"toNodeId\":\"buy_the_dip_signal_rules\",\"toInputKey\":\"features\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"buy_the_dip_signal_rules\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"mnq_quote_snapshot\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"account_positions_snapshot\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\",\"fromPath\":\"$.data\"},{\"fromNodeId\":\"signal_guardrails\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\",\"fromPath\":\"$.data\"}],\"outputNodeId\":\"trade_signal_batch\",\"layout\":{},\"settings\":{},\"metadata\":{\"instrument\":\"futures\",\"style\":\"mean_reversion\",\"direction\":\"long_only\",\"timeframe\":\"5m\",\"reviewRequired\":true,\"defaultMode\":\"research\",\"riskProfile\":\"draft_research_only\"}}},\"summary\":\"已将 quote 修正为 ticker，将 account_positions 修正为 custom，并保持 source 节点与 subscriptionTargets 对齐。\"}",
+          "createdAt": "2026-05-07T09:09:51.190666+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-060c9fd41e",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-07T09:09:51.690672+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-c84197f6bb",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-07T09:10:02.464230+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-0dc4068822",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-07T09:10:02.520449+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-f1dd976199",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：MNQ 5m Buy the Dip Mean Reversion Workflow。",
+          "createdAt": "2026-05-07T09:10:02.821906+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        }
+      ],
+      "state": "workflow_ready",
+      "artifacts": [
+        {
+          "artifactId": "artifact-f50068557f",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "MNQ 日内 Buy the Dip 策略：在 MNQ 5m 周期中捕捉日内短期超跌后的均值回归反弹机会。策略核心是等待价格明显偏离 VWAP、RSI 深度超卖、成交量放大、CVD 出现卖压衰竭背离，并经过反转K线和盘口恢复确认后，以限价单做多。该策略不是趋势跟随，而是纪律化的日内反向短线/均值回归策略。",
+            "market": {
+              "symbols": [
+                "MNQ"
+              ],
+              "instrument": "futures"
+            },
+            "strategy": {
+              "style": "mean_reversion",
+              "direction": "long_only",
+              "timeframe": "5m"
+            },
+            "rules": {
+              "entry": [
+                "价格触发：当前价格低于 VWAP 下轨 1.5×ATR，表示价格出现明显日内超跌。",
+                "RSI 过滤：RSI(14) < 25，用于确认进入深度超卖区域。",
+                "成交量过滤：当前成交量大于最近 20 根K线平均成交量的 1.5 倍，表示市场出现极端情绪或抛售放量。",
+                "CVD 背离：价格创新低，但 CVD 未创新低，表示主动卖盘动能可能衰竭。",
+                "时间过滤：仅在美东时间 9:30–10:30 与 15:00–16:00 允许触发信号，避免日内中段低质量震荡。",
+                "反转确认：触发条件成立后，需要当前K线出现 Pinbar、Engulfing 或 Hammer 等底部反转形态。",
+                "盘口确认：Bid/Ask 比值先低于 0.4 后恢复到高于 0.6，表示探底后买盘恢复。",
+                "执行方式：确认通过后，在信号K线最低点上方 2 点挂买入限价单，控制滑点。"
+              ],
+              "exit": [
+                "固定止损：默认止损距离约 12 点，也可使用 10–15 点区间。",
+                "结构止损：可将止损设置在反转结构低点下方约 10 点，避免正常波动扫损。",
+                "固定止盈：默认止盈距离约 15 点，也可使用 15–20 点区间。",
+                "盈亏比要求：每笔交易目标 R:R 不低于 1:1.2。",
+                "动态止盈：价格触及 VWAP 均线时可作为获利平仓条件。",
+                "尾随保护：当价格相对入场价上涨超过 12 点后，可将止损上移至盈亏平衡。",
+                "时间退出：最大持仓时间为 30 分钟，超时未达止盈或止损则退出。"
+              ],
+              "risk": [
+                "单笔风险不超过账户权益的 0.5%。",
+                "每日最多交易 3 次，防止过度交易。",
+                "当天累计亏损达到或超过账户权益 1% 时，停止当日交易。",
+                "禁止摊平亏损仓位，策略只允许纪律化单次 Buy the Dip 入场。",
+                "当波动率超过平均 ATR 的 2 倍或 IV 明显激增时，自动暂停策略。",
+                "CPI、FOMC 或重要公报发布前后 1 小时暂停策略执行。",
+                "该策略适合高波动但非单边下跌的市场环境，不适合在强趋势下盲目抄底。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": 3,
+              "session": "09:30-10:30 ET; 15:00-16:00 ET"
+            },
+            "notes": [
+              "策略频率目标为每天 1–3 次，平均约 1.5 次/日。",
+              "目标胜率为 55%–65%，主要依赖 CVD、VWAP、RSI 与成交量过滤提升信号质量。",
+              "期望每笔交易收益不低于 +0.1R。",
+              "核心收益来源是均值回归与微结构反弹，不是趋势延续。",
+              "默认参数：ATR 长度 14，RSI 超卖阈值 25，VWAP 使用日内滚动重置，止损 10–15 点，止盈 15–20 点，最大持仓 30 分钟。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-f8d488c872d1"
+          },
+          "createdAt": "2026-05-07T09:05:23.718444+00:00"
+        },
+        {
+          "artifactId": "artifact-44b86a4851",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "preset": {
+              "id": "mnq_5m_buy_the_dip_mean_reversion",
+              "version": "1.0.0",
+              "name": "MNQ 5m Buy the Dip Mean Reversion",
+              "category": "signal",
+              "description": "MNQ 5m intraday long-only mean reversion preset that looks for oversold VWAP/ATR deviation, RSI exhaustion, volume pressure, CVD divergence, reversal confirmation, and guardrailed limit-entry trade signal output.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "source": "agent",
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "mean-reversion",
+                "buy-the-dip",
+                "rsi",
+                "vwap",
+                "atr",
+                "draft"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 300
+                  },
+                  {
+                    "name": "rsiLen",
+                    "label": "RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsiOversold",
+                    "label": "RSI Oversold Threshold",
+                    "component": "number",
+                    "default": 25
+                  },
+                  {
+                    "name": "atrLen",
+                    "label": "ATR Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "vwapAtrDeviation",
+                    "label": "VWAP ATR Deviation",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "volumeLookbackBars",
+                    "label": "Volume Lookback Bars",
+                    "component": "number",
+                    "default": 20
+                  },
+                  {
+                    "name": "volumeSpikeMultiplier",
+                    "label": "Volume Spike Multiplier",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "entryLimitOffsetPoints",
+                    "label": "Entry Limit Offset Points",
+                    "component": "number",
+                    "default": 2
+                  },
+                  {
+                    "name": "stopLossPoints",
+                    "label": "Stop Loss Points",
+                    "component": "number",
+                    "default": 12
+                  },
+                  {
+                    "name": "takeProfitPoints",
+                    "label": "Take Profit Points",
+                    "component": "number",
+                    "default": 15
+                  },
+                  {
+                    "name": "breakevenTriggerPoints",
+                    "label": "Breakeven Trigger Points",
+                    "component": "number",
+                    "default": 12
+                  },
+                  {
+                    "name": "maxHoldingMinutes",
+                    "label": "Max Holding Minutes",
+                    "component": "number",
+                    "default": 30
+                  },
+                  {
+                    "name": "maxTradesPerDay",
+                    "label": "Max Trades Per Day",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "maxPositions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "mnq_5m_buy_the_dip_mean_reversion",
+                "name": "MNQ 5m Buy the Dip Mean Reversion",
+                "category": "general",
+                "description": "Draft research workflow for MNQ 5m long-only buy-the-dip mean reversion signal generation with quote and account guardrails.",
+                "tags": [
+                  "mnq",
+                  "futures",
+                  "5m",
+                  "mean-reversion",
+                  "research"
+                ],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookbackBars}} bars",
+                  "timezone": "America/New_York",
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": "mnq_5m_bars_subscription",
+                      "nodeId": "mnq_5m_bars",
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{timeframe}}",
+                      "historyLookback": "{{lookbackBars}} bars",
+                      "realtimeRequired": false,
+                      "metadata": {
+                        "instrument": "futures",
+                        "sourceNodeId": "mnq_5m_bars"
+                      }
+                    },
+                    {
+                      "subscriptionId": "mnq_ticker_snapshot_subscription",
+                      "nodeId": "mnq_quote_snapshot",
+                      "symbol": "{{symbol}}",
+                      "stream": "ticker",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": false,
+                      "metadata": {
+                        "instrument": "futures",
+                        "sourceNodeId": "mnq_quote_snapshot",
+                        "snapshotKind": "quote"
+                      }
+                    },
+                    {
+                      "subscriptionId": "account_positions_snapshot_subscription",
+                      "nodeId": "account_positions_snapshot",
+                      "symbol": "{{symbol}}",
+                      "stream": "custom",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": false,
+                      "metadata": {
+                        "instrument": "futures",
+                        "sourceNodeId": "account_positions_snapshot",
+                        "snapshotKind": "account_positions"
+                      }
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "mnq_5m_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "description": "Historical 5m bars used for research-mode feature calculation.",
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookbackBars}}",
+                      "instrument": "futures",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "mnq_quote_snapshot",
+                    "type": "source.market_quote",
+                    "title": "MNQ Quote Snapshot",
+                    "description": "Ticker/quote snapshot used by guardrails for execution-quality checks.",
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions_snapshot",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "description": "Account and position snapshot used by guardrails to prevent unsafe signal output.",
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "intraday_indicator_features",
+                    "type": "feature.indicator_pack",
+                    "title": "Intraday Indicator Features",
+                    "description": "Computes baseline RSI, ATR, and OHLCV-derived features for the mean reversion rule engine.",
+                    "enabled": true,
+                    "config": {
+                      "rsiLen": "{{rsiLen}}",
+                      "atrLen": "{{atrLen}}",
+                      "hmaLen": 21,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "ohlcv",
+                        "vwap_context",
+                        "volume_context"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "buy_the_dip_signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Buy the Dip Signal Rules",
+                    "description": "Long-only mean reversion decision rules for oversold intraday reversal conditions.",
+                    "enabled": true,
+                    "config": {
+                      "strategyType": "mnq_5m_buy_the_dip_mean_reversion",
+                      "direction": "long_only",
+                      "entryRules": [
+                        {
+                          "side": "long",
+                          "orderType": "limit",
+                          "conditions": [
+                            "price below VWAP lower band by at least {{vwapAtrDeviation}} ATR",
+                            "RSI({{rsiLen}}) < {{rsiOversold}}",
+                            "current volume > {{volumeSpikeMultiplier}} × average volume over {{volumeLookbackBars}} bars",
+                            "price makes a lower low while CVD does not make a lower low",
+                            "session window allows entries",
+                            "reversal candle confirmation is present",
+                            "bid/ask recovery confirms selling pressure exhaustion"
+                          ],
+                          "execution": {
+                            "limitReference": "signal_bar_low_plus_offset",
+                            "limitOffsetPoints": "{{entryLimitOffsetPoints}}",
+                            "reviewRequired": true
+                          }
+                        }
+                      ],
+                      "exitRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "fixed stop loss at approximately {{stopLossPoints}} points",
+                            "fixed take profit at approximately {{takeProfitPoints}} points",
+                            "optional profit exit when price reverts to VWAP midline",
+                            "move stop to breakeven after price advances {{breakevenTriggerPoints}} points",
+                            "time exit after {{maxHoldingMinutes}} minutes if no stop or target is reached"
+                          ]
+                        }
+                      ],
+                      "riskModel": {
+                        "maxTradesPerDay": "{{maxTradesPerDay}}",
+                        "maxPositions": "{{maxPositions}}",
+                        "riskPerTradePct": 0.5,
+                        "dailyLossLimitPct": 1,
+                        "allowAveragingDown": false,
+                        "requireLimitOrder": true,
+                        "requireStopLoss": true,
+                        "pauseDuringHighVolatility": true,
+                        "pauseAroundMajorNews": true
+                      },
+                      "sessionFilter": {
+                        "timezone": "America/New_York",
+                        "allowedWindows": [
+                          "09:30-10:30",
+                          "15:00-16:00"
+                        ]
+                      },
+                      "guards": [
+                        "block entries outside configured intraday windows",
+                        "block entries without explicit stop loss",
+                        "block averaging down",
+                        "block signals when account position guardrail is exceeded",
+                        "keep workflow in research mode by default"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "description": "Filters decision output using quote and account snapshots before standardizing signal output.",
+                    "enabled": true,
+                    "config": {
+                      "maxPositions": "{{maxPositions}}",
+                      "allowNewPositions": true,
+                      "requireStopLoss": true,
+                      "defaultOrderType": "limit",
+                      "mode": "research_guardrail",
+                      "reviewRequired": true
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": "Standardized trade signal batch output for review and downstream paper workflow testing.",
+                    "enabled": true,
+                    "config": {
+                      "publishable": true,
+                      "signalSchema": "trade_signal_batch",
+                      "defaultQuantity": 1,
+                      "reviewRequired": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "mnq_5m_bars",
+                    "toNodeId": "intraday_indicator_features",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "intraday_indicator_features",
+                    "toNodeId": "buy_the_dip_signal_rules",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "buy_the_dip_signal_rules",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "mnq_quote_snapshot",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "account_positions_snapshot",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "signal_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  }
+                ],
+                "outputNodeId": "trade_signal_batch",
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "instrument": "futures",
+                  "style": "mean_reversion",
+                  "direction": "long_only",
+                  "timeframe": "5m",
+                  "reviewRequired": true,
+                  "defaultMode": "research",
+                  "riskProfile": "draft_research_only"
+                }
+              }
+            },
+            "summary": "已将 quote 修正为 ticker，将 account_positions 修正为 custom，并保持 source 节点与 subscriptionTargets 对齐。"
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-07T09:09:51.528806+00:00"
+        },
+        {
+          "artifactId": "artifact-9c619dc3b4",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": true,
+            "presetId": "mnq_5m_buy_the_dip_mean_reversion",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "mnq_5m_buy_the_dip_mean_reversion",
+              "version": "1.0.0",
+              "name": "MNQ 5m Buy the Dip Mean Reversion",
+              "category": "signal",
+              "description": "MNQ 5m intraday long-only mean reversion preset that looks for oversold VWAP/ATR deviation, RSI exhaustion, volume pressure, CVD divergence, reversal confirmation, and guardrailed limit-entry trade signal output.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "mean-reversion",
+                "buy-the-dip",
+                "rsi",
+                "vwap",
+                "atr",
+                "draft"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 300
+                  },
+                  {
+                    "name": "rsiLen",
+                    "label": "RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsiOversold",
+                    "label": "RSI Oversold Threshold",
+                    "component": "number",
+                    "default": 25
+                  },
+                  {
+                    "name": "atrLen",
+                    "label": "ATR Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "vwapAtrDeviation",
+                    "label": "VWAP ATR Deviation",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "volumeLookbackBars",
+                    "label": "Volume Lookback Bars",
+                    "component": "number",
+                    "default": 20
+                  },
+                  {
+                    "name": "volumeSpikeMultiplier",
+                    "label": "Volume Spike Multiplier",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "entryLimitOffsetPoints",
+                    "label": "Entry Limit Offset Points",
+                    "component": "number",
+                    "default": 2
+                  },
+                  {
+                    "name": "stopLossPoints",
+                    "label": "Stop Loss Points",
+                    "component": "number",
+                    "default": 12
+                  },
+                  {
+                    "name": "takeProfitPoints",
+                    "label": "Take Profit Points",
+                    "component": "number",
+                    "default": 15
+                  },
+                  {
+                    "name": "breakevenTriggerPoints",
+                    "label": "Breakeven Trigger Points",
+                    "component": "number",
+                    "default": 12
+                  },
+                  {
+                    "name": "maxHoldingMinutes",
+                    "label": "Max Holding Minutes",
+                    "component": "number",
+                    "default": 30
+                  },
+                  {
+                    "name": "maxTradesPerDay",
+                    "label": "Max Trades Per Day",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "maxPositions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "mnq_5m_buy_the_dip_mean_reversion",
+                "name": "MNQ 5m Buy the Dip Mean Reversion",
+                "category": "general",
+                "description": "Draft research workflow for MNQ 5m long-only buy-the-dip mean reversion signal generation with quote and account guardrails.",
+                "tags": [
+                  "mnq",
+                  "futures",
+                  "5m",
+                  "mean-reversion",
+                  "research"
+                ],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookbackBars}} bars",
+                  "timezone": "America/New_York",
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": "mnq_5m_bars_subscription",
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{timeframe}}",
+                      "historyLookback": "{{lookbackBars}} bars",
+                      "realtimeRequired": false,
+                      "metadata": {
+                        "instrument": "futures",
+                        "sourceNodeId": "mnq_5m_bars"
+                      }
+                    },
+                    {
+                      "subscriptionId": "mnq_ticker_snapshot_subscription",
+                      "symbol": "{{symbol}}",
+                      "stream": "ticker",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": false,
+                      "metadata": {
+                        "instrument": "futures",
+                        "sourceNodeId": "mnq_quote_snapshot",
+                        "snapshotKind": "quote"
+                      }
+                    },
+                    {
+                      "subscriptionId": "account_positions_snapshot_subscription",
+                      "symbol": "{{symbol}}",
+                      "stream": "custom",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": false,
+                      "metadata": {
+                        "instrument": "futures",
+                        "sourceNodeId": "account_positions_snapshot",
+                        "snapshotKind": "account_positions"
+                      }
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "mnq_5m_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "description": "Historical 5m bars used for research-mode feature calculation.",
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookbackBars}}",
+                      "instrument": "futures",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "mnq_quote_snapshot",
+                    "type": "source.market_quote",
+                    "title": "MNQ Quote Snapshot",
+                    "description": "Ticker/quote snapshot used by guardrails for execution-quality checks.",
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions_snapshot",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "description": "Account and position snapshot used by guardrails to prevent unsafe signal output.",
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "intraday_indicator_features",
+                    "type": "feature.indicator_pack",
+                    "title": "Intraday Indicator Features",
+                    "description": "Computes baseline RSI, ATR, and OHLCV-derived features for the mean reversion rule engine.",
+                    "enabled": true,
+                    "config": {
+                      "rsiLen": "{{rsiLen}}",
+                      "atrLen": "{{atrLen}}",
+                      "hmaLen": 21,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "ohlcv",
+                        "vwap_context",
+                        "volume_context"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "buy_the_dip_signal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Buy the Dip Signal Rules",
+                    "description": "Long-only mean reversion decision rules for oversold intraday reversal conditions.",
+                    "enabled": true,
+                    "config": {
+                      "strategyType": "mnq_5m_buy_the_dip_mean_reversion",
+                      "direction": "long_only",
+                      "entryRules": [
+                        {
+                          "side": "long",
+                          "orderType": "limit",
+                          "conditions": [
+                            "price below VWAP lower band by at least {{vwapAtrDeviation}} ATR",
+                            "RSI({{rsiLen}}) < {{rsiOversold}}",
+                            "current volume > {{volumeSpikeMultiplier}} × average volume over {{volumeLookbackBars}} bars",
+                            "price makes a lower low while CVD does not make a lower low",
+                            "session window allows entries",
+                            "reversal candle confirmation is present",
+                            "bid/ask recovery confirms selling pressure exhaustion"
+                          ],
+                          "execution": {
+                            "limitReference": "signal_bar_low_plus_offset",
+                            "limitOffsetPoints": "{{entryLimitOffsetPoints}}",
+                            "reviewRequired": true
+                          }
+                        }
+                      ],
+                      "exitRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "fixed stop loss at approximately {{stopLossPoints}} points",
+                            "fixed take profit at approximately {{takeProfitPoints}} points",
+                            "optional profit exit when price reverts to VWAP midline",
+                            "move stop to breakeven after price advances {{breakevenTriggerPoints}} points",
+                            "time exit after {{maxHoldingMinutes}} minutes if no stop or target is reached"
+                          ]
+                        }
+                      ],
+                      "riskModel": {
+                        "maxTradesPerDay": "{{maxTradesPerDay}}",
+                        "maxPositions": "{{maxPositions}}",
+                        "riskPerTradePct": 0.5,
+                        "dailyLossLimitPct": 1,
+                        "allowAveragingDown": false,
+                        "requireLimitOrder": true,
+                        "requireStopLoss": true,
+                        "pauseDuringHighVolatility": true,
+                        "pauseAroundMajorNews": true
+                      },
+                      "sessionFilter": {
+                        "timezone": "America/New_York",
+                        "allowedWindows": [
+                          "09:30-10:30",
+                          "15:00-16:00"
+                        ]
+                      },
+                      "guards": [
+                        "block entries outside configured intraday windows",
+                        "block entries without explicit stop loss",
+                        "block averaging down",
+                        "block signals when account position guardrail is exceeded",
+                        "keep workflow in research mode by default"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "description": "Filters decision output using quote and account snapshots before standardizing signal output.",
+                    "enabled": true,
+                    "config": {
+                      "maxPositions": "{{maxPositions}}",
+                      "allowNewPositions": true,
+                      "requireStopLoss": true,
+                      "defaultOrderType": "limit",
+                      "mode": "research_guardrail",
+                      "reviewRequired": true
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": "Standardized trade signal batch output for review and downstream paper workflow testing.",
+                    "enabled": true,
+                    "config": {
+                      "publishable": true,
+                      "signalSchema": "trade_signal_batch",
+                      "defaultQuantity": 1,
+                      "reviewRequired": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "mnq_5m_bars",
+                    "toNodeId": "intraday_indicator_features",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "intraday_indicator_features",
+                    "toNodeId": "buy_the_dip_signal_rules",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "buy_the_dip_signal_rules",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "mnq_quote_snapshot",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "account_positions_snapshot",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "signal_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  }
+                ],
+                "outputNodeId": "trade_signal_batch",
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "instrument": "futures",
+                  "style": "mean_reversion",
+                  "direction": "long_only",
+                  "timeframe": "5m",
+                  "reviewRequired": true,
+                  "defaultMode": "research",
+                  "riskProfile": "draft_research_only"
+                }
+              },
+              "source": "agent",
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-07T09:09:51.528966+00:00"
+        },
+        {
+          "artifactId": "artifact-5c7ddfc4f4",
+          "type": "workflow_summary",
+          "title": "Workflow Summary",
+          "content": {
+            "presetId": "mnq_5m_buy_the_dip_mean_reversion",
+            "workflow": {
+              "workflowId": "wf-861dcaa55c",
+              "name": "MNQ 5m Buy the Dip Mean Reversion Workflow",
+              "category": "general",
+              "description": "Draft research workflow for MNQ 5m long-only buy-the-dip mean reversion signal generation with quote and account guardrails.",
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "mean-reversion",
+                "research"
+              ],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "timeframe": "{{timeframe}}",
+                "duration": "{{lookbackBars}} bars",
+                "timezone": "America/New_York",
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": "{{SYMBOL}}:bars:{{timeframe}}",
+                    "symbol": "{{symbol}}",
+                    "stream": "bars",
+                    "timeframe": "{{timeframe}}",
+                    "historyLookback": "{{lookbackBars}} bars",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": true
+              },
+              "nodes": [
+                {
+                  "nodeId": "mnq_5m_bars",
+                  "type": "source.market_bars",
+                  "title": "MNQ 5m Bars",
+                  "description": "Historical 5m bars used for research-mode feature calculation.",
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "lookbackBars": "{{lookbackBars}}",
+                    "instrument": "futures",
+                    "dataMode": "historical"
+                  }
+                },
+                {
+                  "nodeId": "mnq_quote_snapshot",
+                  "type": "source.market_quote",
+                  "title": "MNQ Quote Snapshot",
+                  "description": "Ticker/quote snapshot used by guardrails for execution-quality checks.",
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "futures",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "account_positions_snapshot",
+                  "type": "source.account_positions",
+                  "title": "Account Positions Snapshot",
+                  "description": "Account and position snapshot used by guardrails to prevent unsafe signal output.",
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "futures",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "intraday_indicator_features",
+                  "type": "feature.indicator_pack",
+                  "title": "Intraday Indicator Features",
+                  "description": "Computes baseline RSI, ATR, and OHLCV-derived features for the mean reversion rule engine.",
+                  "enabled": true,
+                  "config": {
+                    "rsiLen": "{{rsiLen}}",
+                    "atrLen": "{{atrLen}}",
+                    "hmaLen": 21,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "include": [
+                      "rsi",
+                      "atr",
+                      "ohlcv",
+                      "vwap_context",
+                      "volume_context"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "buy_the_dip_signal_rules",
+                  "type": "decision.signal_rule_engine",
+                  "title": "Buy the Dip Signal Rules",
+                  "description": "Long-only mean reversion decision rules for oversold intraday reversal conditions.",
+                  "enabled": true,
+                  "config": {
+                    "strategyType": "mnq_5m_buy_the_dip_mean_reversion",
+                    "direction": "long_only",
+                    "entryRules": [
+                      {
+                        "side": "long",
+                        "orderType": "limit",
+                        "conditions": [
+                          "price below VWAP lower band by at least {{vwapAtrDeviation}} ATR",
+                          "RSI({{rsiLen}}) < {{rsiOversold}}",
+                          "current volume > {{volumeSpikeMultiplier}} × average volume over {{volumeLookbackBars}} bars",
+                          "price makes a lower low while CVD does not make a lower low",
+                          "session window allows entries",
+                          "reversal candle confirmation is present",
+                          "bid/ask recovery confirms selling pressure exhaustion"
+                        ],
+                        "execution": {
+                          "limitReference": "signal_bar_low_plus_offset",
+                          "limitOffsetPoints": "{{entryLimitOffsetPoints}}",
+                          "reviewRequired": true
+                        }
+                      }
+                    ],
+                    "exitRules": [
+                      {
+                        "side": "long",
+                        "conditions": [
+                          "fixed stop loss at approximately {{stopLossPoints}} points",
+                          "fixed take profit at approximately {{takeProfitPoints}} points",
+                          "optional profit exit when price reverts to VWAP midline",
+                          "move stop to breakeven after price advances {{breakevenTriggerPoints}} points",
+                          "time exit after {{maxHoldingMinutes}} minutes if no stop or target is reached"
+                        ]
+                      }
+                    ],
+                    "riskModel": {
+                      "maxTradesPerDay": "{{maxTradesPerDay}}",
+                      "maxPositions": "{{maxPositions}}",
+                      "riskPerTradePct": 0.5,
+                      "dailyLossLimitPct": 1,
+                      "allowAveragingDown": false,
+                      "requireLimitOrder": true,
+                      "requireStopLoss": true,
+                      "pauseDuringHighVolatility": true,
+                      "pauseAroundMajorNews": true
+                    },
+                    "sessionFilter": {
+                      "timezone": "America/New_York",
+                      "allowedWindows": [
+                        "09:30-10:30",
+                        "15:00-16:00"
+                      ]
+                    },
+                    "guards": [
+                      "block entries outside configured intraday windows",
+                      "block entries without explicit stop loss",
+                      "block averaging down",
+                      "block signals when account position guardrail is exceeded",
+                      "keep workflow in research mode by default"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "signal_guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Signal Guardrails",
+                  "description": "Filters decision output using quote and account snapshots before standardizing signal output.",
+                  "enabled": true,
+                  "config": {
+                    "maxPositions": "{{maxPositions}}",
+                    "allowNewPositions": true,
+                    "requireStopLoss": true,
+                    "defaultOrderType": "limit",
+                    "mode": "research_guardrail",
+                    "reviewRequired": true
+                  }
+                },
+                {
+                  "nodeId": "trade_signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": "Standardized trade signal batch output for review and downstream paper workflow testing.",
+                  "enabled": true,
+                  "config": {
+                    "publishable": true,
+                    "signalSchema": "trade_signal_batch",
+                    "defaultQuantity": 1,
+                    "reviewRequired": true
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "mnq_5m_bars",
+                  "toNodeId": "intraday_indicator_features",
+                  "toInputKey": "bars",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "intraday_indicator_features",
+                  "toNodeId": "buy_the_dip_signal_rules",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "buy_the_dip_signal_rules",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "mnq_quote_snapshot",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "market",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "account_positions_snapshot",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "account",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "signal_guardrails",
+                  "toNodeId": "trade_signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                }
+              ],
+              "outputNodeId": "trade_signal_batch",
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "instrument": "futures",
+                "style": "mean_reversion",
+                "direction": "long_only",
+                "timeframe": "5m",
+                "reviewRequired": true,
+                "defaultMode": "research",
+                "riskProfile": "draft_research_only"
+              }
+            },
+            "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
+            "updatedAt": "2026-05-07T09:10:02.703900+00:00"
+          },
+          "metadata": {
+            "runId": "agent-run-a5468efebb85",
+            "presetId": "mnq_5m_buy_the_dip_mean_reversion"
+          },
+          "createdAt": "2026-05-07T09:10:02.776922+00:00"
+        }
+      ],
+      "createdAt": "2026-05-07T09:05:23.481337+00:00",
+      "updatedAt": "2026-05-07T09:10:02.821906+00:00"
     }
   ],
-  "updatedAt": "2026-05-07T08:00:01.198039+00:00"
+  "updatedAt": "2026-05-07T09:10:02.822946+00:00"
 }

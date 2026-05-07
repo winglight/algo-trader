@@ -49,7 +49,17 @@
         "online": false,
         "lastSyncedAt": "2026-05-07T08:21:36.844Z"
       }
+    },
+    {
+      "workflowId": "wf-bffbe35b6a",
+      "binding": {
+        "strategyId": "23",
+        "strategyName": "MNQ 5m Buy the Dip Mean Reversion",
+        "templateId": "stage_graph_spec",
+        "online": true,
+        "lastSyncedAt": "2026-05-07T09:17:24.242Z"
+      }
     }
   ],
-  "updatedAt": "2026-05-07T08:21:36.863666+00:00"
+  "updatedAt": "2026-05-07T09:17:24.379825+00:00"
 }

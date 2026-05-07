@@ -1,8 +1,3 @@
-太好了 👍
-下面是完整的 **《MNQ 日内 Buy the Dip 策略蓝图（Blueprint）》**，结构化为 5 大部分，可直接用于你的 **ibbot 策略模块设计文档 / TradingView 策略脚本开发**。
-
----
-
 ## 🧭 **MNQ 日内 Buy the Dip 策略蓝图**
 
 **目标：**
@@ -120,18 +115,6 @@ if price >= take_profit or price <= stop_loss:
 
 ---
 
-### 🧩 VI. 进阶增强（可加入 ibbot / TradingView）
-
-| 模块            | 功能             | 技术说明                            |
-| :------------ | :------------- | :------------------------------ |
-| **CVD 数据订阅**  | 订阅市场买卖量差分      | 参考 ibbot.market_data.dom_stream |
-| **动态ATR通道**   | 自适应波动带         | 结合 InfluxDB 存储的实时ATR            |
-| **VWAP 反转标识** | 计算价格偏离度        | 用于确认回归区间                        |
-| **策略日志模块**    | 记录入场、出场、止损、盈亏比 | ibbot.strategy.logger           |
-| **风控监控模块**    | 自动检测连续亏损天数     | ibbot.risk.guard                |
-
----
-
 ### 🧠 结论总结
 
 > * **MNQ Buy the Dip 是一个高频中性偏多策略。**
@@ -140,10 +123,3 @@ if price >= take_profit or price <= stop_loss:
 > * 在高波动但非单边的市场中（如FOMC前后、科技股震荡期）表现尤佳。
 > * 若结合 VWAP/CVD/ATR 通道信号 + 自动风控模块，可以达到准机构化的稳定收益率。
 
----
-
-是否希望我下一步帮你：
-1️⃣ 输出 **TradingView PineScript v5 策略版本**（可直接回测），或
-2️⃣ 输出 **ibbot Python 策略模板**（含 websocket 数据接入与下单逻辑）？
-
-可以选一个方向，我帮你生成代码骨架。

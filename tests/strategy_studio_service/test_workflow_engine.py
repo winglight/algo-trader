@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -439,6 +440,19 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     coded_signal = next(node for node in installed.workflow.nodes if node.node_id == "coded-signal")
     assert "executionFeatures" in str(coded_signal.config.get("sourceCode") or "")
     assert "trendFeatures" in str(coded_signal.config.get("sourceCode") or "")
+
+    installed_with_defaults = await service.create_workflow_from_preset(
+        StrategyStudioWorkflowFromPresetRequest(
+            presetId="trend_coded",
+            name="Installed Trend Tracker Defaults",
+        )
+    )
+    assert installed_with_defaults.workflow.execution_profile.symbol == "MNQ"
+    assert installed_with_defaults.workflow.execution_profile.timeframe == "5m"
+    assert "{{symbol}}" not in json.dumps(
+        installed_with_defaults.workflow.model_dump(by_alias=True),
+        ensure_ascii=False,
+    )
 
 
 @pytest.mark.asyncio

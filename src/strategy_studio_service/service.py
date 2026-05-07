@@ -261,6 +261,26 @@ def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -
     return value
 
 
+def _merge_preset_default_parameters(
+    preset: StrategyStudioPreset,
+    overrides: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    merged: dict[str, Any] = {}
+    fields = preset.parameters.get("fields")
+    if isinstance(fields, Sequence) and not isinstance(fields, (str, bytes, bytearray)):
+        for field in fields:
+            if not isinstance(field, Mapping):
+                continue
+            name = str(field.get("name") or "").strip()
+            if not name or field.get("default") is None:
+                continue
+            merged[name] = field.get("default")
+    if isinstance(overrides, Mapping):
+        for key, value in overrides.items():
+            merged[str(key)] = value
+    return merged
+
+
 def _increment_semver_patch(version: str | None) -> str:
     token = str(version or "1.0.0").strip() or "1.0.0"
     parts = token.split(".")
@@ -738,14 +758,18 @@ class StrategyStudioService:
         if self._preset_store is None:
             raise KeyError(request.preset_id)
         preset = self._preset_store.get_preset(request.preset_id)
+        resolved_parameters = _merge_preset_default_parameters(
+            preset,
+            request.parameters,
+        )
         workflow_payload = _deep_apply_template_parameters(
             preset.workflow.model_dump(by_alias=True),
-            request.parameters,
+            resolved_parameters,
         )
         workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
         workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
         workflow.name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else f"{preset.name} Workflow"
-        self._sync_execution_profile_from_preset_parameters(workflow, request.parameters)
+        self._sync_execution_profile_from_preset_parameters(workflow, resolved_parameters)
         workspace_id = request.workspace_id or self._workspace_store.selected_workspace_id
         if workspace_id is None:
             created = await self.create_workflow(
