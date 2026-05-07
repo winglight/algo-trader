@@ -263,9 +263,13 @@ async def get_strategy_spec_summary(
 async def list_strategy_spec_deployments(
     request: Request,
     workspace_id: str | None = None,
+    workflow_id: str | None = None,
 ) -> StrategyStudioSpecDeploymentListResponse:
     try:
-        return _get_service(request).list_spec_deployments(workspace_id=workspace_id)
+        return _get_service(request).list_spec_deployments(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found") from exc
 

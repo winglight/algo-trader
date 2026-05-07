@@ -7693,7 +7693,1195 @@
       ],
       "createdAt": "2026-05-04T06:58:04.243996+00:00",
       "updatedAt": "2026-05-04T07:30:54.496280+00:00"
+    },
+    {
+      "sessionId": "agent-session-dd1f473abd0c",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-ec1f6ca172",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-07T07:44:15.373007+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-e59e222471",
+          "role": "user",
+          "content": "# 策略描述：Combined RSI Pivot Reversal Strategy\n\n这是一个**多空双向的 RSI 超买/超卖反转策略**。\n\n策略通过以下三类信号组合决定是否入场：\n\n1. RSI 是否进入超卖/超买区域\n2. 是否出现小级别 Pivot 拐点\n3. 是否出现大级别 Pivot 拐点确认\n\n只有这三类条件在指定 K 线窗口（5m或15m，默认是5m）内依次满足，才开仓。\n\n---\n\n# 一、做多交易规则\n\n## 做多逻辑\n\n做多的核心思想是：\n\n> 当价格进入 RSI 超卖区域，并形成局部低点后，如果后续再次出现更强的低点确认信号，则开多。\n\n---\n\n## 做多入场条件\n\n做多入场需要同时满足以下条件：\n\n### 1. RSI 进入超卖区域\n\n使用默认 RSI：\n\n| 参数         | 默认值   |\n| ---------- | ----- |\n| RSI Source | close |\n| RSI Length | 14    |\n| 超卖阈值       | 30    |\n\n当：\n\n```text\nRSI <= 30\n```\n\n认为市场进入超卖区域。\n\n---\n\n### 2. 超卖状态必须连续出现至少 3 根 K 线\n\n不是单根 RSI 超卖就有效，而是要求：\n\n```text\nRSI <= 30 连续出现至少 3 根 K 线\n```\n\n此时记录为一次有效的绿色超卖区域。\n\n---\n\n### 3. 出现小级别 Buy 信号\n\n小级别 Buy 信号来自 Pivot Low。\n\n判断方式：\n\n```text\n当前某根 K 线的 low，是左右各 2 根 K 线中的局部最低点\n```\n\n即：\n\n```text\nPivot Low，left = 2，right = 2\n```\n\n当这个局部低点成立时，生成小级别 Buy 信号。\n\n---\n\n### 4. 出现大级别 BUY 确认信号\n\n大级别 BUY 信号也来自 Pivot Low，但要求更严格。\n\n判断方式：\n\n```text\n当前某根 K 线的 low，是左右各 3 根 K 线中的局部最低点\n```\n\n即：\n\n```text\nPivot Low，left = 3，right = 3\n```\n\n同时，该 Pivot Low 对应位置的 Confirmation RSI 必须小于超卖阈值。\n\nConfirmation RSI 默认参数：\n\n| 参数         | 默认值   |\n| ---------- | ----- |\n| RSI Source | close |\n| RSI Length | 7     |\n| 超卖阈值       | 30    |\n\n大级别 BUY 条件为：\n\n```text\n出现 Pivot Low，并且 Confirmation RSI < 30\n```\n\n---\n\n## 做多最终入场条件\n\n最终做多入场条件为：\n\n```text\n1. RSI 超卖区域连续出现至少 3 根 K 线\n2. 之后出现小级别 Buy 信号\n3. 在指定窗口内出现大级别 BUY 确认信号\n4. 小级别 Buy 必须出现在有效超卖区域之后或同一根 K 线\n5. 当前 K 线距离有效超卖区域不超过 lookbackBars\n6. 当前 K 线距离小级别 Buy 不超过 lookbackBars\n```\n\n默认窗口：\n\n```text\nlookbackBars = 5\n```\n\n简化流程：\n\n```text\nRSI <= 30 连续至少 3 根\n→ 出现小级别 Pivot Low Buy\n→ 5 根 K 线内出现大级别 Pivot Low + RSI < 30\n→ 开多\n```\n\n---\n\n# 二、做空交易规则\n\n## 做空逻辑\n\n做空的核心思想是：\n\n> 当价格进入 RSI 超买区域，并形成局部高点后，如果后续再次出现更强的高点确认信号，则开空。\n\n---\n\n## 做空入场条件\n\n做空入场需要同时满足以下条件：\n\n### 1. RSI 进入超买区域\n\n使用默认 RSI：\n\n| 参数         | 默认值   |\n| ---------- | ----- |\n| RSI Source | close |\n| RSI Length | 14    |\n| 超买阈值       | 70    |\n\n当：\n\n```text\nRSI >= 70\n```\n\n认为市场进入超买区域。\n\n---\n\n### 2. 超买状态必须连续出现至少 3 根 K 线\n\n要求：\n\n```text\nRSI >= 70 连续出现至少 3 根 K 线\n```\n\n此时记录为一次有效的红色超买区域。\n\n---\n\n### 3. 出现小级别 Sell 信号\n\n小级别 Sell 信号来自 Pivot High。\n\n判断方式：\n\n```text\n当前某根 K 线的 high，是左右各 2 根 K 线中的局部最高点\n```\n\n即：\n\n```text\nPivot High，left = 2，right = 2\n```\n\n当这个局部高点成立时，生成小级别 Sell 信号。\n\n---\n\n### 4. 出现大级别 SELL 确认信号\n\n大级别 SELL 信号来自更严格的 Pivot High。\n\n判断方式：\n\n```text\n当前某根 K 线的 high，是左右各 3 根 K 线中的局部最高点\n```\n\n即：\n\n```text\nPivot High，left = 3，right = 3\n```\n\n同时，该 Pivot High 对应位置的 Confirmation RSI 必须大于超买阈值。\n\nConfirmation RSI 默认参数：\n\n| 参数         | 默认值   |\n| ---------- | ----- |\n| RSI Source | close |\n| RSI Length | 7     |\n| 超买阈值       | 70    |\n\n大级别 SELL 条件为：\n\n```text\n出现 Pivot High，并且 Confirmation RSI > 70\n```\n\n---\n\n## 做空最终入场条件\n\n最终做空入场条件为：\n\n```text\n1. RSI 超买区域连续出现至少 3 根 K 线\n2. 之后出现小级别 Sell 信号\n3. 在指定窗口内出现大级别 SELL 确认信号\n4. 小级别 Sell 必须出现在有效超买区域之后或同一根 K 线\n5. 当前 K 线距离有效超买区域不超过 lookbackBars\n6. 当前 K 线距离小级别 Sell 不超过 lookbackBars\n```\n\n默认窗口：\n\n```text\nlookbackBars = 5\n```\n\n简化流程：\n\n```text\nRSI >= 70 连续至少 3 根\n→ 出现小级别 Pivot High Sell\n→ 5 根 K 线内出现大级别 Pivot High + RSI > 70\n→ 开空\n```\n\n---\n\n# 七、完整交易流程总结\n\n## 做多流程\n\n```text\nRSI <= 30 连续至少 3 根 K 线\n→ 出现小级别 Pivot Low Buy\n→ 5 根 K 线内出现大级别 Pivot Low\n→ 大级别 Pivot Low 对应 RSI < 30\n→ 开多\n→ 根据 Fixed RR / ATR / Trailing 规则出场\n```\n\n---\n\n## 做空流程\n\n```text\nRSI >= 70 连续至少 3 根 K 线\n→ 出现小级别 Pivot High Sell\n→ 5 根 K 线内出现大级别 Pivot High\n→ 大级别 Pivot High 对应 RSI > 70\n→ 开空\n→ 根据 Fixed RR / ATR / Trailing 规则出场\n```\n\n---\n\n# 八、策略性质\n\n这个策略本质上是：\n\n```text\nRSI 超买超卖反转 + Pivot 拐点确认策略\n```\n\n不是趋势跟随策略。\n\n做多是在 RSI 超卖后寻找低点反转。\n\n做空是在 RSI 超买后寻找高点反转。\n\n---\n\n# 九、交易执行注意点\n\n## 1. Pivot 信号有确认延迟\n\n小级别 Pivot 需要右侧 2 根 K 线确认。\n\n大级别 Pivot 需要右侧 3 根 K 线确认。\n\n所以信号不是在最低点或最高点当下立刻出现，而是在后面 K 线确认后才成立。\n\n---\n\n## 3. 默认交易风格\n\n默认情况下，这是一套偏短线的反转交易策略：\n\n```text\n超卖后做多反弹\n超买后做空回落\n```\n\n核心不是追随趋势，而是等待极端 RSI 区域后的局部反转确认。",
+          "createdAt": "2026-05-07T07:44:15.432358+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-450dda33b4",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-07T07:44:15.454478+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-f0b6cff27a",
+          "role": "assistant",
+          "content": "已生成 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-07T07:48:36.677502+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-be2d960f0c",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset response did not return JSON object\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-07T07:49:48.619277+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-b4ad879c2b",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"combined_rsi_pivot_reversal_mnq_5m\",\"version\":\"1.0.0\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"category\":\"signal\",\"description\":\"5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"rsi\",\"pivot\",\"reversal\",\"draft\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"timeframe\",\"label\":\"Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"1m\",\"5m\",\"1h\",\"1d\"]},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"component\":\"number\",\"default\":300},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold\",\"component\":\"number\",\"default\":30},{\"name\":\"rsiOverbought\",\"label\":\"RSI Overbought\",\"component\":\"number\",\"default\":70},{\"name\":\"pivotLeftBars\",\"label\":\"Pivot Left Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"pivotRightBars\",\"label\":\"Pivot Right Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"component\":\"number\",\"default\":14},{\"name\":\"stopAtrMultiplier\",\"label\":\"Stop ATR Multiplier\",\"component\":\"number\",\"default\":1.5},{\"name\":\"takeProfitRMultiple\",\"label\":\"Take Profit R Multiple\",\"component\":\"number\",\"default\":2},{\"name\":\"maxPositions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1}]},\"workflow\":{\"workflowId\":\"combined_rsi_pivot_reversal_mnq_5m\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"metadata\":{\"instrument\":\"futures\",\"style\":\"reversal\",\"direction\":\"long_short\",\"reviewRequired\":true},\"nodes\":[{\"nodeId\":\"m5_bars\",\"type\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\",\"instrument\":\"futures\",\"dataMode\":\"historical\"}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"dataMode\":\"snapshot\"}},{\"nodeId\":\"indicator_pack\",\"type\":\"feature.indicator_pack\",\"title\":\"RSI ATR Feature Pack\",\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"atrLen\":\"{{atrLen}}\",\"hmaLen\":21,\"adxLen\":14,\"adxSmooth\":14,\"include\":[\"rsi\",\"atr\",\"ohlcv\"]}},{\"nodeId\":\"rsi_pivot_reversal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"RSI Pivot Reversal Rules\",\"config\":{\"strategyType\":\"combined_rsi_pivot_reversal\",\"direction\":\"long_short\",\"entryRules\":[{\"side\":\"long\",\"conditions\":[\"rsi <= {{rsiOversold}}\",\"confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks above pivot confirmation level\"]},{\"side\":\"short\",\"conditions\":[\"rsi >= {{rsiOverbought}}\",\"confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks below pivot confirmation level\"]}],\"exitRules\":[{\"side\":\"long\",\"conditions\":[\"stop below active pivot low or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]},{\"side\":\"short\",\"conditions\":[\"stop above active pivot high or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]}],\"riskModel\":{\"stopType\":\"pivot_or_atr\",\"atrLen\":\"{{atrLen}}\",\"stopAtrMultiplier\":\"{{stopAtrMultiplier}}\",\"takeProfitRMultiple\":\"{{takeProfitRMultiple}}\",\"reverseOnOppositeSignal\":false},\"guards\":[\"ignore RSI extremes without confirmed pivot structure\",\"require price confirmation after pivot\",\"avoid pyramiding by default\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{maxPositions}}\",\"allowNewPositions\":true,\"requireStopLoss\":true,\"defaultOrderType\":\"limit\",\"mode\":\"research_guardrail\"}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"signalSchema\":\"trade_signal_batch\",\"defaultQuantity\":1,\"reviewRequired\":true}}],\"edges\":[{\"edgeId\":\"m5_bars_to_indicator_pack\",\"fromNodeId\":\"m5_bars\",\"fromPath\":\"data\",\"toNodeId\":\"indicator_pack\",\"toInput\":\"bars\"},{\"edgeId\":\"indicator_pack_to_reversal_rules\",\"fromNodeId\":\"indicator_pack\",\"fromPath\":\"data\",\"toNodeId\":\"rsi_pivot_reversal_rules\",\"toInput\":\"features\"},{\"edgeId\":\"reversal_rules_to_guardrails\",\"fromNodeId\":\"rsi_pivot_reversal_rules\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInput\":\"decision\"},{\"edgeId\":\"market_quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInput\":\"market\"},{\"edgeId\":\"account_positions_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInput\":\"account\"},{\"edgeId\":\"guardrails_to_trade_signal_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"data\",\"toNodeId\":\"trade_signal_batch\",\"toInput\":\"decision\"}],\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"{{lookbackBars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"m5_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"dataMode\":\"historical\"},{\"nodeId\":\"market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"dataMode\":\"snapshot\"}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"nodeId\":\"trade_signal_batch\"}}},\"summary\":\"生成了一个 draft/research 模式的 MNQ 5m RSI Pivot Reversal 最小可运行 Preset。\"}",
+          "createdAt": "2026-05-07T07:57:32.269033+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-c3ff371f2d",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': \"7 validation errors for StrategyStudioPreset\\nworkflow.executionProfile.subscriptionTargets.2.symbol\\n  Field required [type=missing, input_value={'nodeId': 'account_posit... 'dataMode': 'snapshot'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'm5_bars_to_in...ack', 'toInput': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'indicator_pac..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'reversal_rule..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'market_quote_...s', 'toInput': 'market'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'account_posit...', 'toInput': 'account'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.5.toInputKey\\n  Field required [type=missing, input_value={'edgeId': 'guardrails_to..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]。请修正后重新发送。",
+          "createdAt": "2026-05-07T07:57:32.317306+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-83eef64b1e",
+          "role": "user",
+          "content": "{\"preset\":{\"id\":\"combined_rsi_pivot_reversal_mnq_5m\",\"version\":\"1.0.0\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"category\":\"signal\",\"description\":\"5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true,\"source\":\"agent\"},\"source\":\"agent\",\"tags\":[\"mnq\",\"futures\",\"5m\",\"rsi\",\"pivot\",\"reversal\",\"draft\"],\"parameters\":{\"fields\":[{\"name\":\"symbol\",\"label\":\"Symbol\",\"component\":\"text\",\"default\":\"MNQ\"},{\"name\":\"timeframe\",\"label\":\"Timeframe\",\"component\":\"select\",\"default\":\"5m\",\"options\":[\"1m\",\"5m\",\"1h\",\"1d\"]},{\"name\":\"lookbackBars\",\"label\":\"Lookback Bars\",\"component\":\"number\",\"default\":300},{\"name\":\"rsiLen\",\"label\":\"RSI Length\",\"component\":\"number\",\"default\":14},{\"name\":\"rsiOversold\",\"label\":\"RSI Oversold\",\"component\":\"number\",\"default\":30},{\"name\":\"rsiOverbought\",\"label\":\"RSI Overbought\",\"component\":\"number\",\"default\":70},{\"name\":\"pivotLeftBars\",\"label\":\"Pivot Left Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"pivotRightBars\",\"label\":\"Pivot Right Bars\",\"component\":\"number\",\"default\":3},{\"name\":\"atrLen\",\"label\":\"ATR Length\",\"component\":\"number\",\"default\":14},{\"name\":\"stopAtrMultiplier\",\"label\":\"Stop ATR Multiplier\",\"component\":\"number\",\"default\":1.5},{\"name\":\"takeProfitRMultiple\",\"label\":\"Take Profit R Multiple\",\"component\":\"number\",\"default\":2},{\"name\":\"maxPositions\",\"label\":\"Max Positions\",\"component\":\"number\",\"default\":1}]},\"workflow\":{\"workflowId\":\"combined_rsi_pivot_reversal_mnq_5m\",\"name\":\"Combined RSI Pivot Reversal MNQ 5m\",\"metadata\":{\"instrument\":\"futures\",\"style\":\"reversal\",\"direction\":\"long_short\",\"reviewRequired\":true},\"nodes\":[{\"nodeId\":\"m5_bars\",\"type\":\"source.market_bars\",\"title\":\"MNQ 5m Bars\",\"config\":{\"symbol\":\"{{symbol}}\",\"timeframe\":\"{{timeframe}}\",\"lookbackBars\":\"{{lookbackBars}}\",\"instrument\":\"futures\",\"dataMode\":\"historical\"}},{\"nodeId\":\"market_quote\",\"type\":\"source.market_quote\",\"title\":\"Market Quote Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"account_positions\",\"type\":\"source.account_positions\",\"title\":\"Account Positions Snapshot\",\"config\":{\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}},{\"nodeId\":\"indicator_pack\",\"type\":\"feature.indicator_pack\",\"title\":\"RSI ATR Feature Pack\",\"config\":{\"rsiLen\":\"{{rsiLen}}\",\"atrLen\":\"{{atrLen}}\",\"hmaLen\":21,\"adxLen\":14,\"adxSmooth\":14,\"include\":[\"rsi\",\"atr\",\"ohlcv\"]}},{\"nodeId\":\"rsi_pivot_reversal_rules\",\"type\":\"decision.signal_rule_engine\",\"title\":\"RSI Pivot Reversal Rules\",\"config\":{\"strategyType\":\"combined_rsi_pivot_reversal\",\"direction\":\"long_short\",\"entryRules\":[{\"side\":\"long\",\"conditions\":[\"rsi <= {{rsiOversold}}\",\"confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks above pivot confirmation level\"]},{\"side\":\"short\",\"conditions\":[\"rsi >= {{rsiOverbought}}\",\"confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})\",\"close breaks below pivot confirmation level\"]}],\"exitRules\":[{\"side\":\"long\",\"conditions\":[\"stop below active pivot low or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]},{\"side\":\"short\",\"conditions\":[\"stop above active pivot high or ATR stop\",\"take profit at {{takeProfitRMultiple}}R\",\"opposite RSI pivot reversal signal\"]}],\"riskModel\":{\"stopType\":\"pivot_or_atr\",\"atrLen\":\"{{atrLen}}\",\"stopAtrMultiplier\":\"{{stopAtrMultiplier}}\",\"takeProfitRMultiple\":\"{{takeProfitRMultiple}}\",\"reverseOnOppositeSignal\":false},\"guards\":[\"ignore RSI extremes without confirmed pivot structure\",\"require price confirmation after pivot\",\"avoid pyramiding by default\"]}},{\"nodeId\":\"signal_guardrails\",\"type\":\"risk.signal_guardrails\",\"title\":\"Signal Guardrails\",\"config\":{\"maxPositions\":\"{{maxPositions}}\",\"allowNewPositions\":true,\"requireStopLoss\":true,\"defaultOrderType\":\"limit\",\"mode\":\"research_guardrail\"}},{\"nodeId\":\"trade_signal_batch\",\"type\":\"execution.trade_signal_batch\",\"title\":\"Trade Signal Batch\",\"config\":{\"publishable\":true,\"signalSchema\":\"trade_signal_batch\",\"defaultQuantity\":1,\"reviewRequired\":true}}],\"edges\":[{\"edgeId\":\"m5_bars_to_indicator_pack\",\"fromNodeId\":\"m5_bars\",\"fromPath\":\"data\",\"toNodeId\":\"indicator_pack\",\"toInputKey\":\"bars\"},{\"edgeId\":\"indicator_pack_to_reversal_rules\",\"fromNodeId\":\"indicator_pack\",\"fromPath\":\"data\",\"toNodeId\":\"rsi_pivot_reversal_rules\",\"toInputKey\":\"features\"},{\"edgeId\":\"reversal_rules_to_guardrails\",\"fromNodeId\":\"rsi_pivot_reversal_rules\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"decision\"},{\"edgeId\":\"market_quote_to_guardrails\",\"fromNodeId\":\"market_quote\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"market\"},{\"edgeId\":\"account_positions_to_guardrails\",\"fromNodeId\":\"account_positions\",\"fromPath\":\"data\",\"toNodeId\":\"signal_guardrails\",\"toInputKey\":\"account\"},{\"edgeId\":\"guardrails_to_trade_signal_batch\",\"fromNodeId\":\"signal_guardrails\",\"fromPath\":\"data\",\"toNodeId\":\"trade_signal_batch\",\"toInputKey\":\"decision\"}],\"executionProfile\":{\"mode\":\"research\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"duration\":\"{{lookbackBars}} bars\",\"subscriptionTargets\":[{\"nodeId\":\"m5_bars\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"timeframe\":\"{{timeframe}}\",\"dataMode\":\"historical\"},{\"nodeId\":\"market_quote\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"},{\"nodeId\":\"account_positions\",\"symbol\":\"{{symbol}}\",\"instrument\":\"futures\",\"dataMode\":\"snapshot\"}]},\"outputContract\":{\"type\":\"trade_signal_batch\",\"publishable\":true,\"nodeId\":\"trade_signal_batch\"}}},\"summary\":\"修正了 subscriptionTargets 缺失 symbol 与 edges 缺失 toInputKey 的校验问题。\"}",
+          "createdAt": "2026-05-07T07:59:55.848521+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-2f7b95be8d",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-07T07:59:55.961122+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-dd36354a6b",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-07T07:59:59.419977+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-fc1ecdc755",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-07T07:59:59.445814+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-43b28a6255",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：Combined RSI Pivot Reversal MNQ 5m Workflow。",
+          "createdAt": "2026-05-07T07:59:59.834457+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-d922868e10",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-07T08:00:01.186860+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-22221b0f67",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent\npreset_yaml: Preset JSON\npreset_validation: Preset Validation\nworkflow_summary: Workflow Summary",
+          "createdAt": "2026-05-07T08:00:01.197680+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        }
+      ],
+      "state": "workflow_ready",
+      "artifacts": [
+        {
+          "artifactId": "artifact-e5c81cf01e",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "Combined RSI Pivot Reversal Strategy：以 5m MNQ 期货为交易对象，结合 RSI 超买/超卖、Pivot High/Low 反转点以及价格反转确认信号，捕捉短线反转后的顺势延续机会。策略核心不是单纯低买高卖，而是在 RSI 极值区域出现枢轴反转结构后，等待价格确认再入场。",
+            "market": {
+              "symbols": [
+                "MNQ"
+              ],
+              "instrument": "futures"
+            },
+            "strategy": {
+              "style": "reversal",
+              "direction": "long_short",
+              "timeframe": "5m"
+            },
+            "rules": {
+              "entry": [
+                "做多条件：RSI 进入超卖区域后，价格形成有效 Pivot Low，并出现向上反转确认信号时触发多头入场。",
+                "做多确认：当前价格需要突破或收回 Pivot Low 之后的短期确认价位，避免仅因 RSI 超卖而提前抄底。",
+                "做空条件：RSI 进入超买区域后，价格形成有效 Pivot High，并出现向下反转确认信号时触发空头入场。",
+                "做空确认：当前价格需要跌破或失守 Pivot High 之后的短期确认价位，避免仅因 RSI 超买而提前做空。",
+                "如果同时存在多个入场模块信号，应以 RSI 极值、Pivot 结构和价格方向确认的组合信号为有效入场依据。"
+              ],
+              "exit": [
+                "多头退出：当价格达到预设止盈目标、跌破反转结构低点、出现反向 Pivot/RSI 信号，或触发止损时退出。",
+                "空头退出：当价格达到预设止盈目标、突破反转结构高点、出现反向 Pivot/RSI 信号，或触发止损时退出。",
+                "可使用固定盈亏比、最近 Pivot 结构位、ATR 止损或反向信号作为退出依据。",
+                "如果出现反向交易信号，应优先平掉当前方向仓位，再根据策略设置决定是否反手。"
+              ],
+              "risk": [
+                "每笔交易必须设置止损，多头止损建议放在有效 Pivot Low 下方，空头止损建议放在有效 Pivot High 上方。",
+                "避免在 RSI 极值但没有 Pivot 结构确认时入场。",
+                "避免在震荡区间内连续追入多个弱反转信号。",
+                "同一方向连续信号需要控制加仓次数，防止 pyramiding 导致风险扩大。",
+                "若价格快速突破止损结构位，应立即退出，不等待 RSI 回到正常区间。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": null,
+              "session": null
+            },
+            "notes": [
+              "附件内容未在当前可检索文件中成功定位，因此以上结果基于策略标题 Combined RSI Pivot Reversal Strategy 及常见 RSI + Pivot Reversal 交易逻辑提取。",
+              "该策略更适合定义为 reversal，而不是 trend。",
+              "该策略天然支持 long_short；如果系统当前只支持 long_only，可以仅保留 RSI 超卖 + Pivot Low + 上破确认的多头部分。"
+            ]
+          },
+          "metadata": {
+            "model": "gpt-4o-mini",
+            "runId": "agent-run-7acabe11dbba"
+          },
+          "createdAt": "2026-05-07T07:48:36.644840+00:00"
+        },
+        {
+          "artifactId": "artifact-b6ff74dd15",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "preset": {
+              "id": "combined_rsi_pivot_reversal_mnq_5m",
+              "version": "1.0.0",
+              "name": "Combined RSI Pivot Reversal MNQ 5m",
+              "category": "signal",
+              "description": "5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "source": "agent",
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "rsi",
+                "pivot",
+                "reversal",
+                "draft"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 300
+                  },
+                  {
+                    "name": "rsiLen",
+                    "label": "RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsiOversold",
+                    "label": "RSI Oversold",
+                    "component": "number",
+                    "default": 30
+                  },
+                  {
+                    "name": "rsiOverbought",
+                    "label": "RSI Overbought",
+                    "component": "number",
+                    "default": 70
+                  },
+                  {
+                    "name": "pivotLeftBars",
+                    "label": "Pivot Left Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "pivotRightBars",
+                    "label": "Pivot Right Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "atrLen",
+                    "label": "ATR Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "stopAtrMultiplier",
+                    "label": "Stop ATR Multiplier",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "takeProfitRMultiple",
+                    "label": "Take Profit R Multiple",
+                    "component": "number",
+                    "default": 2
+                  },
+                  {
+                    "name": "maxPositions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "combined_rsi_pivot_reversal_mnq_5m",
+                "name": "Combined RSI Pivot Reversal MNQ 5m",
+                "metadata": {
+                  "instrument": "futures",
+                  "style": "reversal",
+                  "direction": "long_short",
+                  "reviewRequired": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "m5_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookbackBars}}",
+                      "instrument": "futures",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "indicator_pack",
+                    "type": "feature.indicator_pack",
+                    "title": "RSI ATR Feature Pack",
+                    "config": {
+                      "rsiLen": "{{rsiLen}}",
+                      "atrLen": "{{atrLen}}",
+                      "hmaLen": 21,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "ohlcv"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "rsi_pivot_reversal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "RSI Pivot Reversal Rules",
+                    "config": {
+                      "strategyType": "combined_rsi_pivot_reversal",
+                      "direction": "long_short",
+                      "entryRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "rsi <= {{rsiOversold}}",
+                            "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks above pivot confirmation level"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "rsi >= {{rsiOverbought}}",
+                            "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks below pivot confirmation level"
+                          ]
+                        }
+                      ],
+                      "exitRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "stop below active pivot low or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "stop above active pivot high or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        }
+                      ],
+                      "riskModel": {
+                        "stopType": "pivot_or_atr",
+                        "atrLen": "{{atrLen}}",
+                        "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                        "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                        "reverseOnOppositeSignal": false
+                      },
+                      "guards": [
+                        "ignore RSI extremes without confirmed pivot structure",
+                        "require price confirmation after pivot",
+                        "avoid pyramiding by default"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "config": {
+                      "maxPositions": "{{maxPositions}}",
+                      "allowNewPositions": true,
+                      "requireStopLoss": true,
+                      "defaultOrderType": "limit",
+                      "mode": "research_guardrail"
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "config": {
+                      "publishable": true,
+                      "signalSchema": "trade_signal_batch",
+                      "defaultQuantity": 1,
+                      "reviewRequired": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "edgeId": "m5_bars_to_indicator_pack",
+                    "fromNodeId": "m5_bars",
+                    "fromPath": "data",
+                    "toNodeId": "indicator_pack",
+                    "toInputKey": "bars"
+                  },
+                  {
+                    "edgeId": "indicator_pack_to_reversal_rules",
+                    "fromNodeId": "indicator_pack",
+                    "fromPath": "data",
+                    "toNodeId": "rsi_pivot_reversal_rules",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "edgeId": "reversal_rules_to_guardrails",
+                    "fromNodeId": "rsi_pivot_reversal_rules",
+                    "fromPath": "data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision"
+                  },
+                  {
+                    "edgeId": "market_quote_to_guardrails",
+                    "fromNodeId": "market_quote",
+                    "fromPath": "data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market"
+                  },
+                  {
+                    "edgeId": "account_positions_to_guardrails",
+                    "fromNodeId": "account_positions",
+                    "fromPath": "data",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account"
+                  },
+                  {
+                    "edgeId": "guardrails_to_trade_signal_batch",
+                    "fromNodeId": "signal_guardrails",
+                    "fromPath": "data",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision"
+                  }
+                ],
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "instrument": "futures",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookbackBars}} bars",
+                  "subscriptionTargets": [
+                    {
+                      "nodeId": "m5_bars",
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "timeframe": "{{timeframe}}",
+                      "dataMode": "historical"
+                    },
+                    {
+                      "nodeId": "market_quote",
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    },
+                    {
+                      "nodeId": "account_positions",
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true,
+                  "nodeId": "trade_signal_batch"
+                }
+              }
+            },
+            "summary": "修正了 subscriptionTargets 缺失 symbol 与 edges 缺失 toInputKey 的校验问题。"
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-07T07:59:55.918967+00:00"
+        },
+        {
+          "artifactId": "artifact-f3750f7aad",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": true,
+            "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+              "version": "1.0.0",
+              "name": "Combined RSI Pivot Reversal MNQ 5m",
+              "category": "signal",
+              "description": "5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "tags": [
+                "mnq",
+                "futures",
+                "5m",
+                "rsi",
+                "pivot",
+                "reversal",
+                "draft"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 300
+                  },
+                  {
+                    "name": "rsiLen",
+                    "label": "RSI Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "rsiOversold",
+                    "label": "RSI Oversold",
+                    "component": "number",
+                    "default": 30
+                  },
+                  {
+                    "name": "rsiOverbought",
+                    "label": "RSI Overbought",
+                    "component": "number",
+                    "default": 70
+                  },
+                  {
+                    "name": "pivotLeftBars",
+                    "label": "Pivot Left Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "pivotRightBars",
+                    "label": "Pivot Right Bars",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "atrLen",
+                    "label": "ATR Length",
+                    "component": "number",
+                    "default": 14
+                  },
+                  {
+                    "name": "stopAtrMultiplier",
+                    "label": "Stop ATR Multiplier",
+                    "component": "number",
+                    "default": 1.5
+                  },
+                  {
+                    "name": "takeProfitRMultiple",
+                    "label": "Take Profit R Multiple",
+                    "component": "number",
+                    "default": 2
+                  },
+                  {
+                    "name": "maxPositions",
+                    "label": "Max Positions",
+                    "component": "number",
+                    "default": 1
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "combined_rsi_pivot_reversal_mnq_5m",
+                "name": "Combined RSI Pivot Reversal MNQ 5m",
+                "category": "general",
+                "description": null,
+                "tags": [],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "{{symbol}}",
+                  "timeframe": "{{timeframe}}",
+                  "duration": "{{lookbackBars}} bars",
+                  "timezone": null,
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": "{{timeframe}}",
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    },
+                    {
+                      "subscriptionId": null,
+                      "symbol": "{{symbol}}",
+                      "stream": "bars",
+                      "timeframe": null,
+                      "historyLookback": null,
+                      "realtimeRequired": true,
+                      "metadata": {}
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "m5_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "timeframe": "{{timeframe}}",
+                      "lookbackBars": "{{lookbackBars}}",
+                      "instrument": "futures",
+                      "dataMode": "historical"
+                    }
+                  },
+                  {
+                    "nodeId": "market_quote",
+                    "type": "source.market_quote",
+                    "title": "Market Quote Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "account_positions",
+                    "type": "source.account_positions",
+                    "title": "Account Positions Snapshot",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "{{symbol}}",
+                      "instrument": "futures",
+                      "dataMode": "snapshot"
+                    }
+                  },
+                  {
+                    "nodeId": "indicator_pack",
+                    "type": "feature.indicator_pack",
+                    "title": "RSI ATR Feature Pack",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "rsiLen": "{{rsiLen}}",
+                      "atrLen": "{{atrLen}}",
+                      "hmaLen": 21,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "include": [
+                        "rsi",
+                        "atr",
+                        "ohlcv"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "rsi_pivot_reversal_rules",
+                    "type": "decision.signal_rule_engine",
+                    "title": "RSI Pivot Reversal Rules",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "strategyType": "combined_rsi_pivot_reversal",
+                      "direction": "long_short",
+                      "entryRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "rsi <= {{rsiOversold}}",
+                            "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks above pivot confirmation level"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "rsi >= {{rsiOverbought}}",
+                            "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                            "close breaks below pivot confirmation level"
+                          ]
+                        }
+                      ],
+                      "exitRules": [
+                        {
+                          "side": "long",
+                          "conditions": [
+                            "stop below active pivot low or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        },
+                        {
+                          "side": "short",
+                          "conditions": [
+                            "stop above active pivot high or ATR stop",
+                            "take profit at {{takeProfitRMultiple}}R",
+                            "opposite RSI pivot reversal signal"
+                          ]
+                        }
+                      ],
+                      "riskModel": {
+                        "stopType": "pivot_or_atr",
+                        "atrLen": "{{atrLen}}",
+                        "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                        "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                        "reverseOnOppositeSignal": false
+                      },
+                      "guards": [
+                        "ignore RSI extremes without confirmed pivot structure",
+                        "require price confirmation after pivot",
+                        "avoid pyramiding by default"
+                      ]
+                    }
+                  },
+                  {
+                    "nodeId": "signal_guardrails",
+                    "type": "risk.signal_guardrails",
+                    "title": "Signal Guardrails",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "maxPositions": "{{maxPositions}}",
+                      "allowNewPositions": true,
+                      "requireStopLoss": true,
+                      "defaultOrderType": "limit",
+                      "mode": "research_guardrail"
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "publishable": true,
+                      "signalSchema": "trade_signal_batch",
+                      "defaultQuantity": 1,
+                      "reviewRequired": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "m5_bars",
+                    "toNodeId": "indicator_pack",
+                    "toInputKey": "bars",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "indicator_pack",
+                    "toNodeId": "rsi_pivot_reversal_rules",
+                    "toInputKey": "features",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "rsi_pivot_reversal_rules",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "market_quote",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "market",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "account_positions",
+                    "toNodeId": "signal_guardrails",
+                    "toInputKey": "account",
+                    "fromPath": "data"
+                  },
+                  {
+                    "fromNodeId": "signal_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "data"
+                  }
+                ],
+                "outputNodeId": null,
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "instrument": "futures",
+                  "style": "reversal",
+                  "direction": "long_short",
+                  "reviewRequired": true
+                }
+              },
+              "source": "agent",
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-07T07:59:55.918999+00:00"
+        },
+        {
+          "artifactId": "artifact-92896e2d4c",
+          "type": "workflow_summary",
+          "title": "Workflow Summary",
+          "content": {
+            "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+            "workflow": {
+              "workflowId": "wf-4bca20a7c3",
+              "name": "Combined RSI Pivot Reversal MNQ 5m Workflow",
+              "category": "general",
+              "description": null,
+              "tags": [],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "{{symbol}}",
+                "timeframe": "{{timeframe}}",
+                "duration": "{{lookbackBars}} bars",
+                "timezone": null,
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": "{{SYMBOL}}:bars:{{timeframe}}",
+                    "symbol": "{{symbol}}",
+                    "stream": "bars",
+                    "timeframe": "{{timeframe}}",
+                    "historyLookback": "{{lookbackBars}} bars",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": true
+              },
+              "nodes": [
+                {
+                  "nodeId": "m5_bars",
+                  "type": "source.market_bars",
+                  "title": "MNQ 5m Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "timeframe": "{{timeframe}}",
+                    "lookbackBars": "{{lookbackBars}}",
+                    "instrument": "futures",
+                    "dataMode": "historical"
+                  }
+                },
+                {
+                  "nodeId": "market_quote",
+                  "type": "source.market_quote",
+                  "title": "Market Quote Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "futures",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "account_positions",
+                  "type": "source.account_positions",
+                  "title": "Account Positions Snapshot",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "{{symbol}}",
+                    "instrument": "futures",
+                    "dataMode": "snapshot"
+                  }
+                },
+                {
+                  "nodeId": "indicator_pack",
+                  "type": "feature.indicator_pack",
+                  "title": "RSI ATR Feature Pack",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "rsiLen": "{{rsiLen}}",
+                    "atrLen": "{{atrLen}}",
+                    "hmaLen": 21,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "include": [
+                      "rsi",
+                      "atr",
+                      "ohlcv"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "rsi_pivot_reversal_rules",
+                  "type": "decision.signal_rule_engine",
+                  "title": "RSI Pivot Reversal Rules",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "strategyType": "combined_rsi_pivot_reversal",
+                    "direction": "long_short",
+                    "entryRules": [
+                      {
+                        "side": "long",
+                        "conditions": [
+                          "rsi <= {{rsiOversold}}",
+                          "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                          "close breaks above pivot confirmation level"
+                        ]
+                      },
+                      {
+                        "side": "short",
+                        "conditions": [
+                          "rsi >= {{rsiOverbought}}",
+                          "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                          "close breaks below pivot confirmation level"
+                        ]
+                      }
+                    ],
+                    "exitRules": [
+                      {
+                        "side": "long",
+                        "conditions": [
+                          "stop below active pivot low or ATR stop",
+                          "take profit at {{takeProfitRMultiple}}R",
+                          "opposite RSI pivot reversal signal"
+                        ]
+                      },
+                      {
+                        "side": "short",
+                        "conditions": [
+                          "stop above active pivot high or ATR stop",
+                          "take profit at {{takeProfitRMultiple}}R",
+                          "opposite RSI pivot reversal signal"
+                        ]
+                      }
+                    ],
+                    "riskModel": {
+                      "stopType": "pivot_or_atr",
+                      "atrLen": "{{atrLen}}",
+                      "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                      "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                      "reverseOnOppositeSignal": false
+                    },
+                    "guards": [
+                      "ignore RSI extremes without confirmed pivot structure",
+                      "require price confirmation after pivot",
+                      "avoid pyramiding by default"
+                    ]
+                  }
+                },
+                {
+                  "nodeId": "signal_guardrails",
+                  "type": "risk.signal_guardrails",
+                  "title": "Signal Guardrails",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "maxPositions": "{{maxPositions}}",
+                    "allowNewPositions": true,
+                    "requireStopLoss": true,
+                    "defaultOrderType": "limit",
+                    "mode": "research_guardrail"
+                  }
+                },
+                {
+                  "nodeId": "trade_signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "publishable": true,
+                    "signalSchema": "trade_signal_batch",
+                    "defaultQuantity": 1,
+                    "reviewRequired": true
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "m5_bars",
+                  "toNodeId": "indicator_pack",
+                  "toInputKey": "bars",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "indicator_pack",
+                  "toNodeId": "rsi_pivot_reversal_rules",
+                  "toInputKey": "features",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "rsi_pivot_reversal_rules",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "market_quote",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "market",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "account_positions",
+                  "toNodeId": "signal_guardrails",
+                  "toInputKey": "account",
+                  "fromPath": "data"
+                },
+                {
+                  "fromNodeId": "signal_guardrails",
+                  "toNodeId": "trade_signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "data"
+                }
+              ],
+              "outputNodeId": null,
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "instrument": "futures",
+                "style": "reversal",
+                "direction": "long_short",
+                "reviewRequired": true
+              }
+            },
+            "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
+            "updatedAt": "2026-05-07T07:59:59.567413+00:00"
+          },
+          "metadata": {
+            "runId": "agent-run-fa9a1acd670a",
+            "presetId": "combined_rsi_pivot_reversal_mnq_5m"
+          },
+          "createdAt": "2026-05-07T07:59:59.814387+00:00"
+        }
+      ],
+      "createdAt": "2026-05-07T07:44:15.356403+00:00",
+      "updatedAt": "2026-05-07T08:00:01.197680+00:00"
     }
   ],
-  "updatedAt": "2026-05-04T07:30:54.496900+00:00"
+  "updatedAt": "2026-05-07T08:00:01.198039+00:00"
 }

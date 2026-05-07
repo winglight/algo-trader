@@ -136,7 +136,7 @@ class StrategyStudioWorkflowDefinition(BaseModel):
             if edge.from_node_id not in bars_source_node_ids:
                 continue
             normalized_path = str(edge.from_path or "$").strip() or "$"
-            if normalized_path in {"$.data.rows", "$.bars", "data.bars"}:
+            if normalized_path in {"$.data.rows", "$.bars", "$.data.bars"}:
                 edge.from_path = "$.data.bars"
         return self
 

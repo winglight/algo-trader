@@ -15,6 +15,7 @@ from src.strategy_studio_service.repository import (
 from src.strategy_studio_service.schemas import (
     StrategyStudioBinding,
     StrategyStudioNodeDebugRunRequest,
+    StrategyStudioStrategySpecDeployRequest,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowExecutionProfile,
@@ -100,6 +101,62 @@ async def test_preset_store_uses_json_catalog_as_single_default_source(tmp_path)
     node_ids = {node.node_id for node in preset.workflow.nodes}
     assert "bars-source-execution" in node_ids
     assert "bars-source-trend" in node_ids
+
+
+@pytest.mark.asyncio
+async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workspace = store.get_workspace().model_copy(deep=True)
+    primary_workflow = workspace.workflow_definitions[0].model_copy(deep=True)
+    secondary_workflow = primary_workflow.model_copy(deep=True)
+    secondary_workflow.workflow_id = "wf-secondary"
+    secondary_workflow.name = "Secondary Workflow"
+    workspace.workflow_definitions = [primary_workflow, secondary_workflow]
+    workspace.selected_workflow_id = primary_workflow.workflow_id
+    await store.save_workspace(workspace)
+
+    first_primary = await service.deploy_strategy_spec(
+        StrategyStudioStrategySpecDeployRequest(workflowId=primary_workflow.workflow_id)
+    )
+    first_secondary = await service.deploy_strategy_spec(
+        StrategyStudioStrategySpecDeployRequest(workflowId=secondary_workflow.workflow_id)
+    )
+    second_primary = await service.deploy_strategy_spec(
+        StrategyStudioStrategySpecDeployRequest(workflowId=primary_workflow.workflow_id)
+    )
+
+    assert first_primary.deployment.deploy_version == 1
+    assert first_secondary.deployment.deploy_version == 1
+    assert second_primary.deployment.deploy_version == 2
+
+    primary_deployments = service.list_spec_deployments(
+        workflow_id=primary_workflow.workflow_id
+    ).items
+    secondary_deployments = service.list_spec_deployments(
+        workflow_id=secondary_workflow.workflow_id
+    ).items
+
+    assert [item.deploy_version for item in primary_deployments] == [2, 1]
+    assert all(item.workflow_id == primary_workflow.workflow_id for item in primary_deployments)
+    assert [item.deploy_version for item in secondary_deployments] == [1]
+    assert all(item.workflow_id == secondary_workflow.workflow_id for item in secondary_deployments)
+
+    runtime_primary = service.get_runtime_summary(workflow_id=primary_workflow.workflow_id)
+    runtime_secondary = service.get_runtime_summary(workflow_id=secondary_workflow.workflow_id)
+
+    assert runtime_primary.latest_deployment is not None
+    assert runtime_primary.latest_deployment.workflow_id == primary_workflow.workflow_id
+    assert runtime_primary.latest_deployment.deploy_version == 2
+    assert runtime_secondary.latest_deployment is not None
+    assert runtime_secondary.latest_deployment.workflow_id == secondary_workflow.workflow_id
+    assert runtime_secondary.latest_deployment.deploy_version == 1
 
 
 @pytest.mark.asyncio
@@ -1030,3 +1087,98 @@ async def test_market_bars_edges_are_normalized_to_data_bars_on_load(tmp_path) -
     )
 
     assert workflow.edges[0].from_path == "$.data.bars"
+
+
+@pytest.mark.asyncio
+async def test_validate_workflow_rejects_non_data_root_from_source_nodes(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-invalid-source-path",
+            "name": "Invalid Source Path",
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {"nodeId": "decision", "type": "decision.signal_rule_engine", "title": "Decision", "config": {}},
+                {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+                {"fromNodeId": "decision", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$"},
+            ],
+            "outputNodeId": "signals",
+        }
+    )
+
+    validation = service.validate_workflow(StrategyStudioWorkflowValidateRequest(workflow=workflow))
+
+    assert validation.ok is False
+    assert any(
+        issue.path == "edges[0].fromPath" and "$.data" in issue.message
+        for issue in validation.issues
+    )
+
+
+@pytest.mark.asyncio
+async def test_validate_preset_rejects_legacy_source_binding_shorthand(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    yaml_payload = """
+presetId: invalid_source_binding
+name: Invalid Source Binding
+workflow:
+  workflowId: wf-invalid-source-binding
+  name: Invalid Source Binding
+  nodes:
+    - nodeId: bars
+      type: source.market_bars
+      title: Bars
+      config:
+        symbol: MNQ
+        timeframe: 5m
+        lookbackBars: 200
+    - nodeId: decision
+      type: decision.coded_signal
+      title: Decision
+      config:
+        entryFunction: generate_signal
+        sourceCode: |
+          def generate_signal(inputs, config, helpers):
+              return {"action": "BUY", "symbol": "MNQ", "confidence": 0.5, "reason": "test"}
+    - nodeId: signals
+      type: execution.trade_signal_batch
+      title: Signals
+      config: {}
+  edges:
+    - fromNodeId: bars
+      toNodeId: decision
+      toInputKey: bars
+      fromPath: data
+    - fromNodeId: decision
+      toNodeId: signals
+      toInputKey: decision
+      fromPath: $
+  outputNodeId: signals
+"""
+
+    validation = service.validate_preset(
+        StrategyStudioPresetValidateRequest(contentType="yaml", content=yaml_payload)
+    )
+
+    assert validation.ok is False
+    assert any(
+        issue.path == "edges[0].fromPath" and "$.data" in issue.message
+        for issue in validation.issues
+    )

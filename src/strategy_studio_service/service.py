@@ -1396,10 +1396,15 @@ class StrategyStudioService:
     @staticmethod
     def _latest_spec_deployment(
         workspace: StrategyStudioWorkspace,
+        *,
+        workflow_id: str | None = None,
     ) -> StrategyStudioSpecDeploymentRecord | None:
-        if not workspace.spec_deployments:
+        deployments = workspace.spec_deployments
+        if workflow_id is not None:
+            deployments = [item for item in deployments if item.workflow_id == workflow_id]
+        if not deployments:
             return None
-        return max(workspace.spec_deployments, key=lambda item: item.deploy_version)
+        return max(deployments, key=lambda item: item.deploy_version)
 
     @staticmethod
     def _summarize_runtime_value(value: Any) -> dict[str, Any]:
@@ -1580,7 +1585,7 @@ class StrategyStudioService:
             workspace=hydrated,
             workflow_id=workflow.workflow_id,
         )
-        latest_deployment = self._latest_spec_deployment(hydrated)
+        latest_deployment = self._latest_spec_deployment(hydrated, workflow_id=workflow.workflow_id)
         if latest_run is None:
             object_summaries = [
                 StrategyStudioRuntimeObjectSummary(
@@ -1757,12 +1762,17 @@ class StrategyStudioService:
         self,
         *,
         workspace_id: str | None = None,
+        workflow_id: str | None = None,
     ) -> StrategyStudioSpecDeploymentListResponse:
         workspace = self._prepare_workspace_for_strategy_spec(
             workspace=self._workspace_store.get_workspace(workspace_id)
         )
         items = sorted(
-            workspace.spec_deployments,
+            (
+                item
+                for item in workspace.spec_deployments
+                if workflow_id is None or item.workflow_id == workflow_id
+            ),
             key=lambda item: (item.deploy_version, item.deployed_at),
             reverse=True,
         )
@@ -1787,11 +1797,11 @@ class StrategyStudioService:
         if blocking_issues:
             message = "; ".join(item.message for item in blocking_issues)
             raise ValueError(f"strategy spec validation failed: {message}")
-        latest = self._latest_spec_deployment(workspace)
-        deploy_version = (latest.deploy_version + 1) if latest is not None else 1
         workflow = self._resolve_selected_workflow(workspace)
+        latest = self._latest_spec_deployment(workspace, workflow_id=workflow.workflow_id)
+        deploy_version = (latest.deploy_version + 1) if latest is not None else 1
         deployment = StrategyStudioSpecDeploymentRecord(
-            deploymentId=f"spec-deploy-{workspace.workspace_id}-{deploy_version:04d}",
+            deploymentId=f"spec-deploy-{workspace.workspace_id}-{workflow.workflow_id}-{deploy_version:04d}",
             deployVersion=deploy_version,
             workspaceId=workspace.workspace_id,
             workflowId=workflow.workflow_id,

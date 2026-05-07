@@ -1181,7 +1181,356 @@
       "createdBy": null,
       "updatedAt": "2026-05-01T15:17:48.920632+00:00",
       "installCount": 2
+    },
+    {
+      "presetId": "combined_rsi_pivot_reversal_mnq_5m",
+      "version": "1.0.0",
+      "name": "Combined RSI Pivot Reversal MNQ 5m",
+      "category": "signal",
+      "description": "5m MNQ reversal preset using RSI extreme zones, pivot reversal structure, price confirmation, signal guardrails, and standardized trade signal output.",
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true,
+        "source": "agent"
+      },
+      "tags": [
+        "mnq",
+        "futures",
+        "5m",
+        "rsi",
+        "pivot",
+        "reversal",
+        "draft"
+      ],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Symbol",
+            "component": "text",
+            "default": "MNQ"
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "default": "5m",
+            "options": [
+              "1m",
+              "5m",
+              "1h",
+              "1d"
+            ]
+          },
+          {
+            "name": "lookbackBars",
+            "label": "Lookback Bars",
+            "component": "number",
+            "default": 300
+          },
+          {
+            "name": "rsiLen",
+            "label": "RSI Length",
+            "component": "number",
+            "default": 14
+          },
+          {
+            "name": "rsiOversold",
+            "label": "RSI Oversold",
+            "component": "number",
+            "default": 30
+          },
+          {
+            "name": "rsiOverbought",
+            "label": "RSI Overbought",
+            "component": "number",
+            "default": 70
+          },
+          {
+            "name": "pivotLeftBars",
+            "label": "Pivot Left Bars",
+            "component": "number",
+            "default": 3
+          },
+          {
+            "name": "pivotRightBars",
+            "label": "Pivot Right Bars",
+            "component": "number",
+            "default": 3
+          },
+          {
+            "name": "atrLen",
+            "label": "ATR Length",
+            "component": "number",
+            "default": 14
+          },
+          {
+            "name": "stopAtrMultiplier",
+            "label": "Stop ATR Multiplier",
+            "component": "number",
+            "default": 1.5
+          },
+          {
+            "name": "takeProfitRMultiple",
+            "label": "Take Profit R Multiple",
+            "component": "number",
+            "default": 2
+          },
+          {
+            "name": "maxPositions",
+            "label": "Max Positions",
+            "component": "number",
+            "default": 1
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "combined_rsi_pivot_reversal_mnq_5m",
+        "name": "Combined RSI Pivot Reversal MNQ 5m",
+        "category": "general",
+        "description": null,
+        "tags": [],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "{{symbol}}",
+          "timeframe": "{{timeframe}}",
+          "duration": "{{lookbackBars}} bars",
+          "timezone": null,
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": true
+        },
+        "nodes": [
+          {
+            "nodeId": "m5_bars",
+            "type": "source.market_bars",
+            "title": "MNQ 5m Bars",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "timeframe": "{{timeframe}}",
+              "lookbackBars": "{{lookbackBars}}",
+              "instrument": "futures",
+              "dataMode": "historical"
+            }
+          },
+          {
+            "nodeId": "market_quote",
+            "type": "source.market_quote",
+            "title": "Market Quote Snapshot",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "instrument": "futures",
+              "dataMode": "snapshot"
+            }
+          },
+          {
+            "nodeId": "account_positions",
+            "type": "source.account_positions",
+            "title": "Account Positions Snapshot",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "{{symbol}}",
+              "instrument": "futures",
+              "dataMode": "snapshot"
+            }
+          },
+          {
+            "nodeId": "indicator_pack",
+            "type": "feature.indicator_pack",
+            "title": "RSI ATR Feature Pack",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "rsiLen": "{{rsiLen}}",
+              "atrLen": "{{atrLen}}",
+              "hmaLen": 21,
+              "adxLen": 14,
+              "adxSmooth": 14,
+              "include": [
+                "rsi",
+                "atr",
+                "ohlcv"
+              ]
+            }
+          },
+          {
+            "nodeId": "rsi_pivot_reversal_rules",
+            "type": "decision.signal_rule_engine",
+            "title": "RSI Pivot Reversal Rules",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "strategyType": "combined_rsi_pivot_reversal",
+              "direction": "long_short",
+              "entryRules": [
+                {
+                  "side": "long",
+                  "conditions": [
+                    "rsi <= {{rsiOversold}}",
+                    "confirmed_pivot_low(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                    "close breaks above pivot confirmation level"
+                  ]
+                },
+                {
+                  "side": "short",
+                  "conditions": [
+                    "rsi >= {{rsiOverbought}}",
+                    "confirmed_pivot_high(left={{pivotLeftBars}}, right={{pivotRightBars}})",
+                    "close breaks below pivot confirmation level"
+                  ]
+                }
+              ],
+              "exitRules": [
+                {
+                  "side": "long",
+                  "conditions": [
+                    "stop below active pivot low or ATR stop",
+                    "take profit at {{takeProfitRMultiple}}R",
+                    "opposite RSI pivot reversal signal"
+                  ]
+                },
+                {
+                  "side": "short",
+                  "conditions": [
+                    "stop above active pivot high or ATR stop",
+                    "take profit at {{takeProfitRMultiple}}R",
+                    "opposite RSI pivot reversal signal"
+                  ]
+                }
+              ],
+              "riskModel": {
+                "stopType": "pivot_or_atr",
+                "atrLen": "{{atrLen}}",
+                "stopAtrMultiplier": "{{stopAtrMultiplier}}",
+                "takeProfitRMultiple": "{{takeProfitRMultiple}}",
+                "reverseOnOppositeSignal": false
+              },
+              "guards": [
+                "ignore RSI extremes without confirmed pivot structure",
+                "require price confirmation after pivot",
+                "avoid pyramiding by default"
+              ]
+            }
+          },
+          {
+            "nodeId": "signal_guardrails",
+            "type": "risk.signal_guardrails",
+            "title": "Signal Guardrails",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "maxPositions": "{{maxPositions}}",
+              "allowNewPositions": true,
+              "requireStopLoss": true,
+              "defaultOrderType": "limit",
+              "mode": "research_guardrail"
+            }
+          },
+          {
+            "nodeId": "trade_signal_batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "publishable": true,
+              "signalSchema": "trade_signal_batch",
+              "defaultQuantity": 1,
+              "reviewRequired": true
+            }
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "m5_bars",
+            "toNodeId": "indicator_pack",
+            "toInputKey": "bars",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "indicator_pack",
+            "toNodeId": "rsi_pivot_reversal_rules",
+            "toInputKey": "features",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "rsi_pivot_reversal_rules",
+            "toNodeId": "signal_guardrails",
+            "toInputKey": "decision",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "market_quote",
+            "toNodeId": "signal_guardrails",
+            "toInputKey": "market",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "account_positions",
+            "toNodeId": "signal_guardrails",
+            "toInputKey": "account",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "signal_guardrails",
+            "toNodeId": "trade_signal_batch",
+            "toInputKey": "decision",
+            "fromPath": "$.data"
+          }
+        ],
+        "outputNodeId": null,
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "instrument": "futures",
+          "style": "reversal",
+          "direction": "long_short",
+          "reviewRequired": true
+        }
+      },
+      "source": "agent",
+      "createdBy": null,
+      "updatedAt": "2026-05-07T08:00:48.308810+00:00",
+      "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-07T02:00:35.410111+00:00"
+  "updatedAt": "2026-05-07T08:19:16.236817+00:00"
 }

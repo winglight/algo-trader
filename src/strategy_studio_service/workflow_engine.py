@@ -184,7 +184,12 @@ def _json_path_get(payload: Any, path: str) -> Any:
     if normalized in {"", "$"}:
         return payload
     if not normalized.startswith("$."):
-        raise ValueError(f"Unsupported JSON path: {path}")
+        if normalized.startswith("."):
+            normalized = f"${normalized}"
+        elif normalized.startswith("$"):
+            raise ValueError(f"Unsupported JSON path: {path}")
+        else:
+            normalized = f"$.{normalized.lstrip('.')}"
     current = payload
     for token in normalized[2:].split("."):
         if isinstance(current, Mapping):
@@ -201,6 +206,11 @@ def _unwrap_node_output_data(payload: Any) -> Mapping[str, Any] | None:
     if isinstance(data, Mapping):
         return data
     return payload
+
+
+def _is_data_source_node_type(node_type: str) -> bool:
+    normalized = (node_type or "").strip().lower()
+    return normalized.startswith("source.") or normalized.startswith("input.")
 
 
 def _wma_series(values: Sequence[float | None], period: int) -> list[float | None]:
@@ -816,6 +826,20 @@ class StrategyStudioWorkflowEngine:
                 continue
             incoming[edge.to_node_id].append(edge.to_input_key)
             outgoing[edge.from_node_id].append(edge.to_node_id)
+            source_node = nodes_by_id[edge.from_node_id]
+            if _is_data_source_node_type(source_node.type):
+                normalized_from_path = str(edge.from_path or "$").strip() or "$"
+                if normalized_from_path != "$.data" and not normalized_from_path.startswith("$.data."):
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"edges[{index}].fromPath",
+                            message=(
+                                f"Edge from data source node `{edge.from_node_id}` must use `$.data` "
+                                f"or a child path under `$.data`; received `{edge.from_path}`."
+                            ),
+                        )
+                    )
 
         if workflow.output_node_id and workflow.output_node_id not in nodes_by_id:
             issues.append(
