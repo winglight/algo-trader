@@ -1404,6 +1404,11 @@ class _SubscriptionHandle:
                         competing_session_failures = 0
                     elif _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
+                        await self.service._record_competing_live_session(
+                            symbol=self.config.symbol,
+                            stream="bars",
+                            error_text=error_text,
+                        )
                         delay = _competing_session_backoff_seconds(
                             failures=competing_session_failures,
                             default_delay=default_delay,
@@ -1590,6 +1595,11 @@ class _SubscriptionHandle:
                         continue
                     if _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
+                        await self.service._record_competing_live_session(
+                            symbol=self.config.symbol,
+                            stream="dom",
+                            error_text=error_text,
+                        )
                         delay = _competing_session_backoff_seconds(
                             failures=competing_session_failures,
                             default_delay=max(
@@ -1712,6 +1722,11 @@ class _SubscriptionHandle:
 
                     if _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
+                        await self.service._record_competing_live_session(
+                            symbol=self.config.symbol,
+                            stream="ticker",
+                            error_text=error_text,
+                        )
                         delay = _competing_session_backoff_seconds(
                             failures=competing_session_failures,
                             default_delay=max(
@@ -1871,6 +1886,14 @@ class MarketDataService:
         self._bootstrap_tasks: dict[str, asyncio.Task[None]] = {}
         self._ib_health_failures: int = 0
         self._last_ib_alert_at: datetime | None = None
+        self._ib_competing_session_first_seen_at: datetime | None = None
+        self._ib_competing_session_last_seen_at: datetime | None = None
+        self._ib_competing_session_error_count: int = 0
+        self._ib_competing_session_last_error: str | None = None
+        self._ib_competing_session_last_symbol: str | None = None
+        self._ib_competing_session_last_stream: str | None = None
+        self._ib_competing_session_reconnect_lock = asyncio.Lock()
+        self._last_ib_competing_session_reconnect_at: float | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
@@ -3325,6 +3348,7 @@ class MarketDataService:
             "active_subscription_count": len(handles),
             "stale_stream_count": len(stale_streams),
             "stale_streams": stale_streams,
+            "competing_live_session": self._competing_live_session_snapshot(),
         }
 
     def _cancel_bootstrap_task(self, subscription_id: str) -> None:
@@ -5310,6 +5334,110 @@ class MarketDataService:
                     self._stream_resubscribe_attempts.pop(subscription_id, None)
             for state in owners.values():
                 state.record_activity(stream, timestamp=timestamp)
+        self._clear_competing_live_session()
+
+    def _clear_competing_live_session(self) -> None:
+        if self._ib_competing_session_last_seen_at is None:
+            return
+        self._ib_competing_session_first_seen_at = None
+        self._ib_competing_session_last_seen_at = None
+        self._ib_competing_session_error_count = 0
+        self._ib_competing_session_last_error = None
+        self._ib_competing_session_last_symbol = None
+        self._ib_competing_session_last_stream = None
+
+    def _competing_live_session_snapshot(self) -> dict[str, Any] | None:
+        last_seen_at = self._ib_competing_session_last_seen_at
+        if last_seen_at is None:
+            return None
+        now = datetime.now(UTC)
+        interval_seconds = max(
+            30.0,
+            float(
+                getattr(self.settings, "ib_healthcheck_interval_seconds", 60.0) or 60.0
+            ),
+        )
+        active_window_seconds = max(interval_seconds * 2.0, 120.0)
+        age_seconds = max(0.0, (now - last_seen_at).total_seconds())
+        if age_seconds > active_window_seconds:
+            return None
+        first_seen_at = self._ib_competing_session_first_seen_at or last_seen_at
+        return {
+            "active": True,
+            "first_seen_at": first_seen_at,
+            "last_seen_at": last_seen_at,
+            "active_seconds": max(0.0, (now - first_seen_at).total_seconds()),
+            "age_seconds": age_seconds,
+            "error_count": self._ib_competing_session_error_count,
+            "last_error": self._ib_competing_session_last_error,
+            "symbol": self._ib_competing_session_last_symbol,
+            "stream": self._ib_competing_session_last_stream,
+        }
+
+    async def _record_competing_live_session(
+        self,
+        *,
+        symbol: str,
+        stream: str,
+        error_text: str,
+    ) -> None:
+        now = datetime.now(UTC)
+        if self._ib_competing_session_first_seen_at is None:
+            self._ib_competing_session_first_seen_at = now
+            self._ib_competing_session_error_count = 0
+        self._ib_competing_session_last_seen_at = now
+        self._ib_competing_session_error_count += 1
+        self._ib_competing_session_last_error = error_text
+        self._ib_competing_session_last_symbol = symbol
+        self._ib_competing_session_last_stream = stream
+        await self._maybe_recover_from_competing_live_session()
+
+    async def _maybe_recover_from_competing_live_session(self) -> None:
+        snapshot = self._competing_live_session_snapshot()
+        client = self._ib_client
+        if snapshot is None or client is None:
+            return
+
+        threshold = max(
+            2,
+            int(getattr(self.settings, "ib_healthcheck_failure_threshold", 3) or 3),
+        )
+        min_active_seconds = max(
+            15.0,
+            float(
+                getattr(self.settings, "ib_healthcheck_interval_seconds", 60.0) or 60.0
+            ),
+        )
+        if (
+            int(snapshot["error_count"]) < threshold
+            and float(snapshot["active_seconds"]) < min_active_seconds
+        ):
+            return
+
+        cooldown_seconds = max(30.0, min_active_seconds)
+        async with self._ib_competing_session_reconnect_lock:
+            now = monotonic()
+            if self._last_ib_competing_session_reconnect_at is not None:
+                elapsed = now - self._last_ib_competing_session_reconnect_at
+                if elapsed < cooldown_seconds:
+                    return
+            self._last_ib_competing_session_reconnect_at = now
+
+        LOGGER.error(
+            "ib.market_data_session.reconnect_requested",
+            extra={
+                "event": "ib.market_data_session.reconnect_requested",
+                "symbol": snapshot.get("symbol"),
+                "stream": snapshot.get("stream"),
+                "error_count": snapshot.get("error_count"),
+                "active_seconds": round(float(snapshot.get("active_seconds", 0.0)), 3),
+                "last_error": snapshot.get("last_error"),
+            },
+        )
+        try:
+            await client.reconnect(reason="ib_competing_live_session")
+        except Exception:
+            LOGGER.exception("Failed to reconnect IB after competing live session errors")
 
     def _should_publish(self, handle: _SubscriptionHandle, kind: str, throttle: float) -> bool:
         if throttle <= 0:
@@ -5494,6 +5622,14 @@ class MarketDataService:
             connected = bool(snapshot.get("connected"))
             if not connected:
                 raise MarketDataServiceError("IB client reports disconnected state")
+            competing_session = self._competing_live_session_snapshot()
+            if competing_session is not None:
+                raise MarketDataServiceError(
+                    "IB market data session blocked by competing live session "
+                    f"(symbol={competing_session.get('symbol')}, "
+                    f"stream={competing_session.get('stream')}, "
+                    f"errors={competing_session.get('error_count')})"
+                )
         except Exception as exc:
             await self._record_ib_health_failure(exc)
             return
