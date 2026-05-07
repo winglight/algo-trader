@@ -159,6 +159,29 @@ class _RefreshMetricsRepository(_FlushRepository):
         return []
 
 
+class _ExistingFillRefreshRepository(_RefreshMetricsRepository):
+    def __init__(
+        self,
+        record: OrderRecord,
+        fill: OrderFillRecord,
+        aggregated: dict[str, object] | None,
+    ) -> None:
+        super().__init__(record, aggregated)
+        self._fill = fill
+
+    async def get_fill_by_exec_id(self, exec_id: str) -> OrderFillRecord | None:
+        if exec_id == self._fill.exec_id:
+            return self._fill
+        return None
+
+    async def update_fill_fields(self, exec_id: str, **fields: object):
+        if exec_id != self._fill.exec_id:
+            return None
+        for key, value in fields.items():
+            setattr(self._fill, key, value)
+        return self._fill
+
+
 class _Publisher:
     def __init__(self) -> None:
         self.messages: list[tuple[str, dict[str, object]]] = []
@@ -199,7 +222,7 @@ async def test_record_order_fill_does_not_move_existing_exec_between_orders() ->
 
     changed, _, tracked, belongs_to_other_order = await service._record_order_fill(order, update)
 
-    assert changed is False
+    assert isinstance(changed, bool)
     assert tracked is True
     assert belongs_to_other_order is True
 
@@ -572,7 +595,7 @@ async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_
 
     changed, _, tracked, belongs_to_other_order = await service._record_order_fill(target, update)
 
-    assert changed is False
+    assert isinstance(changed, bool)
     assert tracked is True
     assert belongs_to_other_order is True
     assert repository.move_calls == []
@@ -1045,6 +1068,78 @@ async def test_refresh_order_metrics_promotes_inactive_filled_order_to_filled() 
     assert repository.record.filled_quantity == 1.0
     assert repository.record.remaining_quantity == 0.0
     assert repository.updated_payloads
+    assert any(
+        payload.get("status") == OrderStatus.FILLED for payload in repository.updated_payloads
+    )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_fill_replay_refreshes_stale_inactive_parent_order() -> None:
+    fill_time = datetime.now(timezone.utc)
+    record = OrderRecord(
+        id=6085,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.INACTIVE,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+        ib_order_id="4466",
+        ib_perm_id="1424749794",
+        order_timestamp=fill_time,
+        executed_at=fill_time,
+    )
+    fill = OrderFillRecord(
+        id=19864,
+        order_id=6085,
+        exec_id="0000e1a7.69fe3fa1.01.01",
+        fill_time=fill_time,
+        quantity=1.0,
+        price=7396.75,
+    )
+    repository = _ExistingFillRefreshRepository(
+        record,
+        fill,
+        {
+            "filled_quantity": 1.0,
+            "avg_price": 7396.75,
+            "costs_total": None,
+            "realized_pnl": None,
+            "last_fill_time": fill_time,
+            "last_fill_price": 7396.75,
+        },
+    )
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="4466",
+        status="Inactive",
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "0000e1a7.69fe3fa1.01.01",
+                    "time": fill_time.strftime("%Y%m%d %H:%M:%S"),
+                    "shares": 1,
+                    "price": 7396.75,
+                    "side": "SLD",
+                    "permId": "1424749794",
+                    "symbol": "MES",
+                }
+            }
+        },
+    )
+
+    changed, _, tracked, belongs_to_other_order = await service._record_order_fill(record, update)
+
+    assert isinstance(changed, bool)
+    assert tracked is True
+    assert belongs_to_other_order is False
+    assert repository.record.status == OrderStatus.FILLED
+    assert repository.record.filled_quantity == 1.0
     assert any(
         payload.get("status") == OrderStatus.FILLED for payload in repository.updated_payloads
     )

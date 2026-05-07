@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -296,6 +297,16 @@ async def test_failed_preset_validation_triggers_single_llm_repair_pass(
     assert final_session.state == "preset_ready"
     assert len(service._llm_service.calls) == 3  # type: ignore[attr-defined]
     repair_call = service._llm_service.calls[-1]  # type: ignore[attr-defined]
-    repair_files = repair_call["variables"]["files"]
-    assert any(item["name"] == "preset_validation_errors.txt" for item in repair_files)
-    assert any(item["name"] == "failed_preset.json" for item in repair_files)
+    repair_variables = repair_call["variables"]
+    repair_files = repair_variables["files"]
+    assert [item["name"] for item in repair_files] == [
+        "strategy_intent.json",
+        "preset_schema.md",
+        "preset_authoring_guide.md",
+        "node_registry.json",
+    ]
+    repair_hint = repair_variables["preset_generation_hint"]
+    assert "不要新增附件引用" in repair_hint
+    assert "preset_validation_errors.txt" not in repair_hint
+    assert "failed_preset.json" not in repair_hint
+    assert json.dumps({"id": "broken"}, ensure_ascii=False)[1:-1] in repair_hint
