@@ -98,12 +98,14 @@ class _FakeHealthService:
         *,
         connected: bool,
         stale_stream_count: int = 0,
+        snapshot_overrides: dict[str, object] | None = None,
     ) -> None:
         self._ib_client = _FakeIbClient(connected)
         self._stale_stream_count = stale_stream_count
+        self._snapshot_overrides = snapshot_overrides or {}
 
     async def health_snapshot(self) -> dict[str, object]:
-        return {
+        payload = {
             "ib_connected": self._ib_client.connection_state_snapshot()["connected"],
             "ib_connection_required": True,
             "active_subscription_count": 1,
@@ -122,6 +124,8 @@ class _FakeHealthService:
                 ]
             ),
         }
+        payload.update(self._snapshot_overrides)
+        return payload
 
 
 def _build_subscription_app(service: _FakeSubscriptionService) -> FastAPI:
@@ -131,7 +135,12 @@ def _build_subscription_app(service: _FakeSubscriptionService) -> FastAPI:
     return app
 
 
-def _build_system_app(*, connected: bool, stale_stream_count: int = 0) -> FastAPI:
+def _build_system_app(
+    *,
+    connected: bool,
+    stale_stream_count: int = 0,
+    snapshot_overrides: dict[str, object] | None = None,
+) -> FastAPI:
     app = FastAPI()
     app.include_router(system_router)
     app.state.market_data_provider = object()
@@ -139,6 +148,7 @@ def _build_system_app(*, connected: bool, stale_stream_count: int = 0) -> FastAP
     app.state.market_data_service = _FakeHealthService(
         connected=connected,
         stale_stream_count=stale_stream_count,
+        snapshot_overrides=snapshot_overrides,
     )
     return app
 
@@ -347,6 +357,32 @@ def test_market_healthz_reports_stale_streams_as_degraded() -> None:
     assert payload["dependencies"]["streams"] is False
     assert payload["stream_status"] == "degraded"
     assert payload["upstream"]["stale_stream_count"] == 1
+
+
+def test_market_healthz_serializes_nested_datetimes() -> None:
+    observed_at = datetime(2026, 5, 8, 1, 2, 3, tzinfo=timezone.utc)
+    app = _build_system_app(
+        connected=True,
+        snapshot_overrides={
+            "last_ok_at": observed_at,
+            "stale_streams": [
+                {
+                    "subscription_id": "MNQ|bar_5m",
+                    "symbol": "MNQ",
+                    "stream": "bars",
+                    "observed_at": observed_at,
+                }
+            ],
+        },
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/healthz")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["upstream"]["last_ok_at"] == observed_at.isoformat()
+    assert payload["upstream"]["stale_streams"][0]["observed_at"] == observed_at.isoformat()
 
 
 @pytest.mark.asyncio

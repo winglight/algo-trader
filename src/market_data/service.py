@@ -3305,6 +3305,7 @@ class MarketDataService:
             owners = owner_snapshot.get(subscription_id)
             if not owners:
                 continue
+            bootstrap_task = self._bootstrap_tasks.get(subscription_id)
             active_streams = {
                 "bars": handle.config.enable_bars
                 and any(state.bars > 0 for state in owners.values()),
@@ -3315,6 +3316,12 @@ class MarketDataService:
             }
             for stream, enabled in active_streams.items():
                 if not enabled:
+                    continue
+                if (
+                    stream == "bars"
+                    and bootstrap_task is not None
+                    and not bootstrap_task.done()
+                ):
                     continue
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
                     handle, stream, timeout_seconds
@@ -5550,6 +5557,7 @@ class MarketDataService:
             owners = owner_snapshot.get(subscription_id)
             if not owners:
                 continue
+            bootstrap_task = self._bootstrap_tasks.get(subscription_id)
             active_streams = {
                 "bars": handle.config.enable_bars
                 and any(state.bars > 0 for state in owners.values()),
@@ -5560,6 +5568,8 @@ class MarketDataService:
             }
             for stream, enabled in active_streams.items():
                 if not enabled:
+                    continue
+                if stream == "bars" and bootstrap_task is not None and not bootstrap_task.done():
                     continue
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
                     handle, stream, timeout_seconds

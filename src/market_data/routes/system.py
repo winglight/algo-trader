@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 __all__ = ["router"]
@@ -46,7 +47,10 @@ async def health(request: Request) -> JSONResponse:
     if not streams_healthy:
         payload["stream_status"] = "degraded"
         payload["warnings"] = ["stale_streams_detected"]
-    return JSONResponse(status_code=200 if status == "ok" else 503, content=payload)
+    return JSONResponse(
+        status_code=200 if status == "ok" else 503,
+        content=jsonable_encoder(payload),
+    )
 
 
 async def _resolve_upstream_health(service: Any) -> dict[str, Any]:

@@ -107,6 +107,75 @@ def test_stage_graph_spec_strategy_uses_spec_subscriptions_directly() -> None:
     assert strategy._resolve_subscription_intervals() == ["5m"]
 
 
+@pytest.mark.asyncio
+async def test_stage_graph_spec_strategy_infers_futures_contract_metadata() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.identifier = 18
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-trend-coded",
+                    "name": "Trend Coded Signal",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "10d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [
+                        {
+                            "nodeId": "bars-source",
+                            "type": "source.market_bars",
+                            "title": "Market Bars",
+                            "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 20},
+                        }
+                    ],
+                    "edges": [],
+                    "outputNodeId": "bars-source",
+                },
+            }
+        }
+    )
+
+    candle = {
+        "is_closed": True,
+        "interval": "5m",
+        "end": datetime(2024, 1, 4, 8, 55, tzinfo=timezone.utc),
+    }
+    output = {
+        "signals": [
+            {
+                "symbol": "MNQ",
+                "action": "BUY",
+                "reason": "trend_breakout",
+                "confidence": 0.81,
+            }
+        ]
+    }
+
+    await strategy._emit_trade_signals(output, candle=candle)
+
+    orders = await strategy.generate_orders()
+
+    assert len(orders) == 1
+    assert orders[0]["symbol"] == "MNQ"
+    assert orders[0]["sec_type"] == "FUT"
+    assert orders[0]["exchange"] == "CME"
+    assert orders[0]["metadata"]["sec_type"] == "FUT"
+    assert orders[0]["metadata"]["exchange"] == "CME"
+
+
 def test_five_minute_momentum_push_threshold_min_allows_zero() -> None:
     strategy = FiveMinuteMomentumStrategy()
     definitions = strategy.get_parameter_definitions()
