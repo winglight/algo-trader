@@ -108,6 +108,16 @@ _IB_HISTORICAL_TIMEOUT_SECONDS = 45.0
 _IB_BACKOFF_INITIAL_SECONDS = 5.0
 _IB_HISTORICAL_BACKOFFS: dict[tuple[str, str], dict[str, float]] = {}
 _IB_HISTORICAL_BACKFILL_TASKS: dict[tuple[str, str, str, str], asyncio.Task[None]] = {}
+_IB_HISTORICAL_RESULT_TTL_SECONDS = 15.0
+_IB_HISTORICAL_INFLIGHT: dict[
+    tuple[str, str, str | None, str | None, str | None],
+    asyncio.Task["_IBHistoricalFetchResult"],
+] = {}
+_IB_HISTORICAL_RESULT_CACHE: dict[
+    tuple[str, str, str | None, str | None, str | None],
+    tuple[float, "_IBHistoricalFetchResult"],
+] = {}
+_IB_HISTORICAL_FETCH_LOCK = asyncio.Lock()
 
 
 @dataclass(slots=True)
@@ -120,6 +130,32 @@ def _historical_backoff_key(symbol: str, timeframe: str) -> tuple[str, str]:
     return (
         str(symbol or "").strip().upper(),
         str(timeframe or "").strip().lower(),
+    )
+
+
+def _ib_historical_request_key(
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime | None,
+    end: datetime | None,
+    timezone: str | None,
+) -> tuple[str, str, str | None, str | None, str | None]:
+    return (
+        str(symbol or "").strip().upper(),
+        str(timeframe or "").strip().lower(),
+        start.isoformat() if isinstance(start, datetime) else None,
+        end.isoformat() if isinstance(end, datetime) else None,
+        str(timezone).strip() or None if timezone is not None else None,
+    )
+
+
+def _clone_ib_historical_result(
+    result: "_IBHistoricalFetchResult",
+) -> "_IBHistoricalFetchResult":
+    return _IBHistoricalFetchResult(
+        items=[dict(item) for item in result.items],
+        timed_out=bool(result.timed_out),
     )
 
 
@@ -597,6 +633,68 @@ def _resolve_ib_timeout(market_service: MarketDataService) -> float:
 
 
 async def _fetch_ib_bars(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime | None,
+    end: datetime | None,
+    timezone: str | None = None,
+) -> _IBHistoricalFetchResult:
+    request_key = _ib_historical_request_key(
+        symbol=symbol,
+        timeframe=timeframe,
+        start=start,
+        end=end,
+        timezone=timezone,
+    )
+    now_mono = time.monotonic()
+    task: asyncio.Task[_IBHistoricalFetchResult] | None = None
+    should_await_existing = False
+    async with _IB_HISTORICAL_FETCH_LOCK:
+        cached_entry = _IB_HISTORICAL_RESULT_CACHE.get(request_key)
+        if cached_entry is not None:
+            cached_at, cached_result = cached_entry
+            if now_mono - cached_at <= _IB_HISTORICAL_RESULT_TTL_SECONDS:
+                return _clone_ib_historical_result(cached_result)
+            _IB_HISTORICAL_RESULT_CACHE.pop(request_key, None)
+        existing_task = _IB_HISTORICAL_INFLIGHT.get(request_key)
+        if existing_task is not None and not existing_task.done():
+            task = existing_task
+            should_await_existing = True
+        else:
+            task = asyncio.create_task(
+                _fetch_ib_bars_uncached(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                )
+            )
+            _IB_HISTORICAL_INFLIGHT[request_key] = task
+    assert task is not None
+    if should_await_existing:
+        return _clone_ib_historical_result(await asyncio.shield(task))
+    try:
+        result = await asyncio.shield(task)
+    finally:
+        async with _IB_HISTORICAL_FETCH_LOCK:
+            current = _IB_HISTORICAL_INFLIGHT.get(request_key)
+            if current is task:
+                _IB_HISTORICAL_INFLIGHT.pop(request_key, None)
+            if task.done() and not task.cancelled():
+                with contextlib.suppress(Exception):
+                    completed = task.result()
+                    _IB_HISTORICAL_RESULT_CACHE[request_key] = (
+                        time.monotonic(),
+                        _clone_ib_historical_result(completed),
+                    )
+    return _clone_ib_historical_result(result)
+
+
+async def _fetch_ib_bars_uncached(
     request: Request,
     *,
     symbol: str,
