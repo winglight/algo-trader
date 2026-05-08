@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
 from types import SimpleNamespace
@@ -681,3 +682,128 @@ def test_historical_backoff_is_scoped_per_symbol_and_timeframe() -> None:
 
     market_routes._reset_historical_backoff("MES", "bar_1m")
     assert market_routes._historical_backoff_next_allowed("MES", "bar_1m") == 0.0
+
+
+@pytest.mark.asyncio
+async def test_fetch_ib_bars_coalesces_identical_inflight_requests() -> None:
+    market_routes._IB_HISTORICAL_INFLIGHT.clear()
+    market_routes._IB_HISTORICAL_RESULT_CACHE.clear()
+    market_routes._IB_HISTORICAL_BACKOFFS.clear()
+
+    calls = 0
+
+    class _MarketService:
+        settings = SimpleNamespace(
+            ib_historical_timeout_seconds=30.0,
+            ib_connection_timeout=30.0,
+        )
+
+        async def fetch_direct_bars(
+            self,
+            symbol: str,
+            *,
+            timeframe: str,
+            start: datetime | None,
+            end: datetime | None,
+            timezone: str | None = None,
+            use_rth: bool = False,
+        ) -> list[dict[str, object]]:
+            nonlocal calls
+            calls += 1
+            await asyncio.sleep(0.05)
+            return [
+                {
+                    "symbol": symbol,
+                    "timestamp": (end or datetime.now(timezone.utc)).isoformat(),
+                    "close": 1.0,
+                }
+            ]
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(market_data_service=_MarketService())
+        )
+    )
+    start = datetime(2026, 5, 8, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 8, 1, 0, tzinfo=timezone.utc)
+
+    first, second = await asyncio.gather(
+        market_routes._fetch_ib_bars(
+            request,
+            symbol="MNQ",
+            timeframe="bar_1m",
+            start=start,
+            end=end,
+        ),
+        market_routes._fetch_ib_bars(
+            request,
+            symbol="MNQ",
+            timeframe="bar_1m",
+            start=start,
+            end=end,
+        ),
+    )
+
+    assert calls == 1
+    assert first.items == second.items
+
+
+@pytest.mark.asyncio
+async def test_fetch_ib_bars_reuses_recent_result_cache() -> None:
+    market_routes._IB_HISTORICAL_INFLIGHT.clear()
+    market_routes._IB_HISTORICAL_RESULT_CACHE.clear()
+    market_routes._IB_HISTORICAL_BACKOFFS.clear()
+
+    calls = 0
+
+    class _MarketService:
+        settings = SimpleNamespace(
+            ib_historical_timeout_seconds=30.0,
+            ib_connection_timeout=30.0,
+        )
+
+        async def fetch_direct_bars(
+            self,
+            symbol: str,
+            *,
+            timeframe: str,
+            start: datetime | None,
+            end: datetime | None,
+            timezone: str | None = None,
+            use_rth: bool = False,
+        ) -> list[dict[str, object]]:
+            nonlocal calls
+            calls += 1
+            return [
+                {
+                    "symbol": symbol,
+                    "timestamp": (end or datetime.now(timezone.utc)).isoformat(),
+                    "close": float(calls),
+                }
+            ]
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(market_data_service=_MarketService())
+        )
+    )
+    start = datetime(2026, 5, 8, 0, 0, tzinfo=timezone.utc)
+    end = datetime(2026, 5, 8, 1, 0, tzinfo=timezone.utc)
+
+    first = await market_routes._fetch_ib_bars(
+        request,
+        symbol="MNQ",
+        timeframe="bar_1m",
+        start=start,
+        end=end,
+    )
+    second = await market_routes._fetch_ib_bars(
+        request,
+        symbol="MNQ",
+        timeframe="bar_1m",
+        start=start,
+        end=end,
+    )
+
+    assert calls == 1
+    assert first.items == second.items
