@@ -5245,6 +5245,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         checker = getattr(facade, "ensure_stream_active", None) if facade else None
         refresher = getattr(facade, "refresh_subscription", None) if facade else None
         now = datetime.now(timezone.utc)
+        source_intervals = tuple(self._resolve_subscription_intervals())
+        requires_targeted_verification = len(source_intervals) > 1
         inactive_seconds: float | None = None
         if self._last_bar_received_at is not None:
             inactive_seconds = max(
@@ -5254,7 +5256,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
         data_recent = (
             inactive_seconds is not None and inactive_seconds < threshold_seconds
         )
-        if data_recent:
+        # A single strategy-level heartbeat is only trustworthy when there is
+        # one source bar subscription. Multi-interval strategies can keep this
+        # timestamp fresh on a healthy fast stream while a slower target stays
+        # stale indefinitely.
+        if data_recent and not requires_targeted_verification:
             if self._bar_stream_missing or self._bar_stream_refresh_inflight:
                 self._bar_stream_missing = False
                 self._bar_stream_refresh_inflight = False
@@ -5299,10 +5305,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
         # Only run heavy inactivity recovery when coordinator explicitly reports
         # the stream as inactive. If coordinator reports active, avoid churning
         # subscription teardown/rebuild cycles on temporary sparse bar updates.
-        if (
-            is_active is False
-            and inactive_seconds is not None
-            and inactive_seconds >= threshold_seconds
+        if is_active is False and (
+            requires_targeted_verification
+            or (
+                inactive_seconds is not None
+                and inactive_seconds >= threshold_seconds
+            )
         ):
             recovery_triggered = await self._recover_from_bar_inactivity(
                 inactive_seconds=inactive_seconds,

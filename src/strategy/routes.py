@@ -2471,22 +2471,52 @@ def _build_runtime_market_data_view(
         if matched_subscription is None and fallback_subscription is not None:
             matched_subscription = fallback_subscription
 
+        def _select_symbol_data_push() -> Mapping[str, Any] | None:
+            def _matches_target(push_entry: Mapping[str, Any]) -> bool:
+                push_symbol = _canonical_symbol(push_entry.get("symbol"))
+                if symbol and push_symbol and push_symbol != symbol:
+                    return False
+                if timeframe_key:
+                    push_timeframe = _canonical_timeframe(push_entry.get("subscription"))
+                    if push_timeframe is not None and push_timeframe != timeframe_key:
+                        return False
+                return True
+
+            exact_match: Mapping[str, Any] | None = None
+            fallback_match: Mapping[str, Any] | None = None
+            candidates: list[Mapping[str, Any]] = []
+            if symbol:
+                push_candidate = data_push_mapping.get(symbol)
+                if isinstance(push_candidate, Mapping):
+                    candidates.append(push_candidate)
+            for push_entry in data_push_mapping.values():
+                if isinstance(push_entry, Mapping):
+                    candidates.append(push_entry)
+            for push_entry in candidates:
+                if not _matches_target(push_entry):
+                    continue
+                push_timeframe = _canonical_timeframe(push_entry.get("subscription"))
+                if timeframe_key and push_timeframe == timeframe_key:
+                    exact_match = push_entry
+                    break
+                if fallback_match is None:
+                    fallback_match = push_entry
+            return exact_match or fallback_match
+
         symbol_data_push: Mapping[str, Any] | None = None
         if symbol:
-            push_candidate = data_push_mapping.get(symbol)
-            if isinstance(push_candidate, Mapping):
-                symbol_data_push = push_candidate
-            else:
-                for push_entry in data_push_mapping.values():
-                    if not isinstance(push_entry, Mapping):
-                        continue
-                    push_symbol = _canonical_symbol(push_entry.get("symbol"))
-                    if push_symbol == symbol:
-                        symbol_data_push = push_entry
-                        break
+            symbol_data_push = _select_symbol_data_push()
         if symbol_data_push is None and data_push_fallback:
             fallback_symbol = _canonical_symbol(data_push_fallback.get("symbol"))
-            if symbol is None or fallback_symbol == symbol:
+            fallback_timeframe = _canonical_timeframe(
+                data_push_fallback.get("subscription")
+            )
+            timeframe_matches = (
+                timeframe_key is None
+                or fallback_timeframe is None
+                or fallback_timeframe == timeframe_key
+            )
+            if (symbol is None or fallback_symbol == symbol) and timeframe_matches:
                 symbol_data_push = data_push_fallback
 
         refreshed_at = None

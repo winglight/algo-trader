@@ -1,0 +1,39 @@
+name = "ati-cloud-backend"
+main = "src/index.ts"
+compatibility_date = "2026-05-08"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ati-cloud"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[kv_namespaces]]
+binding = "CONFIG_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[[queues.producers]]
+binding = "NOTIFICATION_QUEUE"
+queue = "ati-cloud-notifications"
+
+[[queues.consumers]]
+queue = "ati-cloud-notifications"
+max_batch_size = 10
+max_batch_timeout = 5
+
+[[durable_objects.bindings]]
+name = "ENVIRONMENT_BINDER"
+class_name = "EnvironmentBinder"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["EnvironmentBinder"]
+
+[vars]
+ATI_APP_URL = "https://app.example.com"
+ATI_LOCAL_BRIDGE_URL = "http://127.0.0.1:8000"
+ATI_EULA_VERSION = "draft-2026-05-08"
+ATI_STRIPE_MODE = "test"
+ATI_WAITLIST_EMAIL_FROM = "notify@example.com"
+ATI_OFFLINE_GRACE_HOURS = "24"
+

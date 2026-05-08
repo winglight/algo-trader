@@ -29,6 +29,7 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from src.common.market_hours import is_market_open
+from src.common.license_state import LocalLicenseManager
 from src.common.runtime_control import DockerRuntimeController
 
 
@@ -41,6 +42,16 @@ DEFAULT_SERVICES = (
     "risk|http://127.0.0.1:8103/healthz|./scripts/run/backend.sh restart risk;"
     "strategy|http://127.0.0.1:8104/healthz|./scripts/run/backend.sh restart strategy"
 )
+
+_LICENSE_SERVICE_NAME_MAP = {
+    "strategy-studio": "strategy_studio",
+    "strategy_studio": "strategy_studio",
+    "sim": "simulation",
+    "simulation-service": "simulation",
+    "agents-service": "agents",
+    "audit-service": "audit",
+    "market-data": "market_data",
+}
 
 _strategy_stream_watchdog_module: Any | None = None
 _strategy_stream_watchdog_import_error: str | None = None
@@ -120,6 +131,11 @@ def _save_state(payload: Mapping[str, Any]) -> None:
 def _log(message: str) -> None:
     now = _utc_now().isoformat()
     print(f"[service-watchdog] {now} {message}", flush=True)
+
+
+def _normalize_license_service_name(name: str) -> str:
+    token = (name or "").strip().lower()
+    return _LICENSE_SERVICE_NAME_MAP.get(token, token.replace("-", "_"))
 
 
 @dataclass(frozen=True)
@@ -1380,6 +1396,43 @@ async def _run_once(
             state.last_restart_error = reason or "unknown error"
 
 
+async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:
+    manager = LocalLicenseManager.default()
+    snapshot = manager.snapshot()
+    force_shutdown = manager.should_force_shutdown()
+    allowed = {
+        _normalize_license_service_name(str(item))
+        for item in snapshot.get("allowed_services") or []
+    }
+    for target in targets:
+        normalized = _normalize_license_service_name(target.name)
+        if not force_shutdown and normalized in allowed:
+            continue
+        if not target.docker_container:
+            continue
+        controller = DockerRuntimeController(
+            host=target.docker_host or "",
+            timeout=5.0,
+        )
+        try:
+            status_payload = await controller.fetch_container_status(target.docker_container)
+        except Exception:
+            continue
+        if not status_payload.get("exists") or not status_payload.get("running"):
+            continue
+        result = await controller.container_action(target.docker_container, "stop")
+        if result.get("succeeded"):
+            _log(
+                f"stopped unlicensed container for service={target.name} "
+                f"container={target.docker_container}"
+            )
+        else:
+            _log(
+                f"failed to stop unlicensed container for service={target.name} "
+                f"container={target.docker_container}: {result.get('detail')}"
+            )
+
+
 async def _await_startup_readiness(
     *,
     targets: Sequence[ServiceTarget],
@@ -1752,6 +1805,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 states.setdefault(target_name, ServiceState()).seen_healthy = True
 
         while True:
+            await _enforce_license_targets(targets)
             await _run_once(
                 targets=targets,
                 states=states,

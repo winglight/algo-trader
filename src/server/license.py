@@ -1,0 +1,42 @@
+"""Helpers for local entitlement checks inside the gateway."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import HTTPException, Request, status
+
+from src.common.license_state import LocalLicenseManager
+
+__all__ = [
+    "get_license_manager",
+    "get_license_snapshot",
+    "is_service_licensed",
+    "require_service_license",
+]
+
+
+def get_license_manager(request: Request) -> LocalLicenseManager:
+    manager = getattr(request.app.state, "license_manager", None)
+    if isinstance(manager, LocalLicenseManager):
+        return manager
+    manager = LocalLicenseManager.default()
+    request.app.state.license_manager = manager
+    return manager
+
+
+def get_license_snapshot(request: Request) -> dict[str, Any]:
+    return get_license_manager(request).snapshot()
+
+
+def is_service_licensed(request: Request, service_name: str) -> bool:
+    return get_license_manager(request).is_service_allowed(service_name)
+
+
+def require_service_license(request: Request, service_name: str, *, label: str | None = None) -> None:
+    if is_service_licensed(request, service_name):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"{label or service_name} feature_not_licensed",
+    )

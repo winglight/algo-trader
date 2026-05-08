@@ -1,0 +1,548 @@
+"""Local licensing and onboarding routes."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+
+from src.server.license import get_license_manager
+from src.server.security import AuthenticatedUser, get_current_user
+
+router = APIRouter(tags=["license"])
+compat_router = APIRouter(prefix="/api", tags=["license"], include_in_schema=False)
+
+
+class OnboardingStartRequest(BaseModel):
+    selected_plan_code: str | None = None
+    selected_billing_interval: str | None = None
+    return_url: str | None = None
+
+
+class CheckoutRequest(BaseModel):
+    activation_session_id: str | None = None
+    plan_code: str | None = None
+    billing_interval: str | None = None
+    use_trial: bool = True
+
+
+class OnboardingCompleteRequest(BaseModel):
+    activation_session_id: str | None = None
+
+
+class BillingIntervalRequest(BaseModel):
+    billing_interval: str = Field(..., min_length=1, max_length=16)
+
+
+class EulaAcceptRequest(BaseModel):
+    agreed: bool = Field(...)
+
+
+class WaitingListRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=255)
+    requested_plan_code: str | None = None
+    note: str | None = None
+
+
+class StripeSettingsRequest(BaseModel):
+    mode: str | None = None
+    test_publishable_key: str | None = None
+    test_secret_configured: bool | None = None
+    live_publishable_key: str | None = None
+    live_secret_configured: bool | None = None
+    webhook_configured: bool | None = None
+
+
+class AdminGrantRequest(BaseModel):
+    plan_code: str = Field(default="pro", min_length=1, max_length=64)
+    billing_interval: str = Field(default="monthly", min_length=1, max_length=16)
+    use_trial: bool = False
+
+
+class AdminPlanUpdateRequest(BaseModel):
+    trial_days: int | None = None
+    allowed_services: list[str] | None = None
+    monthly_price: int | None = None
+    yearly_price: int | None = None
+    annual_discount_percent: int | None = None
+
+
+def _require_admin(user: AuthenticatedUser) -> None:
+    if "admin" in user.roles:
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="admin role required",
+    )
+
+
+def _snapshot_payload(request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    snapshot = manager.snapshot()
+    return {
+        **snapshot,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/license/environment/current", summary="Return current local license state")
+async def current_license_environment(request: Request) -> dict[str, Any]:
+    return _snapshot_payload(request)
+
+
+@compat_router.get(
+    "/license/environment/current",
+    summary="Return current local license state",
+)
+async def current_license_environment_compat(request: Request) -> dict[str, Any]:
+    return await current_license_environment(request)
+
+
+@router.get("/license/eula/current", summary="Return current EULA version and content")
+async def get_current_eula(request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    return manager.get_current_eula()
+
+
+@compat_router.get("/license/eula/current", summary="Return current EULA version and content")
+async def get_current_eula_compat(request: Request) -> dict[str, Any]:
+    return await get_current_eula(request)
+
+
+@router.post("/license/eula/accept", summary="Accept the current EULA")
+async def accept_current_eula(
+    payload: EulaAcceptRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    return manager.accept_eula(
+        username=user.username,
+        agreed=payload.agreed,
+        ip=request.client.host if request.client else None,
+        user_agent=request.headers.get("user-agent"),
+    )
+
+
+@compat_router.post("/license/eula/accept", summary="Accept the current EULA")
+async def accept_current_eula_compat(
+    payload: EulaAcceptRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await accept_current_eula(payload, request, user)
+
+
+@router.post("/license/waiting-list", summary="Join the waiting list and queue notification email")
+async def join_waiting_list(payload: WaitingListRequest, request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    entry = manager.join_waiting_list(
+        email=payload.email,
+        requested_plan_code=payload.requested_plan_code,
+        note=payload.note,
+    )
+    return {
+        "entry": entry,
+        "message": "waiting_list_joined",
+        "notification_channel": "cloudflare_email",
+    }
+
+
+@compat_router.post("/license/waiting-list", summary="Join the waiting list and queue notification email")
+async def join_waiting_list_compat(payload: WaitingListRequest, request: Request) -> dict[str, Any]:
+    return await join_waiting_list(payload, request)
+
+
+@router.post("/license/onboarding/start", summary="Start onboarding for the current environment")
+async def start_onboarding(payload: OnboardingStartRequest, request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    session = manager.start_onboarding(
+        plan_code=payload.selected_plan_code,
+        billing_interval=payload.selected_billing_interval,
+        return_url=payload.return_url,
+    )
+    return {
+        "activation_session_id": session["id"],
+        "login_or_checkout_url": payload.return_url or "/onboarding",
+        "session": session,
+    }
+
+
+@compat_router.post("/license/onboarding/start", summary="Start onboarding for the current environment")
+async def start_onboarding_compat(payload: OnboardingStartRequest, request: Request) -> dict[str, Any]:
+    return await start_onboarding(payload, request)
+
+
+@router.get("/license/onboarding/{session_id}", summary="Fetch onboarding session state")
+async def get_onboarding_session(session_id: str, request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    session = manager.get_onboarding_session(session_id)
+    return {
+        "activation_session_id": session_id,
+        "session": session,
+        "license": manager.snapshot(),
+    }
+
+
+@compat_router.get("/license/onboarding/{session_id}", summary="Fetch onboarding session state")
+async def get_onboarding_session_compat(session_id: str, request: Request) -> dict[str, Any]:
+    return await get_onboarding_session(session_id, request)
+
+
+@router.post("/license/onboarding/complete", summary="Complete onboarding and bind the current environment")
+async def complete_onboarding(
+    payload: OnboardingCompleteRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    state = manager.complete_onboarding(
+        session_id=payload.activation_session_id,
+        username=user.username,
+    )
+    return state
+
+
+@compat_router.post("/license/onboarding/complete", summary="Complete onboarding and bind the current environment")
+async def complete_onboarding_compat(
+    payload: OnboardingCompleteRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await complete_onboarding(payload, request, user)
+
+
+@router.post("/license/activate", summary="Activate the local environment")
+async def activate_license(
+    payload: OnboardingCompleteRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await complete_onboarding(payload, request, user)
+
+
+@compat_router.post("/license/activate", summary="Activate the local environment")
+async def activate_license_compat(
+    payload: OnboardingCompleteRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await activate_license(payload, request, user)
+
+
+@router.post("/license/renew", summary="Renew the local runtime lease")
+async def renew_license(request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    return manager.renew_runtime_lease()
+
+
+@compat_router.post("/license/renew", summary="Renew the local runtime lease")
+async def renew_license_compat(request: Request) -> dict[str, Any]:
+    return await renew_license(request)
+
+
+@router.post("/license/heartbeat", summary="Record a local license heartbeat")
+async def heartbeat_license(request: Request) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    state = manager.renew_runtime_lease()
+    return {"ok": True, "license": state}
+
+
+@compat_router.post("/license/heartbeat", summary="Record a local license heartbeat")
+async def heartbeat_license_compat(request: Request) -> dict[str, Any]:
+    return await heartbeat_license(request)
+
+
+@router.post("/license/unbind", summary="Unbind the current local environment")
+async def unbind_license(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    return manager.revoke()
+
+
+@compat_router.post("/license/unbind", summary="Unbind the current local environment")
+async def unbind_license_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await unbind_license(request, user)
+
+
+@router.get("/app/subscription", summary="Return current local subscription snapshot")
+async def get_subscription(request: Request) -> dict[str, Any]:
+    snapshot = _snapshot_payload(request)
+    return {
+        "subscription": snapshot.get("subscription"),
+        "allowed_services": snapshot.get("allowed_services"),
+        "service_policies": snapshot.get("service_policies"),
+        "available_plans": snapshot.get("available_plans"),
+        "license_state": snapshot.get("license_state"),
+        "activation_required": snapshot.get("activation_required"),
+        "environment_id": snapshot.get("environment_id"),
+    }
+
+
+@compat_router.get("/app/subscription", summary="Return current local subscription snapshot")
+async def get_subscription_compat(request: Request) -> dict[str, Any]:
+    return await get_subscription(request)
+
+
+@router.post("/app/subscription/checkout", summary="Create or simulate checkout for the local subscription")
+async def checkout_subscription(
+    payload: CheckoutRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    if not manager.is_eula_accepted(user.username):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="eula_acceptance_required",
+        )
+    state = manager.apply_subscription(
+        session_id=payload.activation_session_id,
+        plan_code=payload.plan_code,
+        billing_interval=payload.billing_interval,
+        use_trial=payload.use_trial,
+    )
+    return {
+        "checkout_url": "/onboarding",
+        "subscription": state.get("subscription"),
+        "allowed_services": state.get("allowed_services"),
+        "service_policies": state.get("service_policies"),
+    }
+
+
+@compat_router.post("/app/subscription/checkout", summary="Create or simulate checkout for the local subscription")
+async def checkout_subscription_compat(
+    payload: CheckoutRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await checkout_subscription(payload, request, user)
+
+
+@router.post("/app/subscription/trial/request", summary="Start the default trial for the current plan")
+async def request_trial(
+    payload: CheckoutRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    if not manager.is_eula_accepted(user.username):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="eula_acceptance_required",
+        )
+    state = manager.apply_subscription(
+        session_id=payload.activation_session_id,
+        plan_code=payload.plan_code,
+        billing_interval=payload.billing_interval,
+        use_trial=True,
+    )
+    return state
+
+
+@compat_router.post("/app/subscription/trial/request", summary="Start the default trial for the current plan")
+async def request_trial_compat(
+    payload: CheckoutRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await request_trial(payload, request, user)
+
+
+@router.post("/app/subscription/change-billing-interval", summary="Change the current billing interval")
+async def change_billing_interval(
+    payload: BillingIntervalRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    snapshot = manager.snapshot()
+    subscription = dict(snapshot.get("subscription") or {})
+    plan_code = subscription.get("plan_code") or "pro"
+    return manager.apply_subscription(
+        session_id=snapshot.get("activation_session_id"),
+        plan_code=str(plan_code),
+        billing_interval=payload.billing_interval,
+        use_trial=subscription.get("status") == "trialing",
+    )
+
+
+@compat_router.post("/app/subscription/change-billing-interval", summary="Change the current billing interval")
+async def change_billing_interval_compat(
+    payload: BillingIntervalRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await change_billing_interval(payload, request, user)
+
+
+@router.get("/admin/license/overview", summary="Return admin subscription and license overview")
+async def admin_license_overview(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    return get_license_manager(request).admin_snapshot()
+
+
+@compat_router.get("/admin/license/overview", summary="Return admin subscription and license overview")
+async def admin_license_overview_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await admin_license_overview(request, user)
+
+
+@router.post("/admin/users/current/grant-license", summary="Grant or update the current environment license")
+async def admin_grant_current_license(
+    payload: AdminGrantRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    return get_license_manager(request).admin_grant_license(
+        plan_code=payload.plan_code,
+        billing_interval=payload.billing_interval,
+        use_trial=payload.use_trial,
+    )
+
+
+@compat_router.post("/admin/users/current/grant-license", summary="Grant or update the current environment license")
+async def admin_grant_current_license_compat(
+    payload: AdminGrantRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await admin_grant_current_license(payload, request, user)
+
+
+@router.post("/admin/users/current/revoke-license", summary="Revoke the current environment license")
+async def admin_revoke_current_license(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    return get_license_manager(request).revoke()
+
+
+@compat_router.post("/admin/users/current/revoke-license", summary="Revoke the current environment license")
+async def admin_revoke_current_license_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await admin_revoke_current_license(request, user)
+
+
+@router.put("/admin/plans/{plan_code}", summary="Update plan services, trial days, and prices")
+async def admin_update_plan(
+    plan_code: str,
+    payload: AdminPlanUpdateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    return get_license_manager(request).update_plan(
+        plan_code=plan_code,
+        trial_days=payload.trial_days,
+        allowed_services=payload.allowed_services,
+        monthly_price=payload.monthly_price,
+        yearly_price=payload.yearly_price,
+        annual_discount_percent=payload.annual_discount_percent,
+    )
+
+
+@compat_router.put("/admin/plans/{plan_code}", summary="Update plan services, trial days, and prices")
+async def admin_update_plan_compat(
+    plan_code: str,
+    payload: AdminPlanUpdateRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await admin_update_plan(plan_code, payload, request, user)
+
+
+@router.get("/admin/stripe/settings", summary="Return current Stripe settings")
+async def get_admin_stripe_settings(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    snapshot = get_license_manager(request).admin_snapshot()
+    return snapshot.get("stripe_settings") or {}
+
+
+@compat_router.get("/admin/stripe/settings", summary="Return current Stripe settings")
+async def get_admin_stripe_settings_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await get_admin_stripe_settings(request, user)
+
+
+@router.put("/admin/stripe/settings", summary="Update Stripe test/live settings")
+async def update_admin_stripe_settings(
+    payload: StripeSettingsRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    return get_license_manager(request).update_stripe_settings(payload.model_dump(exclude_none=True))
+
+
+@compat_router.put("/admin/stripe/settings", summary="Update Stripe test/live settings")
+async def update_admin_stripe_settings_compat(
+    payload: StripeSettingsRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await update_admin_stripe_settings(payload, request, user)
+
+
+@router.get("/admin/waiting-list", summary="List waiting-list entries and notification logs")
+async def admin_waiting_list(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    snapshot = get_license_manager(request).admin_snapshot()
+    return {
+        "waiting_list": snapshot.get("waiting_list") or [],
+        "notification_events": snapshot.get("notification_events") or [],
+    }
+
+
+@compat_router.get("/admin/waiting-list", summary="List waiting-list entries and notification logs")
+async def admin_waiting_list_compat(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await admin_waiting_list(request, user)
+
+
+@router.post("/admin/waiting-list/{entry_id}/notify", summary="Mark a waiting-list email as sent")
+async def admin_notify_waiting_list(
+    entry_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    _require_admin(user)
+    entry = get_license_manager(request).notify_waiting_list(entry_id)
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="waiting_list_entry_not_found")
+    return entry
+
+
+@compat_router.post("/admin/waiting-list/{entry_id}/notify", summary="Mark a waiting-list email as sent")
+async def admin_notify_waiting_list_compat(
+    entry_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await admin_notify_waiting_list(entry_id, request, user)

@@ -133,6 +133,7 @@
 
 ## 8.1 云端订阅授权与本地运行控制
 - ATI 云端授权平台负责账号、订阅、试用、环境绑定、EULA 记录、通知与管理员授权；本地运行时不直接依赖 Stripe，而是依赖云端签发的短期运行租约（runtime lease）。
+- 云端平台代码必须保持独立项目结构：`cloud/backend` 为 Cloudflare Workers 后端，`cloud/frontend` 为 Cloudflare Pages 前端；不得继续与本地 `src/server` 或本地 `frontend` 混部部署。
 - 授权控制必须同时落在三个位置：
   - 服务注册发现前：服务写入 `services:registry` 前必须通过本地 `license-agent` 授权检查；未授权服务不得注册。
   - 下游客户端创建前：主程序及其他服务在创建 `simulation`、`audit`、`agents`、`strategy_studio` 等客户端实例前必须检查 entitlement；未授权时不得创建客户端实例。

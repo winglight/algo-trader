@@ -6,6 +6,12 @@
 - 本地 Docker/服务运行时的授权校验、容器停启控制、离线宽限与强制下线机制
 - 注册流程中的 EULA 同意与合规约束
 
+补充约束：
+
+- 云端平台必须是独立前后端项目，不再复用本地 ATI 主程序的 `src/server` 或 `frontend`
+- 推荐项目结构为 `cloud/backend` 与 `cloud/frontend`
+- 独立部署说明见 [docs/cloud/deployment.md](/Users/chenyu/work/opensource/algo-trader/docs/cloud/deployment.md)
+
 本文档覆盖的 ATI 本地系统范围仅包括：
 
 - `api`
@@ -74,6 +80,22 @@ ATI Local Runtime
 - Cloudflare Queues: 邮件通知、Telegram 通知、异步统计任务
 - Cloudflare Email Service: Waiting List、注册、试用、到期、账单、离线提醒邮件
 - Stripe: 产品、价格、订阅、发票、Checkout、Customer Portal
+
+### 2.2.1 云端项目结构
+
+代码层面应拆为独立项目：
+
+```text
+cloud/
+  backend/   # Cloudflare Workers + D1 + Queues + Durable Objects
+  frontend/  # Cloudflare Pages 用户门户与管理员后台
+```
+
+职责约束：
+
+- `cloud/backend` 只处理云端账号、授权、Stripe、邮件、Waiting List、管理员接口
+- `cloud/frontend` 只处理用户与管理员的浏览器界面
+- 本地 `frontend` 仅处理本地系统 UI 与 onboarding 跳转，不承载云端订阅后台
 
 ### 2.3 本地组件
 

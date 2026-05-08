@@ -48,6 +48,47 @@ async def test_check_bar_stream_health_skips_heavy_recovery_when_stream_active()
     assert called is False
 
 
+@pytest.mark.asyncio
+async def test_check_bar_stream_health_does_not_short_circuit_multi_interval_staleness() -> None:
+    class _StaleFacade:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, float | None]] = []
+
+        async def ensure_stream_active(
+            self,
+            name: str,
+            stream: str,
+            max_staleness_seconds: float | None = None,
+        ) -> bool:
+            self.calls.append((name, stream, max_staleness_seconds))
+            return False
+
+        async def refresh_subscription(self, name: str) -> bool:
+            return True
+
+    strategy = CandleSubscriptionStrategy(name="CandleGuardMulti", symbol="NQ", interval="1m")
+    strategy.intervals = ["1m", "1h"]
+    strategy.active = True
+    strategy.enabled = True
+    facade = _StaleFacade()
+    strategy._market_data_subscription_health = facade
+    strategy._last_bar_received_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+
+    called = False
+
+    async def _sentinel_recover(**_: object) -> bool:
+        nonlocal called
+        called = True
+        return True
+
+    strategy._recover_from_bar_inactivity = _sentinel_recover  # type: ignore[method-assign]
+
+    await strategy._check_bar_stream_health()
+
+    assert facade.calls
+    assert called is True
+
+
 def test_candle_symbol_alias_matching_accepts_futures_contract_symbol() -> None:
     strategy = CandleSubscriptionStrategy(name="AliasCheck", symbol="MYM", interval="5m")
     assert strategy._accept_tick({"symbol": "MYMZ6"}) is True
