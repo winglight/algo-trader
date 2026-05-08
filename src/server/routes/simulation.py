@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from src.server.license import require_service_license
 from src.server.risk import RiskServiceClient
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.simulation import (
@@ -28,6 +29,7 @@ compat_router = APIRouter(prefix="/api", tags=["simulation"], include_in_schema=
 
 
 def _get_simulation_client(request: Request) -> SimulationServiceClient:
+    require_service_license(request, "simulation", label="simulation")
     client = getattr(request.app.state, "simulation_client", None)
     if client is None:
         raise HTTPException(

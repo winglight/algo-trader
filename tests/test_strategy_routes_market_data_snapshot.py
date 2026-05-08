@@ -306,6 +306,75 @@ def test_build_runtime_market_data_view_prefers_exact_timeframe_subscription_ove
     assert primary["last_data_timestamp"] == "2026-02-26T07:59:57+00:00"
 
 
+def test_build_runtime_market_data_view_ignores_symbol_push_from_wrong_timeframe() -> None:
+    resources = MagicMock()
+    snapshot = {
+        "timestamp": "2026-02-26T08:00:00+00:00",
+        "subscriptions": [
+            {
+                "subscription_id": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "timeframe": "bar_1h",
+                "streams": ["bar"],
+                "bar_subscribers": [
+                    {
+                        "owner_id": "strategy-service",
+                        "source": "pair-test",
+                        "timeframe": "bar_1h",
+                        "pushed_at": "2026-02-26T07:00:00+00:00",
+                    }
+                ],
+            }
+        ],
+        "strategies": {
+            "1": {
+                "targets": [
+                    {
+                        "role": "primary",
+                        "symbol": "MNQ",
+                        "timeframe": "bar_1h",
+                        "streams": ["bar"],
+                        "active": True,
+                    }
+                ]
+            }
+        },
+        "health": {"1": {"missing_streams": [], "last_failure_reason": None}},
+        "telemetry": {
+            "1": {
+                "data_pushes": {
+                    "MNQ": {
+                        "symbol": "MNQ",
+                        "subscription": "1m",
+                        "last_data_timestamp": "2026-02-26T07:59:59+00:00",
+                        "last_event_timestamp": "2026-02-26T07:59:59+00:00",
+                    }
+                }
+            }
+        },
+    }
+    resources.get_latest_market_data_snapshot.return_value = snapshot
+    record = MagicMock(spec=StrategyRecord)
+    record.id = 1
+    record.name = "pair-test"
+    record.title = "pair-test"
+    strategy = MagicMock()
+    strategy.identifier = 1
+    strategy.name = "pair-test"
+
+    payload = _build_runtime_market_data_view(
+        resources,
+        record=record,
+        runtime_name="pair-test",
+        strategy=strategy,
+    )
+
+    assert payload is not None
+    primary = payload["targets"][0]
+    assert primary["last_data_timestamp"] == "2026-02-26T07:00:00+00:00"
+    assert primary["refreshed_at"] == "2026-02-26T07:00:00+00:00"
+
+
 @pytest.mark.asyncio
 async def test_get_strategy_market_data_targets_uses_record_and_manager():
     request = MagicMock()

@@ -9,6 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
+from src.server.license import require_service_license
 from src.server.service_client_retry import request_with_retry
 from src.server.security import AuthenticatedUser, get_current_user
 
@@ -147,6 +148,7 @@ async def _get_proxy_client(request: Request, *, base_url: str, timeout: float) 
 
 
 async def _proxy_request(request: Request, path: str) -> Response:
+    require_service_license(request, "audit", label="audit")
     base_url, timeout, warning = await _resolve_audit_service_url(request)
     if not base_url:
         detail = warning or "Audit service is unavailable"
@@ -212,6 +214,7 @@ async def start_audit_signal_monitor(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, object]:
+    require_service_license(request, "audit", label="audit")
     payload = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     strategy_filter = "active"
     if isinstance(payload, Mapping):
@@ -228,6 +231,7 @@ async def stop_audit_signal_monitor(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, object]:
+    require_service_license(request, "audit", label="audit")
     monitor = _require_signal_monitor(request)
     snapshot = await monitor.stop()
     return {"ok": True, "data": snapshot}
@@ -238,6 +242,7 @@ async def get_audit_signal_monitor_status(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, object]:
+    require_service_license(request, "audit", label="audit")
     monitor = _require_signal_monitor(request)
     snapshot = await monitor.snapshot()
     return {"ok": True, "data": snapshot}

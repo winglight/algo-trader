@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from src.common.license_state import LocalLicenseManager
 from .manager import RedisClientManager
 
 try:  # pragma: no cover - optional dependency
@@ -400,6 +401,14 @@ class ServiceRegistrar:
             self._stop_event.clear()
 
     async def _write_registration(self) -> None:
+        license_manager = LocalLicenseManager.default()
+        if not license_manager.is_service_allowed(self._config.name, purpose="registration"):
+            LOGGER.warning(
+                "Skip service registration for '%s': feature not licensed",
+                self._config.name,
+            )
+            await self._remove_registration()
+            return
         client = await self._manager.get_client()
         payload = self._config.payload()
         try:

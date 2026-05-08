@@ -1,0 +1,752 @@
+"""Shared local licensing state helpers used by the backend and watchdog."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import secrets
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from threading import RLock
+from typing import Any, Mapping, Literal
+from uuid import uuid4
+
+UTC = timezone.utc
+
+DEFAULT_TRIAL_DAYS = 7
+DEFAULT_STATE_FILENAME = "logs/license_state.json"
+DEFAULT_INSTALL_SECRET_FILENAME = "logs/license_install_secret"
+DEFAULT_OFFLINE_GRACE_HOURS = 24
+DEFAULT_EULA_VERSION = "draft-2026-05-08"
+
+SERVICE_NAME_ALIASES = {
+    "strategy-studio": "strategy_studio",
+    "strategy_studio": "strategy_studio",
+    "agents-service": "agents",
+    "audit-service": "audit",
+    "simulation-service": "simulation",
+    "sim": "simulation",
+    "market-data": "market_data",
+    "market-data-service": "market_data",
+    "service-watchdog": "service-watchdog",
+}
+
+BASE_ALLOWED_SERVICES = [
+    "api",
+    "account",
+    "orders",
+    "market_data",
+    "risk",
+    "strategy",
+    "frontend",
+    "service-watchdog",
+]
+
+PRO_ALLOWED_SERVICES = BASE_ALLOWED_SERVICES + [
+    "audit",
+    "agents",
+    "simulation",
+    "strategy_studio",
+]
+
+BOOTSTRAP_ALLOWED_SERVICES = [
+    "api",
+    "frontend",
+    "service-watchdog",
+]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _isoformat(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.astimezone(UTC).isoformat()
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
+def _project_root() -> Path:
+    return Path(__file__).resolve().parents[2]
+
+
+def default_license_state_path() -> Path:
+    override = os.getenv("ATI_LICENSE_STATE_PATH")
+    if override and override.strip():
+        return Path(override).expanduser()
+    return (_project_root() / DEFAULT_STATE_FILENAME).resolve()
+
+
+def default_install_secret_path() -> Path:
+    override = os.getenv("ATI_LICENSE_INSTALL_SECRET_PATH")
+    if override and override.strip():
+        return Path(override).expanduser()
+    return (_project_root() / DEFAULT_INSTALL_SECRET_FILENAME).resolve()
+
+
+def ensure_install_secret(path: Path | None = None) -> str:
+    target = path or default_install_secret_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        text = target.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    secret = secrets.token_hex(32)
+    target.write_text(secret, encoding="utf-8")
+    return secret
+
+
+def compute_machine_fingerprint(*, install_secret: str | None = None) -> str:
+    secret = install_secret or ensure_install_secret()
+    host = platform.node().strip().lower() or "unknown-host"
+    os_name = platform.system().strip().lower() or "unknown-os"
+    arch = platform.machine().strip().lower() or "unknown-arch"
+    payload = "|".join((host, os_name, arch, secret))
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
+
+
+def _base_plan_catalog() -> list[dict[str, Any]]:
+    return [
+        {
+            "code": "starter",
+            "name": "Starter",
+            "default_trial_days": DEFAULT_TRIAL_DAYS,
+            "monthly_price": 29,
+            "yearly_price": 290,
+            "annual_discount_percent": 17,
+            "allowed_services": list(BASE_ALLOWED_SERVICES),
+        },
+        {
+            "code": "pro",
+            "name": "Pro",
+            "default_trial_days": DEFAULT_TRIAL_DAYS,
+            "monthly_price": 79,
+            "yearly_price": 790,
+            "annual_discount_percent": 17,
+            "allowed_services": list(PRO_ALLOWED_SERVICES),
+        },
+    ]
+
+
+def build_plan_catalog(overrides: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+    plans = _base_plan_catalog()
+    plan_overrides = overrides if isinstance(overrides, Mapping) else {}
+    normalized: list[dict[str, Any]] = []
+    for plan in plans:
+        current = dict(plan)
+        override = plan_overrides.get(plan["code"])
+        if isinstance(override, Mapping):
+            if isinstance(override.get("default_trial_days"), int):
+                current["default_trial_days"] = max(1, int(override["default_trial_days"]))
+            if isinstance(override.get("monthly_price"), int):
+                current["monthly_price"] = max(0, int(override["monthly_price"]))
+            if isinstance(override.get("yearly_price"), int):
+                current["yearly_price"] = max(0, int(override["yearly_price"]))
+            if isinstance(override.get("annual_discount_percent"), int):
+                current["annual_discount_percent"] = max(
+                    0, int(override["annual_discount_percent"])
+                )
+            if isinstance(override.get("allowed_services"), list):
+                current["allowed_services"] = [
+                    normalize_service_name(str(item))
+                    for item in override["allowed_services"]
+                    if normalize_service_name(str(item))
+                ]
+        normalized.append(current)
+    return normalized
+
+
+def _plan_by_code(plan_code: str | None, *, overrides: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    plans = {plan["code"]: plan for plan in build_plan_catalog(overrides)}
+    return plans.get((plan_code or "pro").strip().lower(), plans["pro"])
+
+
+def normalize_service_name(value: str | None) -> str:
+    token = (value or "").strip().lower()
+    if not token:
+        return ""
+    return SERVICE_NAME_ALIASES.get(token, token.replace("-", "_"))
+
+
+def _service_policies(allowed_services: list[str]) -> dict[str, dict[str, Any]]:
+    return {
+        "audit": {
+            "enabled": "audit" in allowed_services,
+            "nav_visible": "audit" in allowed_services,
+        },
+        "agents": {
+            "enabled": "agents" in allowed_services,
+            "nav_visible": "agents" in allowed_services,
+        },
+        "strategy_studio": {
+            "enabled": "strategy_studio" in allowed_services,
+            "nav_visible": "strategy_studio" in allowed_services,
+        },
+        "simulation": {
+            "enabled": "simulation" in allowed_services,
+            "nav_visible": False,
+        },
+    }
+
+
+def _default_state() -> dict[str, Any]:
+    install_secret = ensure_install_secret()
+    now = _utc_now()
+    return {
+        "license_state": "unbound",
+        "environment_id": None,
+        "install_id": f"inst_{uuid4().hex[:12]}",
+        "machine_fingerprint_hash": compute_machine_fingerprint(install_secret=install_secret),
+        "activation_required": True,
+        "activation_session_id": None,
+        "last_online_at": None,
+        "updated_at": now.isoformat(),
+        "subscription": {
+            "status": "inactive",
+            "plan_code": None,
+            "billing_interval": "monthly",
+            "trial_days": DEFAULT_TRIAL_DAYS,
+            "trial_ends_at": None,
+            "current_period_end": None,
+            "auto_convert_to_billing_interval": "monthly",
+        },
+        "runtime_lease": None,
+        "allowed_services": list(BOOTSTRAP_ALLOWED_SERVICES),
+        "service_policies": _service_policies(list(BOOTSTRAP_ALLOWED_SERVICES)),
+        "plan_overrides": {},
+        "available_plans": build_plan_catalog(),
+        "activation_sessions": {},
+        "eula": {
+            "current_version": DEFAULT_EULA_VERSION,
+            "document_path": "docs/cloud/eula.md",
+            "records": [],
+        },
+        "stripe_settings": {
+            "mode": "test",
+            "test_publishable_key": "",
+            "test_secret_configured": False,
+            "live_publishable_key": "",
+            "live_secret_configured": False,
+            "webhook_configured": False,
+        },
+        "waiting_list": [],
+        "notification_events": [],
+    }
+
+
+def _refresh_expiration_state(state: dict[str, Any]) -> dict[str, Any]:
+    lease = state.get("runtime_lease")
+    if not isinstance(lease, Mapping):
+        state["activation_required"] = state.get("license_state") != "active"
+        return state
+    now = _utc_now()
+    expires_at = _parse_dt(lease.get("expires_at"))
+    hard_deadline = _parse_dt(lease.get("offline_hard_deadline_at"))
+    current = str(state.get("license_state") or "unbound")
+    if current == "revoked":
+        state["activation_required"] = True
+        return state
+    if hard_deadline and now > hard_deadline:
+        state["license_state"] = "expired_hard"
+        state["activation_required"] = True
+        return state
+    if expires_at and now > expires_at:
+        state["license_state"] = "grace_offline"
+        state["activation_required"] = True
+        return state
+    if current in {"active", "trialing"}:
+        state["activation_required"] = False
+    return state
+
+
+@dataclass(slots=True)
+class LocalLicenseManager:
+    path: Path
+    _lock: RLock = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.path = self.path.expanduser()
+        self._lock = RLock()
+
+    @classmethod
+    def default(cls) -> "LocalLicenseManager":
+        return cls(default_license_state_path())
+
+    def load_state(self) -> dict[str, Any]:
+        with self._lock:
+            if not self.path.exists():
+                state = _default_state()
+                self._write_state_unlocked(state)
+                return state
+            try:
+                payload = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception:
+                payload = _default_state()
+                self._write_state_unlocked(payload)
+                return payload
+            if not isinstance(payload, dict):
+                payload = _default_state()
+                self._write_state_unlocked(payload)
+                return payload
+            state = _default_state()
+            state.update(payload)
+            state["available_plans"] = build_plan_catalog(state.get("plan_overrides"))
+            state["service_policies"] = _service_policies(
+                list(state.get("allowed_services") or [])
+            )
+            return _refresh_expiration_state(state)
+
+    def save_state(self, state: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            mutable = dict(state)
+            mutable["updated_at"] = _utc_now().isoformat()
+            mutable["available_plans"] = build_plan_catalog(mutable.get("plan_overrides"))
+            mutable["service_policies"] = _service_policies(
+                list(mutable.get("allowed_services") or [])
+            )
+            mutable = _refresh_expiration_state(mutable)
+            self._write_state_unlocked(mutable)
+            return mutable
+
+    def _write_state_unlocked(self, state: Mapping[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def snapshot(self) -> dict[str, Any]:
+        return self.load_state()
+
+    def is_service_allowed(
+        self,
+        service_name: str,
+        *,
+        purpose: Literal["runtime", "registration"] = "runtime",
+    ) -> bool:
+        state = self.load_state()
+        license_state = str(state.get("license_state") or "unbound")
+        if license_state in {"expired_hard", "revoked"}:
+            return False
+        if purpose == "registration" and license_state == "grace_offline":
+            return False
+        allowed = {
+            normalize_service_name(str(item)) for item in state.get("allowed_services") or []
+        }
+        return normalize_service_name(service_name) in allowed
+
+    def should_force_shutdown(self) -> bool:
+        state = self.load_state()
+        return str(state.get("license_state") or "") in {"expired_hard", "revoked"}
+
+    def is_eula_accepted(self, username: str | None) -> bool:
+        if not username:
+            return False
+        state = self.load_state()
+        eula = state.get("eula") or {}
+        version = str(eula.get("current_version") or DEFAULT_EULA_VERSION)
+        records = eula.get("records") or []
+        for item in records:
+            if not isinstance(item, Mapping):
+                continue
+            if str(item.get("username") or "") == username and str(item.get("version") or "") == version:
+                return True
+        return False
+
+    def get_current_eula(self) -> dict[str, Any]:
+        state = self.load_state()
+        eula = dict(state.get("eula") or {})
+        document_path = (_project_root() / str(eula.get("document_path") or "docs/cloud/eula.md")).resolve()
+        content = ""
+        if document_path.exists():
+            content = document_path.read_text(encoding="utf-8")
+        return {
+            "version": str(eula.get("current_version") or DEFAULT_EULA_VERSION),
+            "document_path": str(document_path),
+            "content": content,
+        }
+
+    def accept_eula(
+        self,
+        *,
+        username: str,
+        agreed: bool,
+        ip: str | None,
+        user_agent: str | None,
+    ) -> dict[str, Any]:
+        if not agreed:
+            raise ValueError("EULA acceptance is required")
+        state = self.load_state()
+        eula = dict(state.get("eula") or {})
+        version = str(eula.get("current_version") or DEFAULT_EULA_VERSION)
+        records = [
+            item
+            for item in (eula.get("records") or [])
+            if not (
+                isinstance(item, Mapping)
+                and str(item.get("username") or "") == username
+                and str(item.get("version") or "") == version
+            )
+        ]
+        records.append(
+            {
+                "id": f"eula_{uuid4().hex[:12]}",
+                "username": username,
+                "version": version,
+                "agreed_at": _utc_now().isoformat(),
+                "ip": ip or "",
+                "user_agent": user_agent or "",
+            }
+        )
+        eula["records"] = records
+        state["eula"] = eula
+        self.save_state(state)
+        return self.get_current_eula()
+
+    def start_onboarding(
+        self,
+        *,
+        plan_code: str | None,
+        billing_interval: str | None,
+        return_url: str | None,
+    ) -> dict[str, Any]:
+        state = self.load_state()
+        session_id = f"act_{uuid4().hex[:16]}"
+        selected_interval = (
+            "yearly" if (billing_interval or "").strip().lower() == "yearly" else "monthly"
+        )
+        selected_plan = _plan_by_code(plan_code)
+        sessions = dict(state.get("activation_sessions") or {})
+        sessions[session_id] = {
+            "id": session_id,
+            "selected_plan_code": selected_plan["code"],
+            "selected_billing_interval": selected_interval,
+            "status": "pending",
+            "return_url": return_url or "/onboarding",
+            "created_at": _utc_now().isoformat(),
+            "expires_at": (_utc_now() + timedelta(hours=1)).isoformat(),
+        }
+        state["activation_sessions"] = sessions
+        state["activation_session_id"] = session_id
+        self.save_state(state)
+        return sessions[session_id]
+
+    def get_onboarding_session(self, session_id: str) -> dict[str, Any] | None:
+        state = self.load_state()
+        sessions = state.get("activation_sessions") or {}
+        payload = sessions.get(session_id)
+        if isinstance(payload, Mapping):
+            return dict(payload)
+        return None
+
+    def apply_subscription(
+        self,
+        *,
+        session_id: str | None,
+        plan_code: str | None,
+        billing_interval: str | None,
+        use_trial: bool,
+    ) -> dict[str, Any]:
+        state = self.load_state()
+        selected_plan = _plan_by_code(plan_code, overrides=state.get("plan_overrides"))
+        selected_interval = (
+            "yearly" if (billing_interval or "").strip().lower() == "yearly" else "monthly"
+        )
+        now = _utc_now()
+        subscription = dict(state.get("subscription") or {})
+        subscription["plan_code"] = selected_plan["code"]
+        subscription["billing_interval"] = selected_interval
+        subscription["trial_days"] = int(selected_plan.get("default_trial_days") or DEFAULT_TRIAL_DAYS)
+        subscription["auto_convert_to_billing_interval"] = selected_interval
+        if use_trial:
+            trial_end = now + timedelta(days=int(subscription["trial_days"]))
+            subscription["status"] = "trialing"
+            subscription["trial_ends_at"] = trial_end.isoformat()
+            subscription["current_period_end"] = None
+        else:
+            period_end = now + (
+                timedelta(days=365) if selected_interval == "yearly" else timedelta(days=30)
+            )
+            subscription["status"] = "active"
+            subscription["trial_ends_at"] = None
+            subscription["current_period_end"] = period_end.isoformat()
+        state["subscription"] = subscription
+        state["allowed_services"] = list(selected_plan["allowed_services"])
+        if session_id:
+            sessions = dict(state.get("activation_sessions") or {})
+            session_payload = dict(sessions.get(session_id) or {})
+            session_payload.update(
+                {
+                    "id": session_id,
+                    "selected_plan_code": selected_plan["code"],
+                    "selected_billing_interval": selected_interval,
+                    "status": "subscription_ready",
+                    "checkout_completed_at": now.isoformat(),
+                }
+            )
+            sessions[session_id] = session_payload
+            state["activation_sessions"] = sessions
+            state["activation_session_id"] = session_id
+        return self.save_state(state)
+
+    def complete_onboarding(self, *, session_id: str | None, username: str | None) -> dict[str, Any]:
+        state = self.load_state()
+        now = _utc_now()
+        subscription = dict(state.get("subscription") or {})
+        plan_code = subscription.get("plan_code") or "pro"
+        selected_plan = _plan_by_code(str(plan_code), overrides=state.get("plan_overrides"))
+        environment_id = state.get("environment_id") or f"env_{uuid4().hex[:16]}"
+        expires_at = now + timedelta(hours=24)
+        hard_deadline = expires_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+        lease = {
+            "iss": "ati-local-cloud",
+            "aud": "ati-local-runtime",
+            "sub": environment_id,
+            "user_id": username or "local-user",
+            "plan_code": selected_plan["code"],
+            "license_status": "active",
+            "allowed_services": list(selected_plan["allowed_services"]),
+            "machine_fingerprint_hash": state.get("machine_fingerprint_hash"),
+            "issued_at": now.isoformat(),
+            "expires_at": expires_at.isoformat(),
+            "offline_hard_deadline_at": hard_deadline.isoformat(),
+            "token_version": 1,
+            "jti": f"lease_{uuid4().hex[:16]}",
+        }
+        state["environment_id"] = environment_id
+        state["runtime_lease"] = lease
+        state["allowed_services"] = list(selected_plan["allowed_services"])
+        state["license_state"] = (
+            "trialing" if subscription.get("status") == "trialing" else "active"
+        )
+        state["activation_required"] = False
+        state["last_online_at"] = now.isoformat()
+        if session_id:
+            sessions = dict(state.get("activation_sessions") or {})
+            session_payload = dict(sessions.get(session_id) or {})
+            session_payload["status"] = "completed"
+            session_payload["completed_at"] = now.isoformat()
+            sessions[session_id] = session_payload
+            state["activation_sessions"] = sessions
+        state["activation_session_id"] = session_id
+        return self.save_state(state)
+
+    def renew_runtime_lease(self) -> dict[str, Any]:
+        state = self.load_state()
+        if not state.get("environment_id"):
+            return state
+        subscription = dict(state.get("subscription") or {})
+        selected_plan = _plan_by_code(
+            str(subscription.get("plan_code") or "pro"),
+            overrides=state.get("plan_overrides"),
+        )
+        now = _utc_now()
+        expires_at = now + timedelta(hours=24)
+        hard_deadline = expires_at + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)
+        lease = {
+            **dict(state.get("runtime_lease") or {}),
+            "sub": state.get("environment_id"),
+            "plan_code": selected_plan["code"],
+            "license_status": "active",
+            "allowed_services": list(selected_plan["allowed_services"]),
+            "issued_at": now.isoformat(),
+            "expires_at": expires_at.isoformat(),
+            "offline_hard_deadline_at": hard_deadline.isoformat(),
+            "jti": f"lease_{uuid4().hex[:16]}",
+        }
+        state["runtime_lease"] = lease
+        state["allowed_services"] = list(selected_plan["allowed_services"])
+        state["license_state"] = (
+            "trialing" if subscription.get("status") == "trialing" else "active"
+        )
+        state["activation_required"] = False
+        state["last_online_at"] = now.isoformat()
+        return self.save_state(state)
+
+    def revoke(self) -> dict[str, Any]:
+        state = self.load_state()
+        state["license_state"] = "revoked"
+        state["activation_required"] = True
+        state["allowed_services"] = []
+        state["runtime_lease"] = None
+        return self.save_state(state)
+
+    def join_waiting_list(
+        self,
+        *,
+        email: str,
+        requested_plan_code: str | None,
+        note: str | None,
+    ) -> dict[str, Any]:
+        state = self.load_state()
+        entries = list(state.get("waiting_list") or [])
+        normalized_email = email.strip().lower()
+        existing = next(
+            (
+                item
+                for item in entries
+                if isinstance(item, Mapping) and str(item.get("email") or "").strip().lower() == normalized_email
+            ),
+            None,
+        )
+        if existing:
+            return dict(existing)
+        entry = {
+            "id": f"wait_{uuid4().hex[:12]}",
+            "email": normalized_email,
+            "requested_plan_code": (requested_plan_code or "pro").strip().lower() or "pro",
+            "note": (note or "").strip(),
+            "status": "pending",
+            "created_at": _utc_now().isoformat(),
+            "notified_at": None,
+            "notification_channel": "cloudflare_email",
+        }
+        entries.append(entry)
+        state["waiting_list"] = entries
+        events = list(state.get("notification_events") or [])
+        events.append(
+            {
+                "id": f"notify_{uuid4().hex[:12]}",
+                "type": "waiting_list_joined",
+                "channel": "cloudflare_email",
+                "recipient": normalized_email,
+                "status": "queued",
+                "created_at": _utc_now().isoformat(),
+            }
+        )
+        state["notification_events"] = events
+        self.save_state(state)
+        return entry
+
+    def notify_waiting_list(self, entry_id: str) -> dict[str, Any] | None:
+        state = self.load_state()
+        entries = list(state.get("waiting_list") or [])
+        now = _utc_now().isoformat()
+        updated: dict[str, Any] | None = None
+        for index, item in enumerate(entries):
+            if not isinstance(item, Mapping) or str(item.get("id") or "") != entry_id:
+                continue
+            next_item = dict(item)
+            next_item["status"] = "notified"
+            next_item["notified_at"] = now
+            entries[index] = next_item
+            updated = next_item
+            break
+        if updated is None:
+            return None
+        state["waiting_list"] = entries
+        events = list(state.get("notification_events") or [])
+        events.append(
+            {
+                "id": f"notify_{uuid4().hex[:12]}",
+                "type": "waiting_list_notified",
+                "channel": "cloudflare_email",
+                "recipient": updated.get("email"),
+                "status": "sent",
+                "created_at": now,
+            }
+        )
+        state["notification_events"] = events
+        self.save_state(state)
+        return updated
+
+    def update_stripe_settings(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        state = self.load_state()
+        current = dict(state.get("stripe_settings") or {})
+        mode = str(payload.get("mode") or current.get("mode") or "test").strip().lower()
+        current["mode"] = "live" if mode == "live" else "test"
+        for field_name in (
+            "test_publishable_key",
+            "live_publishable_key",
+        ):
+            if field_name in payload and isinstance(payload.get(field_name), str):
+                current[field_name] = str(payload.get(field_name) or "")
+        for field_name in (
+            "test_secret_configured",
+            "live_secret_configured",
+            "webhook_configured",
+        ):
+            if field_name in payload:
+                current[field_name] = bool(payload.get(field_name))
+        state["stripe_settings"] = current
+        self.save_state(state)
+        return current
+
+    def update_plan(
+        self,
+        *,
+        plan_code: str,
+        trial_days: int | None = None,
+        allowed_services: list[str] | None = None,
+        monthly_price: int | None = None,
+        yearly_price: int | None = None,
+        annual_discount_percent: int | None = None,
+    ) -> dict[str, Any]:
+        state = self.load_state()
+        code = (plan_code or "").strip().lower()
+        current = dict(state.get("plan_overrides") or {})
+        override = dict(current.get(code) or {})
+        if trial_days is not None:
+            override["default_trial_days"] = max(1, int(trial_days))
+        if allowed_services is not None:
+            override["allowed_services"] = [
+                normalize_service_name(item) for item in allowed_services if normalize_service_name(item)
+            ]
+        if monthly_price is not None:
+            override["monthly_price"] = max(0, int(monthly_price))
+        if yearly_price is not None:
+            override["yearly_price"] = max(0, int(yearly_price))
+        if annual_discount_percent is not None:
+            override["annual_discount_percent"] = max(0, int(annual_discount_percent))
+        current[code] = override
+        state["plan_overrides"] = current
+        updated = self.save_state(state)
+        return next(
+            plan for plan in updated.get("available_plans") or [] if str(plan.get("code") or "") == code
+        )
+
+    def admin_grant_license(
+        self,
+        *,
+        plan_code: str,
+        billing_interval: str,
+        use_trial: bool,
+    ) -> dict[str, Any]:
+        state = self.apply_subscription(
+            session_id=None,
+            plan_code=plan_code,
+            billing_interval=billing_interval,
+            use_trial=use_trial,
+        )
+        return self.complete_onboarding(session_id=state.get("activation_session_id"), username="admin")
+
+    def admin_snapshot(self) -> dict[str, Any]:
+        state = self.load_state()
+        return {
+            "license": state,
+            "stripe_settings": dict(state.get("stripe_settings") or {}),
+            "waiting_list": list(state.get("waiting_list") or []),
+            "notification_events": list(state.get("notification_events") or []),
+            "eula": {
+                "version": str((state.get("eula") or {}).get("current_version") or DEFAULT_EULA_VERSION),
+                "records": list((state.get("eula") or {}).get("records") or []),
+            },
+            "plans": list(state.get("available_plans") or []),
+        }

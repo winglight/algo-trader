@@ -97,6 +97,7 @@ from .market_subscriptions import (
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
+from src.common.license_state import LocalLicenseManager
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs
@@ -1435,6 +1436,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.license_manager = LocalLicenseManager.default()
     app.state.started_at = datetime.now(timezone.utc)
     app.state.resources = resources
     app.state.service_discovery_snapshot = discovery_snapshot
@@ -2375,6 +2377,11 @@ def create_app(
             )
         app.state.risk_client = risk_client
 
+        license_manager = getattr(app.state, "license_manager", LocalLicenseManager.default())
+        licensed_services = {
+            str(item).strip() for item in license_manager.snapshot().get("allowed_services") or []
+        }
+
         simulation_client = resources.simulation_client
         simulation_resolver_available = (
             resources.service_discovery is not None and settings.service_discovery_enabled
@@ -2397,8 +2404,9 @@ def create_app(
             if os.path.exists("/.dockerenv"):
                 configured_simulation_url = "http://simulation-service:8111"
 
+        simulation_enabled = "simulation" in licensed_services
         if simulation_client is None:
-            if configured_simulation_url or simulation_resolver_available:
+            if simulation_enabled and (configured_simulation_url or simulation_resolver_available):
                 simulation_client = SimulationServiceClient(
                     configured_simulation_url,
                     timeout=settings.simulation_request_timeout,
@@ -2412,9 +2420,13 @@ def create_app(
                 simulation_client, "set_base_url_resolver"
             ):
                 simulation_client.set_base_url_resolver(_resolve_simulation_base_url)
+            if not simulation_enabled:
+                _close_async_client(simulation_client)
+                simulation_client = None
+                resources.simulation_client = None
             target_url = configured_simulation_url or None
             current_url = getattr(simulation_client, "_base_url", None)
-            if target_url and current_url and target_url != current_url:
+            if simulation_enabled and target_url and current_url and target_url != current_url:
                 _close_async_client(simulation_client)
                 simulation_client = SimulationServiceClient(
                     target_url,

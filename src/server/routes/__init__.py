@@ -9,6 +9,7 @@ from . import (
     agents,
     audit,
     llm,
+    license,
     ai_model_ops,
     auth,
     config_center,
@@ -42,6 +43,8 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(auth.router)
     app.include_router(auth.compat_public_router)
     app.include_router(auth.compat_router)
+    app.include_router(license.router)
+    app.include_router(license.compat_router)
     app.include_router(config_center.router)
     app.include_router(config_center.compat_router)
     app.include_router(docs.router)
