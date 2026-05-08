@@ -1,2884 +1,1169 @@
-下面是一套适合 **ATI / Algo Trader for IB 本地部署 + 云端订阅授权** 的完整方案。核心原则是：**云端只负责账号、订阅、机器绑定、授权额度；本地系统只负责运行与本地业务登录，两者彻底解耦。**
+# ATI 云端授权与本地运行控制详细设计
 
----
+本文档定义 ATI（Algo Trader for IB）云端订阅授权平台与本地运行时授权控制的完整方案，目标是同时完成：
 
-# 一、总体设计结论
+- 云端平台的账号、订阅、授权、计费、Waiting List、管理员后台详细设计
+- 本地 Docker/服务运行时的授权校验、容器停启控制、离线宽限与强制下线机制
+- 注册流程中的 EULA 同意与合规约束
 
-推荐采用：
+本文档覆盖的 ATI 本地系统范围仅包括：
 
-> **Cloudflare 授权平台 + Stripe 订阅 + 本地 License Agent / Watchdog 授权门禁 + 短期签名运行凭证**
+- `api`
+- `account`
+- `orders`
+- `market_data`
+- `risk`
+- `strategy`
+- `audit`
+- `agents`
+- `simulation`
+- `strategy_studio`
+- `service-watchdog`
+- `frontend`
 
-不要把云端账号密码直接写进本地系统，也不要让每个业务容器直接调用 Stripe。正确边界应是：
+明确排除范围：
+
+- `ai_model_ops`
+- `news`
+- `backtest`
+- 以上三类服务对应的前后端与付费/授权能力
+
+## 1. 设计目标
+
+ATI 授权系统必须满足以下目标：
+
+1. 云端账号、Stripe 订阅和本地运行环境彻底解耦。
+2. 本地所有服务入口统一经过主程序转发，授权控制优先落在服务注册、客户端创建和 watchdog 管控链路。
+3. 本地离线时仍可短时运行，但不能无限离线绕过授权。
+4. 管理员可直接覆盖订阅结果，执行人工授权、试用延长、计划映射和 Stripe 配置。
+5. Waiting List 不只是记录名单，还要自动发送邮件通知。
+6. 所有用户在注册前必须同意 EULA，且必须明确仅允许运行在 IB Paper 账号上。
+
+## 2. 总体架构
+
+### 2.1 核心原则
+
+ATI 不使用“永久 License Key”模式，而使用“云端 Entitlement + 本地短租约 Lease”模式：
 
 ```text
-云端账号 / Stripe 订阅
+Cloudflare Account/Auth
+        +
+Stripe Subscription
+        +
+Admin Override / Trial / Waitlist
         ↓
-云端 Entitlement 授权额度
+Cloud Entitlement Service
         ↓
-机器绑定 / 环境绑定
+Environment Binding
         ↓
-签发 24h 左右的本地运行 Token
+Signed Runtime Lease
         ↓
-本地 License Agent 校验并控制容器/服务启动
+Local License Agent (inside service-watchdog)
         ↓
-ATI 本地服务运行
+Service Registry Gate + Watchdog Enforcement + Client Creation Gate
+        ↓
+ATI Local Runtime
 ```
 
-参考类似产品的做法，Keygen 这类软件授权平台通常使用 **license + machine activation + fingerprint + heartbeat / checkout** 的模式：激活机器至少需要 license 和设备 fingerprint，fingerprint 可以是机器 GUID 的 SHA-256/HMAC 摘要，而不是直接上传硬件原始信息；同时它也明确提醒不要把高权限 token 嵌入客户端软件中。([Keygen][1])
+### 2.2 云端组件
 
-这正好适合 ATI：用户本地部署的是容器系统，但真正需要控制的是 **账号订阅是否有效、绑定了几台运行环境、允许启动哪些服务、允许多少服务实例/容器实例**。
+- Cloudflare Workers: API、鉴权、Stripe Webhook、管理员后台 BFF
+- Cloudflare D1: 账号、订阅、计划、环境绑定、通知、审计、账单镜像
+- Durable Objects: 环境绑定并发控制、租约签发串行化、防重复激活
+- Cloudflare KV: 公钥、功能开关、缓存态 plan 映射
+- Cloudflare Queues: 邮件通知、Telegram 通知、异步统计任务
+- Cloudflare Email Service: Waiting List、注册、试用、到期、账单、离线提醒邮件
+- Stripe: 产品、价格、订阅、发票、Checkout、Customer Portal
 
----
+### 2.3 本地组件
 
-# 二、本地系统授权与验证方案
+- `service-watchdog`: 承载健康检查、容器拉起/停止、License Agent、离线倒计时
+- `license-agent` 子模块: 本地授权状态机、租约刷新、签名校验、服务白名单判定
+- `service registry gate`: 服务注册前检查授权状态，非法服务不注册
+- `client factory gate`: 主程序和其他服务在创建下游客户端前检查当前服务是否被授权
 
-## 1. 本地组件设计
+本方案不新增独立 `license-agent` 容器，MVP 直接将其并入现有 `service-watchdog`。后续如需隔离，可从 watchdog 中拆出。
 
-建议在 ATI 本地部署中增加一个明确的授权边界：
+## 3. 产品与授权模型
 
-```text
-ati-license-agent / watchdog
-```
+### 3.1 产品对象
 
-可以有两种实现：
+云端只维护单账号订阅，不引入组织、多租户、多 seat。
 
-| 方案                           | 说明                           | 推荐程度        |
-| ---------------------------- | ---------------------------- | ----------- |
-| A. 独立 `ati-license-agent` 容器 | 专门负责授权、token 缓存、服务白名单、容器数量检查 | 最推荐         |
-| B. 合并进现有 watchdog 容器         | 复用现有看门狗，增加 license 模块        | 可行，MVP 可用   |
-| C. 每个服务独立连云端校验               | 每个容器都调用云端授权                  | 不推荐，复杂且故障面大 |
+核心对象：
 
-**建议：MVP 阶段把 license 模块合入 watchdog；正式版拆成 `ati-license-agent`。**
+- `user`: 云端账号
+- `plan`: 订阅等级定义
+- `subscription`: Stripe 或人工授权后的订阅状态
+- `entitlement`: 某订阅在当前时间点可用的运行权限快照
+- `environment`: 一套本地运行环境绑定
+- `runtime_lease`: 云端签发给本地的短期运行凭证
 
-本地容器结构可以变成：
+### 3.2 计划设计
 
-```text
-frontend
-base-service-1
-base-service-2
-base-service-3
-base-service-4
-base-service-5
-base-service-6
-advanced-service-1
-advanced-service-2
-advanced-service-3
-advanced-service-4
-watchdog / license-agent
-```
+建议计划模型按“能力集”定义，而不是按“月付/年付”定义。
 
-其中：
-
-```text
-license-agent 是本地唯一授权裁判
-业务服务启动时必须向 license-agent 请求运行许可
-frontend 只显示授权状态，不直接做授权判断
-watchdog 负责发现异常容器、过期 token、服务越权运行
-```
-
----
-
-## 2. 机器唯一 ID 与授权码设计
-
-用户要求“根据机器环境生成唯一 ID 和授权码”。这里要避免一个常见错误：**不要直接把 CPU 序列号、MAC、磁盘号等原始硬件信息上传到云端。**
-
-推荐生成三层 ID：
-
-```text
-1. machine_fingerprint
-2. environment_id
-3. activation_code / authorization_code
-```
-
-### 2.1 machine_fingerprint
-
-本地 license-agent 第一次启动时收集以下信息：
-
-```json
-{
-  "os": "linux|macos|windows|wsl",
-  "machine_guid": "...",
-  "docker_host_id": "...",
-  "disk_serial_hash": "...",
-  "mac_hashes": ["..."],
-  "cpu_arch": "x86_64|arm64",
-  "hostname_hash": "...",
-  "install_secret_id": "..."
-}
-```
-
-然后本地生成：
-
-```text
-machine_fingerprint = HMAC-SHA256(local_install_secret, normalized_machine_profile)
-```
-
-注意：
-
-```text
-上传云端的永远是 machine_fingerprint_hash
-不上传原始硬件信息
-```
-
-类似 Keygen 的建议是可以用机器 GUID 的 SHA-256 作为 fingerprint，HMAC 会更适合隐私保护；同时虚拟化/云环境需要考虑 fingerprint 容错。([Keygen][1])
-
-### 2.2 environment_id
-
-`environment_id` 由云端签发，不由本地生成。
+`billing_interval` 只影响价格，不直接控制本地服务；本地只识别 entitlement。
 
 示例：
 
-```text
-env_01HX_ATI_7F3K9Q2M
+| Plan | 说明 | 最大环境数 | 允许服务 |
+| --- | --- | ---: | --- |
+| `starter` | 基础交易工作台 | 1 | `api,account,orders,market_data,risk,strategy,frontend,service-watchdog` |
+| `pro` | 含工作台与高级功能 | 1 | `starter + audit + agents + simulation + strategy_studio` |
+| `admin_grant` | 管理员人工授权 | 1 或自定义 | 由管理员直接覆盖 |
+
+说明：
+
+- 不再为 `ai_model_ops`、`news`、`backtest` 保留任何 entitlement 字段。
+- `simulation`、`audit`、`agents`、`strategy_studio` 可以作为 `pro` 默认包含，也可以由管理员针对 plan 覆盖。
+
+### 3.3 Entitlement 字段
+
+云端向本地下发的授权快照至少包含：
+
+```json
+{
+  "plan_code": "pro",
+  "billing_status": "active",
+  "license_status": "active",
+  "max_environments": 1,
+  "allowed_services": [
+    "api",
+    "account",
+    "orders",
+    "market_data",
+    "risk",
+    "strategy",
+    "audit",
+    "agents",
+    "simulation",
+    "strategy_studio",
+    "frontend",
+    "service-watchdog"
+  ],
+  "service_policies": {
+    "audit": { "nav_visible": true },
+    "agents": { "nav_visible": true },
+    "simulation": { "enabled": true },
+    "strategy_studio": { "enabled": true, "nav_visible": true }
+  },
+  "grace_policy": {
+    "offline_max_hours_after_expiry": 24
+  }
+}
 ```
 
-它代表：
+## 4. 本地环境绑定与运行租约
+
+### 4.1 Environment 绑定
+
+首次授权绑定的是“运行环境”而不是“本地用户”。
+
+环境标识建议包含：
+
+- `environment_id`
+- `machine_fingerprint_hash`
+- `install_id`
+- `hostname_hash`
+- `docker_host_hash`
+- `platform`
+- `agent_version`
+- `last_seen_at`
+
+本地只上传摘要，不上传原始硬件序列号。
+
+### 4.2 机器指纹
+
+本地 `license-agent` 在首次启动时生成：
 
 ```text
-某个云端账号绑定的一套 ATI 本地运行环境
+machine_fingerprint = SHA256(
+  normalized(os, arch, hostname_hash, docker_host_hash, install_secret)
+)
 ```
 
-不是本地用户，也不是本地登录账号。
+补充规则：
 
-### 2.3 activation_code
+- `install_secret` 首次安装时生成并持久化到本地卷
+- 硬件变更允许小范围漂移，但核心摘要变化时需要重新绑定
+- 同一个 `environment_id` 只能对应一个活跃 fingerprint
 
-第一次授权时，本地生成一次性授权码：
+### 4.3 Runtime Lease
 
-```text
-ATI-ACT-7K4D-M9Q2-P6RW
-```
+云端签发短期 `runtime_lease`，由本地 `license-agent` 校验并缓存。
 
-它由以下内容生成：
-
-```text
-activation_code = Base32(HMAC-SHA256(device_private_key, machine_fingerprint + nonce + timestamp))
-```
-
-用途：
-
-```text
-1. 展示给用户
-2. 嵌入打开的云端授权 URL
-3. 让云端知道这次授权请求来自某台具体机器
-4. 防止复制旧授权链接重复激活
-```
-
----
-
-## 3. 首次授权流程
-
-首次部署本地 ATI 后，用户访问本地前端时，如果未授权，显示：
-
-```text
-当前 ATI 环境尚未授权
-[前往云端授权]
-```
-
-流程如下：
-
-```text
-1. 用户本地运行 docker compose up
-2. license-agent 启动，生成 machine_fingerprint 和 device key pair
-3. 本地 frontend 调用 license-agent，发现无有效 token
-4. frontend 显示“授权此机器”
-5. 点击后打开云端 URL：
-
-   https://ati.example.com/authorize?
-     activation_code=ATI-ACT-xxxx
-     machine_challenge=...
-     device_pubkey=...
-     return_url=http://localhost:xxxx/license/callback
-
-6. 用户在云端登录账号
-7. 云端检查：
-   - 账号是否存在
-   - Stripe 订阅是否 active / trialing
-   - 当前 plan 允许几个 environment
-   - 是否已有绑定机器
-   - 是否超过服务/容器额度
-
-8. 如果允许，云端展示：
-
-   是否授权这台机器运行你的 ATI 订阅？
-   机器名：MacBook-Pro.local
-   系统：macOS arm64
-   首次请求时间：xxxx
-   当前订阅：Pro Monthly
-   可运行服务：base + strategy-studio + simulation 等
-
-9. 用户点击确认
-10. 云端绑定 environment
-11. 云端签发短期 license token
-12. 本地 license-agent 保存 token
-13. 本地 ATI 服务进入可运行状态
-```
-
-这里的云端用户登录和本地 ATI 登录完全无关。本地 ATI 可以有自己的用户名/密码，也可以关闭本地登录；这不会影响云端授权。
-
----
-
-## 4. 本地运行 Token 设计
-
-不要使用永久 license key。推荐使用：
-
-```text
-短期签名 entitlement token
-```
-
-格式可以是 JWT/JWS，也可以是自定义 signed JSON。推荐 JWS / JWT，云端用私钥签名，本地用公钥验证。
-
-Token TTL：
-
-```text
-默认 24 小时
-本地每 4-6 小时自动续约
-网络异常允许 48-72 小时 grace window
-```
-
-这样比“每天手动授权一次”更可靠，尤其 ATI 涉及交易系统，不能因为短时网络问题导致本地服务突然停掉。
-
-示例 payload：
+建议字段：
 
 ```json
 {
   "iss": "ati-cloud",
   "aud": "ati-local-runtime",
-  "schema_version": "1.0",
-  "account_id": "acct_xxx",
-  "subscription_id": "sub_xxx",
-  "environment_id": "env_xxx",
-  "machine_fingerprint_hash": "sha256:xxx",
-  "plan_id": "pro_monthly",
-  "billing_status": "active",
-  "entitlements": {
-    "max_environments": 1,
-    "max_service_instances": 12,
-    "allowed_services": [
-      "frontend",
-      "market-data-service",
-      "strategy-service",
-      "orders-service",
-      "risk-service",
-      "audit-service",
-      "strategy-studio",
-      "watchdog"
-    ],
-    "advanced_services": [
-      "strategy-studio",
-      "simulation"
-    ],
-    "features": [
-      "paper-trading",
-      "backtest",
-      "workflow-preset-import"
-    ]
-  },
-  "iat": 1778140800,
-  "exp": 1778227200,
-  "jti": "tok_xxx",
-  "kid": "ati-signing-key-2026-05"
+  "sub": "env_01",
+  "user_id": "usr_01",
+  "subscription_id": "sub_01",
+  "plan_code": "pro",
+  "license_status": "active",
+  "allowed_services": ["api", "account", "orders", "market_data", "risk", "strategy", "audit", "agents", "simulation", "strategy_studio", "frontend", "service-watchdog"],
+  "machine_fingerprint_hash": "sha256:...",
+  "issued_at": "2026-05-08T08:00:00Z",
+  "expires_at": "2026-05-09T08:00:00Z",
+  "offline_hard_deadline_at": "2026-05-10T08:00:00Z",
+  "token_version": 7,
+  "jti": "lease_01"
 }
 ```
 
-云端 Worker 可以使用 Web Crypto 做签名/验签相关工作；Cloudflare Workers runtime 支持 Web Crypto API，并通过 `crypto.subtle` 提供常见加密能力。([Cloudflare Docs][2])
+建议：
 
----
+- `lease_ttl`: 24 小时
+- 正常在线续租间隔: 每 15 分钟尝试一次，至少每 6 小时续租成功一次
+- 离线硬截止: 到期后最多继续 24 小时
 
-## 5. 本地如何控制容器和服务
+`offline_hard_deadline_at` 必须由云端写入并由本地强制执行，不能只靠云端判断。
 
-这里要区分两个概念：
+## 5. 本地授权控制落点
 
-```text
-容器数量控制 ≠ 真正的授权安全
-服务授权控制才是核心
-```
+用户已明确本地所有服务入口均通过主程序转发，并且存在看门狗，因此授权控制落在以下三层。
 
-因为用户拥有本地机器 root 权限，单纯数 Docker 容器很容易被绕过。更可靠的做法是：
+### 5.1 服务注册发现前置校验
 
-```text
-1. 用订阅等级控制 allowed_services
-2. 用 license-agent 控制服务启动
-3. 用 watchdog 检查实际运行容器是否越权
-4. 用每个服务内部 license SDK 做二次校验
-```
+落点：各服务写入 `services:registry` 前。
 
-### 5.1 启动前校验
+规则：
 
-推荐提供统一启动命令：
+1. 服务启动时先向 `license-agent` 请求 `authorize_service(service_name)`。
+2. 若服务未出现在 `allowed_services` 中：
+   - 服务不写入 `services:registry`
+   - 服务不启动对外 REST 接口，直接退出或进入 locked 状态
+3. 若授权已过期但仍处于 24h 离线宽限内：
+   - 核心服务维持已有运行
+   - 新启动服务禁止注册
+4. 若授权硬截止已到：
+   - 所有服务取消注册
+   - 仅保留最小化“授权失效说明页”能力
 
-```bash
-ati up
-ati down
-ati license status
-ati license activate
-ati license unbind
-```
+需要同步的实现点：
 
-`ati up` 做以下事情：
+- `src/redis_client/service_registry.py` 调用前增加 license gate
+- 每个服务 `application.py` 中 `registrar.register()` 之前插入授权判定
 
-```text
-1. 检查本地 token 是否有效
-2. 如果无效，调用云端续约
-3. 读取 allowed_services
-4. 生成 docker compose profiles
-5. 只启动当前订阅允许的服务
-```
+### 5.2 下游客户端实例创建前校验
 
-示例：
+落点：主程序与服务内部的客户端工厂。
 
-```bash
-ati up --profile base
-ati up --profile pro
-ati up --service strategy-studio
-```
+规则：
 
-但用户也可能绕过 CLI，直接 `docker compose up`。所以还需要服务内部校验。
+1. 主程序在为 `simulation`、`audit`、`agents`、`strategy_studio` 创建客户端前检查授权。
+2. 若对应服务未授权：
+   - 不创建客户端实例
+   - 主程序不暴露对应转发路由，或返回 `403 feature_not_licensed`
+3. 若授权被撤销：
+   - 已缓存客户端实例在下一次刷新周期内回收
 
-### 5.2 服务启动时校验
+这样可以避免“容器未停但主程序仍可继续透传调用”。
 
-每个后端服务启动时调用：
+### 5.3 前端顶部入口显隐
 
-```http
-POST http://license-agent:8170/v1/local/authorize-service
-```
+主页面顶部按钮必须按 entitlement 实时显隐，不能仅做点击后报错。
 
-请求：
+当前明确要求：
 
-```json
-{
-  "service_name": "strategy-studio",
-  "service_version": "2.1.0",
-  "image_digest": "sha256:xxx",
-  "container_id": "xxx",
-  "project_id": "ati-default"
-}
-```
+- 若 `audit` 服务未授权，则不显示 `audit` 按钮
+- 若 `strategy_studio` 服务未授权，则不显示 `studio` 按钮
+- 若 `agents` 服务未授权，则不显示 `agents` 按钮
 
-返回：
+前端建议实现：
 
-```json
-{
-  "allowed": true,
-  "reason": "licensed",
-  "environment_id": "env_xxx",
-  "expires_at": "2026-05-08T12:00:00Z"
-}
-```
+1. 登录后先拉取 `/api/app/subscription` 或 `/api/license/environment/current`
+2. 从返回的 `allowed_services` 和 `service_policies` 生成导航可见性
+3. 顶部导航、侧边快捷入口、路由守卫保持同一份授权快照
+4. 若 entitlement 运行期变化，前端收到刷新事件后立即移除未授权入口并跳离当前未授权页面
 
-如果不允许：
+说明：
 
-```json
-{
-  "allowed": false,
-  "reason": "service_not_in_plan",
-  "required_plan": "pro"
-}
-```
+- 导航按钮显隐属于前端体验要求，不替代后端授权检查
+- 后端仍必须对 `audit`、`agents`、`strategy_studio` 的 API/代理路由做硬校验
 
-服务必须拒绝启动或进入 degraded mode。
+### 5.4 本地首装授权引导
 
-### 5.3 Watchdog 运行中检查
+用户完成本地初始安装并首次打开前端后，系统必须主动引导用户登录云端并完成支付授权，而不是要求用户自行理解授权流程。
 
-watchdog / license-agent 周期性检查：
+本地前端首装引导页目标：
 
-```text
-1. 当前 token 是否过期
-2. 当前运行服务是否超过 allowed_services
-3. 当前容器实例数量是否超过 max_service_instances
-4. 是否存在未登记的 ATI 容器
-5. 是否存在同一个 environment_id 被复制到另一台机器
-```
+1. 识别当前环境是否处于 `unbound`
+2. 若未绑定，则进入专用 onboarding 流程
+3. 引导用户登录云端账号
+4. 引导用户完成试用或订阅支付
+5. 支付/订阅确认后回到本地前端完成环境激活
 
-如果发现越权：
+首装页建议展示：
 
-```text
-轻度：前端提示 + audit log
-中度：停止未授权高级服务
-重度：本地进入 license_error 状态
-```
+- 当前 ATI 本地环境未授权
+- 当前设备摘要名称或环境 ID
+- 可选 plan 与月付/年付说明
+- 默认试用 7 天，试用结束后默认转月付
+- “登录云端并继续”
+- “查看 EULA”
+- “已有账号，直接登录”
 
-注意：要避免因网络短暂故障直接杀掉交易服务。建议策略是：
+本地前端不直接采集 Stripe 卡信息，支付始终在云端 Checkout 页面完成。
 
-```text
-token 未过期：继续运行
-token 过期但仍在 grace window：禁止新部署，允许已有核心服务继续运行
-grace window 结束：高级服务停止，基础只保留 license 页面和安全退出能力
-```
+### 5.5 Watchdog 强制执行
 
----
+落点：`service-watchdog`。
 
-## 6. 订阅等级与授权额度模型
+`service-watchdog` 新增 `license-agent` 子模块并承担：
 
-不要直接把“月付/年付”写死进本地逻辑。月付/年付只是 billing interval，真正控制本地的是 plan entitlement。
+- 周期拉取云端租约
+- 校验签名、公钥轮换、token_version
+- 监控本地正在运行的 ATI 容器
+- 对未授权容器执行停止
+- 在到期后 24h 强制下线整个系统
 
-示例：
+强制执行策略：
 
-| Plan            | 月付/年付 | 绑定环境数 | 允许服务                                 | 授权容器/服务实例数 |
-| --------------- | ----: | ----: | ------------------------------------ | ---------: |
-| Basic           |    支持 |     1 | frontend + 6 基础后端 + watchdog         |          8 |
-| Pro             |    支持 |     1 | Basic + strategy-studio + audit/高级分析 |         10 |
-| Advanced        |    支持 |     1 | Pro + 4 高级服务                         |         12 |
-| Developer / Lab |    支持 |     2 | 全部服务                                 |         24 |
+| 场景 | 行为 |
+| --- | --- |
+| 在线且授权有效 | 正常运行 |
+| 在线且授权被降级 | 停止不在新 entitlement 中的容器，并清理注册 |
+| 离线且租约未到期 | 继续运行 |
+| 离线且租约已过期但未超过 24h | 前端持续告警；禁止新服务注册；允许用户主动上线续租 |
+| 离线且超过 24h | 停止全部 ATI 服务容器，仅保留 watchdog/授权页或直接整套下线 |
 
-你现在的需求里强调：
+建议下线顺序：
 
-```text
-云平台就一个账号订阅不同等级产品
-不要组织
-不要多用户
-默认一个账号只能绑定一个运行环境
-```
+1. 停止 `agents`
+2. 停止 `strategy_studio`
+3. 停止 `simulation`
+4. 停止 `audit`
+5. 停止 `strategy`
+6. 停止 `orders`
+7. 停止 `risk`
+8. 停止 `market_data`
+9. 停止 `account`
+10. 停止 `api`
+11. 前端改为授权失效页
 
-所以 MVP 可以先实现：
+说明：
 
-```json
-{
-  "max_environments": 1,
-  "allowed_services": [],
-  "max_service_instances": 12
-}
-```
+- 之所以先停高级功能，是为了在降级时尽量保留最基本的可见性。
+- 真正超过 24h 时，必须整套停用，满足“最多过期 24 小时会下线整个系统”要求。
 
-后续如果确实要卖多环境版本，只需要把 plan 里的 `max_environments` 从 1 改成 2 或更多，不需要引入组织、多用户、团队席位。
+## 6. License Agent 状态机
 
----
+本地 `license-agent` 状态机定义如下：
 
-## 7. 解绑与换机器机制
+| 状态 | 含义 |
+| --- | --- |
+| `unbound` | 未绑定环境 |
+| `active` | 已绑定且租约有效 |
+| `grace_offline` | 已离线且超过租约有效期，但仍在 24h 宽限内 |
+| `revoked` | 云端已撤销 |
+| `expired_hard` | 超过离线 24h 硬截止，必须停机 |
+| `locked` | 指纹不匹配、租约签名无效或 token_version 落后 |
 
-云端账号默认只能绑定一个环境。
+状态转移规则：
 
-用户要换机器时：
+- `unbound -> active`: 完成首次授权
+- `active -> grace_offline`: 本地无法续租且当前时间超过 `expires_at`
+- `grace_offline -> active`: 重新上线并成功续租
+- `active/grace_offline -> revoked`: 云端取消授权或管理员停用
+- `grace_offline -> expired_hard`: 当前时间超过 `offline_hard_deadline_at`
+- 任意状态 -> `locked`: 租约签名失败、环境不匹配、重放攻击
 
-```text
-1. 登录云端 Dashboard
-2. 进入 License / Environment
-3. 点击 Unbind current machine
-4. 云端将旧 environment 标记为 revoked
-5. token_version + 1
-6. 旧机器本地 token 最迟 24h 后失效
-7. 新机器重新授权
-```
+## 7. 在线、离线、到期与通知策略
 
-为了防止账号共享，建议增加：
+### 7.1 在线续租
 
-```text
-1. 每 24 小时最多解绑 1 次
-2. 每 30 天最多解绑 3 次
-3. 管理员可手动重置
-4. 异常频繁解绑进入 review 状态
-```
+- 本地每 15 分钟执行一次心跳和续租尝试
+- 心跳内容包含：
+  - `environment_id`
+  - `lease_jti`
+  - `agent_version`
+  - `allowed_running_services`
+  - `service_health_summary`
+  - `last_online_at`
 
-不建议让用户无限自助解绑，否则订阅账号很容易被多人轮流使用。
+### 7.2 离线检测
 
----
+云端维护 `environment.last_seen_at`。
 
-## 8. 本地安全边界与现实限制
+判定：
 
-必须明确一点：
+- `15 分钟未心跳`: 标记 `offline_suspected`
+- `1 小时未心跳`: 发送首封提醒
+- `距离租约过期 < 12 小时且仍离线`: 发送第二封提醒
+- `租约过期`: 发送到期提醒
+- `过期后 12 小时`: 再提醒一次
+- `过期后 24 小时`: 标记 `force_shutdown_expected`
 
-> 只要软件完整运行在用户本地，并且用户拥有机器管理员权限，就无法做到绝对防破解。
+### 7.3 通知渠道
 
-所以本方案的目标不是“数学上不可破解”，而是：
+必须支持：
 
-```text
-1. 正常用户体验顺滑
-2. 付费订阅与服务权限强绑定
-3. 复制部署、共享账号、越权运行成本显著提高
-4. 云端可撤销、可审计、可限额
-5. 本地短期离线仍可运行，避免影响交易稳定性
-```
+- 邮件
+- Telegram
 
-高价值服务可以进一步加固：
+邮件由 Cloudflare Email Service 发送。
 
-```text
-1. 高级服务镜像私有化，需登录 GHCR 或你的 registry 拉取
-2. 高级策略 SPEC / Preset 从云端签名下载
-3. 高级服务启动时必须验证云端签名 token
-4. 镜像加入 image digest 白名单
-5. 发布包使用签名 manifest
-6. 本地服务间通信要求 license-agent 下发短期 service session
-```
+Telegram 由 Worker 调用 Bot API 发送；用户可在云端 Dashboard 中绑定 `telegram_chat_id`，管理员可查看通知状态但不可读取历史私聊正文。
 
----
+### 7.4 本地硬停机
 
-# 三、云端平台前后端设计方案
+本地不依赖云端“实时下发停机命令”。
 
-## 1. 云端技术选型
+本地依据已缓存租约中的：
 
-基于你的约束，推荐：
+- `expires_at`
+- `offline_hard_deadline_at`
 
-```text
-Cloudflare Workers：API + SSR/路由
-Workers Static Assets 或 Pages：Landing / Dashboard 前端
-Cloudflare D1：关系型数据
-Durable Objects：机器绑定与授权并发控制
-KV：低频配置缓存
-R2：导出文件、日志归档、视频缩略图/资源
-Stripe：订阅、支付、Customer Portal
-Turnstile：登录、waiting list、防刷
-```
+自行判断是否必须停机。这保证用户离线时仍能被本地规则强制收敛。
 
-Cloudflare Workers 现在可以把静态资源和 Worker 逻辑作为一个整体部署，适合同时承载 landing page、SPA dashboard 和 API。([Cloudflare Docs][3])
-D1 是 Cloudflare 的托管 serverless SQL 数据库，支持 SQLite 语义、灾难恢复、Worker/HTTP API 访问，适合存储用户、订阅、机器绑定、waiting list、audit log 等关系数据。([Cloudflare Docs][4])
-Durable Objects 适合处理“一个账号只能绑定一个机器环境”这种需要强一致串行化的状态，因为每个 Durable Object 有全局唯一名称和强一致存储。([Cloudflare Docs][5])
-R2 适合存储导出文件、日志归档、产品资源等对象数据。([Cloudflare Docs][6])
-Turnstile 可用于保护 login、signup、waiting list 等表单，并在服务端验证 token。([Cloudflare Docs][7])
+## 8. 云端平台前端设计
 
----
+### 8.1 公开站点
 
-## 2. 云端页面结构
+页面：
 
-建议云端站点分为四块：
+- Landing
+- Pricing
+- Waiting List
+- Login / Register
+- EULA / Privacy / Risk Disclosure
 
-```text
-/
-  Landing page
+Landing 核心内容：
 
-/waitlist
-  发布前 waiting list
+- 只支持 IB Paper 账号
+- 本系统仅用于教育、研究与工作流演示
+- 明确声明不支持 `ai_model_ops/news/backtest`
+- 展示 Plan 差异与本地可运行模块
 
-/app
-  用户 Dashboard
+### 8.1.1 本地首装引导页
 
-/admin
-  管理员后台
-```
+除了云端公开站点，本地前端还必须增加“首装授权引导页”。
 
-### 2.1 Landing Page
+触发条件：
 
-首页内容：
+- `license-agent` 返回 `unbound`
+- 当前没有有效 `environment_id`
+- 当前没有有效 `runtime_lease`
 
-```text
-1. 产品定位
-   - Algo Trader for IB
-   - Local-first trading system
-   - Cloud-authorized subscription
+页面流程建议：
 
-2. 核心卖点
-   - 本地运行，数据和交易环境在用户机器
-   - 云端只做订阅和授权
-   - 支持 IBKR
-   - 支持 Strategy Studio / SPEC / Preset
-   - 支持不同订阅等级解锁不同服务
-
-3. 安装教程
-   - Docker 安装
-   - IB Gateway 配置
-   - ATI 启动
-   - 云端授权
-   - YouTube 视频教程
+1. 前端加载 `/api/license/environment/current`
+2. 若状态为 `unbound`，进入 `Local Onboarding`
+3. 点击“登录云端并继续”后，请求本地后端生成云端跳转链接
+4. 浏览器打开云端登录页，登录后进入云端订阅/Checkout 页面
+5. 用户完成试用确认或支付后，云端跳回本地前端回调地址
+6. 本地前端轮询或订阅本地激活状态，拿到租约后自动进入正常工作台
 
-4. Pricing
-   - Basic / Pro / Advanced
-   - Monthly / Yearly
+首装引导页状态：
 
-5. CTA
-   - Join Waiting List
-   - Subscribe
-   - Login
-```
-
-YouTube 视频只需要保存：
-
-```json
-{
-  "title": "Install ATI on Mac",
-  "youtube_id": "xxxx",
-  "sort_order": 1,
-  "status": "published"
-}
-```
-
-不需要自己托管视频。
-
----
-
-### 2.2 Waiting List 页面
-
-发布前主 CTA 应该是 waiting list，而不是直接购买。
-
-字段：
-
-```json
-{
-  "email": "user@example.com",
-  "name": "optional",
-  "use_case": "futures|stocks|options|research|other",
-  "platform": "mac|windows|linux|vps",
-  "ibkr_account_type": "paper|live|none",
-  "expected_plan": "basic|pro|advanced|unknown",
-  "source": "youtube|x|medium|direct|other"
-}
-```
-
-安全措施：
-
-```text
-1. Turnstile
-2. IP hash
-3. User-Agent hash
-4. email lowercase + unique index
-5. 每 IP 每小时限制提交次数
-```
-
----
-
-### 2.3 用户 Dashboard
-
-用户登录后看到：
-
-```text
-Account
-Subscription
-Environment
-License Status
-Billing Portal
-Downloads / Installation
-Tutorials
-```
-
-核心页面：
-
-```text
-/app/subscription
-/app/license
-/app/downloads
-/app/tutorials
-/app/billing
-```
-
-`/app/license` 显示：
-
-```text
-当前订阅：Pro Monthly
-状态：active
-当前绑定环境：MacBook-Pro.local
-environment_id：env_xxx
-最后心跳：2026-05-07 19:30
-Token 到期：2026-05-08 19:30
-允许服务：xxx
-允许环境数：1
-解绑按钮
-```
-
----
-
-### 2.4 管理员后台
-
-管理员页面：
-
-```text
-/admin/users
-/admin/subscriptions
-/admin/environments
-/admin/machines
-/admin/payments
-/admin/waitlist
-/admin/audit-logs
-/admin/settings
-```
-
-管理员能力：
-
-```text
-1. 查看用户
-2. 查看订阅状态
-3. 查看 Stripe customer/subscription id
-4. 查看机器绑定
-5. 手动解绑机器
-6. 手动冻结账号
-7. 查看 waiting list
-8. 导出 CSV
-9. 查看授权失败日志
-10. 查看异常频繁换机账号
-```
-
-管理员页面建议用 Cloudflare Access 或独立 admin allowlist 保护，不要只靠普通用户 session。
-
----
-
-## 3. Stripe 订阅设计
-
-Stripe 只负责 billing，不直接决定本地能运行什么。你的系统需要把 Stripe price 映射成 ATI plan。
-
-```text
-stripe_price_id -> plan_id -> entitlement
-```
-
-示例：
-
-```json
-{
-  "stripe_price_id": "price_basic_monthly",
-  "plan_id": "basic",
-  "billing_interval": "month",
-  "entitlement": {
-    "max_environments": 1,
-    "allowed_services": ["frontend", "base-*", "watchdog"],
-    "max_service_instances": 8
-  }
-}
-```
-
-Stripe 官方建议订阅集成至少监听：
-
-```text
-checkout.session.completed
-invoice.paid
-invoice.payment_failed
-```
-
-并可通过 Customer Portal 让用户管理订阅和支付方式。([Stripe 文档][8])
-订阅状态变化、付款失败、取消等应该通过 webhook 更新你自己的数据库；Stripe 文档也强调订阅应用需要正确处理 payment failure、status change、subscription deleted 等事件，并验证 webhook 来源。([Stripe 文档][9])
-Customer Portal 是 Stripe 托管的订阅和账单管理页面，Portal session 是短期有效的，应在用户需要管理订阅时即时创建。([Stripe 文档][10])
-
----
-
-## 4. 云端核心数据模型
-
-### 4.1 users
-
-```sql
-CREATE TABLE users (
-  id TEXT PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE,
-  name TEXT,
-  status TEXT NOT NULL DEFAULT 'active',
-  stripe_customer_id TEXT UNIQUE,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  last_login_at TEXT
-);
-```
-
-### 4.2 plans
-
-```sql
-CREATE TABLE plans (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  status TEXT NOT NULL,
-  description TEXT,
-  max_environments INTEGER NOT NULL DEFAULT 1,
-  max_service_instances INTEGER NOT NULL,
-  allowed_services_json TEXT NOT NULL,
-  features_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-```
-
-### 4.3 stripe_prices
-
-```sql
-CREATE TABLE stripe_prices (
-  id TEXT PRIMARY KEY,
-  stripe_price_id TEXT NOT NULL UNIQUE,
-  stripe_product_id TEXT NOT NULL,
-  plan_id TEXT NOT NULL,
-  billing_interval TEXT NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-```
-
-### 4.4 subscriptions
-
-```sql
-CREATE TABLE subscriptions (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  plan_id TEXT NOT NULL,
-  stripe_subscription_id TEXT UNIQUE,
-  stripe_customer_id TEXT NOT NULL,
-  status TEXT NOT NULL,
-  current_period_start TEXT,
-  current_period_end TEXT,
-  cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-```
-
-### 4.5 environments
-
-```sql
-CREATE TABLE environments (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  subscription_id TEXT,
-  name TEXT,
-  machine_fingerprint_hash TEXT NOT NULL,
-  device_public_key TEXT NOT NULL,
-  platform TEXT,
-  hostname_hash TEXT,
-  status TEXT NOT NULL,
-  token_version INTEGER NOT NULL DEFAULT 1,
-  first_activated_at TEXT NOT NULL,
-  last_seen_at TEXT,
-  revoked_at TEXT,
-  revoke_reason TEXT
-);
-```
-
-约束：
-
-```sql
-CREATE UNIQUE INDEX idx_one_active_env_per_user
-ON environments(user_id)
-WHERE status = 'active';
-```
-
-如果 D1 的部分 SQLite 特性在 Worker 环境下存在兼容差异，可以改为应用层 + Durable Object 强一致控制。D1 支持 SQL 数据模型，但“一个账号只能绑定一个环境”这类强并发写入建议交给 Durable Object 串行处理。Cloudflare 文档明确推荐 Durable Objects 用于 per-user/per-customer SQL state 和需要全局有序请求/存储操作的分布式协调场景。([Cloudflare Docs][11])
-
-### 4.6 license_tokens
-
-```sql
-CREATE TABLE license_tokens (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  environment_id TEXT NOT NULL,
-  jti TEXT NOT NULL UNIQUE,
-  status TEXT NOT NULL,
-  issued_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  ip_hash TEXT,
-  user_agent_hash TEXT
-);
-```
-
-### 4.7 waitlist
-
-```sql
-CREATE TABLE waitlist (
-  id TEXT PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE,
-  name TEXT,
-  use_case TEXT,
-  platform TEXT,
-  ibkr_account_type TEXT,
-  expected_plan TEXT,
-  source TEXT,
-  ip_hash TEXT,
-  user_agent_hash TEXT,
-  created_at TEXT NOT NULL
-);
-```
-
-### 4.8 audit_logs
-
-```sql
-CREATE TABLE audit_logs (
-  id TEXT PRIMARY KEY,
-  actor_type TEXT NOT NULL,
-  actor_id TEXT,
-  event_type TEXT NOT NULL,
-  target_type TEXT,
-  target_id TEXT,
-  metadata_json TEXT,
-  ip_hash TEXT,
-  user_agent_hash TEXT,
-  created_at TEXT NOT NULL
-);
-```
-
-### 4.9 stripe_events
-
-```sql
-CREATE TABLE stripe_events (
-  id TEXT PRIMARY KEY,
-  stripe_event_id TEXT NOT NULL UNIQUE,
-  event_type TEXT NOT NULL,
-  processed INTEGER NOT NULL DEFAULT 0,
-  payload_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  processed_at TEXT
-);
-```
-
-这个表非常重要，用于 webhook 幂等处理，避免 Stripe 重试导致重复开通或重复降级。
-
----
-
-## 5. 云端 API 设计
-
-### 5.1 Public API
-
-```http
-GET  /
-GET  /pricing
-GET  /tutorials
-POST /api/waitlist
-```
-
-### 5.2 Auth API
-
-```http
-POST /api/auth/start
-POST /api/auth/verify
-POST /api/auth/logout
-GET  /api/me
-```
-
-MVP 可以使用 magic link：
-
-```text
-用户输入 email
-云端发送一次性登录链接
-用户点击后建立 session
-```
-
-如果想减少邮件服务依赖，也可以先支持：
-
-```text
-email + password + Turnstile
-```
-
-### 5.3 Stripe API
-
-```http
-POST /api/billing/checkout
-POST /api/billing/portal
-POST /api/stripe/webhook
-GET  /api/billing/subscription
-```
-
-`/api/billing/checkout`：
-
-```json
-{
-  "price_id": "price_basic_monthly"
-}
-```
-
-返回：
-
-```json
-{
-  "checkout_url": "https://checkout.stripe.com/..."
-}
-```
-
-`/api/billing/portal` 返回 Stripe Customer Portal URL。
-
-### 5.4 License API
-
-```http
-POST /api/license/activation/start
-POST /api/license/activation/confirm
-POST /api/license/token/renew
-POST /api/license/heartbeat
-POST /api/license/unbind
-GET  /api/license/status
-```
-
-本地 license-agent 调用：
-
-```http
-POST /api/license/token/renew
-```
-
-请求：
-
-```json
-{
-  "environment_id": "env_xxx",
-  "machine_fingerprint_hash": "sha256:xxx",
-  "device_signature": "base64...",
-  "nonce": "xxx",
-  "timestamp": "2026-05-07T12:00:00Z"
-}
-```
-
-云端检查：
-
-```text
-1. environment 是否 active
-2. machine_fingerprint_hash 是否匹配
-3. device_signature 是否由已绑定 device_public_key 签名
-4. subscription 是否 active / trialing
-5. plan entitlement 是否有效
-6. token_version 是否一致
-```
-
-返回：
-
-```json
-{
-  "license_token": "eyJ...",
-  "expires_at": "2026-05-08T12:00:00Z",
-  "entitlements": {
-    "allowed_services": [],
-    "max_service_instances": 12
-  }
-}
-```
-
-### 5.5 Admin API
-
-```http
-GET  /api/admin/users
-GET  /api/admin/subscriptions
-GET  /api/admin/environments
-GET  /api/admin/waitlist
-GET  /api/admin/audit-logs
-POST /api/admin/environments/:id/revoke
-POST /api/admin/users/:id/freeze
-POST /api/admin/waitlist/export
-```
-
----
-
-## 6. Durable Object 设计
-
-建议按用户账号创建 Durable Object：
-
-```text
-EntitlementObject:user_id
-```
-
-它负责串行化这些操作：
-
-```text
-1. 激活机器
-2. 解绑机器
-3. 续发 token
-4. 处理订阅 plan 变化
-5. 防止并发绑定两台机器
-```
-
-为什么不用普通 D1 直接做？
-
-因为用户可能出现这种并发场景：
-
-```text
-机器 A 请求绑定
-机器 B 同时请求绑定
-Stripe webhook 正在更新订阅
-用户后台正在解绑旧机器
-```
-
-这类状态更新要保证同一个用户维度串行处理。Durable Objects 的全局唯一实例和强一致存储适合这种 per-customer 授权状态机。([Cloudflare Docs][5])
-
-状态机：
-
-```text
-NO_SUBSCRIPTION
-SUBSCRIBED_NO_MACHINE
-ACTIVE_MACHINE_BOUND
-TOKEN_ISSUED
-PAST_DUE_GRACE
-REVOKED
-FROZEN
-```
-
----
-
-# 四、完整授权流程
-
-## 1. 新用户加入 waiting list
-
-```text
-1. 用户访问 /
-2. 点击 Join Waiting List
-3. 提交 email + use case
-4. Turnstile 校验
-5. 写入 D1 waitlist
-6. 管理员后台可查看
-```
-
----
-
-## 2. 用户购买订阅
-
-```text
-1. 用户登录云端
-2. 选择 Basic / Pro / Advanced
-3. 点击 Subscribe
-4. Worker 创建 Stripe Checkout Session
-5. 用户在 Stripe Checkout 支付
-6. Stripe webhook 回调 checkout.session.completed
-7. Worker 写入 subscriptions
-8. invoice.paid 后确认 active
-9. 用户 Dashboard 显示可授权
-```
-
----
-
-## 3. 用户本地首次授权
-
-```text
-1. 本地 license-agent 生成 machine_fingerprint + device key pair
-2. 用户打开本地 frontend
-3. 点击“云端授权”
-4. 浏览器跳转云端 authorize 页面
-5. 用户登录云端
-6. 云端 Durable Object 检查当前账号是否已有 active environment
-7. 没有则绑定
-8. 签发 license token
-9. 本地 license-agent 保存 token
-10. 本地服务按 entitlement 启动
-```
-
----
-
-## 4. 日常续约
-
-```text
-1. license-agent 每 4-6 小时自动请求续约
-2. 请求使用 device private key 签名
-3. 云端确认 subscription active
-4. 云端签发新的 24h token
-5. 本地替换旧 token
-```
-
-用户不需要每天手动登录。
-
----
-
-## 5. 订阅降级
-
-例如用户从 Advanced 降到 Basic：
-
-```text
-1. Stripe webhook 收到 subscription.updated
-2. 云端更新 plan_id
-3. token_version + 1
-4. 新 token 只包含 Basic allowed_services
-5. 本地 license-agent 下次续约后发现高级服务不再允许
-6. watchdog 停止高级服务
-7. frontend 显示“当前订阅不包含该服务”
-```
-
----
-
-## 6. 订阅失败 / 取消
-
-```text
-invoice.payment_failed:
-  进入 past_due
-  保留 grace period
-  Dashboard 提示更新支付方式
-
-customer.subscription.deleted:
-  标记 canceled
-  token_version + 1
-  不再签发新 token
-
-本地：
-  当前 token 有效期内继续运行
-  到期后进入 restricted mode
-```
-
-restricted mode 建议：
-
-```text
-允许：
-- frontend
-- license-agent
-- watchdog
-- 安全退出/导出配置
-
-禁止：
-- strategy-studio
-- live trading
-- advanced services
-- 新增部署
-```
-
----
-
-# 五、安全设计重点
-
-## 1. 云端私钥不可下发
-
-云端签发 license token 的私钥必须只存在：
-
-```text
-Cloudflare Worker secrets
-```
-
-本地只内置：
-
-```text
-public key / JWKS
-```
-
-并支持 `kid` 轮换。
-
----
-
-## 2. 不把 Stripe 权限暴露给本地
-
-本地 ATI 永远不直接访问 Stripe。
-
-本地只知道：
-
-```text
-我有没有有效 license token
-我允许运行哪些服务
-```
-
-Stripe customer、subscription、invoice 等信息只存在云端。
-
----
-
-## 3. 不把 admin/product token 放进客户端
-
-Keygen 的授权文档也明确指出，不应把 admin、environment、product token 嵌入客户端软件。([Keygen][1])
-
-因此 ATI 本地软件只持有：
-
-```text
-device private key
-短期 license token
-云端 public key
-```
-
----
-
-## 4. 请求签名与防重放
-
-本地续约请求必须包含：
-
-```json
-{
-  "nonce": "random",
-  "timestamp": "...",
-  "environment_id": "...",
-  "signature": "..."
-}
-```
-
-云端检查：
-
-```text
-timestamp 是否在 5 分钟窗口内
-nonce 是否已使用
-signature 是否匹配 device_public_key
-environment 是否 active
-```
-
----
-
-## 5. Stripe webhook 必须幂等
-
-Stripe webhook 可能重试，因此必须：
-
-```text
-1. 先检查 stripe_event_id 是否处理过
-2. 未处理才执行业务更新
-3. 处理成功后标记 processed
-```
-
-并且必须验证 webhook 事件确实来自 Stripe。Stripe 文档明确要求 webhook 集成验证事件来源。([Stripe 文档][9])
-
----
-
-## 6. 管理员后台保护
-
-管理员后台建议：
-
-```text
-1. Cloudflare Access 保护 /admin
-2. admin_users 表二次校验
-3. 所有 admin 操作写 audit_logs
-4. 危险操作需要二次确认
-5. 导出文件写入 R2，短期签名下载
-```
-
----
-
-# 六、推荐开发顺序
-
-## Phase 1：云端基础平台
-
-目标：先能展示产品、收集用户、登录、支付。
-
-```text
-1. Landing page
-2. Waiting list
-3. 用户登录
-4. Pricing 页面
-5. Stripe Checkout
-6. Stripe webhook
-7. 用户 Dashboard
-8. 管理员查看 users / waitlist / subscriptions
-```
-
-此阶段不碰本地容器授权。
-
----
-
-## Phase 2：机器绑定与 license token
-
-目标：打通云端授权闭环。
-
-```text
-1. D1 表结构
-2. Durable Object entitlement state
-3. activation/start
-4. activation/confirm
-5. token/renew
-6. license/status
-7. unbind
-8. token 签名和本地验签 demo
-```
-
----
-
-## Phase 3：本地 license-agent / watchdog
-
-目标：本地能拿 token、缓存 token、展示状态。
-
-```text
-1. license-agent 容器
-2. machine_fingerprint 生成
-3. device key pair 生成
-4. 打开云端授权 URL
-5. 保存 token
-6. 自动续约
-7. 本地 /license/status API
-```
-
----
-
-## Phase 4：服务级授权接入
-
-目标：真正控制服务运行。
-
-```text
-1. 每个后端服务启动时调用 license-agent
-2. frontend 根据 license status 显示功能入口
-3. docker compose profiles 根据 entitlement 生成
-4. watchdog 检查运行中服务
-5. unauthorized service 自动停止或 degraded
-```
-
----
-
-## Phase 5：安全加固与商业化
-
-```text
-1. token key rotation
-2. machine rebind 限流
-3. 异常账号风控
-4. 镜像签名 / digest 校验
-5. 管理员审计
-6. R2 导出
-7. Stripe Customer Portal
-8. 年付/月付升级降级处理
-```
-
----
-
-# 七、最终推荐架构图
-
-```text
-                    ┌──────────────────────────────┐
-                    │        Cloudflare Worker       │
-                    │  API / Auth / License / Admin │
-                    └───────────────┬──────────────┘
-                                    │
-        ┌───────────────────────────┼───────────────────────────┐
-        │                           │                           │
-┌───────▼────────┐        ┌─────────▼─────────┐        ┌────────▼────────┐
-│ Cloudflare D1  │        │ Durable Objects   │        │ Cloudflare R2   │
-│ users/subs/etc │        │ per-user locking  │        │ exports/logs    │
-└────────────────┘        └───────────────────┘        └─────────────────┘
-        │
-        │ Stripe Webhook
-        ▼
-┌────────────────┐
-│     Stripe     │
-│ Checkout/Portal│
-└────────────────┘
-
-
-用户本地机器：
-
-┌──────────────────────────────────────────────────────┐
-│                    ATI Local Runtime                  │
-│                                                      │
-│  ┌──────────────┐     ┌───────────────────────────┐  │
-│  │   frontend   │────▶│ license-agent / watchdog  │  │
-│  └──────────────┘     │ - token cache             │  │
-│                       │ - service authorization   │  │
-│  ┌──────────────┐     │ - renew                   │  │
-│  │ base service │────▶│ - local status API        │  │
-│  └──────────────┘     └───────────────┬───────────┘  │
-│                                       │              │
-│  ┌──────────────┐                     │              │
-│  │ adv service  │─────────────────────┘              │
-│  └──────────────┘                                    │
-└──────────────────────────────────────────────────────┘
-```
-
----
-
-# 八、最关键的设计取舍
-
-我建议你不要把授权设计成“用户拿一个永久授权码输入本地”。那种方式简单，但不适合订阅制，也很难处理降级、取消、换机器、越权运行。
-
-更适合 ATI 的方案是：
-
-```text
-首次人工授权
-之后自动续约
-短 token 本地运行
-云端订阅控制 entitlement
-本地 license-agent 控制服务启动
-Durable Object 保证一个账号只绑定一个环境
-Stripe 只负责 billing，不直接参与本地运行
-```
-
-这样既保留了 ATI 的 **local-first** 特性，也能让云端稳定控制商业授权。
-
-[1]: https://keygen.sh/docs/activating-machines/ "Activating Machines - Documentation - Keygen"
-[2]: https://developers.cloudflare.com/workers/runtime-apis/web-crypto/ "Web Crypto · Cloudflare Workers docs"
-[3]: https://developers.cloudflare.com/workers/static-assets/ "Static Assets · Cloudflare Workers docs"
-[4]: https://developers.cloudflare.com/d1/?utm_source=chatgpt.com "Overview · Cloudflare D1 docs"
-[5]: https://developers.cloudflare.com/durable-objects/ "Overview · Cloudflare Durable Objects docs"
-[6]: https://developers.cloudflare.com/r2/ "Overview · Cloudflare R2 docs"
-[7]: https://developers.cloudflare.com/turnstile/tutorials/login-pages/ "Protect your forms · Cloudflare Turnstile docs"
-[8]: https://docs.stripe.com/payments/checkout/build-subscriptions "Checkout"
-[9]: https://docs.stripe.com/billing/subscriptions/webhooks "docs.stripe.com"
-[10]: https://docs.stripe.com/api/customer_portal/sessions?api-version=2026-04-22.preview "docs.stripe.com"
-[11]: https://developers.cloudflare.com/workers/platform/storage-options/ "Choosing a data or storage product. · Cloudflare Workers docs"
-下面是一套适合 **ATI / Algo Trader for IB 本地部署 + 云端订阅授权** 的完整方案。核心原则是：**云端只负责账号、订阅、机器绑定、授权额度；本地系统只负责运行与本地业务登录，两者彻底解耦。**
-
----
-
-# 一、总体设计结论
-
-推荐采用：
-
-> **Cloudflare 授权平台 + Stripe 订阅 + 本地 License Agent / Watchdog 授权门禁 + 短期签名运行凭证**
-
-不要把云端账号密码直接写进本地系统，也不要让每个业务容器直接调用 Stripe。正确边界应是：
-
-```text
-云端账号 / Stripe 订阅
-        ↓
-云端 Entitlement 授权额度
-        ↓
-机器绑定 / 环境绑定
-        ↓
-签发 24h 左右的本地运行 Token
-        ↓
-本地 License Agent 校验并控制容器/服务启动
-        ↓
-ATI 本地服务运行
-```
-
-参考类似产品的做法，Keygen 这类软件授权平台通常使用 **license + machine activation + fingerprint + heartbeat / checkout** 的模式：激活机器至少需要 license 和设备 fingerprint，fingerprint 可以是机器 GUID 的 SHA-256/HMAC 摘要，而不是直接上传硬件原始信息；同时它也明确提醒不要把高权限 token 嵌入客户端软件中。([Keygen][1])
-
-这正好适合 ATI：用户本地部署的是容器系统，但真正需要控制的是 **账号订阅是否有效、绑定了几台运行环境、允许启动哪些服务、允许多少服务实例/容器实例**。
-
----
-
-# 二、本地系统授权与验证方案
-
-## 1. 本地组件设计
-
-建议在 ATI 本地部署中增加一个明确的授权边界：
-
-```text
-ati-license-agent / watchdog
-```
-
-可以有两种实现：
-
-| 方案                           | 说明                           | 推荐程度        |
-| ---------------------------- | ---------------------------- | ----------- |
-| A. 独立 `ati-license-agent` 容器 | 专门负责授权、token 缓存、服务白名单、容器数量检查 | 最推荐         |
-| B. 合并进现有 watchdog 容器         | 复用现有看门狗，增加 license 模块        | 可行，MVP 可用   |
-| C. 每个服务独立连云端校验               | 每个容器都调用云端授权                  | 不推荐，复杂且故障面大 |
-
-**建议：MVP 阶段把 license 模块合入 watchdog；正式版拆成 `ati-license-agent`。**
-
-本地容器结构可以变成：
-
-```text
-frontend
-base-service-1
-base-service-2
-base-service-3
-base-service-4
-base-service-5
-base-service-6
-advanced-service-1
-advanced-service-2
-advanced-service-3
-advanced-service-4
-watchdog / license-agent
-```
-
-其中：
-
-```text
-license-agent 是本地唯一授权裁判
-业务服务启动时必须向 license-agent 请求运行许可
-frontend 只显示授权状态，不直接做授权判断
-watchdog 负责发现异常容器、过期 token、服务越权运行
-```
-
----
-
-## 2. 机器唯一 ID 与授权码设计
-
-用户要求“根据机器环境生成唯一 ID 和授权码”。这里要避免一个常见错误：**不要直接把 CPU 序列号、MAC、磁盘号等原始硬件信息上传到云端。**
-
-推荐生成三层 ID：
-
-```text
-1. machine_fingerprint
-2. environment_id
-3. activation_code / authorization_code
-```
-
-### 2.1 machine_fingerprint
-
-本地 license-agent 第一次启动时收集以下信息：
-
-```json
-{
-  "os": "linux|macos|windows|wsl",
-  "machine_guid": "...",
-  "docker_host_id": "...",
-  "disk_serial_hash": "...",
-  "mac_hashes": ["..."],
-  "cpu_arch": "x86_64|arm64",
-  "hostname_hash": "...",
-  "install_secret_id": "..."
-}
-```
-
-然后本地生成：
-
-```text
-machine_fingerprint = HMAC-SHA256(local_install_secret, normalized_machine_profile)
-```
+- `detecting_environment`
+- `login_required`
+- `subscription_required`
+- `checkout_in_progress`
+- `activation_pending`
+- `activated`
+- `activation_failed`
+
+说明：
+
+- 若用户已在云端登录且已有有效订阅，则可跳过支付，直接进入激活确认
+- 若用户没有有效订阅，则云端必须展示试用/订阅选择，再进入 Checkout
+- 若用户已有试用资格，则默认进入 7 天试用并创建自动转月付的订阅计划
+
+### 8.2 Waiting List
+
+流程：
+
+1. 用户提交邮箱、姓名、使用场景、地区、是否已有 IB Paper
+2. 系统校验 Turnstile
+3. 写入 `waitlist_entries`
+4. 异步发送两类邮件：
+   - 给用户的确认邮件
+   - 给运营/管理员的新增提醒
+
+状态：
+
+- `pending`
+- `reviewed`
+- `invited`
+- `converted`
+- `rejected`
+
+Waiting List 页面需展示：
+
+- 已登记确认
+- 若获邀将收到邮件
+- 邮件未收到时的重发入口
+
+### 8.3 用户 Dashboard
+
+用户后台页面：
+
+- `Overview`
+- `Subscription`
+- `Environment`
+- `Invoices`
+- `Notifications`
+- `Security`
+- `EULA Records`
+
+各页面要求：
+
+- `Overview`: 当前 plan、授权状态、最近心跳、离线告警、试用剩余时间
+- `Subscription`: Stripe 状态、月付/年付、续费日期、试用截止、升级/降级入口
+- `Environment`: 当前绑定环境、最近 IP、最后在线时间、解绑按钮
+- `Invoices`: Stripe 发票列表、支付状态、下载链接
+- `Notifications`: 邮件/Telegram 开关、通知历史摘要
+- `Security`: 登录会话、2FA 预留位
+- `EULA Records`: 当前生效版本、用户同意时间、IP、版本号
+
+首次激活相关要求：
+
+- Dashboard 应显示“待激活本地环境”列表或最近一次激活请求
+- 若用户从本地前端跳转而来，云端需保留 `activation_session` 上下文
+- 支付成功后，Dashboard 或专用回调页需提供“返回本地并完成授权”
+
+### 8.4 管理员后台
+
+管理员后台需要参考常见订阅 SaaS 管理界面，至少提供以下页面：
+
+- `Admin Overview`
+- `Users`
+- `Subscriptions`
+- `Plans`
+- `Entitlements`
+- `Environments`
+- `Waitlist`
+- `Billing / Stripe`
+- `Invoices`
+- `Notifications`
+- `Audit Logs`
+- `System Settings`
+
+关键能力：
+
+1. 直接授权免支付
+2. 延长或设置试用期
+3. 修改某订阅等级映射到的服务/容器
+4. 配置 Stripe 测试/正式账号
+5. 查看用户支付详情、授权详情、环境详情
+6. 查看 Stripe 账单、发票、Webhook 状态
+7. 查看通知发送结果
+8. 手动解绑环境
+9. 手动撤销授权
+10. 导出统计数据
+
+## 9. 管理员后台交互详细设计
+
+### 9.1 用户详情页
+
+用户详情页至少显示：
+
+- 基本资料
+- 注册来源
+- Waitlist 转化路径
+- 是否同意最新 EULA
+- 当前订阅
+- 当前 entitlement 快照
+- 当前绑定环境
+- 最近 30 天心跳
+- 最近通知
+- 最近支付
+- 最近发票
+
+管理员操作按钮：
+
+- `Grant License`
+- `Start Trial`
+- `Extend Trial`
+- `Pause License`
+- `Revoke License`
+- `Unbind Environment`
+- `Resend Welcome Email`
+- `Send Expiry Reminder`
+- `Open Stripe Customer`
+
+### 9.2 计划与 Entitlement 配置页
+
+计划页需可视化编辑：
+
+- 计划编码
+- 展示名称
+- 默认试用天数
+- 默认试用结束后自动转入的 Stripe price
+- 月付 price
+- 年付 price
+- 年付折扣说明或等效折扣率
+- 默认允许服务列表
+- 是否允许 `simulation`
+- 是否允许 `agents`
+- 是否允许 `strategy_studio`
+- 最大环境数
+- 默认离线宽限小时数
 
 注意：
 
-```text
-上传云端的永远是 machine_fingerprint_hash
-不上传原始硬件信息
-```
+- 页面上显示“服务/容器”时，后端实际以 `allowed_services` 为准。
+- `service-watchdog`、`frontend` 始终为系统保留项，不允许从 entitlement 中删掉。
+
+### 9.3 Stripe 设置页
+
+需要支持：
+
+- 选择 `test` 或 `live`
+- 存储对应的：
+  - `publishable_key`
+  - `secret_key`
+  - `webhook_signing_secret`
+  - `price_id` 映射
+- 可测试 webhook
+- 可查看最近 webhook 事件与失败原因
+
+建议：
+
+- 同一时刻仅允许一个 mode 生效
+- 所有 Stripe 配置更新写入审计日志
+
+### 9.4 统计页
+
+管理员统计页建议包括：
+
+- 活跃订阅数
+- Trial 用户数
+- Waitlist 转化率
+- 最近 30 天新增用户
+- 过期未上线用户数
+- 通知送达率
+- Stripe 支付成功率
+- 各 plan 的环境绑定数量
+
+## 10. 云端后端对象模型
+
+### 10.1 `users`
+
+字段建议：
+
+- `id`
+- `email`
+- `password_hash` 或外部登录标识
+- `status`
+- `created_at`
+- `updated_at`
+- `agreed_eula_version`
+- `agreed_eula_at`
+- `telegram_chat_id`
+- `notification_email`
+
+### 10.2 `plans`
+
+- `id`
+- `code`
+- `name`
+- `status`
+- `billing_mode`
+- `default_trial_days`，默认值为 `7`
+- `monthly_price_id`
+- `yearly_price_id`
+- `annual_discount_percent`
+- `max_environments`
+- `allowed_services_json`
+- `grace_policy_json`
+- `created_at`
+- `updated_at`
+
+### 10.3 `subscriptions`
+
+- `id`
+- `user_id`
+- `source` (`stripe`, `admin_grant`, `trial`)
+- `stripe_customer_id`
+- `stripe_subscription_id`
+- `plan_id`
+- `status`
+- `trial_ends_at`
+- `auto_convert_to_price_id`
+- `billing_interval`
+- `current_period_end`
+- `cancel_at_period_end`
+- `granted_by_admin_id`
+- `created_at`
+- `updated_at`
+
+### 10.4 `subscription_overrides`
+
+用于管理员直接覆盖 entitlement。
+
+- `id`
+- `subscription_id`
+- `override_type` (`grant`, `trial_extension`, `service_override`, `pause`, `revoke`)
+- `allowed_services_json`
+- `trial_ends_at`
+- `reason`
+- `operator_user_id`
+- `created_at`
+- `expires_at`
+
+### 10.5 `environments`
+
+- `id`
+- `user_id`
+- `subscription_id`
+- `machine_fingerprint_hash`
+- `install_id`
+- `hostname_hash`
+- `platform`
+- `status`
+- `bound_at`
+- `last_seen_at`
+- `last_ip_hash`
+- `last_lease_expires_at`
+- `offline_hard_deadline_at`
+
+### 10.5.1 `activation_sessions`
+
+用于串联“本地前端 -> 云端登录 -> Checkout -> 回跳本地 -> 激活环境”流程。
+
+- `id`
+- `user_id`
+- `environment_id`
+- `machine_fingerprint_hash`
+- `selected_plan_code`
+- `selected_billing_interval`
+- `status`
+- `return_url`
+- `checkout_session_id`
+- `created_at`
+- `expires_at`
+
+### 10.6 `runtime_leases`
+
+- `id`
+- `environment_id`
+- `jti`
+- `token_version`
+- `issued_at`
+- `expires_at`
+- `offline_hard_deadline_at`
+- `revoked_at`
+
+### 10.7 `waitlist_entries`
+
+- `id`
+- `email`
+- `name`
+- `region`
+- `use_case`
+- `has_ib_paper`
+- `status`
+- `invited_at`
+- `converted_user_id`
+- `created_at`
+
+### 10.8 `notification_deliveries`
+
+- `id`
+- `user_id`
+- `environment_id`
+- `channel` (`email`, `telegram`)
+- `template_code`
+- `status`
+- `provider_message_id`
+- `sent_at`
+- `error_message`
+
+### 10.9 `stripe_accounts`
+
+- `id`
+- `mode` (`test`, `live`)
+- `publishable_key_ref`
+- `secret_key_ref`
+- `webhook_secret_ref`
+- `is_active`
+- `updated_by`
+- `updated_at`
+
+### 10.10 `audit_logs`
+
+- `id`
+- `actor_type`
+- `actor_id`
+- `action`
+- `target_type`
+- `target_id`
+- `payload_json`
+- `created_at`
+
+## 11. 云端 API 设计
+
+### 11.1 Public API
+
+- `POST /api/public/waitlist`
+- `POST /api/public/waitlist/resend-confirmation`
+- `GET /api/public/plans`
+- `GET /api/public/eula/current`
+
+### 11.2 Auth API
+
+- `POST /api/auth/register`
+- `POST /api/auth/login`
+- `POST /api/auth/logout`
+- `POST /api/auth/password/forgot`
+
+注册时强制要求：
+
+- 勾选 EULA
+- 记录 `eula_version`
+- 未同意不得创建账号
+
+试用策略要求：
+
+- 新用户默认试用 7 天
+- 试用开始后默认自动创建“试用结束后转月付”的订阅意图
+- 管理员可在后台修改默认试用天数，也可为单用户延长试用
+- 用户在订阅页面可主动改选年付；若未改选，则试用结束后默认转为月付
+
+### 11.3 Subscription API
+
+- `GET /api/app/subscription`
+- `POST /api/app/subscription/checkout`
+- `POST /api/app/subscription/portal`
+- `POST /api/app/subscription/trial/request`
+- `POST /api/app/subscription/change-billing-interval`
+
+### 11.3.1 首装引导与激活 API
+
+本地前端 / 本地主程序需要补充以下流程接口：
+
+- `POST /api/license/onboarding/start`
+- `GET /api/license/onboarding/:session_id`
+- `POST /api/license/onboarding/complete`
+
+建议流程：
+
+1. 本地前端调用 `POST /api/license/onboarding/start`
+2. 本地后端携带：
+   - `machine_fingerprint_hash`
+   - `install_id`
+   - `return_url`
+   - 可选 `selected_plan_code`
+   - 可选 `selected_billing_interval`
+3. 云端创建 `activation_session`
+4. 云端返回：
+   - `activation_session_id`
+   - `login_or_checkout_url`
+5. 用户在浏览器中完成登录、试用确认或支付
+6. 云端重定向回本地 `return_url`
+7. 本地前端调用 `POST /api/license/onboarding/complete` 或轮询 `GET /api/license/onboarding/:session_id`
+8. 本地完成 `environment` 绑定并换取 `runtime_lease`
+
+### 11.4 Environment / License API
+
+- `POST /api/license/activate`
+- `POST /api/license/renew`
+- `POST /api/license/heartbeat`
+- `POST /api/license/unbind`
+- `GET /api/license/environment/current`
+
+返回值必须包含：
+
+- 当前 entitlement
+- 当前环境状态
+- 当前租约过期时间
+- 离线硬截止时间
+
+补充要求：
+
+- `POST /api/license/activate` 必须支持由 `activation_session_id` 完成最终环境绑定
+- `GET /api/license/environment/current` 需要返回 onboarding 所需的本地状态，至少包括：
+  - `license_state`
+  - `environment_id`
+  - `activation_required`
+  - `activation_session_id`
+  - `available_plans`
+
+### 11.5 Admin API
+
+- `GET /api/admin/users`
+- `GET /api/admin/users/:id`
+- `POST /api/admin/users/:id/grant-license`
+- `POST /api/admin/users/:id/extend-trial`
+- `POST /api/admin/users/:id/revoke-license`
+- `POST /api/admin/users/:id/unbind-environment`
+- `GET /api/admin/plans`
+- `PUT /api/admin/plans/:id`
+- `GET /api/admin/stripe/settings`
+- `PUT /api/admin/stripe/settings`
+- `GET /api/admin/stripe/invoices`
+- `GET /api/admin/waitlist`
+- `POST /api/admin/waitlist/:id/invite`
+- `GET /api/admin/statistics`
+
+## 12. Stripe 设计
+
+### 12.1 原则
+
+- Stripe 只负责计费事实，不直接决定本地运行细节
+- 本地只认云端 entitlement
+- 管理员可以绕过 Stripe 直接授权
+
+### 12.2 计费周期
+
+用户可以选择：
+
+- 月付
+- 年付
+
+其中年付应提供优惠，推荐在 `plans` 中显式配置：
+
+- `monthly_price_id`
+- `yearly_price_id`
+- `annual_discount_percent`
+
+前端展示要求：
+
+- Pricing 页面同时展示月付与年付价格
+- 用户后台可查看当前 `billing_interval`
+- 若当前处于试用期，应明确显示“试用结束后默认转月付”
+- 本地首装引导页也必须展示月付/年付选择，但支付行为仍在云端完成
+
+### 12.3 试用与自动转订阅
+
+默认试用规则：
+
+- 默认试用时长为 7 天
+- 默认自动开始月付订阅
+- 管理员可在后台修改默认试用天数
+- 管理员可对单用户单独延长或覆盖试用结束时间
+
+实现建议：
+
+1. 用户注册后进入 `trialing`
+2. 云端创建带 trial 的 Stripe Subscription Schedule 或直接创建带 `trial_end` 的 subscription
+3. 默认绑定月付 `price_id`
+4. 若用户在 trial 期间改选年付，则在 trial 结束前把后续 price 切换为年付
+
+与本地首装引导的配合要求：
 
-类似 Keygen 的建议是可以用机器 GUID 的 SHA-256 作为 fingerprint，HMAC 会更适合隐私保护；同时虚拟化/云环境需要考虑 fingerprint 容错。([Keygen][1])
+- 若用户从本地首装引导进入云端，且选择“先试用”，则云端在创建 trial 后直接返回激活确认页
+- 若用户从本地首装引导进入云端，且选择“直接订阅”，则先完成 Checkout，再回到激活确认页
+- 无论试用还是支付，最终都必须回到“绑定当前本地环境并签发首个 runtime lease”
 
-### 2.2 environment_id
+### 12.4 订阅来源
 
-`environment_id` 由云端签发，不由本地生成。
+订阅可来自：
 
-示例：
+- `stripe`
+- `trial`
+- `admin_grant`
 
-```text
-env_01HX_ATI_7F3K9Q2M
-```
+### 12.5 状态归一化
+
+建议归一为：
 
-它代表：
+- `trialing`
+- `active`
+- `past_due`
+- `canceled`
+- `revoked`
+- `paused`
 
-```text
-某个云端账号绑定的一套 ATI 本地运行环境
-```
+本地允许运行的状态：
 
-不是本地用户，也不是本地登录账号。
+- `trialing`
+- `active`
 
-### 2.3 activation_code
+### 12.6 发票与账单
 
-第一次授权时，本地生成一次性授权码：
+管理员后台和用户后台均需可查看：
 
-```text
-ATI-ACT-7K4D-M9Q2-P6RW
-```
+- 最近账单
+- 发票状态
+- 金额
+- 付款时间
+- 下载地址
 
-它由以下内容生成：
+## 13. Waiting List 与邮件通知设计
 
-```text
-activation_code = Base32(HMAC-SHA256(device_private_key, machine_fingerprint + nonce + timestamp))
-```
+### 13.1 发送链路
 
-用途：
+`POST /api/public/waitlist` 成功后：
 
-```text
-1. 展示给用户
-2. 嵌入打开的云端授权 URL
-3. 让云端知道这次授权请求来自某台具体机器
-4. 防止复制旧授权链接重复激活
-```
+1. 写 `waitlist_entries`
+2. 写 `notification_jobs`
+3. 推入 Cloudflare Queue
+4. Queue Consumer 调用 Cloudflare Email Service 发信
+5. 结果写回 `notification_deliveries`
 
----
-
-## 3. 首次授权流程
-
-首次部署本地 ATI 后，用户访问本地前端时，如果未授权，显示：
-
-```text
-当前 ATI 环境尚未授权
-[前往云端授权]
-```
-
-流程如下：
-
-```text
-1. 用户本地运行 docker compose up
-2. license-agent 启动，生成 machine_fingerprint 和 device key pair
-3. 本地 frontend 调用 license-agent，发现无有效 token
-4. frontend 显示“授权此机器”
-5. 点击后打开云端 URL：
-
-   https://ati.example.com/authorize?
-     activation_code=ATI-ACT-xxxx
-     machine_challenge=...
-     device_pubkey=...
-     return_url=http://localhost:xxxx/license/callback
-
-6. 用户在云端登录账号
-7. 云端检查：
-   - 账号是否存在
-   - Stripe 订阅是否 active / trialing
-   - 当前 plan 允许几个 environment
-   - 是否已有绑定机器
-   - 是否超过服务/容器额度
-
-8. 如果允许，云端展示：
-
-   是否授权这台机器运行你的 ATI 订阅？
-   机器名：MacBook-Pro.local
-   系统：macOS arm64
-   首次请求时间：xxxx
-   当前订阅：Pro Monthly
-   可运行服务：base + strategy-studio + simulation 等
-
-9. 用户点击确认
-10. 云端绑定 environment
-11. 云端签发短期 license token
-12. 本地 license-agent 保存 token
-13. 本地 ATI 服务进入可运行状态
-```
-
-这里的云端用户登录和本地 ATI 登录完全无关。本地 ATI 可以有自己的用户名/密码，也可以关闭本地登录；这不会影响云端授权。
-
----
-
-## 4. 本地运行 Token 设计
-
-不要使用永久 license key。推荐使用：
-
-```text
-短期签名 entitlement token
-```
-
-格式可以是 JWT/JWS，也可以是自定义 signed JSON。推荐 JWS / JWT，云端用私钥签名，本地用公钥验证。
-
-Token TTL：
-
-```text
-默认 24 小时
-本地每 4-6 小时自动续约
-网络异常允许 48-72 小时 grace window
-```
-
-这样比“每天手动授权一次”更可靠，尤其 ATI 涉及交易系统，不能因为短时网络问题导致本地服务突然停掉。
-
-示例 payload：
-
-```json
-{
-  "iss": "ati-cloud",
-  "aud": "ati-local-runtime",
-  "schema_version": "1.0",
-  "account_id": "acct_xxx",
-  "subscription_id": "sub_xxx",
-  "environment_id": "env_xxx",
-  "machine_fingerprint_hash": "sha256:xxx",
-  "plan_id": "pro_monthly",
-  "billing_status": "active",
-  "entitlements": {
-    "max_environments": 1,
-    "max_service_instances": 12,
-    "allowed_services": [
-      "frontend",
-      "market-data-service",
-      "strategy-service",
-      "orders-service",
-      "risk-service",
-      "audit-service",
-      "strategy-studio",
-      "watchdog"
-    ],
-    "advanced_services": [
-      "strategy-studio",
-      "simulation"
-    ],
-    "features": [
-      "paper-trading",
-      "backtest",
-      "workflow-preset-import"
-    ]
-  },
-  "iat": 1778140800,
-  "exp": 1778227200,
-  "jti": "tok_xxx",
-  "kid": "ati-signing-key-2026-05"
-}
-```
-
-云端 Worker 可以使用 Web Crypto 做签名/验签相关工作；Cloudflare Workers runtime 支持 Web Crypto API，并通过 `crypto.subtle` 提供常见加密能力。([Cloudflare Docs][2])
-
----
-
-## 5. 本地如何控制容器和服务
-
-这里要区分两个概念：
-
-```text
-容器数量控制 ≠ 真正的授权安全
-服务授权控制才是核心
-```
-
-因为用户拥有本地机器 root 权限，单纯数 Docker 容器很容易被绕过。更可靠的做法是：
-
-```text
-1. 用订阅等级控制 allowed_services
-2. 用 license-agent 控制服务启动
-3. 用 watchdog 检查实际运行容器是否越权
-4. 用每个服务内部 license SDK 做二次校验
-```
-
-### 5.1 启动前校验
-
-推荐提供统一启动命令：
-
-```bash
-ati up
-ati down
-ati license status
-ati license activate
-ati license unbind
-```
-
-`ati up` 做以下事情：
-
-```text
-1. 检查本地 token 是否有效
-2. 如果无效，调用云端续约
-3. 读取 allowed_services
-4. 生成 docker compose profiles
-5. 只启动当前订阅允许的服务
-```
-
-示例：
-
-```bash
-ati up --profile base
-ati up --profile pro
-ati up --service strategy-studio
-```
-
-但用户也可能绕过 CLI，直接 `docker compose up`。所以还需要服务内部校验。
-
-### 5.2 服务启动时校验
-
-每个后端服务启动时调用：
-
-```http
-POST http://license-agent:8170/v1/local/authorize-service
-```
-
-请求：
-
-```json
-{
-  "service_name": "strategy-studio",
-  "service_version": "2.1.0",
-  "image_digest": "sha256:xxx",
-  "container_id": "xxx",
-  "project_id": "ati-default"
-}
-```
-
-返回：
-
-```json
-{
-  "allowed": true,
-  "reason": "licensed",
-  "environment_id": "env_xxx",
-  "expires_at": "2026-05-08T12:00:00Z"
-}
-```
-
-如果不允许：
-
-```json
-{
-  "allowed": false,
-  "reason": "service_not_in_plan",
-  "required_plan": "pro"
-}
-```
-
-服务必须拒绝启动或进入 degraded mode。
-
-### 5.3 Watchdog 运行中检查
-
-watchdog / license-agent 周期性检查：
-
-```text
-1. 当前 token 是否过期
-2. 当前运行服务是否超过 allowed_services
-3. 当前容器实例数量是否超过 max_service_instances
-4. 是否存在未登记的 ATI 容器
-5. 是否存在同一个 environment_id 被复制到另一台机器
-```
-
-如果发现越权：
-
-```text
-轻度：前端提示 + audit log
-中度：停止未授权高级服务
-重度：本地进入 license_error 状态
-```
-
-注意：要避免因网络短暂故障直接杀掉交易服务。建议策略是：
-
-```text
-token 未过期：继续运行
-token 过期但仍在 grace window：禁止新部署，允许已有核心服务继续运行
-grace window 结束：高级服务停止，基础只保留 license 页面和安全退出能力
-```
-
----
-
-## 6. 订阅等级与授权额度模型
-
-不要直接把“月付/年付”写死进本地逻辑。月付/年付只是 billing interval，真正控制本地的是 plan entitlement。
-
-示例：
-
-| Plan            | 月付/年付 | 绑定环境数 | 允许服务                                 | 授权容器/服务实例数 |
-| --------------- | ----: | ----: | ------------------------------------ | ---------: |
-| Basic           |    支持 |     1 | frontend + 6 基础后端 + watchdog         |          8 |
-| Pro             |    支持 |     1 | Basic + strategy-studio + audit/高级分析 |         10 |
-| Advanced        |    支持 |     1 | Pro + 4 高级服务                         |         12 |
-| Developer / Lab |    支持 |     2 | 全部服务                                 |         24 |
-
-你现在的需求里强调：
-
-```text
-云平台就一个账号订阅不同等级产品
-不要组织
-不要多用户
-默认一个账号只能绑定一个运行环境
-```
-
-所以 MVP 可以先实现：
-
-```json
-{
-  "max_environments": 1,
-  "allowed_services": [],
-  "max_service_instances": 12
-}
-```
-
-后续如果确实要卖多环境版本，只需要把 plan 里的 `max_environments` 从 1 改成 2 或更多，不需要引入组织、多用户、团队席位。
-
----
-
-## 7. 解绑与换机器机制
-
-云端账号默认只能绑定一个环境。
-
-用户要换机器时：
-
-```text
-1. 登录云端 Dashboard
-2. 进入 License / Environment
-3. 点击 Unbind current machine
-4. 云端将旧 environment 标记为 revoked
-5. token_version + 1
-6. 旧机器本地 token 最迟 24h 后失效
-7. 新机器重新授权
-```
-
-为了防止账号共享，建议增加：
-
-```text
-1. 每 24 小时最多解绑 1 次
-2. 每 30 天最多解绑 3 次
-3. 管理员可手动重置
-4. 异常频繁解绑进入 review 状态
-```
-
-不建议让用户无限自助解绑，否则订阅账号很容易被多人轮流使用。
-
----
-
-## 8. 本地安全边界与现实限制
-
-必须明确一点：
-
-> 只要软件完整运行在用户本地，并且用户拥有机器管理员权限，就无法做到绝对防破解。
-
-所以本方案的目标不是“数学上不可破解”，而是：
-
-```text
-1. 正常用户体验顺滑
-2. 付费订阅与服务权限强绑定
-3. 复制部署、共享账号、越权运行成本显著提高
-4. 云端可撤销、可审计、可限额
-5. 本地短期离线仍可运行，避免影响交易稳定性
-```
-
-高价值服务可以进一步加固：
-
-```text
-1. 高级服务镜像私有化，需登录 GHCR 或你的 registry 拉取
-2. 高级策略 SPEC / Preset 从云端签名下载
-3. 高级服务启动时必须验证云端签名 token
-4. 镜像加入 image digest 白名单
-5. 发布包使用签名 manifest
-6. 本地服务间通信要求 license-agent 下发短期 service session
-```
-
----
-
-# 三、云端平台前后端设计方案
-
-## 1. 云端技术选型
-
-基于你的约束，推荐：
-
-```text
-Cloudflare Workers：API + SSR/路由
-Workers Static Assets 或 Pages：Landing / Dashboard 前端
-Cloudflare D1：关系型数据
-Durable Objects：机器绑定与授权并发控制
-KV：低频配置缓存
-R2：导出文件、日志归档、视频缩略图/资源
-Stripe：订阅、支付、Customer Portal
-Turnstile：登录、waiting list、防刷
-```
-
-Cloudflare Workers 现在可以把静态资源和 Worker 逻辑作为一个整体部署，适合同时承载 landing page、SPA dashboard 和 API。([Cloudflare Docs][3])
-D1 是 Cloudflare 的托管 serverless SQL 数据库，支持 SQLite 语义、灾难恢复、Worker/HTTP API 访问，适合存储用户、订阅、机器绑定、waiting list、audit log 等关系数据。([Cloudflare Docs][4])
-Durable Objects 适合处理“一个账号只能绑定一个机器环境”这种需要强一致串行化的状态，因为每个 Durable Object 有全局唯一名称和强一致存储。([Cloudflare Docs][5])
-R2 适合存储导出文件、日志归档、产品资源等对象数据。([Cloudflare Docs][6])
-Turnstile 可用于保护 login、signup、waiting list 等表单，并在服务端验证 token。([Cloudflare Docs][7])
-
----
-
-## 2. 云端页面结构
-
-建议云端站点分为四块：
-
-```text
-/
-  Landing page
-
-/waitlist
-  发布前 waiting list
-
-/app
-  用户 Dashboard
-
-/admin
-  管理员后台
-```
-
-### 2.1 Landing Page
-
-首页内容：
-
-```text
-1. 产品定位
-   - Algo Trader for IB
-   - Local-first trading system
-   - Cloud-authorized subscription
-
-2. 核心卖点
-   - 本地运行，数据和交易环境在用户机器
-   - 云端只做订阅和授权
-   - 支持 IBKR
-   - 支持 Strategy Studio / SPEC / Preset
-   - 支持不同订阅等级解锁不同服务
-
-3. 安装教程
-   - Docker 安装
-   - IB Gateway 配置
-   - ATI 启动
-   - 云端授权
-   - YouTube 视频教程
-
-4. Pricing
-   - Basic / Pro / Advanced
-   - Monthly / Yearly
-
-5. CTA
-   - Join Waiting List
-   - Subscribe
-   - Login
-```
-
-YouTube 视频只需要保存：
-
-```json
-{
-  "title": "Install ATI on Mac",
-  "youtube_id": "xxxx",
-  "sort_order": 1,
-  "status": "published"
-}
-```
-
-不需要自己托管视频。
-
----
-
-### 2.2 Waiting List 页面
-
-发布前主 CTA 应该是 waiting list，而不是直接购买。
-
-字段：
-
-```json
-{
-  "email": "user@example.com",
-  "name": "optional",
-  "use_case": "futures|stocks|options|research|other",
-  "platform": "mac|windows|linux|vps",
-  "ibkr_account_type": "paper|live|none",
-  "expected_plan": "basic|pro|advanced|unknown",
-  "source": "youtube|x|medium|direct|other"
-}
-```
-
-安全措施：
-
-```text
-1. Turnstile
-2. IP hash
-3. User-Agent hash
-4. email lowercase + unique index
-5. 每 IP 每小时限制提交次数
-```
-
----
-
-### 2.3 用户 Dashboard
-
-用户登录后看到：
-
-```text
-Account
-Subscription
-Environment
-License Status
-Billing Portal
-Downloads / Installation
-Tutorials
-```
-
-核心页面：
-
-```text
-/app/subscription
-/app/license
-/app/downloads
-/app/tutorials
-/app/billing
-```
-
-`/app/license` 显示：
-
-```text
-当前订阅：Pro Monthly
-状态：active
-当前绑定环境：MacBook-Pro.local
-environment_id：env_xxx
-最后心跳：2026-05-07 19:30
-Token 到期：2026-05-08 19:30
-允许服务：xxx
-允许环境数：1
-解绑按钮
-```
-
----
-
-### 2.4 管理员后台
-
-管理员页面：
-
-```text
-/admin/users
-/admin/subscriptions
-/admin/environments
-/admin/machines
-/admin/payments
-/admin/waitlist
-/admin/audit-logs
-/admin/settings
-```
-
-管理员能力：
-
-```text
-1. 查看用户
-2. 查看订阅状态
-3. 查看 Stripe customer/subscription id
-4. 查看机器绑定
-5. 手动解绑机器
-6. 手动冻结账号
-7. 查看 waiting list
-8. 导出 CSV
-9. 查看授权失败日志
-10. 查看异常频繁换机账号
-```
-
-管理员页面建议用 Cloudflare Access 或独立 admin allowlist 保护，不要只靠普通用户 session。
-
----
-
-## 3. Stripe 订阅设计
-
-Stripe 只负责 billing，不直接决定本地能运行什么。你的系统需要把 Stripe price 映射成 ATI plan。
-
-```text
-stripe_price_id -> plan_id -> entitlement
-```
-
-示例：
-
-```json
-{
-  "stripe_price_id": "price_basic_monthly",
-  "plan_id": "basic",
-  "billing_interval": "month",
-  "entitlement": {
-    "max_environments": 1,
-    "allowed_services": ["frontend", "base-*", "watchdog"],
-    "max_service_instances": 8
-  }
-}
-```
-
-Stripe 官方建议订阅集成至少监听：
-
-```text
-checkout.session.completed
-invoice.paid
-invoice.payment_failed
-```
-
-并可通过 Customer Portal 让用户管理订阅和支付方式。([Stripe 文档][8])
-订阅状态变化、付款失败、取消等应该通过 webhook 更新你自己的数据库；Stripe 文档也强调订阅应用需要正确处理 payment failure、status change、subscription deleted 等事件，并验证 webhook 来源。([Stripe 文档][9])
-Customer Portal 是 Stripe 托管的订阅和账单管理页面，Portal session 是短期有效的，应在用户需要管理订阅时即时创建。([Stripe 文档][10])
-
----
-
-## 4. 云端核心数据模型
-
-### 4.1 users
-
-```sql
-CREATE TABLE users (
-  id TEXT PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE,
-  name TEXT,
-  status TEXT NOT NULL DEFAULT 'active',
-  stripe_customer_id TEXT UNIQUE,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  last_login_at TEXT
-);
-```
-
-### 4.2 plans
-
-```sql
-CREATE TABLE plans (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  status TEXT NOT NULL,
-  description TEXT,
-  max_environments INTEGER NOT NULL DEFAULT 1,
-  max_service_instances INTEGER NOT NULL,
-  allowed_services_json TEXT NOT NULL,
-  features_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-```
-
-### 4.3 stripe_prices
-
-```sql
-CREATE TABLE stripe_prices (
-  id TEXT PRIMARY KEY,
-  stripe_price_id TEXT NOT NULL UNIQUE,
-  stripe_product_id TEXT NOT NULL,
-  plan_id TEXT NOT NULL,
-  billing_interval TEXT NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-```
-
-### 4.4 subscriptions
-
-```sql
-CREATE TABLE subscriptions (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  plan_id TEXT NOT NULL,
-  stripe_subscription_id TEXT UNIQUE,
-  stripe_customer_id TEXT NOT NULL,
-  status TEXT NOT NULL,
-  current_period_start TEXT,
-  current_period_end TEXT,
-  cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-```
-
-### 4.5 environments
-
-```sql
-CREATE TABLE environments (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  subscription_id TEXT,
-  name TEXT,
-  machine_fingerprint_hash TEXT NOT NULL,
-  device_public_key TEXT NOT NULL,
-  platform TEXT,
-  hostname_hash TEXT,
-  status TEXT NOT NULL,
-  token_version INTEGER NOT NULL DEFAULT 1,
-  first_activated_at TEXT NOT NULL,
-  last_seen_at TEXT,
-  revoked_at TEXT,
-  revoke_reason TEXT
-);
-```
-
-约束：
-
-```sql
-CREATE UNIQUE INDEX idx_one_active_env_per_user
-ON environments(user_id)
-WHERE status = 'active';
-```
-
-如果 D1 的部分 SQLite 特性在 Worker 环境下存在兼容差异，可以改为应用层 + Durable Object 强一致控制。D1 支持 SQL 数据模型，但“一个账号只能绑定一个环境”这类强并发写入建议交给 Durable Object 串行处理。Cloudflare 文档明确推荐 Durable Objects 用于 per-user/per-customer SQL state 和需要全局有序请求/存储操作的分布式协调场景。([Cloudflare Docs][11])
-
-### 4.6 license_tokens
-
-```sql
-CREATE TABLE license_tokens (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL,
-  environment_id TEXT NOT NULL,
-  jti TEXT NOT NULL UNIQUE,
-  status TEXT NOT NULL,
-  issued_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL,
-  ip_hash TEXT,
-  user_agent_hash TEXT
-);
-```
-
-### 4.7 waitlist
-
-```sql
-CREATE TABLE waitlist (
-  id TEXT PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE,
-  name TEXT,
-  use_case TEXT,
-  platform TEXT,
-  ibkr_account_type TEXT,
-  expected_plan TEXT,
-  source TEXT,
-  ip_hash TEXT,
-  user_agent_hash TEXT,
-  created_at TEXT NOT NULL
-);
-```
-
-### 4.8 audit_logs
-
-```sql
-CREATE TABLE audit_logs (
-  id TEXT PRIMARY KEY,
-  actor_type TEXT NOT NULL,
-  actor_id TEXT,
-  event_type TEXT NOT NULL,
-  target_type TEXT,
-  target_id TEXT,
-  metadata_json TEXT,
-  ip_hash TEXT,
-  user_agent_hash TEXT,
-  created_at TEXT NOT NULL
-);
-```
-
-### 4.9 stripe_events
-
-```sql
-CREATE TABLE stripe_events (
-  id TEXT PRIMARY KEY,
-  stripe_event_id TEXT NOT NULL UNIQUE,
-  event_type TEXT NOT NULL,
-  processed INTEGER NOT NULL DEFAULT 0,
-  payload_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  processed_at TEXT
-);
-```
-
-这个表非常重要，用于 webhook 幂等处理，避免 Stripe 重试导致重复开通或重复降级。
-
----
-
-## 5. 云端 API 设计
-
-### 5.1 Public API
-
-```http
-GET  /
-GET  /pricing
-GET  /tutorials
-POST /api/waitlist
-```
-
-### 5.2 Auth API
-
-```http
-POST /api/auth/start
-POST /api/auth/verify
-POST /api/auth/logout
-GET  /api/me
-```
-
-MVP 可以使用 magic link：
-
-```text
-用户输入 email
-云端发送一次性登录链接
-用户点击后建立 session
-```
-
-如果想减少邮件服务依赖，也可以先支持：
-
-```text
-email + password + Turnstile
-```
-
-### 5.3 Stripe API
-
-```http
-POST /api/billing/checkout
-POST /api/billing/portal
-POST /api/stripe/webhook
-GET  /api/billing/subscription
-```
-
-`/api/billing/checkout`：
-
-```json
-{
-  "price_id": "price_basic_monthly"
-}
-```
-
-返回：
-
-```json
-{
-  "checkout_url": "https://checkout.stripe.com/..."
-}
-```
-
-`/api/billing/portal` 返回 Stripe Customer Portal URL。
-
-### 5.4 License API
-
-```http
-POST /api/license/activation/start
-POST /api/license/activation/confirm
-POST /api/license/token/renew
-POST /api/license/heartbeat
-POST /api/license/unbind
-GET  /api/license/status
-```
-
-本地 license-agent 调用：
-
-```http
-POST /api/license/token/renew
-```
-
-请求：
-
-```json
-{
-  "environment_id": "env_xxx",
-  "machine_fingerprint_hash": "sha256:xxx",
-  "device_signature": "base64...",
-  "nonce": "xxx",
-  "timestamp": "2026-05-07T12:00:00Z"
-}
-```
-
-云端检查：
-
-```text
-1. environment 是否 active
-2. machine_fingerprint_hash 是否匹配
-3. device_signature 是否由已绑定 device_public_key 签名
-4. subscription 是否 active / trialing
-5. plan entitlement 是否有效
-6. token_version 是否一致
-```
-
-返回：
-
-```json
-{
-  "license_token": "eyJ...",
-  "expires_at": "2026-05-08T12:00:00Z",
-  "entitlements": {
-    "allowed_services": [],
-    "max_service_instances": 12
-  }
-}
-```
-
-### 5.5 Admin API
-
-```http
-GET  /api/admin/users
-GET  /api/admin/subscriptions
-GET  /api/admin/environments
-GET  /api/admin/waitlist
-GET  /api/admin/audit-logs
-POST /api/admin/environments/:id/revoke
-POST /api/admin/users/:id/freeze
-POST /api/admin/waitlist/export
-```
-
----
-
-## 6. Durable Object 设计
-
-建议按用户账号创建 Durable Object：
-
-```text
-EntitlementObject:user_id
-```
-
-它负责串行化这些操作：
-
-```text
-1. 激活机器
-2. 解绑机器
-3. 续发 token
-4. 处理订阅 plan 变化
-5. 防止并发绑定两台机器
-```
-
-为什么不用普通 D1 直接做？
-
-因为用户可能出现这种并发场景：
-
-```text
-机器 A 请求绑定
-机器 B 同时请求绑定
-Stripe webhook 正在更新订阅
-用户后台正在解绑旧机器
-```
-
-这类状态更新要保证同一个用户维度串行处理。Durable Objects 的全局唯一实例和强一致存储适合这种 per-customer 授权状态机。([Cloudflare Docs][5])
-
-状态机：
-
-```text
-NO_SUBSCRIPTION
-SUBSCRIBED_NO_MACHINE
-ACTIVE_MACHINE_BOUND
-TOKEN_ISSUED
-PAST_DUE_GRACE
-REVOKED
-FROZEN
-```
-
----
-
-# 四、完整授权流程
-
-## 1. 新用户加入 waiting list
-
-```text
-1. 用户访问 /
-2. 点击 Join Waiting List
-3. 提交 email + use case
-4. Turnstile 校验
-5. 写入 D1 waitlist
-6. 管理员后台可查看
-```
-
----
-
-## 2. 用户购买订阅
-
-```text
-1. 用户登录云端
-2. 选择 Basic / Pro / Advanced
-3. 点击 Subscribe
-4. Worker 创建 Stripe Checkout Session
-5. 用户在 Stripe Checkout 支付
-6. Stripe webhook 回调 checkout.session.completed
-7. Worker 写入 subscriptions
-8. invoice.paid 后确认 active
-9. 用户 Dashboard 显示可授权
-```
-
----
-
-## 3. 用户本地首次授权
-
-```text
-1. 本地 license-agent 生成 machine_fingerprint + device key pair
-2. 用户打开本地 frontend
-3. 点击“云端授权”
-4. 浏览器跳转云端 authorize 页面
-5. 用户登录云端
-6. 云端 Durable Object 检查当前账号是否已有 active environment
-7. 没有则绑定
-8. 签发 license token
-9. 本地 license-agent 保存 token
-10. 本地服务按 entitlement 启动
-```
-
----
-
-## 4. 日常续约
-
-```text
-1. license-agent 每 4-6 小时自动请求续约
-2. 请求使用 device private key 签名
-3. 云端确认 subscription active
-4. 云端签发新的 24h token
-5. 本地替换旧 token
-```
-
-用户不需要每天手动登录。
-
----
-
-## 5. 订阅降级
-
-例如用户从 Advanced 降到 Basic：
-
-```text
-1. Stripe webhook 收到 subscription.updated
-2. 云端更新 plan_id
-3. token_version + 1
-4. 新 token 只包含 Basic allowed_services
-5. 本地 license-agent 下次续约后发现高级服务不再允许
-6. watchdog 停止高级服务
-7. frontend 显示“当前订阅不包含该服务”
-```
-
----
-
-## 6. 订阅失败 / 取消
-
-```text
-invoice.payment_failed:
-  进入 past_due
-  保留 grace period
-  Dashboard 提示更新支付方式
-
-customer.subscription.deleted:
-  标记 canceled
-  token_version + 1
-  不再签发新 token
-
-本地：
-  当前 token 有效期内继续运行
-  到期后进入 restricted mode
-```
-
-restricted mode 建议：
-
-```text
-允许：
-- frontend
-- license-agent
-- watchdog
-- 安全退出/导出配置
-
-禁止：
-- strategy-studio
-- live trading
-- advanced services
-- 新增部署
-```
-
----
-
-# 五、安全设计重点
-
-## 1. 云端私钥不可下发
-
-云端签发 license token 的私钥必须只存在：
-
-```text
-Cloudflare Worker secrets
-```
-
-本地只内置：
-
-```text
-public key / JWKS
-```
-
-并支持 `kid` 轮换。
-
----
-
-## 2. 不把 Stripe 权限暴露给本地
-
-本地 ATI 永远不直接访问 Stripe。
-
-本地只知道：
-
-```text
-我有没有有效 license token
-我允许运行哪些服务
-```
-
-Stripe customer、subscription、invoice 等信息只存在云端。
-
----
-
-## 3. 不把 admin/product token 放进客户端
-
-Keygen 的授权文档也明确指出，不应把 admin、environment、product token 嵌入客户端软件。([Keygen][1])
-
-因此 ATI 本地软件只持有：
-
-```text
-device private key
-短期 license token
-云端 public key
-```
-
----
-
-## 4. 请求签名与防重放
-
-本地续约请求必须包含：
-
-```json
-{
-  "nonce": "random",
-  "timestamp": "...",
-  "environment_id": "...",
-  "signature": "..."
-}
-```
-
-云端检查：
-
-```text
-timestamp 是否在 5 分钟窗口内
-nonce 是否已使用
-signature 是否匹配 device_public_key
-environment 是否 active
-```
-
----
-
-## 5. Stripe webhook 必须幂等
-
-Stripe webhook 可能重试，因此必须：
-
-```text
-1. 先检查 stripe_event_id 是否处理过
-2. 未处理才执行业务更新
-3. 处理成功后标记 processed
-```
-
-并且必须验证 webhook 事件确实来自 Stripe。Stripe 文档明确要求 webhook 集成验证事件来源。([Stripe 文档][9])
-
----
-
-## 6. 管理员后台保护
-
-管理员后台建议：
-
-```text
-1. Cloudflare Access 保护 /admin
-2. admin_users 表二次校验
-3. 所有 admin 操作写 audit_logs
-4. 危险操作需要二次确认
-5. 导出文件写入 R2，短期签名下载
-```
-
----
-
-# 六、推荐开发顺序
-
-## Phase 1：云端基础平台
-
-目标：先能展示产品、收集用户、登录、支付。
-
-```text
-1. Landing page
-2. Waiting list
-3. 用户登录
-4. Pricing 页面
-5. Stripe Checkout
-6. Stripe webhook
-7. 用户 Dashboard
-8. 管理员查看 users / waitlist / subscriptions
-```
-
-此阶段不碰本地容器授权。
-
----
-
-## Phase 2：机器绑定与 license token
-
-目标：打通云端授权闭环。
-
-```text
-1. D1 表结构
-2. Durable Object entitlement state
-3. activation/start
-4. activation/confirm
-5. token/renew
-6. license/status
-7. unbind
-8. token 签名和本地验签 demo
-```
-
----
-
-## Phase 3：本地 license-agent / watchdog
-
-目标：本地能拿 token、缓存 token、展示状态。
-
-```text
-1. license-agent 容器
-2. machine_fingerprint 生成
-3. device key pair 生成
-4. 打开云端授权 URL
-5. 保存 token
-6. 自动续约
-7. 本地 /license/status API
-```
-
----
-
-## Phase 4：服务级授权接入
-
-目标：真正控制服务运行。
-
-```text
-1. 每个后端服务启动时调用 license-agent
-2. frontend 根据 license status 显示功能入口
-3. docker compose profiles 根据 entitlement 生成
-4. watchdog 检查运行中服务
-5. unauthorized service 自动停止或 degraded
-```
-
----
-
-## Phase 5：安全加固与商业化
-
-```text
-1. token key rotation
-2. machine rebind 限流
-3. 异常账号风控
-4. 镜像签名 / digest 校验
-5. 管理员审计
-6. R2 导出
-7. Stripe Customer Portal
-8. 年付/月付升级降级处理
-```
-
----
-
-# 七、最终推荐架构图
-
-```text
-                    ┌──────────────────────────────┐
-                    │        Cloudflare Worker       │
-                    │  API / Auth / License / Admin │
-                    └───────────────┬──────────────┘
-                                    │
-        ┌───────────────────────────┼───────────────────────────┐
-        │                           │                           │
-┌───────▼────────┐        ┌─────────▼─────────┐        ┌────────▼────────┐
-│ Cloudflare D1  │        │ Durable Objects   │        │ Cloudflare R2   │
-│ users/subs/etc │        │ per-user locking  │        │ exports/logs    │
-└────────────────┘        └───────────────────┘        └─────────────────┘
-        │
-        │ Stripe Webhook
-        ▼
-┌────────────────┐
-│     Stripe     │
-│ Checkout/Portal│
-└────────────────┘
-
-
-用户本地机器：
-
-┌──────────────────────────────────────────────────────┐
-│                    ATI Local Runtime                  │
-│                                                      │
-│  ┌──────────────┐     ┌───────────────────────────┐  │
-│  │   frontend   │────▶│ license-agent / watchdog  │  │
-│  └──────────────┘     │ - token cache             │  │
-│                       │ - service authorization   │  │
-│  ┌──────────────┐     │ - renew                   │  │
-│  │ base service │────▶│ - local status API        │  │
-│  └──────────────┘     └───────────────┬───────────┘  │
-│                                       │              │
-│  ┌──────────────┐                     │              │
-│  │ adv service  │─────────────────────┘              │
-│  └──────────────┘                                    │
-└──────────────────────────────────────────────────────┘
-```
-
----
-
-# 八、最关键的设计取舍
-
-我建议你不要把授权设计成“用户拿一个永久授权码输入本地”。那种方式简单，但不适合订阅制，也很难处理降级、取消、换机器、越权运行。
-
-更适合 ATI 的方案是：
-
-```text
-首次人工授权
-之后自动续约
-短 token 本地运行
-云端订阅控制 entitlement
-本地 license-agent 控制服务启动
-Durable Object 保证一个账号只绑定一个环境
-Stripe 只负责 billing，不直接参与本地运行
-```
-
-这样既保留了 ATI 的 **local-first** 特性，也能让云端稳定控制商业授权。
+### 13.2 邮件模板
+
+至少包括：
+
+- `waitlist_confirmation`
+- `waitlist_invite`
+- `welcome_after_registration`
+- `trial_started`
+- `trial_expiring`
+- `subscription_activated`
+- `subscription_payment_failed`
+- `license_offline_warning`
+- `license_expired`
+- `license_force_shutdown`
+
+### 13.3 Cloudflare 邮件实现约束
+
+当前推荐直接使用 Cloudflare Email Service 的 Workers 绑定或 REST API 完成事务邮件发送。Cloudflare 官方文档已支持：
+
+- Workers 绑定发送
+- REST API 发送
+- 发信域名配置
+- 发送限额与状态管理
+
+设计建议：
+
+- Worker 内优先使用绑定发送
+- 批量或异步任务经 Queue 消费发送
+- 模板渲染和发送结果持久化在 D1
+
+## 14. Telegram 通知设计
+
+Telegram 为可选渠道，但“离线即将硬停机”建议默认开启。
+
+流程：
+
+1. 用户在 Dashboard 绑定 Telegram
+2. 系统保存 `telegram_chat_id`
+3. Notification Queue 消费器根据模板组装文本
+4. Worker 调用 Telegram Bot API
+5. 成功/失败写回 `notification_deliveries`
+
+通知触发场景：
+
+- 试用即将结束
+- 租约已过期
+- 离线超过 12 小时
+- 离线距离强制下线不足 6 小时
+
+## 15. EULA 集成设计
+
+注册流程必须加入 EULA 同意，且需版本化。
+
+要求：
+
+1. 注册页展示摘要和完整协议链接
+2. 用户必须勾选“我已阅读并同意”
+3. 后端保存：
+   - `eula_version`
+   - `agreed_at`
+   - `ip_hash`
+   - `user_agent_hash`
+4. EULA 更新为强制版本时，用户下次登录必须重新确认
+
+协议内容单独维护在 [docs/cloud/eula.md](/Users/chenyu/work/opensource/algo-trader/docs/cloud/eula.md)。
+
+协议中的产品强约束必须包括：
+
+- 仅允许运行在 IB Paper 账号
+- 禁止连接 IB Live 账号
+- 若用户违反该限制，全部后果由用户自行承担
+- 系统中的策略、交易、分析与输出仅用于教育和研究，不构成投资建议
+
+## 16. 安全设计
+
+### 16.1 本地不保存 Stripe 凭据
+
+本地只保存：
+
+- 当前租约
+- 云端公钥缓存
+- 本地 install secret
+
+不得保存：
+
+- Stripe secret key
+- 管理员 token
+- Cloudflare API token
+
+### 16.2 签名与轮换
+
+- 云端私钥只在 Worker Secrets 或受控密钥服务中使用
+- 本地缓存公钥集合，按 `kid` 轮换
+- 若租约 `kid` 未知，本地先拉取公钥再校验
+
+### 16.3 幂等与防重放
+
+- `activate`、`renew`、`heartbeat` 请求包含 `nonce`
+- 服务端记录短期 `nonce` 或 `request_id`
+- 同一 `jti` 被撤销后不可再续租
+
+### 16.4 审计
+
+以下操作必须写 `audit_logs`：
+
+- 管理员直接授权
+- 延长试用
+- 修改计划 entitlement
+- 切换 Stripe 模式
+- 解绑环境
+- 撤销授权
+- 重发 EULA 或通知
+
+## 17. 开发与落地顺序
+
+### Phase 1
+
+- 完成 `plans/subscriptions/environments/runtime_leases` 数据模型
+- 完成注册、登录、Waiting List、EULA 流程
+- 完成 Cloudflare Email Service 邮件发送链路
+
+### Phase 2
+
+- 完成 Stripe Checkout、Webhook、Invoice 展示
+- 完成管理员后台基础页和手工授权能力
+
+### Phase 3
+
+- 在 `service-watchdog` 中实现 `license-agent`
+- 实现租约拉取、签名校验、离线状态机
+
+### Phase 4
+
+- 在各服务注册逻辑前加入授权 gate
+- 在主程序客户端工厂前加入授权 gate
+- 完成 unauthorized 服务停止策略
+
+### Phase 5
+
+- 完成 Telegram 通知
+- 完成统计页、导出、审计增强
+- 完成计划覆盖、Stripe test/live 切换
+
+## 18. 与当前代码基线的对齐要求
+
+本方案与现有代码基线的直接对齐点如下：
+
+1. `service-watchdog` 已存在，License Agent 直接并入该进程。
+2. `services:registry` 已是现有服务发现注册键，授权 gate 必须落在注册之前。
+3. `APP_MANAGED_SERVICES` 和 watchdog 对 Docker 容器已有停止/重启能力，可直接扩展为“按 entitlement 停止未授权容器”。
+4. 主程序已通过聚合和转发访问下游服务，未授权服务应在主程序客户端层直接收口。
+5. 前端当前已存在 `/agents` 路由，顶部导航中的 `audit`、`studio`、`agents` 必须由 entitlement 驱动显隐，而不是仅依赖前端静态路由表。
+6. 本地前端需要新增“首装授权引导页”，并与云端登录、Checkout、激活回调串联。
+7. `ai_model_ops/news/backtest` 已从本方案范围中剔除，不再进入 entitlement 和管理后台配置。
+
+## 19. 最终结论
+
+ATI 的授权控制不能只做“云端支付成功”或“本地放一个 license key”。
+
+正确落地方式是：
+
+1. 云端以 Cloudflare + Stripe 维护账号、订阅、计划、通知、管理员操作。
+2. 本地以 `service-watchdog` 内置 `license-agent` 维护短租约、离线宽限、环境绑定和容器执行。
+3. 授权限制同时落在：
+   - 服务注册发现前
+   - 下游客户端创建前
+   - watchdog 容器停启层
+4. 离线到期后最多保留 24 小时，之后整套系统必须下线。
+5. 注册必须绑定 EULA，同意“仅限 IB Paper、禁止 Live、仅教育研究用途”的强约束。

@@ -4676,6 +4676,21 @@ class MarketDataService:
             extra=log_extra,
         )
         client = await self._ensure_ib_client()
+        connection_snapshot: Mapping[str, Any] | None = None
+        if client is not None:
+            snapshot_fn = getattr(client, "connection_state_snapshot", None)
+            if callable(snapshot_fn):
+                try:
+                    raw_snapshot = snapshot_fn()
+                except Exception:
+                    raw_snapshot = None
+                if isinstance(raw_snapshot, Mapping):
+                    connection_snapshot = raw_snapshot
+        if connection_snapshot:
+            log_extra = {
+                **log_extra,
+                "ib_connection": dict(connection_snapshot),
+            }
         
         if client is None:
             if self.settings.allow_degraded_mode:
@@ -4715,6 +4730,33 @@ class MarketDataService:
                     extra=log_extra,
                 )
                 tick = None
+            except IBMarketDataError as exc:
+                error_text = str(exc)
+                if _is_competing_live_session_error(error_text):
+                    await self._record_competing_live_session(
+                        symbol=snapshot_config.symbol,
+                        stream="ticker_snapshot",
+                        error_text=error_text,
+                    )
+                    LOGGER.warning(
+                        "IB rejected ticker snapshot due to competing live session",
+                        extra=log_extra | {"ib_error": error_text},
+                    )
+                    raise RealTimeDataUnavailableError(
+                        (
+                            "IB rejected ticker snapshot for "
+                            f"{snapshot_config.symbol} due to competing live session"
+                        ),
+                        reason="ib_competing_live_session",
+                    ) from exc
+                LOGGER.exception(
+                    "Failed to fetch ticker snapshot for symbol",
+                    extra=log_extra,
+                )
+                raise RealTimeDataUnavailableError(
+                    f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
+                    reason="ib_request_failed",
+                ) from exc
             except Exception as exc:
                 LOGGER.exception(
                     "Failed to fetch ticker snapshot for symbol",
