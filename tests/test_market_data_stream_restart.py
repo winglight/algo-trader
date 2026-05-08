@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from types import SimpleNamespace
@@ -137,6 +138,43 @@ async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval()
     service._restart_stream = restart_stream
 
     await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_skips_bar_restart_while_bootstrap_task_is_running() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {"owner": SimpleNamespace(dom=0, ticker=0, bars=1)}
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=True,
+            resolved_bar_timeframe=lambda _settings: "bar_5m",
+        ),
+        stream_started_at=lambda stream: monotonic() - 900.0,
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+
+    blocker: asyncio.Future[None] = asyncio.Future()
+
+    async def _pending_bootstrap() -> None:
+        await blocker
+
+    service._bootstrap_tasks["MNQ"] = asyncio.create_task(_pending_bootstrap())
+    try:
+        await service._check_stream_activity(timeout_seconds=30.0)
+    finally:
+        service._bootstrap_tasks["MNQ"].cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await service._bootstrap_tasks["MNQ"]
+        service._bootstrap_tasks.pop("MNQ", None)
 
     restart_stream.assert_not_awaited()
 

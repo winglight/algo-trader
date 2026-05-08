@@ -117,6 +117,24 @@ def _normalise_execution_target(
     }
 
 
+def _infer_underlying_contract_defaults(symbol: str | None) -> dict[str, str]:
+    token = _coerce_non_empty_str(symbol)
+    if token is None:
+        return {}
+    defaults = {
+        "ES": {"exchange": "CME", "sec_type": "FUT"},
+        "MES": {"exchange": "CME", "sec_type": "FUT"},
+        "NQ": {"exchange": "CME", "sec_type": "FUT"},
+        "MNQ": {"exchange": "CME", "sec_type": "FUT"},
+        "YM": {"exchange": "CBOT", "sec_type": "FUT"},
+        "MYM": {"exchange": "CBOT", "sec_type": "FUT"},
+        "RTY": {"exchange": "CME", "sec_type": "FUT"},
+        "M2K": {"exchange": "CME", "sec_type": "FUT"},
+        "VX": {"exchange": "CFE", "sec_type": "FUT"},
+    }
+    return dict(defaults.get(token.upper(), {}))
+
+
 @dataclass
 class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     """Runtime strategy that executes a deployed StrategySpec inside strategy_service."""
@@ -480,6 +498,12 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                 metadata["contract_fingerprint"] = execution_target.get("contract_fingerprint")
                 if self.execution_target_sync_enabled:
                     self.execution_target = dict(execution_target)
+            else:
+                defaults = _infer_underlying_contract_defaults(target_symbol)
+                if defaults:
+                    metadata.setdefault("symbol", target_symbol)
+                    metadata.setdefault("exchange", defaults.get("exchange"))
+                    metadata.setdefault("sec_type", defaults.get("sec_type"))
             strategy_id = normalize_strategy_identifier(getattr(self, "identifier", None))
             if strategy_id is not None:
                 metadata["strategy_id"] = strategy_id
