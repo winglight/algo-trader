@@ -2268,6 +2268,8 @@ def create_app(
             subscription_coordinator = MarketSubscriptionCoordinator(market_data_client)
             resources.market_subscription_coordinator = subscription_coordinator
         app.state.market_subscription_coordinator = subscription_coordinator
+        if subscription_coordinator is not None:
+            hub.add_disconnect_listener(subscription_coordinator.release_client)
 
         redis_forwarding_available = resources.redis_manager is not None
         poll_enabled = settings.enable_market_data_polling
@@ -2301,6 +2303,8 @@ def create_app(
             stream_manager = None
             resources.market_stream_manager = None
         app.state.market_stream_manager = stream_manager
+        if stream_manager is not None:
+            hub.add_disconnect_listener(stream_manager.release_client)
 
         backfill_worker = resources.backfill_worker
         if (

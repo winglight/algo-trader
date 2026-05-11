@@ -95,6 +95,7 @@ class _SpyCache:
     def __init__(self) -> None:
         self.daily_halt_calls: list[tuple[bool, datetime | None]] = []
         self.cleared_initial_equity = False
+        self.cleared_halt_snapshot = False
         self.halt_until: str | None = None
         self.halt_snapshot: dict[str, Any] | None = None
         self.drawdown_ratio = 0.2
@@ -138,6 +139,7 @@ class _SpyCache:
         return self.halt_snapshot
 
     async def clear_halt_snapshot(self) -> None:
+        self.cleared_halt_snapshot = True
         self.halt_snapshot = None
 
     async def set_daily_halt(self, active: bool) -> None:
@@ -245,6 +247,34 @@ async def test_reset_daily_halt_clears_initial_equity() -> None:
 
     assert spy_cache.daily_halt_calls[-1] == (False, None)
     assert spy_cache.cleared_initial_equity is True
+    assert spy_cache.cleared_halt_snapshot is True
+
+
+@pytest.mark.asyncio
+async def test_reset_daily_halt_preserves_global_snapshot_while_halt_window_active() -> None:
+    runtime = GlobalRiskRuntime(
+        settings=RiskServiceSettings(),
+        redis_manager=SimpleNamespace(),
+        pubsub=SimpleNamespace(),
+        orders_client=None,
+    )
+    spy_cache = _SpyCache()
+    spy_cache.halt_until = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    spy_cache.halt_snapshot = {
+        "scope": "global",
+        "halt_until": spy_cache.halt_until,
+        "halt_reason_summary": "周末强制平仓后暂停交易",
+        "active_reasons": ["周末强制平仓后暂停交易"],
+    }
+    runtime._cache = spy_cache  # type: ignore[assignment]
+
+    await runtime._reset_daily_halt()
+
+    assert spy_cache.daily_halt_calls[-1] == (False, None)
+    assert spy_cache.cleared_initial_equity is True
+    assert spy_cache.cleared_halt_snapshot is False
+    assert spy_cache.halt_snapshot is not None
+    assert spy_cache.halt_snapshot["halt_reason_summary"] == "周末强制平仓后暂停交易"
 
 
 @pytest.mark.asyncio

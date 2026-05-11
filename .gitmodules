@@ -1,3 +1,6 @@
 [submodule "frontend"]
 	path = frontend
 	url = git@github.com:winglight/ati-frontend.git
+[submodule "cloud"]
+	path = cloud
+	url = git@github.com:winglight/ati-cloud.git

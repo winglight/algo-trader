@@ -614,7 +614,6 @@ class GlobalRiskRuntime:
                             until_dt = datetime.fromisoformat(str(until))
                         except Exception:
                             until_dt = None
-                        await self._cache.set_daily_halt_with_ttl(True, until=until_dt)
                         await self._persist_halt_snapshot(
                             scope="global",
                             until=until_dt,
@@ -631,7 +630,15 @@ class GlobalRiskRuntime:
 
     async def _reset_daily_halt(self) -> None:
         await self._cache.set_daily_halt(False)
-        await self._cache.clear_halt_snapshot()
+        halt_until = await self._cache.get_halt_until()
+        halt_until_active, _, _ = self._resolve_halt_window(halt_until)
+        snapshot = await self._cache.load_halt_snapshot() if halt_until_active else None
+        preserve_snapshot = False
+        if isinstance(snapshot, Mapping):
+            snapshot_scope = str(snapshot.get("scope") or "").strip().lower()
+            preserve_snapshot = snapshot_scope == "global"
+        if not preserve_snapshot:
+            await self._cache.clear_halt_snapshot()
         await self._cache.set_loss_streak_trades(0)
         await self._cache.set_drawdown_ratio(0.0)
         await self._cache.clear_day_initial_equity()
