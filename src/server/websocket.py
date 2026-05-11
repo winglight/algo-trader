@@ -53,6 +53,9 @@ class WebSocketHub:
         self._broadcast_listeners: set[
             Callable[[str, Any], Awaitable[None] | None]
         ] = set()
+        self._disconnect_listeners: set[
+            Callable[[str], Awaitable[None] | None]
+        ] = set()
 
     @staticmethod
     def _normalize_allowed_topics(
@@ -128,12 +131,16 @@ class WebSocketHub:
     ) -> None:
         """Register a newly connected WebSocket client."""
 
+        replaced = False
         async with self._lock:
             if client_id in self._clients:
                 LOGGER.debug("Replacing existing WebSocket client: %s", client_id)
                 await self._disconnect_locked(client_id)
+                replaced = True
             self._clients[client_id] = websocket
             self._metadata[client_id] = dict(user or {})
+        if replaced:
+            await self._notify_disconnect(client_id)
         LOGGER.info("Registered WebSocket client %s with topics %s", client_id, await self.list_subscriptions(client_id))
 
     async def unregister_client(self, client_id: str) -> None:
@@ -144,6 +151,7 @@ class WebSocketHub:
                 LOGGER.debug("Skipping unregister; client not found: %s", client_id)
                 return
             await self._disconnect_locked(client_id)
+        await self._notify_disconnect(client_id)
 
     async def _disconnect_locked(self, client_id: str) -> None:
         websocket = self._clients.pop(client_id, None)
@@ -261,6 +269,29 @@ class WebSocketHub:
         self, listener: Callable[[str, Any], Awaitable[None] | None]
     ) -> None:
         self._broadcast_listeners.discard(listener)
+
+    def add_disconnect_listener(
+        self, listener: Callable[[str], Awaitable[None] | None]
+    ) -> None:
+        self._disconnect_listeners.add(listener)
+
+    def remove_disconnect_listener(
+        self, listener: Callable[[str], Awaitable[None] | None]
+    ) -> None:
+        self._disconnect_listeners.discard(listener)
+
+    async def _notify_disconnect(self, client_id: str) -> None:
+        listeners = tuple(self._disconnect_listeners)
+        for listener in listeners:
+            try:
+                result = listener(client_id)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                LOGGER.exception(
+                    "WebSocket disconnect listener failed for %s",
+                    client_id,
+                )
 
     async def send_direct(self, client_id: str, message: Mapping[str, Any]) -> None:
         """Send a message to a specific client if still connected."""
