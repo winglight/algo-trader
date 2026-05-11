@@ -3,13 +3,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.strategies.brr_strategy import BRRStrategy
+from src.strategies.buy_the_dip import BuyTheDipStrategy
 from src.strategies.candle import CandleSubscriptionStrategy
 
 
 class _Facade:
-    async def ensure_stream_active(self, name: str, stream: str) -> bool:
-        return True
-
     async def refresh_subscription(self, name: str) -> bool:
         return True
 
@@ -27,12 +26,13 @@ class _SignalOnCandleStrategy(CandleSubscriptionStrategy):
 
 
 @pytest.mark.asyncio
-async def test_check_bar_stream_health_skips_heavy_recovery_when_stream_active() -> None:
+async def test_check_bar_stream_health_skips_recovery_when_recent_closed_bar_exists() -> None:
     strategy = CandleSubscriptionStrategy(name="CandleGuard", symbol="NQ", interval="1m")
     strategy.active = True
     strategy.enabled = True
     strategy._market_data_subscription_health = _Facade()
-    strategy._last_bar_received_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    strategy._last_bar_received_at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    strategy._last_bar_received_at_by_interval["1m"] = strategy._last_bar_received_at
 
     called = False
 
@@ -49,30 +49,17 @@ async def test_check_bar_stream_health_skips_heavy_recovery_when_stream_active()
 
 
 @pytest.mark.asyncio
-async def test_check_bar_stream_health_does_not_short_circuit_multi_interval_staleness() -> None:
-    class _StaleFacade:
-        def __init__(self) -> None:
-            self.calls: list[tuple[str, str, float | None]] = []
-
-        async def ensure_stream_active(
-            self,
-            name: str,
-            stream: str,
-            max_staleness_seconds: float | None = None,
-        ) -> bool:
-            self.calls.append((name, stream, max_staleness_seconds))
-            return False
-
-        async def refresh_subscription(self, name: str) -> bool:
-            return True
-
+async def test_check_bar_stream_health_recovers_when_any_interval_stale() -> None:
     strategy = CandleSubscriptionStrategy(name="CandleGuardMulti", symbol="NQ", interval="1m")
     strategy.intervals = ["1m", "1h"]
     strategy.active = True
     strategy.enabled = True
-    facade = _StaleFacade()
-    strategy._market_data_subscription_health = facade
+    strategy._market_data_subscription_health = _Facade()
     strategy._last_bar_received_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+    strategy._last_bar_received_at_by_interval["1m"] = strategy._last_bar_received_at
+    strategy._last_bar_received_at_by_interval["1h"] = (
+        datetime.now(timezone.utc) - timedelta(hours=3)
+    )
 
     called = False
 
@@ -85,8 +72,44 @@ async def test_check_bar_stream_health_does_not_short_circuit_multi_interval_sta
 
     await strategy._check_bar_stream_health()
 
-    assert facade.calls
     assert called is True
+
+
+@pytest.mark.asyncio
+async def test_open_bar_payload_does_not_refresh_strategy_liveness_timestamp() -> None:
+    strategy = CandleSubscriptionStrategy(name="CandleOpenPayload", symbol="NQ", interval="1m")
+    strategy.active = True
+    strategy.enabled = True
+    previous = datetime.now(timezone.utc) - timedelta(minutes=12)
+    strategy._last_bar_received_at = previous
+
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    await strategy._handle_runner_bar_payload(
+        {
+            "bar": {
+                "symbol": "NQ",
+                "interval": "1m",
+                "start": (now - timedelta(minutes=1)).isoformat(),
+                "end": now.isoformat(),
+                "open": 100.0,
+                "high": 101.0,
+                "low": 99.0,
+                "close": 100.5,
+                "volume": 10.0,
+                "is_closed": False,
+            }
+        }
+    )
+
+    assert strategy._last_bar_received_at == previous
+
+
+def test_strategy_overrides_accept_interval_health_check_signature() -> None:
+    brr = BRRStrategy()
+    dip = BuyTheDipStrategy()
+
+    assert brr._bar_inactivity_threshold_seconds("1m") >= 300.0
+    assert dip._bar_inactivity_threshold_seconds("5m") >= 300.0
 
 
 def test_candle_symbol_alias_matching_accepts_futures_contract_symbol() -> None:

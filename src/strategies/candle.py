@@ -295,6 +295,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
     _initial_backfill_requested: bool = field(default=False, init=False, repr=False)
     _history_replay_in_progress: bool = field(default=False, init=False, repr=False)
     _last_bar_received_at: datetime | None = field(default=None, init=False, repr=False)
+    _last_bar_received_at_by_interval: dict[str, datetime] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _last_bar_skip_log_at: datetime | None = field(default=None, init=False, repr=False)
     _last_closed_candle_log_at: datetime | None = field(default=None, init=False, repr=False)
     _closed_candle_counts: dict[str, int] = field(default_factory=dict, init=False, repr=False)
@@ -2249,6 +2252,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         end: datetime,
         interval: timedelta,
         force_ib: bool = False,
+        cached_only: bool = False,
     ) -> list[Mapping[str, Any]]:
         if not symbol:
             return []
@@ -2261,12 +2265,18 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 timeframe=timeframe,
                 start=start,
                 end=end,
+                source="cache" if cached_only else None,
                 force_ib=force_ib if force_ib else None,
             )
         except Exception:
             self.logger.debug(
                 "Market data history request failed",
-                extra={"timeframe": timeframe, "symbol": symbol, "force_ib": force_ib},
+                extra={
+                    "timeframe": timeframe,
+                    "symbol": symbol,
+                    "force_ib": force_ib,
+                    "cached_only": cached_only,
+                },
                 exc_info=True,
             )
             return []
@@ -2302,6 +2312,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         interval: timedelta,
         config: HistoryReplayConfig | None = None,
         force_ib: bool = False,
+        cached_only: bool = False,
         raise_on_failure: bool = False,
     ) -> list[Mapping[str, Any]]:
         if config is None:
@@ -2314,9 +2325,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 manager = None
         if manager is not None:
             try:
-                if force_ib:
+                if force_ib or cached_only:
                     options = dict(request.options or {})
-                    options["force_ib"] = True
+                    if force_ib:
+                        options["force_ib"] = True
+                    if cached_only:
+                        options["source"] = "cache"
                     effective_request = DataSubscriptionRequest(
                         channel=request.channel,
                         symbol=request.symbol,
@@ -2334,13 +2348,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     config=config,
                     logger=self.logger,
                 )
-                if records or not force_ib:
+                if records or not force_ib or cached_only:
                     return records
                 self.logger.debug(
                     "Data layer backfill returned empty result with force_ib; falling back to market data service",
                     extra={"symbol": request.symbol, "interval": request.interval},
                 )
             except DataSourceError:
+                if cached_only:
+                    return []
                 if self._resolve_market_data_client() is None and raise_on_failure:
                     raise
                 self.logger.debug(
@@ -2349,6 +2365,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     exc_info=True,
                 )
             except Exception:
+                if cached_only:
+                    return []
                 if self._resolve_market_data_client() is None and raise_on_failure:
                     raise DataSourceError("historical market data unavailable")
                 self.logger.debug(
@@ -2370,6 +2388,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
             end=end,
             interval=interval,
             force_ib=force_ib,
+            cached_only=cached_only,
         )
         if records or not raise_on_failure:
             return records
@@ -2445,9 +2464,11 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         interval=delta,
                         config=config,
                         raise_on_failure=True,
-                        # Prefer local/data-layer history on startup to avoid
-                        # fan-out historical IB requests when multiple candle
-                        # strategies initialise at the same time.
+                        # Startup should only consult local/cache-backed history.
+                        # If cache is cold, proceed with live subscription first
+                        # and let the background retry path perform heavier
+                        # historical recovery later.
+                        cached_only=True,
                         force_ib=False,
                     )
                     history_list = list(history_records or [])
@@ -2559,6 +2580,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._data_layer_subscriptions = []
         self._event_bus_tokens = []
         self._unified_event_channels = []
+        primary_source_interval = self._resolve_bar_source_interval(self.interval)
+        primary_subscription_channel: str | None = None
+        primary_event_pattern: str | None = None
         for interval in source_intervals:
             channel = self._resolve_bar_channel_for_interval(interval)
             request = DataSubscriptionRequest(
@@ -2579,16 +2603,19 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self._event_bus_token = token
             if self._unified_event_channel is None:
                 self._unified_event_channel = pattern
+            if primary_subscription_channel is None or interval == primary_source_interval:
+                primary_subscription_channel = channel
+                primary_event_pattern = pattern
             self.logger.info(
                 "Subscribed to unified candle stream symbol=%s interval=%s",
                 self.symbol,
                 interval,
             )
-            self._telemetry_update_phase_metrics(
-                self._PHASE_SUBSCRIPTION,
-                subscription_channel=channel,
-                event_pattern=pattern,
-            )
+        self._telemetry_update_phase_metrics(
+            self._PHASE_SUBSCRIPTION,
+            subscription_channel=primary_subscription_channel,
+            event_pattern=primary_event_pattern,
+        )
         self.logger.debug(
             "Unified candle subscription configured",
             extra={
@@ -2612,7 +2639,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 cause_code="subscription_connected",
                 details={
                     "history_replay_count": total_replayed,
-                    "subscription_channel": request.channel,
+                    "subscription_channel": primary_subscription_channel,
                 },
             )
 
@@ -2981,8 +3008,6 @@ class CandleSubscriptionStrategy(BaseStrategy):
             dated_candidates.append((end_ts, interval_hint, candidate, candidate_is_snapshot))
 
         if not dated_candidates:
-            if saw_relevant_candidate:
-                self._mark_bar_stream_activity()
             if saw_open_candidate:
                 return
             try:
@@ -4057,6 +4082,8 @@ class CandleSubscriptionStrategy(BaseStrategy):
         self._last_tick_timestamp = None
         self._current_candle_volume = 0.0
         self._last_closed_timestamp = None
+        self._last_bar_received_at = None
+        self._last_bar_received_at_by_interval.clear()
         self._last_closed_volume = 0.0
         self._last_closed_price = 0.0
         self._last_runtime_status = None
@@ -4603,35 +4630,45 @@ class CandleSubscriptionStrategy(BaseStrategy):
         return None
 
     # ------------------------------------------------------------------
-    def _bar_inactivity_threshold_seconds(self) -> float:
+    def _bar_inactivity_threshold_seconds(self, interval: str | None = None) -> float:
         base_interval = max(10.0, float(getattr(self, "_health_check_interval", 30.0)))
         threshold = max(base_interval * 2.0, 60.0)
         interval_seconds = 0.0
-        # Prefer the smallest target candle interval for health checks.
-        # Some strategies subscribe to 1m source bars but only emit target bars
-        # (e.g. 5m). Using the wrong interval causes false inactivity recovery loops.
-        candidate_seconds = [
-            float(value)
-            for value in (
-                _interval_seconds(token)
-                for token in (self.intervals or [self.interval])
-            )
-            if value is not None and value > 0
-        ]
-        if candidate_seconds:
-            interval_seconds = min(candidate_seconds)
+        target_interval = _normalize_interval_token(interval) if interval is not None else None
+        if target_interval:
+            resolved = _interval_seconds(target_interval)
+            if resolved is not None and resolved > 0:
+                interval_seconds = float(resolved)
         else:
-            try:
-                interval_seconds = float(self._interval_delta.total_seconds())
-            except Exception:
-                interval_seconds = 0.0
+            # Prefer the smallest target candle interval for general strategy
+            # health metrics, but per-interval checks should pass the interval.
+            candidate_seconds = [
+                float(value)
+                for value in (
+                    _interval_seconds(token)
+                    for token in (self.intervals or [self.interval])
+                )
+                if value is not None and value > 0
+            ]
+            if candidate_seconds:
+                interval_seconds = min(candidate_seconds)
+            else:
+                try:
+                    interval_seconds = float(self._interval_delta.total_seconds())
+                except Exception:
+                    interval_seconds = 0.0
         if interval_seconds > 0:
             # Require at least two full bars (or 120s) before declaring inactivity.
             threshold = max(threshold, interval_seconds * 2.0, 120.0)
         return threshold
 
     # ------------------------------------------------------------------
-    def _mark_bar_stream_activity(self, *, seen_at: datetime | None = None) -> None:
+    def _mark_bar_stream_activity(
+        self,
+        *,
+        seen_at: datetime | None = None,
+        interval: str | None = None,
+    ) -> None:
         """Mark the stream as alive when we receive relevant bar payloads."""
         if seen_at is None:
             seen_at = datetime.now(timezone.utc)
@@ -4640,6 +4677,9 @@ class CandleSubscriptionStrategy(BaseStrategy):
         else:
             seen_at = seen_at.astimezone(timezone.utc)
         self._last_bar_received_at = seen_at
+        interval_token = _normalize_interval_token(interval) if interval is not None else None
+        if interval_token:
+            self._last_bar_received_at_by_interval[interval_token] = seen_at
         if self._bar_stream_missing or self._bar_stream_refresh_inflight:
             self._bar_stream_missing = False
             self._bar_stream_refresh_inflight = False
@@ -4651,6 +4691,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 missing_stream=None,
                 last_bar_at=self._telemetry_format_value(seen_at),
             )
+
+    def _latest_bar_activity_for_interval(
+        self,
+        interval: str | None,
+    ) -> datetime | None:
+        interval_token = _normalize_interval_token(interval) if interval is not None else None
+        if interval_token:
+            return self._last_bar_received_at_by_interval.get(interval_token)
+        return self._last_bar_received_at
 
     # ------------------------------------------------------------------
     def _restart_bar_listener(self) -> None:
@@ -5242,25 +5291,52 @@ class CandleSubscriptionStrategy(BaseStrategy):
 
     async def _check_bar_stream_health(self) -> None:
         facade = self._coordinator_facade()
-        checker = getattr(facade, "ensure_stream_active", None) if facade else None
         refresher = getattr(facade, "refresh_subscription", None) if facade else None
         now = datetime.now(timezone.utc)
         source_intervals = tuple(self._resolve_subscription_intervals())
-        requires_targeted_verification = len(source_intervals) > 1
-        inactive_seconds: float | None = None
-        if self._last_bar_received_at is not None:
-            inactive_seconds = max(
-                0.0, (now - self._last_bar_received_at).total_seconds()
+        stale_intervals: list[tuple[str, float | None, float]] = []
+        metric_stale_intervals: list[dict[str, Any]] = []
+        connected_runtime_seconds: float | None = None
+        if self._subscription_connected_at is not None:
+            connected_runtime_seconds = max(
+                0.0, (now - self._subscription_connected_at).total_seconds()
             )
-        threshold_seconds = self._bar_inactivity_threshold_seconds()
-        data_recent = (
-            inactive_seconds is not None and inactive_seconds < threshold_seconds
-        )
-        # A single strategy-level heartbeat is only trustworthy when there is
-        # one source bar subscription. Multi-interval strategies can keep this
-        # timestamp fresh on a healthy fast stream while a slower target stays
-        # stale indefinitely.
-        if data_recent and not requires_targeted_verification:
+
+        for interval in source_intervals:
+            threshold_seconds = self._bar_inactivity_threshold_seconds(interval)
+            last_bar_at = self._latest_bar_activity_for_interval(interval)
+            effective_last_bar_at = last_bar_at
+            if (
+                effective_last_bar_at is not None
+                and self._subscription_connected_at is not None
+                and self._subscription_connected_at > effective_last_bar_at
+            ):
+                effective_last_bar_at = self._subscription_connected_at
+            inactive_seconds: float | None = None
+            if effective_last_bar_at is not None:
+                inactive_seconds = max(0.0, (now - effective_last_bar_at).total_seconds())
+            elif (
+                connected_runtime_seconds is not None
+                and connected_runtime_seconds >= threshold_seconds
+            ):
+                inactive_seconds = connected_runtime_seconds
+
+            if inactive_seconds is not None:
+                metric_stale_intervals.append(
+                    {
+                        "interval": interval,
+                        "inactive_seconds": round(inactive_seconds, 1),
+                        "threshold_seconds": round(threshold_seconds, 1),
+                        "last_bar_at": self._telemetry_format_value(last_bar_at),
+                        "effective_last_bar_at": self._telemetry_format_value(
+                            effective_last_bar_at
+                        ),
+                    }
+                )
+            if inactive_seconds is not None and inactive_seconds >= threshold_seconds:
+                stale_intervals.append((interval, inactive_seconds, threshold_seconds))
+
+        if not stale_intervals:
             if self._bar_stream_missing or self._bar_stream_refresh_inflight:
                 self._bar_stream_missing = False
                 self._bar_stream_refresh_inflight = False
@@ -5275,6 +5351,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     self._PHASE_SUBSCRIPTION,
                     stream_status="active",
                     missing_stream=None,
+                    stale_intervals=[],
                 )
                 self._telemetry_log(
                     "Unified bar stream restored",
@@ -5284,75 +5361,29 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     deduplicate=False,
                     timestamp=now,
                 )
-            return
-        is_active: bool | None = None
-        if checker is not None and callable(checker):
-            try:
-                try:
-                    is_active = await checker(
-                        self.name,
-                        "bar",
-                        threshold_seconds,
-                    )
-                except TypeError:
-                    is_active = await checker(self.name, "bar")
-            except Exception:
-                self.logger.exception(
-                    "Failed to verify unified bar stream health via coordinator"
+            elif metric_stale_intervals:
+                self._telemetry_update_phase_metrics(
+                    self._PHASE_SUBSCRIPTION,
+                    stream_status="active",
+                    stale_intervals=metric_stale_intervals,
                 )
-                is_active = None
+            return
+
+        max_inactive_seconds = max(
+            inactive_seconds or 0.0 for _, inactive_seconds, _ in stale_intervals
+        )
+        max_threshold_seconds = max(
+            threshold_seconds for _, _, threshold_seconds in stale_intervals
+        )
         recovery_triggered = False
-        # Only run heavy inactivity recovery when coordinator explicitly reports
-        # the stream as inactive. If coordinator reports active, avoid churning
-        # subscription teardown/rebuild cycles on temporary sparse bar updates.
-        if is_active is False and (
-            requires_targeted_verification
-            or (
-                inactive_seconds is not None
-                and inactive_seconds >= threshold_seconds
-            )
-        ):
+        if stale_intervals:
             recovery_triggered = await self._recover_from_bar_inactivity(
-                inactive_seconds=inactive_seconds,
-                threshold_seconds=threshold_seconds,
+                inactive_seconds=max_inactive_seconds,
+                threshold_seconds=max_threshold_seconds,
                 refresher=refresher if callable(refresher) else None,
             )
             if self._recovering_after_inactivity:
                 return
-        if is_active:
-            if self._bar_stream_missing or self._bar_stream_refresh_inflight:
-                self._bar_stream_missing = False
-                self._bar_stream_refresh_inflight = False
-                self._inactivity_recovery_next_attempt = 0.0
-                self._inactivity_recovery_backoff = 30.0
-                self._telemetry_set_phase_status(
-                    self._PHASE_SUBSCRIPTION,
-                    status="connected",
-                    status_code="subscribed",
-                )
-                self._telemetry_update_phase_metrics(
-                    self._PHASE_SUBSCRIPTION,
-                    stream_status="active",
-                    missing_stream=None,
-                )
-                self._telemetry_log(
-                    "Unified bar stream restored",
-                    level="INFO",
-                    tone="positive",
-                    phase=self._PHASE_SUBSCRIPTION,
-                    deduplicate=False,
-                    timestamp=now,
-                )
-            return
-        if is_active is None:
-            if inactive_seconds is not None:
-                self._telemetry_update_phase_metrics(
-                    self._PHASE_SUBSCRIPTION,
-                    inactive_seconds=round(inactive_seconds, 1),
-                    inactivity_threshold_seconds=threshold_seconds,
-                    last_bar_at=self._telemetry_format_value(self._last_bar_received_at),
-                )
-            return
         if recovery_triggered:
             return
         if not self._bar_stream_missing:
@@ -5360,12 +5391,26 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 self._PHASE_SUBSCRIPTION,
                 status="waiting",
                 status_code="awaiting_bar_stream",
-                status_details={"stream": "bar"},
+                status_details={
+                    "stream": "bar",
+                    "stale_intervals": [
+                        {
+                            "interval": interval,
+                            "inactive_seconds": round(inactive_seconds or 0.0, 1),
+                            "threshold_seconds": round(threshold_seconds, 1),
+                            "last_bar_at": self._telemetry_format_value(
+                                self._latest_bar_activity_for_interval(interval)
+                            ),
+                        }
+                        for interval, inactive_seconds, threshold_seconds in stale_intervals
+                    ],
+                },
             )
             self._telemetry_update_phase_metrics(
                 self._PHASE_SUBSCRIPTION,
                 stream_status="missing",
                 missing_stream="bar",
+                stale_intervals=metric_stale_intervals,
             )
             self._telemetry_log(
                 "Unified bar stream inactive; awaiting coordinator refresh",
@@ -5373,6 +5418,16 @@ class CandleSubscriptionStrategy(BaseStrategy):
                 tone="warning",
                 phase=self._PHASE_SUBSCRIPTION,
                 deduplicate=False,
+                details={
+                    "stale_intervals": [
+                        {
+                            "interval": interval,
+                            "inactive_seconds": round(inactive_seconds or 0.0, 1),
+                            "threshold_seconds": round(threshold_seconds, 1),
+                        }
+                        for interval, inactive_seconds, threshold_seconds in stale_intervals
+                    ]
+                },
                 timestamp=now,
             )
         self._bar_stream_missing = True
@@ -5435,11 +5490,17 @@ class CandleSubscriptionStrategy(BaseStrategy):
                         tone="negative",
                         phase=self._PHASE_SUBSCRIPTION,
                         deduplicate=False,
-                        details=(
-                            {"refresh_reason": refresh_reason}
-                            if refresh_reason
-                            else None
-                        ),
+                        details={
+                            "refresh_reason": refresh_reason,
+                            "stale_intervals": [
+                                {
+                                    "interval": interval,
+                                    "inactive_seconds": round(inactive_seconds or 0.0, 1),
+                                    "threshold_seconds": round(threshold_seconds, 1),
+                                }
+                                for interval, inactive_seconds, threshold_seconds in stale_intervals
+                            ],
+                        },
                         timestamp=now,
                     )
             finally:
@@ -5495,13 +5556,15 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if telemetry is None:
             return
         event_ts = self._maybe_parse_timestamp(timestamp)
-        subscription_id = interval or self.interval
+        interval_token = _normalize_interval_token(interval) or self.interval
+        subscription_id = interval_token
         try:
             normalised = telemetry.record_data_event(
                 self._telemetry_strategy_id(),
                 timestamp=event_ts,
                 subscription_id=subscription_id,
                 symbol=self.symbol or None,
+                interval=interval_token,
             )
         except KeyError:
             return
@@ -5516,6 +5579,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
         if event_ts is None:
             event_ts = seen_at
         self._last_bar_received_at = seen_at
+        self._last_bar_received_at_by_interval[interval_token] = seen_at
         self._tick_count += 1
         self._last_tick_timestamp = seen_at
         self._current_candle_volume = float(volume or 0.0)

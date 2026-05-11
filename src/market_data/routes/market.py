@@ -23,6 +23,7 @@ from src.common.market_data import (
     normalize_interval_token,
     resolve_interval_spec,
 )
+from src.common.market_hours import is_market_open, next_market_open
 from src.ib.contract_builder import ContractParams
 from src.ib.exceptions import IBError
 from src.market_data.config import _coerce_supported_bar_timeframe
@@ -108,6 +109,9 @@ _IB_HISTORICAL_TIMEOUT_SECONDS = 45.0
 _IB_BACKOFF_INITIAL_SECONDS = 5.0
 _IB_HISTORICAL_BACKOFFS: dict[tuple[str, str], dict[str, float]] = {}
 _IB_HISTORICAL_BACKFILL_TASKS: dict[tuple[str, str, str, str], asyncio.Task[None]] = {}
+_IB_HISTORICAL_BACKFILL_RETRY_STATE: dict[
+    tuple[str, str, str, str], dict[str, float | int | bool]
+] = {}
 _IB_HISTORICAL_RESULT_TTL_SECONDS = 15.0
 _IB_HISTORICAL_INFLIGHT: dict[
     tuple[str, str, str | None, str | None, str | None],
@@ -118,6 +122,8 @@ _IB_HISTORICAL_RESULT_CACHE: dict[
     tuple[float, "_IBHistoricalFetchResult"],
 ] = {}
 _IB_HISTORICAL_FETCH_LOCK = asyncio.Lock()
+_IB_HISTORICAL_BACKFILL_MAX_ATTEMPTS = 3
+_IB_HISTORICAL_BACKFILL_BASE_DELAY_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -941,6 +947,49 @@ def _historical_backfill_task_key(
     )
 
 
+def _backfill_retry_state(
+    key: tuple[str, str, str, str],
+) -> dict[str, float | int | bool]:
+    state = _IB_HISTORICAL_BACKFILL_RETRY_STATE.get(key)
+    if state is None:
+        state = {
+            "attempts": 0,
+            "next_allowed": 0.0,
+            "exhausted": False,
+        }
+        _IB_HISTORICAL_BACKFILL_RETRY_STATE[key] = state
+    return state
+
+
+def _reset_backfill_retry_state(key: tuple[str, str, str, str]) -> None:
+    _IB_HISTORICAL_BACKFILL_RETRY_STATE.pop(key, None)
+
+
+def _backfill_retry_delay_seconds(attempt: int) -> float:
+    bounded_attempt = max(1, int(attempt))
+    return _IB_HISTORICAL_BACKFILL_BASE_DELAY_SECONDS * (2.0 ** (bounded_attempt - 1))
+
+
+def _is_non_trading_backfill_range(
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime,
+    end: datetime,
+) -> bool:
+    start_utc = ensure_utc_datetime(start)
+    end_utc = ensure_utc_datetime(end)
+    if start_utc is None or end_utc is None or end_utc <= start_utc:
+        return False
+    if is_market_open(start_utc, symbol=symbol):
+        return False
+    next_open = next_market_open(start_utc, symbol=symbol)
+    if next_open.tzinfo is None:
+        next_open = next_open.replace(tzinfo=UTC)
+    next_open_utc = next_open.astimezone(UTC)
+    return next_open_utc >= end_utc
+
+
 def _detect_historical_gap_ranges(
     *,
     timeframe: str,
@@ -999,42 +1048,100 @@ async def _run_historical_backfill_task(
 ) -> None:
     key = _historical_backfill_task_key(symbol, timeframe, start, end)
     try:
-        fetch_result = await _fetch_ib_bars(
-            request,
+        if _is_non_trading_backfill_range(
             symbol=symbol,
             timeframe=timeframe,
             start=start,
             end=end,
-            timezone=timezone,
-        )
-        if not fetch_result.items:
+        ):
             LOGGER.info(
-                "Historical backfill task finished without new bars",
+                "Skipping historical backfill for non-trading range",
                 extra={
                     "symbol": symbol,
                     "timeframe": timeframe,
                     "start": start.isoformat(),
                     "end": end.isoformat(),
-                    "timed_out": fetch_result.timed_out,
                 },
             )
             return
-        await _cache_ib_historical_records(
-            request,
-            symbol=symbol,
-            timeframe=timeframe,
-            items=fetch_result.items,
-        )
-        LOGGER.info(
-            "Historical backfill task cached bars",
-            extra={
-                "symbol": symbol,
-                "timeframe": timeframe,
-                "start": start.isoformat(),
-                "end": end.isoformat(),
-                "items": len(fetch_result.items),
-            },
-        )
+        attempt = 1
+        while True:
+            fetch_result = await _fetch_ib_bars(
+                request,
+                symbol=symbol,
+                timeframe=timeframe,
+                start=start,
+                end=end,
+                timezone=timezone,
+            )
+            if fetch_result.items:
+                await _cache_ib_historical_records(
+                    request,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    items=fetch_result.items,
+                )
+                LOGGER.info(
+                    "Historical backfill task cached bars",
+                    extra={
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "items": len(fetch_result.items),
+                        "attempt": attempt,
+                    },
+                )
+                _reset_backfill_retry_state(key)
+                return
+            if not fetch_result.timed_out:
+                LOGGER.info(
+                    "Historical backfill task finished without new bars",
+                    extra={
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "timed_out": False,
+                        "attempt": attempt,
+                    },
+                )
+                _reset_backfill_retry_state(key)
+                return
+            if attempt >= _IB_HISTORICAL_BACKFILL_MAX_ATTEMPTS:
+                state = _backfill_retry_state(key)
+                state["attempts"] = attempt
+                state["exhausted"] = True
+                state["next_allowed"] = time.monotonic() + _backfill_retry_delay_seconds(attempt)
+                LOGGER.warning(
+                    "Historical backfill retries exhausted",
+                    extra={
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "start": start.isoformat(),
+                        "end": end.isoformat(),
+                        "attempts": attempt,
+                    },
+                )
+                return
+            delay_seconds = _backfill_retry_delay_seconds(attempt)
+            state = _backfill_retry_state(key)
+            state["attempts"] = attempt
+            state["exhausted"] = False
+            state["next_allowed"] = time.monotonic() + delay_seconds
+            LOGGER.info(
+                "Historical backfill timed out; retry scheduled",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    "attempt": attempt,
+                    "retry_in_seconds": round(delay_seconds, 3),
+                },
+            )
+            await asyncio.sleep(delay_seconds)
+            attempt += 1
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -1064,7 +1171,49 @@ async def _schedule_historical_backfill_tasks(
         end_utc = ensure_utc_datetime(end)
         if start_utc is None or end_utc is None or end_utc <= start_utc:
             continue
+        if _is_non_trading_backfill_range(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start_utc,
+            end=end_utc,
+        ):
+            LOGGER.info(
+                "Skipping historical backfill for non-trading range",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start_utc.isoformat(),
+                    "end": end_utc.isoformat(),
+                },
+            )
+            continue
         key = _historical_backfill_task_key(symbol, timeframe, start_utc, end_utc)
+        retry_state = _backfill_retry_state(key)
+        if bool(retry_state.get("exhausted")):
+            LOGGER.info(
+                "Skipping historical backfill because retries are exhausted",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start_utc.isoformat(),
+                    "end": end_utc.isoformat(),
+                    "attempts": int(retry_state.get("attempts", 0) or 0),
+                },
+            )
+            continue
+        next_allowed = float(retry_state.get("next_allowed", 0.0) or 0.0)
+        if time.monotonic() < next_allowed:
+            LOGGER.info(
+                "Skipping historical backfill because retry backoff is active",
+                extra={
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start_utc.isoformat(),
+                    "end": end_utc.isoformat(),
+                    "next_allowed_in_seconds": round(next_allowed - time.monotonic(), 3),
+                },
+            )
+            continue
         existing = _IB_HISTORICAL_BACKFILL_TASKS.get(key)
         if existing is not None and not existing.done():
             continue
@@ -1796,6 +1945,7 @@ async def get_historical(
                 start=start,
                 end=end,
             )
+        cache_only = source_value == "cache"
         try:
             items = await service.fetch_range(
                 symbol,
@@ -1828,6 +1978,14 @@ async def get_historical(
                     timezone=timezone,
                 )
         except MarketDataQueryError as exc:
+            if cache_only and _should_use_ib_fallback(exc):
+                return _build_historical_response(
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    items=[],
+                    start=start,
+                    end=end,
+                )
             if _should_use_ib_fallback(exc):
                 return await _historical_ib_fallback(
                     request,

@@ -1564,9 +1564,20 @@ class IBAsyncClient:
         if bars is None:
             raise IBMarketDataError("Failed to subscribe to historical bars") from last_exc
 
+        initial_bars = list(bars)
         if emit_history:
-            for bar in list(bars):
+            for bar in initial_bars:
                 loop.call_soon_threadsafe(_queue_offer, queue, _build_historical_bar(bar))
+        elif keep_up_to_date and initial_bars:
+            # IB returns the latest in-progress/completed bar together with the
+            # keepUpToDate subscription. Surface that bar immediately so downstream
+            # stream health logic does not treat a healthy subscription as idle
+            # while waiting for the next update event.
+            loop.call_soon_threadsafe(
+                _queue_offer,
+                queue,
+                _build_historical_bar(initial_bars[-1]),
+            )
 
         def handle(updated_bars: Any, has_new_bar: bool | None = None) -> None:
             try:

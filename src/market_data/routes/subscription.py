@@ -214,6 +214,9 @@ class SubscriptionStatus(BaseModel):
         None, description="Unique subscription identifier"
     )
     symbol: str = Field(..., description="Instrument symbol")
+    timeframe: str | None = Field(
+        None, description="Primary timeframe associated with the bar stream"
+    )
     enable_dom: bool = Field(False, description="Whether DOM streaming is enabled")
     enable_ticker: bool = Field(
         False, description="Whether ticker streaming is enabled"
@@ -328,6 +331,16 @@ def _extract_false_streams(
     if enable_bars is False:
         streams.append("bars")
     return streams
+
+
+def _raise_realtime_unavailable_http(exc: RealTimeDataUnavailableError) -> None:
+    detail: dict[str, Any] = {"message": str(exc)}
+    if exc.reason:
+        detail["reason"] = exc.reason
+    raise HTTPException(
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=detail,
+    ) from exc
 
 
 def _extract_snapshot_subscribers(
@@ -461,9 +474,18 @@ def _snapshot_to_status(
 ) -> SubscriptionStatus:
     config = snapshot.config
     subscriber_map, aggregated = _extract_snapshot_subscribers(snapshot)
+    timeframe = _normalise_string(
+        getattr(config, "bar_timeframe", None) or getattr(config, "timeframe", None)
+    )
+    if timeframe is None:
+        for subscriber in subscriber_map.get("bars", []):
+            if subscriber.timeframe:
+                timeframe = subscriber.timeframe
+                break
     return SubscriptionStatus(
         subscription_id=config.subscription_id,
         symbol=config.symbol,
+        timeframe=timeframe,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
         enable_bars=bool(getattr(config, "enable_bars", False)),
@@ -1008,22 +1030,19 @@ async def get_latest_bar(
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
         if subscription_id_value and exc.reason == "subscription_missing":
-            latest = await service.get_latest_bar_by_symbol(
-                symbol_value,
-                sec_type=sec_type_value,
-                exchange=exchange_value,
-                currency=currency_value,
-                local_symbol=local_symbol_value,
-                ensure_snapshot=force_refresh,
-            )
+            try:
+                latest = await service.get_latest_bar_by_symbol(
+                    symbol_value,
+                    sec_type=sec_type_value,
+                    exchange=exchange_value,
+                    currency=currency_value,
+                    local_symbol=local_symbol_value,
+                    ensure_snapshot=force_refresh,
+                )
+            except RealTimeDataUnavailableError as fallback_exc:
+                _raise_realtime_unavailable_http(fallback_exc)
         else:
-            detail: dict[str, Any] = {"message": str(exc)}
-            if exc.reason:
-                detail["reason"] = exc.reason
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=detail,
-            ) from exc
+            _raise_realtime_unavailable_http(exc)
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1082,23 +1101,20 @@ async def get_latest_ticker(
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
         if subscription_id_value and exc.reason == "subscription_missing":
-            latest = await service.get_latest_ticker_by_symbol(
-                symbol_value,
-                sec_type=sec_type_value,
-                exchange=exchange_value,
-                currency=currency_value,
-                local_symbol=local_symbol_value,
-                ensure_snapshot=snapshot,
-                snapshot=snapshot,
-            )
+            try:
+                latest = await service.get_latest_ticker_by_symbol(
+                    symbol_value,
+                    sec_type=sec_type_value,
+                    exchange=exchange_value,
+                    currency=currency_value,
+                    local_symbol=local_symbol_value,
+                    ensure_snapshot=snapshot,
+                    snapshot=snapshot,
+                )
+            except RealTimeDataUnavailableError as fallback_exc:
+                _raise_realtime_unavailable_http(fallback_exc)
         else:
-            detail: dict[str, Any] = {"message": str(exc)}
-            if exc.reason:
-                detail["reason"] = exc.reason
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=detail,
-            ) from exc
+            _raise_realtime_unavailable_http(exc)
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1158,23 +1174,20 @@ async def get_latest_dom(
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except RealTimeDataUnavailableError as exc:
         if subscription_id_value and exc.reason == "subscription_missing":
-            latest = await service.get_latest_dom_by_symbol(
-                symbol_value,
-                sec_type=sec_type_value,
-                exchange=exchange_value,
-                currency=currency_value,
-                local_symbol=local_symbol_value,
-                depth_rows=depth_rows,
-                ensure_snapshot=ensure_snapshot,
-            )
+            try:
+                latest = await service.get_latest_dom_by_symbol(
+                    symbol_value,
+                    sec_type=sec_type_value,
+                    exchange=exchange_value,
+                    currency=currency_value,
+                    local_symbol=local_symbol_value,
+                    depth_rows=depth_rows,
+                    ensure_snapshot=ensure_snapshot,
+                )
+            except RealTimeDataUnavailableError as fallback_exc:
+                _raise_realtime_unavailable_http(fallback_exc)
         else:
-            detail: dict[str, Any] = {"message": str(exc)}
-            if exc.reason:
-                detail["reason"] = exc.reason
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=detail,
-            ) from exc
+            _raise_realtime_unavailable_http(exc)
     except asyncio.CancelledError as exc:
         LOGGER.warning(
             "DOM latest lookup cancelled for symbol=%s",

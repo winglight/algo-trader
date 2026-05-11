@@ -148,8 +148,8 @@ class BRRStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self._setup_state()
         self._register_parameters()
 
-    def _bar_inactivity_threshold_seconds(self) -> float:
-        return max(super()._bar_inactivity_threshold_seconds(), 300.0)
+    def _bar_inactivity_threshold_seconds(self, interval: str | None = None) -> float:
+        return max(super()._bar_inactivity_threshold_seconds(interval), 300.0)
 
     def apply_parameter_updates(self, updates: Mapping[str, Any]) -> Dict[str, Any]:
         sanitized = dict(updates)

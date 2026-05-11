@@ -136,6 +136,9 @@ _FUTURE_MONTH_CODES = "FGHJKMNQUVXZ"
 
 def _market_data_health_payload_ready(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
     status = str(payload.get("status") or "").strip().lower()
+    stream_status = str(payload.get("stream_status") or "").strip().lower()
+    if stream_status == "degraded":
+        return False, "market_data_streams_degraded"
     if status == "ok":
         return True, None
 

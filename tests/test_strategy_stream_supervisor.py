@@ -323,7 +323,7 @@ def test_should_restart_requires_failed_attempts_for_elapsed_window() -> None:
     )
 
 
-def test_collect_stream_telemetry_prefers_strategy_heartbeat_for_bar() -> None:
+def test_collect_stream_telemetry_uses_telemetry_snapshot_without_global_bar_override() -> None:
     supervisor = StrategyStreamSupervisor(MagicMock(), MagicMock())
     stale_bar = datetime.now(timezone.utc) - timedelta(minutes=20)
     recent_bar = datetime.now(timezone.utc)
@@ -332,6 +332,7 @@ def test_collect_stream_telemetry_prefers_strategy_heartbeat_for_bar() -> None:
         symbol="NQ",
         interval="5m",
         _last_bar_received_at=recent_bar,
+        _last_bar_received_at_by_interval={"5m": recent_bar},
     )
     demands = (
         StrategySubscriptionDemand(
@@ -355,4 +356,42 @@ def test_collect_stream_telemetry_prefers_strategy_heartbeat_for_bar() -> None:
     )
 
     assert "bar" in stream_map
-    assert stream_map["bar"].last_data_at == recent_bar
+    assert stream_map["bar"].last_data_at == stale_bar
+
+
+def test_find_stale_streams_for_demands_uses_exact_interval_activity() -> None:
+    supervisor = StrategyStreamSupervisor(MagicMock(), MagicMock())
+    now = datetime.now(timezone.utc)
+    strategy = SimpleNamespace(
+        name="TestStrategy",
+        symbol="NQ",
+        interval="1m",
+        _last_bar_received_at=now - timedelta(seconds=30),
+        _last_bar_received_at_by_interval={
+            "1m": now - timedelta(seconds=30),
+            "1h": now - timedelta(hours=3),
+        },
+    )
+    demands = (
+        StrategySubscriptionDemand(
+            symbol="NQ",
+            timeframe="bar_1m",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+        StrategySubscriptionDemand(
+            symbol="NQ",
+            timeframe="bar_1h",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+    )
+
+    stale = supervisor._find_stale_streams_for_demands(
+        strategy,
+        demands,
+        telemetry_snapshot={},
+        default_inactivity_threshold=60.0,
+    )
+
+    assert stale == {"bar"}

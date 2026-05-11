@@ -33,33 +33,8 @@ from src.common.market_data.aggregation import normalize_interval_token
 
 LOGGER = logging.getLogger(__name__)
 
-_SUPPORTED_SOURCE_INTERVALS = {
-    "1m",
-    "1h",
-    "1d",
-    "1w",
-    "1mo",
-    "1y",
-}
-
-
-def _coerce_supported_interval(value: str | None) -> str:
-    token = normalize_interval_token(value)
-    if not token:
-        return "1m"
-    if token in _SUPPORTED_SOURCE_INTERVALS:
-        return token
-    if token.endswith("h"):
-        return "1h"
-    if token.endswith("d"):
-        return "1d"
-    if token.endswith("w"):
-        return "1w"
-    if token.endswith("mo"):
-        return "1mo"
-    if token.endswith("y"):
-        return "1y"
-    return "1m"
+def _normalize_requested_interval(value: str | None) -> str | None:
+    return normalize_interval_token(value)
 
 
 def _to_timestamp_ns(value: Any) -> int | None:
@@ -309,16 +284,10 @@ class RedisDataLayerManager(DataSourceManagerProtocol):
         raw_interval = request.interval or (request.options or {}).get("interval")
         if not raw_interval:
             raise DataSourceError("Historical requests require an interval")
-        interval = _coerce_supported_interval(str(raw_interval))
-        if str(raw_interval) != interval:
-            LOGGER.debug(
-                "Coerced historical interval to supported base timeframe",
-                extra={
-                    "event": "data_layer.history.interval_coerced",
-                    "symbol": request.symbol,
-                    "requested_interval": str(raw_interval),
-                    "effective_interval": interval,
-                },
+        interval = _normalize_requested_interval(str(raw_interval))
+        if not interval:
+            raise DataSourceError(
+                f"Unsupported historical interval: {raw_interval}"
             )
         # Extract optional parameters from request options
         options = request.options or {}
