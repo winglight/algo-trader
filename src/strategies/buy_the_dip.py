@@ -77,8 +77,8 @@ class BuyTheDipStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         self.file_path = "src/strategies/buy_the_dip.py"
         self._register_parameters()
 
-    def _bar_inactivity_threshold_seconds(self) -> float:
-        return max(super()._bar_inactivity_threshold_seconds(), 300.0)
+    def _bar_inactivity_threshold_seconds(self, interval: str | None = None) -> float:
+        return max(super()._bar_inactivity_threshold_seconds(interval), 300.0)
 
     def _bootstrap_history_target(self) -> int:
         indicator_need = max(

@@ -213,16 +213,14 @@ class StrategyStreamSupervisor:
             stream_data = self._collect_stream_telemetry(
                 strategy, demands, telemetry_snapshot
             )
-            if not stream_data:
-                continue
             inactivity_threshold = self._strategy_inactivity_threshold(
                 strategy, demands
             )
-            stale_streams = self._find_stale_streams(
-                expected_streams,
-                stream_data,
+            stale_streams = self._find_stale_streams_for_demands(
+                strategy,
+                demands,
                 telemetry_snapshot,
-                inactivity_threshold=inactivity_threshold,
+                default_inactivity_threshold=inactivity_threshold,
             )
             if not stale_streams:
                 self._emit_subscription_health_event(
@@ -384,50 +382,82 @@ class StrategyStreamSupervisor:
         if fallback_key and "bar" not in stream_map and "unknown" in stream_map:
             stream_map["bar"] = StreamTelemetry(stream_map["unknown"].last_data_at, fallback_key)
 
-        # Candle strategies can receive frequent in-progress bars while emitting
-        # runtime telemetry timestamps only on closed-bar dispatch. Always prefer
-        # the most recent strategy-local heartbeat to avoid false stale recovery.
-        if "bar" in {stream for demand in demand_items for stream in demand.streams}:
-            strategy_last_bar = _parse_timestamp(
+        return stream_map
+
+    def _latest_activity_for_demand(
+        self,
+        strategy: BaseStrategy,
+        demand: StrategySubscriptionDemand,
+        telemetry_snapshot: Mapping[str, Any],
+    ) -> datetime | None:
+        target_interval = _normalise_timeframe_token(demand.timeframe)
+        payload = telemetry_snapshot.get(strategy.name)
+        if isinstance(payload, Mapping):
+            data_pushes = payload.get("data_pushes")
+            if isinstance(data_pushes, Mapping):
+                latest: datetime | None = None
+                for entry in data_pushes.values():
+                    if not isinstance(entry, Mapping):
+                        continue
+                    symbol = str(entry.get("symbol") or "").strip().upper()
+                    if demand.symbol and symbol and symbol != demand.symbol:
+                        continue
+                    entry_interval = _normalise_timeframe_token(
+                        entry.get("interval") or entry.get("subscription")
+                    )
+                    if target_interval and entry_interval and entry_interval != target_interval:
+                        continue
+                    parsed = _parse_timestamp(entry.get("last_data_timestamp"))
+                    if parsed is not None and (latest is None or parsed > latest):
+                        latest = parsed
+                if latest is not None:
+                    return latest
+
+        if "bar" in demand.streams:
+            local_map = getattr(strategy, "_last_bar_received_at_by_interval", None)
+            if isinstance(local_map, Mapping) and target_interval:
+                local_value = local_map.get(target_interval)
+                parsed_local = _parse_timestamp(local_value)
+                if parsed_local is not None:
+                    return parsed_local
+            parsed_global = _parse_timestamp(
                 getattr(strategy, "_last_bar_received_at", None)
                 or getattr(strategy, "last_bar_received_at", None)
             )
-            if strategy_last_bar is not None:
-                bar_entry = stream_map.get("bar")
-                bar_last = bar_entry.last_data_at if bar_entry is not None else None
-                if bar_last is None or strategy_last_bar > bar_last:
-                    stream_map["bar"] = StreamTelemetry(
-                        strategy_last_bar,
-                        bar_entry.telemetry_key if bar_entry is not None else None,
-                    )
-        return stream_map
+            if parsed_global is not None and target_interval is None:
+                return parsed_global
+        return None
 
-    def _find_stale_streams(
+    def _find_stale_streams_for_demands(
         self,
-        expected_streams: set[str],
-        stream_data: Mapping[str, StreamTelemetry],
+        strategy: BaseStrategy,
+        demands: Iterable[StrategySubscriptionDemand],
         telemetry_snapshot: Mapping[str, Any],
         *,
-        inactivity_threshold: float,
+        default_inactivity_threshold: float,
     ) -> set[str]:
         now = datetime.now(timezone.utc)
         stale: set[str] = set()
-        for stream in expected_streams:
-            entry = stream_data.get(stream)
-            last_at = entry.last_data_at if entry else None
+        demand_items = tuple(demands)
+        for demand in demand_items:
+            threshold = default_inactivity_threshold
+            if "bar" in demand.streams:
+                interval_seconds = _interval_seconds(demand.timeframe)
+                if interval_seconds is not None and interval_seconds > 0:
+                    threshold = max(default_inactivity_threshold, float(interval_seconds) * 2.0, 120.0)
+            last_at = self._latest_activity_for_demand(strategy, demand, telemetry_snapshot)
             if last_at is None:
-                # Avoid flagging brand-new sessions too early
                 if not self._has_minimum_runtime(
-                    stream_data,
+                    self._collect_stream_telemetry(strategy, demand_items, telemetry_snapshot),
                     telemetry_snapshot,
-                    inactivity_threshold=inactivity_threshold,
+                    inactivity_threshold=threshold,
                 ):
                     continue
-                stale.add(stream)
+                stale.update(demand.streams)
                 continue
             inactive_seconds = max(0.0, (now - last_at).total_seconds())
-            if inactive_seconds >= inactivity_threshold:
-                stale.add(stream)
+            if inactive_seconds >= threshold:
+                stale.update(demand.streams)
         return stale
 
     def _has_minimum_runtime(
@@ -437,6 +467,9 @@ class StrategyStreamSupervisor:
         *,
         inactivity_threshold: float,
     ) -> bool:
+        if not stream_data:
+            return False
+        observed_runtime = False
         for entry in stream_data.values():
             if entry.telemetry_key is None:
                 continue
@@ -447,11 +480,12 @@ class StrategyStreamSupervisor:
             if isinstance(summary, Mapping):
                 runtime_seconds = summary.get("runtime_seconds")
                 try:
+                    observed_runtime = True
                     if float(runtime_seconds) < inactivity_threshold:
                         return False
                 except (TypeError, ValueError):
                     continue
-        return True
+        return observed_runtime
 
     def _strategy_inactivity_threshold(
         self,

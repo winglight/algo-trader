@@ -620,6 +620,7 @@ class MarketDataSubscriptionBootstrapper:
         self._owns_client = client is None
         self._lock = _CrossLoopAsyncLock()
         self._subscriptions: dict[_SubscriptionKey, _SubscriptionRecord] = {}
+        self._subscription_locks: dict[_SubscriptionKey, _CrossLoopAsyncLock] = {}
         self._retry_policy = retry_policy or RetryPolicy()
 
     def set_base_url_resolver(
@@ -636,6 +637,17 @@ class MarketDataSubscriptionBootstrapper:
         if not text:
             raise ValueError("source must be a non-empty string")
         return text
+
+    async def _subscription_lock_for(
+        self, key: _SubscriptionKey
+    ) -> _CrossLoopAsyncLock:
+        async with self._lock:
+            existing = self._subscription_locks.get(key)
+            if existing is not None:
+                return existing
+            created = _CrossLoopAsyncLock()
+            self._subscription_locks[key] = created
+            return created
 
     @staticmethod
     def _build_start_request(
@@ -760,19 +772,54 @@ class MarketDataSubscriptionBootstrapper:
             requested_streams, _normalise_channels(channels)
         )
         metadata_payload = dict(metadata) if isinstance(metadata, Mapping) else None
+        subscription_lock = await self._subscription_lock_for(subscription_key)
 
-        async with self._lock:
-            record = self._subscriptions.get(subscription_key)
+        async with subscription_lock:
+            async with self._lock:
+                record = self._subscriptions.get(subscription_key)
+                if record is not None:
+                    if requested_streams.issubset(record.streams) and _subscriber_source_present(
+                        record.subscribers,
+                        target_source=normalized_source,
+                    ):
+                        record.count += 1
+                        return SubscriptionEnsureResult(
+                            success=True,
+                            subscription_id=record.subscription_id,
+                            attempts=0,
+                            enabled_streams=record.streams,
+                            symbol_state=record.symbol_state,
+                            subscribers=list(record.subscribers),
+                            dom_subscribers=list(record.dom_subscribers),
+                            ticker_subscribers=list(record.ticker_subscribers),
+                            bar_subscribers=list(record.bar_subscribers),
+                        )
+
             if record is not None:
-                if requested_streams.issubset(record.streams) and _subscriber_source_present(
-                    record.subscribers,
-                    target_source=normalized_source,
-                ):
-                    record.count += 1
-                    return SubscriptionEnsureResult(
-                        success=True,
+                async def _restart() -> _T:
+                    request = self._build_start_request(
                         subscription_id=record.subscription_id,
-                        attempts=0,
+                        owner_id=owner_id,
+                        source=normalized_source,
+                        symbol=normalized_symbol,
+                        streams=requested_streams,
+                        throttles=normalised_throttles,
+                        channels=normalised_channels,
+                        metadata=metadata_payload,
+                        bar_timeframe=timeframe,
+                        bar_duration=bar_duration,
+                    )
+                    return await self._client.start_subscription(request)
+
+                success, response, attempts, error = await self._execute_with_retry(
+                    _restart
+                )
+                if not success or response is None:
+                    return SubscriptionEnsureResult(
+                        success=False,
+                        subscription_id=record.subscription_id,
+                        attempts=attempts,
+                        error=error,
                         enabled_streams=record.streams,
                         symbol_state=record.symbol_state,
                         subscribers=list(record.subscribers),
@@ -781,10 +828,72 @@ class MarketDataSubscriptionBootstrapper:
                         bar_subscribers=list(record.bar_subscribers),
                     )
 
-        if record is not None:
-            async def _restart() -> _T:
+                subscription_id = getattr(response, "subscription_id", None)
+
+                enable_dom = _resolve_enable_flag(
+                    getattr(response, "enable_dom", None), "dom" in requested_streams
+                )
+                enable_ticker = _resolve_enable_flag(
+                    getattr(response, "enable_ticker", None), "ticker" in requested_streams
+                )
+                enable_bars = _resolve_enable_flag(
+                    getattr(response, "enable_bars", None), "bar" in requested_streams
+                )
+                active_streams = _streams_from_flags(
+                    enable_dom=enable_dom,
+                    enable_ticker=enable_ticker,
+                    enable_bars=enable_bars,
+                )
+                symbol_state = _clone_symbol_state(getattr(response, "symbol_state", None))
+                subscribers = _clone_subscribers(getattr(response, "subscribers", None))
+                dom_subscribers = _clone_subscribers(getattr(response, "dom_subscribers", None))
+                ticker_subscribers = _clone_subscribers(
+                    getattr(response, "ticker_subscribers", None)
+                )
+                bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
+                historical_bars = _clone_historical_bars(
+                    getattr(response, "historical_bars", None)
+                )
+
+                async with self._lock:
+                    record = self._subscriptions.get(subscription_key)
+                    if record is None:
+                        if isinstance(subscription_id, str) and subscription_id.strip():
+                            record = _SubscriptionRecord(
+                                subscription_id=subscription_id.strip()
+                            )
+                            self._subscriptions[subscription_key] = record
+
+                    if record is not None:
+                        if isinstance(subscription_id, str) and subscription_id.strip():
+                            record.subscription_id = subscription_id.strip()
+
+                        record.streams = active_streams
+                        record.enable_dom = enable_dom
+                        record.enable_ticker = enable_ticker
+                        record.enable_bars = enable_bars
+                        record.symbol_state = symbol_state
+                        record.subscribers = list(subscribers)
+                        record.dom_subscribers = list(dom_subscribers)
+                        record.ticker_subscribers = list(ticker_subscribers)
+                        record.bar_subscribers = list(bar_subscribers)
+                        record.count += 1
+
+                return SubscriptionEnsureResult(
+                    success=True,
+                    subscription_id=record.subscription_id if record else (subscription_id or ""),
+                    attempts=attempts,
+                    enabled_streams=active_streams,
+                    symbol_state=symbol_state,
+                    subscribers=subscribers,
+                    dom_subscribers=dom_subscribers,
+                    ticker_subscribers=ticker_subscribers,
+                    bar_subscribers=bar_subscribers,
+                    historical_bars=historical_bars,
+                )
+
+            async def _start() -> _T:
                 request = self._build_start_request(
-                    subscription_id=record.subscription_id,
                     owner_id=owner_id,
                     source=normalized_source,
                     symbol=normalized_symbol,
@@ -797,25 +906,30 @@ class MarketDataSubscriptionBootstrapper:
                 )
                 return await self._client.start_subscription(request)
 
-            success, response, attempts, error = await self._execute_with_retry(
-                _restart
-            )
+            success, response, attempts, error = await self._execute_with_retry(_start)
             if not success or response is None:
                 return SubscriptionEnsureResult(
                     success=False,
-                    subscription_id=record.subscription_id,
+                    subscription_id=None,
                     attempts=attempts,
                     error=error,
-                    enabled_streams=record.streams,
-                    symbol_state=record.symbol_state,
-                    subscribers=list(record.subscribers),
-                    dom_subscribers=list(record.dom_subscribers),
-                    ticker_subscribers=list(record.ticker_subscribers),
-                    bar_subscribers=list(record.bar_subscribers),
+                    enabled_streams=frozenset(),
                 )
 
             subscription_id = getattr(response, "subscription_id", None)
+            if not isinstance(subscription_id, str) or not subscription_id.strip():
+                failure = RuntimeError(
+                    "Market data service returned an empty subscription_id"
+                )
+                return SubscriptionEnsureResult(
+                    success=False,
+                    subscription_id=None,
+                    attempts=attempts,
+                    error=failure,
+                    enabled_streams=frozenset(),
+                )
 
+            subscription_id = subscription_id.strip()
             enable_dom = _resolve_enable_flag(
                 getattr(response, "enable_dom", None), "dom" in requested_streams
             )
@@ -830,7 +944,6 @@ class MarketDataSubscriptionBootstrapper:
                 enable_ticker=enable_ticker,
                 enable_bars=enable_bars,
             )
-            
             symbol_state = _clone_symbol_state(getattr(response, "symbol_state", None))
             subscribers = _clone_subscribers(getattr(response, "subscribers", None))
             dom_subscribers = _clone_subscribers(getattr(response, "dom_subscribers", None))
@@ -838,33 +951,29 @@ class MarketDataSubscriptionBootstrapper:
                 getattr(response, "ticker_subscribers", None)
             )
             bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
-            historical_bars = _clone_historical_bars(getattr(response, "historical_bars", None))
+            historical_bars = _clone_historical_bars(
+                getattr(response, "historical_bars", None)
+            )
 
             async with self._lock:
-                record = self._subscriptions.get(subscription_key)
-                if record is None:
-                    if isinstance(subscription_id, str) and subscription_id.strip():
-                        record = _SubscriptionRecord(subscription_id=subscription_id.strip())
-                        self._subscriptions[subscription_key] = record
-                
-                if record is not None:
-                    if isinstance(subscription_id, str) and subscription_id.strip():
-                        record.subscription_id = subscription_id.strip()
+                record = self._subscriptions.setdefault(
+                    subscription_key,
+                    _SubscriptionRecord(subscription_id=subscription_id),
+                )
+                record.count += 1
+                record.streams = active_streams
+                record.enable_dom = enable_dom
+                record.enable_ticker = enable_ticker
+                record.enable_bars = enable_bars
+                record.symbol_state = symbol_state
+                record.subscribers = list(subscribers)
+                record.dom_subscribers = list(dom_subscribers)
+                record.ticker_subscribers = list(ticker_subscribers)
+                record.bar_subscribers = list(bar_subscribers)
 
-                    record.streams = active_streams
-                    record.enable_dom = enable_dom
-                    record.enable_ticker = enable_ticker
-                    record.enable_bars = enable_bars
-                    record.symbol_state = symbol_state
-                    record.subscribers = list(subscribers)
-                    record.dom_subscribers = list(dom_subscribers)
-                    record.ticker_subscribers = list(ticker_subscribers)
-                    record.bar_subscribers = list(bar_subscribers)
-                    record.count += 1
-            
             return SubscriptionEnsureResult(
                 success=True,
-                subscription_id=record.subscription_id if record else (subscription_id or ""),
+                subscription_id=subscription_id,
                 attempts=attempts,
                 enabled_streams=active_streams,
                 symbol_state=symbol_state,
@@ -874,96 +983,6 @@ class MarketDataSubscriptionBootstrapper:
                 bar_subscribers=bar_subscribers,
                 historical_bars=historical_bars,
             )
-
-        async def _start() -> _T:
-            request = self._build_start_request(
-                owner_id=owner_id,
-                source=normalized_source,
-                symbol=normalized_symbol,
-                streams=requested_streams,
-                throttles=normalised_throttles,
-                channels=normalised_channels,
-                metadata=metadata_payload,
-                bar_timeframe=timeframe,
-                bar_duration=bar_duration,
-            )
-            return await self._client.start_subscription(request)
-
-        success, response, attempts, error = await self._execute_with_retry(_start)
-        if not success or response is None:
-            return SubscriptionEnsureResult(
-                success=False,
-                subscription_id=None,
-                attempts=attempts,
-                error=error,
-                enabled_streams=frozenset(),
-            )
-
-        subscription_id = getattr(response, "subscription_id", None)
-        if not isinstance(subscription_id, str) or not subscription_id.strip():
-            failure = RuntimeError(
-                "Market data service returned an empty subscription_id"
-            )
-            return SubscriptionEnsureResult(
-                success=False,
-                subscription_id=None,
-                attempts=attempts,
-                error=failure,
-                enabled_streams=frozenset(),
-            )
-
-        subscription_id = subscription_id.strip()
-        enable_dom = _resolve_enable_flag(
-            getattr(response, "enable_dom", None), "dom" in requested_streams
-        )
-        enable_ticker = _resolve_enable_flag(
-            getattr(response, "enable_ticker", None), "ticker" in requested_streams
-        )
-        enable_bars = _resolve_enable_flag(
-            getattr(response, "enable_bars", None), "bar" in requested_streams
-        )
-        active_streams = _streams_from_flags(
-            enable_dom=enable_dom,
-            enable_ticker=enable_ticker,
-            enable_bars=enable_bars,
-        )
-        symbol_state = _clone_symbol_state(getattr(response, "symbol_state", None))
-        subscribers = _clone_subscribers(getattr(response, "subscribers", None))
-        dom_subscribers = _clone_subscribers(getattr(response, "dom_subscribers", None))
-        ticker_subscribers = _clone_subscribers(
-            getattr(response, "ticker_subscribers", None)
-        )
-        bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
-        historical_bars = _clone_historical_bars(getattr(response, "historical_bars", None))
-
-        async with self._lock:
-            record = self._subscriptions.setdefault(
-                subscription_key,
-                _SubscriptionRecord(subscription_id=subscription_id),
-            )
-            record.count += 1
-            record.streams = active_streams
-            record.enable_dom = enable_dom
-            record.enable_ticker = enable_ticker
-            record.enable_bars = enable_bars
-            record.symbol_state = symbol_state
-            record.subscribers = list(subscribers)
-            record.dom_subscribers = list(dom_subscribers)
-            record.ticker_subscribers = list(ticker_subscribers)
-            record.bar_subscribers = list(bar_subscribers)
-
-        return SubscriptionEnsureResult(
-            success=True,
-            subscription_id=subscription_id,
-            attempts=attempts,
-            enabled_streams=active_streams,
-            symbol_state=symbol_state,
-            subscribers=subscribers,
-            dom_subscribers=dom_subscribers,
-            ticker_subscribers=ticker_subscribers,
-            bar_subscribers=bar_subscribers,
-            historical_bars=historical_bars,
-        )
 
     async def fetch_historical(
         self,
@@ -1010,53 +1029,58 @@ class MarketDataSubscriptionBootstrapper:
         key = _SubscriptionKey(
             owner_id=owner_id, symbol=normalized_symbol, timeframe=timeframe
         )
+        subscription_lock = await self._subscription_lock_for(key)
+        restore_record: _SubscriptionRecord | None = None
+        streams_to_disable: FrozenSet[str] = frozenset()
 
-        async with self._lock:
-            record = self._subscriptions.get(key)
-            if record is None:
-                return SubscriptionReleaseResult(
-                    success=True,
-                    subscription_id=None,
-                    attempts=0,
-                )
-
-            remaining_streams = record.streams
-            if streams is not None:
-                remaining_streams = _normalise_streams(streams)
-            new_count = record.count - 1
-
-            if new_count <= 0 or not remaining_streams:
-                self._subscriptions.pop(key, None)
-                subscription_id = record.subscription_id
-                restore_record = _SubscriptionRecord(
-                    subscription_id=subscription_id,
-                    count=1,
-                    streams=record.streams,
-                    enable_dom=record.enable_dom,
-                    enable_ticker=record.enable_ticker,
-                    enable_bars=record.enable_bars,
-                    symbol_state=record.symbol_state,
-                    subscribers=list(record.subscribers),
-                    dom_subscribers=list(record.dom_subscribers),
-                    ticker_subscribers=list(record.ticker_subscribers),
-                    bar_subscribers=list(record.bar_subscribers),
-                )
-                streams_to_disable = record.streams
-            else:
-                streams_to_disable = record.streams - remaining_streams
-                if not streams_to_disable:
-                    record.count = new_count
+        async with subscription_lock:
+            async with self._lock:
+                record = self._subscriptions.get(key)
+                if record is None:
                     return SubscriptionReleaseResult(
                         success=True,
-                        subscription_id=record.subscription_id,
+                        subscription_id=None,
                         attempts=0,
-                        enabled_streams=record.streams,
+                    )
+
+                remaining_streams = record.streams
+                if streams is not None:
+                    remaining_streams = _normalise_streams(streams)
+                new_count = record.count - 1
+
+                if new_count <= 0 or not remaining_streams:
+                    self._subscriptions.pop(key, None)
+                    restore_record = _SubscriptionRecord(
+                        subscription_id=record.subscription_id,
+                        count=1,
+                        streams=record.streams,
+                        enable_dom=record.enable_dom,
+                        enable_ticker=record.enable_ticker,
+                        enable_bars=record.enable_bars,
                         symbol_state=record.symbol_state,
                         subscribers=list(record.subscribers),
                         dom_subscribers=list(record.dom_subscribers),
                         ticker_subscribers=list(record.ticker_subscribers),
                         bar_subscribers=list(record.bar_subscribers),
                     )
+                    streams_to_disable = record.streams
+                else:
+                    streams_to_disable = record.streams - remaining_streams
+                    if not streams_to_disable:
+                        record.count = new_count
+                        return SubscriptionReleaseResult(
+                            success=True,
+                            subscription_id=record.subscription_id,
+                            attempts=0,
+                            enabled_streams=record.streams,
+                            symbol_state=record.symbol_state,
+                            subscribers=list(record.subscribers),
+                            dom_subscribers=list(record.dom_subscribers),
+                            ticker_subscribers=list(record.ticker_subscribers),
+                            bar_subscribers=list(record.bar_subscribers),
+                        )
+
+            if restore_record is None:
                 async def _partial_stop() -> _T:
                     request = self._build_stop_request(
                         subscription_id=record.subscription_id,

@@ -2477,7 +2477,9 @@ def _build_runtime_market_data_view(
                 if symbol and push_symbol and push_symbol != symbol:
                     return False
                 if timeframe_key:
-                    push_timeframe = _canonical_timeframe(push_entry.get("subscription"))
+                    push_timeframe = _canonical_timeframe(
+                        push_entry.get("interval") or push_entry.get("subscription")
+                    )
                     if push_timeframe is not None and push_timeframe != timeframe_key:
                         return False
                 return True
@@ -2495,7 +2497,9 @@ def _build_runtime_market_data_view(
             for push_entry in candidates:
                 if not _matches_target(push_entry):
                     continue
-                push_timeframe = _canonical_timeframe(push_entry.get("subscription"))
+                push_timeframe = _canonical_timeframe(
+                    push_entry.get("interval") or push_entry.get("subscription")
+                )
                 if timeframe_key and push_timeframe == timeframe_key:
                     exact_match = push_entry
                     break
@@ -2509,7 +2513,7 @@ def _build_runtime_market_data_view(
         if symbol_data_push is None and data_push_fallback:
             fallback_symbol = _canonical_symbol(data_push_fallback.get("symbol"))
             fallback_timeframe = _canonical_timeframe(
-                data_push_fallback.get("subscription")
+                data_push_fallback.get("interval") or data_push_fallback.get("subscription")
             )
             timeframe_matches = (
                 timeframe_key is None

@@ -101,9 +101,10 @@ class _SignalTimelineEntry:
 
 @dataclass(slots=True)
 class _DataPushState:
-    """Represents per-symbol telemetry data push state."""
+    """Represents per-subscription telemetry data push state."""
 
     symbol: str
+    interval: str | None = None
     subscription_id: str | None = None
     last_data_at: datetime | None = None
     last_event_at: datetime | None = None
@@ -117,6 +118,7 @@ class _DataPushState:
     ) -> Dict[str, Any]:
         payload = {
             "symbol": self.symbol,
+            "interval": self.interval,
             "subscription": self.subscription_id,
             "last_data_timestamp": _serialise_timestamp(self.last_data_at),
             "last_event_timestamp": _serialise_timestamp(self.last_event_at),
@@ -226,11 +228,19 @@ class _Session:
                 return
         self.subscriptions.append(entry)
 
-    def get_data_push_state(self, symbol: str) -> _DataPushState:
-        entry = self.data_pushes.get(symbol)
+    @staticmethod
+    def _data_push_key(symbol: str, interval: str | None) -> str:
+        token = interval.strip() if isinstance(interval, str) and interval.strip() else ""
+        return f"{symbol}::{token}" if token else symbol
+
+    def get_data_push_state(
+        self, symbol: str, interval: str | None = None
+    ) -> _DataPushState:
+        key = self._data_push_key(symbol, interval)
+        entry = self.data_pushes.get(key)
         if entry is None:
-            entry = _DataPushState(symbol=symbol)
-            self.data_pushes[symbol] = entry
+            entry = _DataPushState(symbol=symbol, interval=interval)
+            self.data_pushes[key] = entry
         return entry
 
     def append_signal(self, entry: _SignalTimelineEntry, *, max_logs: int) -> None:
@@ -403,6 +413,7 @@ class DomRuntimeTelemetryService:
         timestamp: datetime | None = None,
         subscription_id: str | None = None,
         symbol: str | None = None,
+        interval: str | None = None,
         data_label: str | None = None,
     ) -> datetime:
         """Record receipt of data for the given strategy.
@@ -430,9 +441,11 @@ class DomRuntimeTelemetryService:
                 self._update_session_label_logs(session, previous_label)
         if symbol is not None:
             session.symbol = symbol
-            data_state = session.get_data_push_state(symbol)
+            data_state = session.get_data_push_state(symbol, interval)
             if subscription_id is not None:
                 data_state.subscription_id = subscription_id
+            if interval is not None:
+                data_state.interval = interval
             data_state.last_data_at = event_ts
             data_state.last_event_at = now
             data_state.status_reason = None
@@ -723,15 +736,30 @@ class DomRuntimeTelemetryService:
             data_push["data_label"] = data_label
             data_push["data_label_display"] = data_label_display
         data_pushes = {
-            symbol: entry.as_dict(
+            key: entry.as_dict(
                 data_label=data_label,
                 data_label_display=data_label_display,
             )
-            for symbol, entry in sorted(session.data_pushes.items())
+            for key, entry in sorted(session.data_pushes.items())
         }
-        if session.symbol and session.symbol in data_pushes:
-            data_push = dict(data_pushes[session.symbol])
-        elif data_pushes:
+        if session.symbol:
+            preferred_entry = None
+            for entry in data_pushes.values():
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("symbol") != session.symbol:
+                    continue
+                if (
+                    session.subscription_id is not None
+                    and entry.get("subscription") == session.subscription_id
+                ):
+                    preferred_entry = entry
+                    break
+                if preferred_entry is None:
+                    preferred_entry = entry
+            if preferred_entry is not None:
+                data_push = dict(preferred_entry)
+        if not data_push and data_pushes:
             data_push = dict(next(iter(data_pushes.values())))
         stop_levels = {
             "stop_loss_enabled": session.stop_loss_enabled,
