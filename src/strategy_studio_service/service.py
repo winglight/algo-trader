@@ -106,6 +106,7 @@ from .schemas import (
     StrategyStudioWorkspaceListResponse,
     StrategyStudioWorkspaceResponse,
     normalize_strategy_studio_template_id,
+    normalize_workflow_edge_from_path,
 )
 from .workflow_engine import StrategyStudioWorkflowEngine
 
@@ -940,6 +941,12 @@ class StrategyStudioService:
         *,
         source_workspace_id: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
+        workflow = self._normalize_workflow_definition(workflow)
+        issues = self._workflow_engine.validate(workflow)
+        blocking_issues = [item for item in issues if item.severity == "error"]
+        if blocking_issues:
+            message = "; ".join(item.message for item in blocking_issues)
+            raise ValueError(f"workflow validation failed: {message}")
         if source_workspace_id:
             workspace = self._workspace_store.get_workspace(source_workspace_id)
         else:
@@ -1183,11 +1190,22 @@ class StrategyStudioService:
             return True
         return False
 
+    @staticmethod
+    def _normalize_workflow_definition(
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> StrategyStudioWorkflowDefinition:
+        normalized = StrategyStudioWorkflowDefinition.model_validate(
+            workflow.model_dump(by_alias=True, mode="json")
+        )
+        for edge in normalized.edges:
+            edge.from_path = normalize_workflow_edge_from_path(edge.from_path)
+        return normalized
+
     def _build_strategy_spec(
         self,
         workspace: StrategyStudioWorkspace,
     ) -> StrategySpecDocument:
-        workflow = self._resolve_selected_workflow(workspace)
+        workflow = self._normalize_workflow_definition(self._resolve_selected_workflow(workspace))
         subscriptions: list[DataSubscriptionTargetSpec] = []
         seen_subscription_ids: set[str] = set()
 
@@ -1386,6 +1404,12 @@ class StrategyStudioService:
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkspace:
         hydrated = self._migrate_workspace_runtime_binding(workspace)
+        hydrated.workflow_definitions = [
+            self._normalize_workflow_definition(item)
+            for item in hydrated.workflow_definitions
+        ]
+        if hydrated.selected_workflow_id is None and hydrated.workflow_definitions:
+            hydrated.selected_workflow_id = hydrated.workflow_definitions[0].workflow_id
         selected_workflow = self._resolve_selected_workflow(hydrated)
         strategy_spec = hydrated.strategy_spec
         if self._strategy_spec_needs_refresh(hydrated, strategy_spec):

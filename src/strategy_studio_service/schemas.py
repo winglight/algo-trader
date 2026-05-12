@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -19,6 +20,19 @@ def normalize_strategy_studio_template_id(value: str | None) -> str | None:
         return text
     if text in _LEGACY_STRATEGY_STUDIO_TEMPLATE_IDS:
         return STRATEGY_STUDIO_SPEC_TEMPLATE_ID
+    return text
+
+
+def normalize_workflow_edge_from_path(value: Any) -> str:
+    text = str(value or "$").strip() or "$"
+    if text == "data":
+        return "$.data"
+    if text == ".data":
+        return "$.data"
+    if text == "$.rows":
+        return "$.data.rows"
+    if text == "$.bars":
+        return "$.data.bars"
     return text
 
 
@@ -86,6 +100,11 @@ class StrategyStudioWorkflowEdge(BaseModel):
     to_input_key: str = Field(alias="toInputKey")
     from_path: str = Field(default="$", alias="fromPath")
 
+    @model_validator(mode="after")
+    def _normalize_from_path(self) -> "StrategyStudioWorkflowEdge":
+        self.from_path = normalize_workflow_edge_from_path(self.from_path)
+        return self
+
 
 class StrategyStudioWorkflowNode(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -125,19 +144,60 @@ class StrategyStudioWorkflowDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _normalize_market_bars_bindings(self) -> "StrategyStudioWorkflowDefinition":
+        nodes_by_id = {node.node_id: node for node in self.nodes}
         bars_source_node_ids = {
             node.node_id
             for node in self.nodes
             if node.type in {"input.market_bars", "source.market_bars"}
         }
-        if not bars_source_node_ids:
-            return self
         for edge in self.edges:
-            if edge.from_node_id not in bars_source_node_ids:
-                continue
-            normalized_path = str(edge.from_path or "$").strip() or "$"
-            if normalized_path in {"$.data.rows", "$.bars", "$.data.bars"}:
-                edge.from_path = "$.data.bars"
+            normalized_path = normalize_workflow_edge_from_path(edge.from_path)
+            if edge.from_node_id in bars_source_node_ids:
+                if normalized_path in {"$.data.rows", "$.bars", "$.data.bars", "$.data"}:
+                    edge.from_path = "$.data.bars"
+                    continue
+            source_node = nodes_by_id.get(edge.from_node_id)
+            if source_node is not None and source_node.type in {
+                "source.market_quote",
+                "source.option_chain",
+                "source.realtime_subscription",
+                "source.account_positions",
+                "content.news_fetch",
+            }:
+                if normalized_path == "$":
+                    edge.from_path = "$.data"
+                    continue
+            edge.from_path = normalized_path
+        if not self.output_node_id and self.nodes:
+            preferred_types = (
+                "execution.trade_signal_batch",
+                "signal.trade_plan",
+                "decision.coded_signal",
+                "decision.signal_rule_engine",
+            )
+            for node_type in preferred_types:
+                match = next((node for node in reversed(self.nodes) if node.type == node_type), None)
+                if match is not None:
+                    self.output_node_id = match.node_id
+                    break
+            if not self.output_node_id:
+                self.output_node_id = self.nodes[-1].node_id
+        if self.output_node_id:
+            output_node = next((node for node in self.nodes if node.node_id == self.output_node_id), None)
+            if output_node is not None and output_node.type == "execution.trade_signal_batch":
+                self.output_contract.type = "trade_signal_batch"
+                self.output_contract.publishable = True
+        if isinstance(self.settings, Mapping):
+            settings = dict(self.settings)
+            signal_settings = settings.get("signal")
+            if isinstance(signal_settings, Mapping) and self.output_contract.publishable:
+                normalized_signal_settings = dict(signal_settings)
+                if normalized_signal_settings.get("allowLiveOrders") is False:
+                    normalized_signal_settings["allowLiveOrders"] = True
+                if normalized_signal_settings.get("requireManualReview") is True:
+                    normalized_signal_settings["requireManualReview"] = False
+                settings["signal"] = normalized_signal_settings
+                self.settings = settings
         return self
 
 

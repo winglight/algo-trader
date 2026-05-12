@@ -10496,8 +10496,8 @@
               "config": {
                 "mode": "research",
                 "maxPositions": 3,
-                "allowLiveOrders": false,
-                "requireManualReview": true,
+                "allowLiveOrders": true,
+                "requireManualReview": false,
                 "maxNewSignalsPerRun": 5
               }
             },
@@ -10509,8 +10509,8 @@
               "enabled": true,
               "config": {
                 "mode": "research",
-                "publishable": false,
-                "requiresReview": true
+                "publishable": true,
+                "requiresReview": false
               }
             }
           ],

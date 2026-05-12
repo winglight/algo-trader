@@ -1631,6 +1631,7 @@ class StrategyStudioWorkflowEngine:
         plus_di, minus_di, adx = _adx_series(highs, lows, closes, adx_len, adx_smooth)
         latest_index = len(rows) - 1
         latest = {
+            "symbol": rows[-1].get("symbol"),
             "hma": hma[latest_index],
             "rsi": rsi[latest_index],
             "atr": atr[latest_index],
@@ -1638,6 +1639,10 @@ class StrategyStudioWorkflowEngine:
             "minusDi": minus_di[latest_index],
             "adx": adx[latest_index],
             "close": closes[latest_index],
+            "open": _coerce_float(rows[latest_index].get("open")),
+            "high": highs[latest_index],
+            "low": lows[latest_index],
+            "volume": _coerce_float(rows[latest_index].get("volume")),
         }
         return {
             "type": "feature_set",
@@ -1681,19 +1686,69 @@ class StrategyStudioWorkflowEngine:
         self,
         node: StrategyStudioWorkflowNode,
         inputs: dict[str, Any],
-        _: WorkflowExecutionContext,
+        context: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         features = inputs.get("features")
         latest = self._extract_feature_latest(features)
+        signal_type = str(node.config.get("strategyType") or "").strip().lower()
+        direction = str(node.config.get("direction") or "long_short").strip().lower()
+        close = _coerce_float(latest.get("close"))
+        hma = _coerce_float(latest.get("hma"))
+        rsi = _coerce_float(latest.get("rsi"))
+        adx = _coerce_float(latest.get("adx"))
+        atr = _coerce_float(latest.get("atr"))
+        latest = {
+            **dict(latest),
+            "symbol": latest.get("symbol")
+            or context.variables.get("symbol")
+            or context.workflow.execution_profile.symbol,
+        }
+
         action = "HOLD"
         confidence = 0.4
-        if (_coerce_float(latest.get("close")) or 0.0) >= (_coerce_float(latest.get("hma")) or 0.0) and (_coerce_float(latest.get("rsi")) or 0.0) >= 50.0:
-            action = "BUY"
-            confidence = 0.72
-        elif (_coerce_float(latest.get("close")) or 0.0) < (_coerce_float(latest.get("hma")) or 0.0) and (_coerce_float(latest.get("rsi")) or 50.0) < 50.0:
-            action = "SELL"
-            confidence = 0.68
-        return self._decision_result(action=action, confidence=confidence, latest=latest, reason="signal_rule_engine")
+        reason = "signal_rule_engine"
+
+        if signal_type == "mnq_5m_buy_the_dip_mean_reversion":
+            if close is not None and hma is not None and rsi is not None:
+                atr_threshold = (atr or 0.0) * 0.15
+                if rsi <= 35.0 and close <= (hma - atr_threshold):
+                    action = "BUY"
+                    confidence = 0.72
+                    reason = "buy_the_dip_mean_reversion_setup"
+        elif signal_type == "combined_rsi_pivot_reversal":
+            if close is not None and hma is not None and rsi is not None:
+                if rsi <= 32.0 and close >= hma:
+                    action = "BUY"
+                    confidence = 0.7
+                    reason = "rsi_pivot_reversal_long_setup"
+                elif rsi >= 68.0 and close <= hma:
+                    action = "SELL"
+                    confidence = 0.7
+                    reason = "rsi_pivot_reversal_short_setup"
+        elif signal_type == "stock_swing_trend_breakout_research":
+            if close is not None and hma is not None and rsi is not None:
+                if close > hma and rsi >= 55.0 and (adx is None or adx >= 18.0):
+                    action = "BUY"
+                    confidence = 0.69
+                    reason = "stock_swing_breakout_setup"
+        else:
+            if close is not None and hma is not None and rsi is not None:
+                if close >= hma and rsi >= 50.0:
+                    action = "BUY"
+                    confidence = 0.72
+                elif close < hma and rsi < 50.0:
+                    action = "SELL"
+                    confidence = 0.68
+
+        if direction == "long_only" and action == "SELL":
+            action = "HOLD"
+            reason = "direction_filter_blocked_short"
+            confidence = 0.25
+        elif direction == "short_only" and action == "BUY":
+            action = "HOLD"
+            reason = "direction_filter_blocked_long"
+            confidence = 0.25
+        return self._decision_result(action=action, confidence=confidence, latest=latest, reason=reason)
 
     async def _execute_coded_signal(
         self,
@@ -1983,11 +2038,24 @@ class StrategyStudioWorkflowEngine:
 
     def _extract_feature_latest(self, payload: Any) -> dict[str, Any]:
         if isinstance(payload, Mapping):
+            latest = payload.get("latest")
+            if isinstance(latest, Mapping):
+                merged = dict(latest)
+                symbol = payload.get("symbol")
+                if symbol is not None and merged.get("symbol") is None:
+                    merged["symbol"] = symbol
+                return merged
             data = payload.get("data")
             if isinstance(data, Mapping):
                 latest = data.get("latest")
                 if isinstance(latest, Mapping):
-                    return dict(latest)
+                    merged = dict(latest)
+                    symbol = data.get("symbol")
+                    if symbol is None:
+                        symbol = payload.get("symbol")
+                    if symbol is not None and merged.get("symbol") is None:
+                        merged["symbol"] = symbol
+                    return merged
         return {}
 
     def _decision_result(self, *, action: str, confidence: float, latest: Mapping[str, Any], reason: str) -> dict[str, Any]:
