@@ -1101,6 +1101,7 @@ async def test_market_bars_edges_are_normalized_to_data_bars_on_load(tmp_path) -
     )
 
     assert workflow.edges[0].from_path == "$.data.bars"
+    assert workflow.output_node_id == "features"
 
 
 @pytest.mark.asyncio
@@ -1140,7 +1141,7 @@ async def test_validate_workflow_rejects_non_data_root_from_source_nodes(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_validate_preset_rejects_legacy_source_binding_shorthand(tmp_path) -> None:
+async def test_validate_preset_normalizes_legacy_source_binding_shorthand(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
         workspace_store=store,
@@ -1191,8 +1192,65 @@ workflow:
         StrategyStudioPresetValidateRequest(contentType="yaml", content=yaml_payload)
     )
 
-    assert validation.ok is False
-    assert any(
-        issue.path == "edges[0].fromPath" and "$.data" in issue.message
-        for issue in validation.issues
+    assert validation.ok is True
+    assert validation.normalized_preset is not None
+    assert validation.normalized_preset.workflow.edges[0].from_path == "$.data"
+
+
+@pytest.mark.asyncio
+async def test_workflow_definition_infers_trade_signal_output_defaults() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-infer-output",
+            "name": "Infer Output",
+            "nodes": [
+                {"nodeId": "decision", "type": "decision.signal_rule_engine", "title": "Decision", "config": {}},
+                {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "decision", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$"},
+            ],
+        }
     )
+
+    assert workflow.output_node_id == "signals"
+    assert workflow.output_contract.type == "trade_signal_batch"
+    assert workflow.output_contract.publishable is True
+
+
+@pytest.mark.asyncio
+async def test_signal_rule_engine_supports_unwrapped_feature_payloads_and_strategy_specific_rules(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    response = await service.debug_run_node(
+        "decision.signal_rule_engine",
+        StrategyStudioNodeDebugRunRequest(
+            config={
+                "strategyType": "mnq_5m_buy_the_dip_mean_reversion",
+                "direction": "long_only",
+            },
+            resolvedInputs={
+                "features": {
+                    "latest": {
+                        "symbol": "MNQ",
+                        "close": 100.0,
+                        "hma": 103.0,
+                        "rsi": 28.0,
+                        "atr": 6.0,
+                    }
+                }
+            },
+        ),
+    )
+
+    assert response.status == "completed"
+    assert response.output["data"]["symbol"] == "MNQ"
+    assert response.output["data"]["action"] == "BUY"
+    assert response.output["data"]["price"] == 100.0

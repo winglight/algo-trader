@@ -197,8 +197,18 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         super().__post_init__()
         self.default_quantity = max(1, int(self.default_quantity))
         self.exit_config.mode = ExitMode.NONE
-        self._workflow_engine = StrategyStudioWorkflowEngine()
+        self._workflow_engine = StrategyStudioWorkflowEngine(
+            market_data_client=self._resolve_market_data_client()
+        )
         self._refresh_spec_runtime()
+
+    def _ensure_workflow_engine(self) -> StrategyStudioWorkflowEngine:
+        market_data_client = self._resolve_market_data_client()
+        if self._workflow_engine is None or getattr(self._workflow_engine, "_market_data_client", None) is not market_data_client:
+            self._workflow_engine = StrategyStudioWorkflowEngine(
+                market_data_client=market_data_client
+            )
+        return self._workflow_engine
 
     def _normalise_parameter_value(self, name: str, value: Any) -> Any:
         if name == "default_quantity":
@@ -393,8 +403,9 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         return payload
 
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
-        if self._workflow_definition is None or self._workflow_engine is None:
+        if self._workflow_definition is None:
             return
+        workflow_engine = self._ensure_workflow_engine()
         if not bool(candle.get("is_closed", False)):
             return
         interval = normalize_interval_token(candle.get("interval") or candle.get("timeframe"))
@@ -403,7 +414,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         runtime_inputs = self._build_runtime_inputs()
         if not runtime_inputs:
             return
-        run = await self._workflow_engine.run(
+        run = await workflow_engine.run(
             self._workflow_definition,
             inputs=runtime_inputs,
             variables={"symbol": self.underlying_symbol or self.symbol, "timeframe": interval},
