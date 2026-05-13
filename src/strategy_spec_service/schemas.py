@@ -159,3 +159,77 @@ class StrategySpecCloudReleaseMetadata(BaseModel):
     release_notes: str | None = Field(default=None, alias="releaseNotes")
     download_url: str | None = Field(default=None, alias="downloadUrl")
     bundle_download_url: str | None = Field(default=None, alias="bundleDownloadUrl")
+
+
+class StrategySpecDeploymentCreateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_id: int = Field(alias="packageId")
+    version_id: int = Field(alias="versionId")
+    runtime_profile_key: str = Field(default="algo-trader-local-default", alias="runtimeProfileKey")
+    symbol_override: str | None = Field(default=None, alias="symbolOverride")
+    runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
+
+
+class StrategySpecDeploymentSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_id: int = Field(alias="deploymentId")
+    package_id: int = Field(alias="packageId")
+    version_id: int = Field(alias="versionId")
+    package_key: str = Field(alias="packageKey")
+    version_label: str = Field(alias="versionLabel")
+    runtime_profile_key: str = Field(alias="runtimeProfileKey")
+    status: str
+    symbol_override: str | None = Field(default=None, alias="symbolOverride")
+    compatibility_snapshot: dict[str, object] = Field(default_factory=dict, alias="compatibilitySnapshot")
+    deployment_validation: dict[str, object] = Field(default_factory=dict, alias="deploymentValidation")
+    created_at: str | None = Field(default=None, alias="createdAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+    started_at: str | None = Field(default=None, alias="startedAt")
+    stopped_at: str | None = Field(default=None, alias="stoppedAt")
+
+
+class StrategySpecDeploymentListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecDeploymentSummary] = Field(default_factory=list)
+
+
+class StrategySpecRuntimeEventSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    id: int
+    package_id: int | None = Field(default=None, alias="packageId")
+    version_id: int | None = Field(default=None, alias="versionId")
+    deployment_id: int | None = Field(default=None, alias="deploymentId")
+    event_scope: str = Field(alias="eventScope")
+    event_type: str = Field(alias="eventType")
+    event_name: str = Field(alias="eventName")
+    severity: str
+    payload: dict[str, object] = Field(default_factory=dict)
+    occurred_at: str | None = Field(default=None, alias="occurredAt")
+
+
+class StrategySpecRuntimeEventListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
+
+
+class StrategySpecRuntimeSummaryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    active_deployment_count: int = Field(alias="activeDeploymentCount")
+    deployment_count: int = Field(alias="deploymentCount")
+    package_count: int = Field(alias="packageCount")
+    latest_events: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list, alias="latestEvents")
+
+
+class StrategySpecPerformanceSummaryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_count: int = Field(alias="packageCount")
+    version_count: int = Field(alias="versionCount")
+    deployment_count: int = Field(alias="deploymentCount")
+    active_deployment_count: int = Field(alias="activeDeploymentCount")

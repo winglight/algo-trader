@@ -5,12 +5,18 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request, status
 
 from .schemas import (
+    StrategySpecDeploymentCreateRequest,
+    StrategySpecDeploymentListResponse,
+    StrategySpecDeploymentSummary,
     StrategySpecImportRequest,
     StrategySpecImportResponse,
     StrategySpecInstallUpdateRequest,
     StrategySpecInstallUpdateResponse,
     StrategySpecPackageDetailResponse,
     StrategySpecPackageListResponse,
+    StrategySpecPerformanceSummaryResponse,
+    StrategySpecRuntimeEventListResponse,
+    StrategySpecRuntimeSummaryResponse,
     StrategySpecUpdateCheckRequest,
     StrategySpecUpdateCheckResponse,
     StrategySpecVersionSummary,
@@ -50,9 +56,9 @@ async def service_info(request: Request) -> dict[str, object]:
         "capabilities": {
             "import": True,
             "updateCheck": True,
-            "deployment": False,
-            "runtime": False,
-            "performance": False,
+            "deployment": True,
+            "runtime": True,
+            "performance": True,
         },
     }
 
@@ -191,3 +197,97 @@ async def install_update(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+
+
+@router.post(
+    "/spec/deployments",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def create_deployment(
+    request: Request,
+    payload: StrategySpecDeploymentCreateRequest,
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).create_deployment(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/spec/deployments",
+    response_model=StrategySpecDeploymentListResponse,
+)
+async def list_deployments(request: Request) -> StrategySpecDeploymentListResponse:
+    return await _get_service(request).list_deployments()
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def get_deployment(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecDeploymentSummary:
+    response = await _get_service(request).get_deployment(deployment_id)
+    if response is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found")
+    return response
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/start",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def start_deployment(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).start_deployment(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/stop",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def stop_deployment(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).stop_deployment(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.get(
+    "/spec/runtime/events",
+    response_model=StrategySpecRuntimeEventListResponse,
+)
+async def list_runtime_events(
+    request: Request,
+    deployment_id: int | None = None,
+    limit: int = 50,
+) -> StrategySpecRuntimeEventListResponse:
+    return await _get_service(request).list_runtime_events(deployment_id=deployment_id, limit=limit)
+
+
+@router.get(
+    "/spec/runtime/summary",
+    response_model=StrategySpecRuntimeSummaryResponse,
+)
+async def get_runtime_summary(request: Request) -> StrategySpecRuntimeSummaryResponse:
+    return await _get_service(request).get_runtime_summary()
+
+
+@router.get(
+    "/spec/performance/summary",
+    response_model=StrategySpecPerformanceSummaryResponse,
+)
+async def get_performance_summary(request: Request) -> StrategySpecPerformanceSummaryResponse:
+    return await _get_service(request).get_performance_summary()
