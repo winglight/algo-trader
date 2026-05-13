@@ -43,3 +43,119 @@ class StrategySpecImportResponse(BaseModel):
     accepted: bool
     summary: StrategySpecImportSummary
     issues: list[StrategySpecImportIssue] = Field(default_factory=list)
+
+
+class StrategySpecPackageSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    id: int
+    package_key: str = Field(alias="packageKey")
+    name: str
+    description: str | None = None
+    schema_version: str = Field(alias="schemaVersion")
+    package_type: str = Field(alias="packageType")
+    lifecycle_status: str = Field(alias="lifecycleStatus")
+    source_type: str = Field(alias="sourceType")
+    latest_version_id: int | None = Field(default=None, alias="latestVersionId")
+    latest_version_label: str | None = Field(default=None, alias="latestVersionLabel")
+    latest_spec_hash: str | None = Field(default=None, alias="latestSpecHash")
+    created_at: str | None = Field(default=None, alias="createdAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategySpecPackageListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecPackageSummary] = Field(default_factory=list)
+
+
+class StrategySpecVersionSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    id: int
+    package_id: int = Field(alias="packageId")
+    package_key: str = Field(alias="packageKey")
+    package_name: str = Field(alias="packageName")
+    version_no: int = Field(alias="versionNo")
+    version_label: str = Field(alias="versionLabel")
+    state: str
+    schema_version: str = Field(alias="schemaVersion")
+    spec_hash: str = Field(alias="specHash")
+    compiler_version: str | None = Field(default=None, alias="compilerVersion")
+    import_source: str = Field(alias="importSource")
+    import_bundle_hash: str = Field(alias="importBundleHash")
+    imported_at: str | None = Field(default=None, alias="importedAt")
+    imported_by: str | None = Field(default=None, alias="importedBy")
+    remote_package_key: str | None = Field(default=None, alias="remotePackageKey")
+    remote_version_label: str | None = Field(default=None, alias="remoteVersionLabel")
+    remote_published_at: str | None = Field(default=None, alias="remotePublishedAt")
+    update_channel: str | None = Field(default=None, alias="updateChannel")
+    installed_from_release_uri: str | None = Field(default=None, alias="installedFromReleaseUri")
+    created_at: str | None = Field(default=None, alias="createdAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategySpecPackageDetailResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package: StrategySpecPackageSummary
+    versions: list[StrategySpecVersionSummary] = Field(default_factory=list)
+
+
+class StrategySpecUpdateCheckItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_id: int = Field(alias="packageId")
+    package_key: str = Field(alias="packageKey")
+    local_version_label: str | None = Field(default=None, alias="localVersionLabel")
+    remote_version_label: str | None = Field(default=None, alias="remoteVersionLabel")
+    remote_spec_hash: str | None = Field(default=None, alias="remoteSpecHash")
+    remote_published_at: str | None = Field(default=None, alias="remotePublishedAt")
+    has_update: bool = Field(alias="hasUpdate")
+    download_url: str | None = Field(default=None, alias="downloadUrl")
+    release_notes: str | None = Field(default=None, alias="releaseNotes")
+    error: str | None = None
+
+
+class StrategySpecUpdateCheckRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_ids: list[int] = Field(default_factory=list, alias="packageIds")
+    cloud_base_url: str = Field(alias="cloudBaseUrl")
+    channel: str | None = None
+
+
+class StrategySpecUpdateCheckResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecUpdateCheckItem] = Field(default_factory=list)
+
+
+class StrategySpecInstallUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    cloud_base_url: str = Field(alias="cloudBaseUrl")
+    target_version_label: str | None = Field(default=None, alias="targetVersionLabel")
+    channel: str | None = None
+    overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
+
+
+class StrategySpecInstallUpdateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ok: bool
+    package: StrategySpecPackageSummary
+    version: StrategySpecVersionSummary
+    import_result: StrategySpecImportResponse = Field(alias="importResult")
+
+
+class StrategySpecCloudReleaseMetadata(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    package_key: str = Field(alias="packageKey")
+    version_label: str = Field(alias="versionLabel")
+    spec_hash: str = Field(alias="specHash")
+    published_at: str | None = Field(default=None, alias="publishedAt")
+    release_notes: str | None = Field(default=None, alias="releaseNotes")
+    download_url: str | None = Field(default=None, alias="downloadUrl")
+    bundle_download_url: str | None = Field(default=None, alias="bundleDownloadUrl")

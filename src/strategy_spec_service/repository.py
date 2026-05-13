@@ -1,0 +1,475 @@
+"""Database-backed persistence for the Strategy Spec service."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from src.common.schemas import StrategyPackageBundle
+from src.database import BaseRepository
+
+__all__ = ["StrategySpecRepository"]
+
+
+class StrategySpecRepository(BaseRepository):
+    """Persist imported strategy packages and versions."""
+
+    async def ensure_compat_schema(self) -> None:
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS strategy_packages (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                package_key VARCHAR(191) NOT NULL,
+                name VARCHAR(255) NOT NULL,
+                description TEXT NULL,
+                schema_version VARCHAR(32) NOT NULL DEFAULT 'spec.v2',
+                package_type VARCHAR(64) NOT NULL DEFAULT 'STRATEGY_DEFINITION_PACKAGE',
+                lifecycle_status VARCHAR(32) NOT NULL DEFAULT 'published',
+                source_type VARCHAR(32) NOT NULL DEFAULT 'import',
+                current_draft_version_id BIGINT UNSIGNED NULL,
+                latest_published_version_id BIGINT UNSIGNED NULL,
+                metadata_json LONGTEXT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_strategy_packages_package_key UNIQUE KEY (package_key)
+            )
+            """
+        )
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS strategy_package_versions (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                package_id BIGINT UNSIGNED NOT NULL,
+                version_no INT NOT NULL,
+                version_label VARCHAR(64) NOT NULL,
+                state VARCHAR(32) NOT NULL DEFAULT 'published',
+                schema_version VARCHAR(32) NOT NULL DEFAULT 'spec.v2',
+                package_manifest_json LONGTEXT NOT NULL,
+                normalized_spec_json LONGTEXT NOT NULL,
+                compiled_spec_json LONGTEXT NULL,
+                compile_diagnostics_json LONGTEXT NULL,
+                simulation_summary_json LONGTEXT NULL,
+                compatibility_reports_json LONGTEXT NULL,
+                release_metadata_json LONGTEXT NOT NULL,
+                ui_layout_json LONGTEXT NULL,
+                spec_hash CHAR(64) NOT NULL,
+                compiler_version VARCHAR(64) NULL,
+                import_source VARCHAR(32) NOT NULL DEFAULT 'manual_upload',
+                import_bundle_hash CHAR(64) NOT NULL,
+                imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                imported_by VARCHAR(191) NULL,
+                remote_package_key VARCHAR(191) NULL,
+                remote_version_label VARCHAR(64) NULL,
+                remote_published_at DATETIME NULL,
+                update_channel VARCHAR(64) NULL,
+                installed_from_release_uri TEXT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_strategy_package_versions_package_version UNIQUE KEY (package_id, version_no),
+                CONSTRAINT uq_strategy_package_versions_package_label UNIQUE KEY (package_id, version_label)
+            )
+            """
+        )
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS spec_runtime_events (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                package_id BIGINT UNSIGNED NULL,
+                version_id BIGINT UNSIGNED NULL,
+                event_scope VARCHAR(64) NOT NULL,
+                event_type VARCHAR(64) NOT NULL,
+                event_name VARCHAR(128) NOT NULL,
+                severity VARCHAR(16) NOT NULL DEFAULT 'info',
+                payload_json LONGTEXT NULL,
+                occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+    async def import_bundle(
+        self,
+        *,
+        bundle: StrategyPackageBundle,
+        source: str,
+        overwrite_existing: bool,
+        installed_from_release_uri: str | None = None,
+        update_channel: str | None = None,
+    ) -> dict[str, Any]:
+        package_key = bundle.release_metadata.package_key
+        version_label = bundle.release_metadata.version_label
+        package = await self.fetch_one(
+            """
+            SELECT id FROM strategy_packages WHERE package_key = ?
+            """,
+            (package_key,),
+        )
+        name = str(bundle.normalized_spec.metadata.name or "").strip()
+        description = self._clean_text(bundle.manifest.metadata.get("description"))
+        metadata_json = self._dump_json(bundle.manifest.metadata)
+        if package is None:
+            result = await self.execute(
+                """
+                INSERT INTO strategy_packages (
+                    package_key, name, description, schema_version, package_type,
+                    lifecycle_status, source_type, metadata_json
+                ) VALUES (?, ?, ?, ?, ?, 'published', 'import', ?)
+                """,
+                (
+                    package_key,
+                    name,
+                    description,
+                    bundle.release_metadata.schema_version,
+                    bundle.manifest.package_type,
+                    metadata_json,
+                ),
+            )
+            package_id = int(result.lastrowid or 0)
+        else:
+            package_id = int(package["id"])
+            await self.execute(
+                """
+                UPDATE strategy_packages
+                SET name = ?, description = ?, metadata_json = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (name, description, metadata_json, package_id),
+            )
+
+        existing = await self.fetch_one(
+            """
+            SELECT id, version_no FROM strategy_package_versions
+            WHERE package_id = ? AND version_label = ?
+            """,
+            (package_id, version_label),
+        )
+        if existing is not None and not overwrite_existing:
+            raise ValueError(f"package {package_key} version {version_label} already exists")
+
+        if existing is not None:
+            version_id = int(existing["id"])
+            version_no = int(existing["version_no"])
+        else:
+            row = await self.fetch_one(
+                "SELECT COALESCE(MAX(version_no), 0) AS max_version_no FROM strategy_package_versions WHERE package_id = ?",
+                (package_id,),
+            )
+            version_no = int((row or {}).get("max_version_no") or 0) + 1
+            version_id = 0
+
+        bundle_hash = self.compute_bundle_hash(bundle)
+        remote_published_at = self._parse_utc_datetime(bundle.release_metadata.exported_at)
+        values = (
+            package_id,
+            version_no,
+            version_label,
+            bundle.release_metadata.schema_version,
+            self._dump_json(bundle.manifest.model_dump(by_alias=True, mode="json")),
+            self._dump_json(bundle.normalized_spec.model_dump(by_alias=True, mode="json")),
+            self._dump_json(bundle.compiled_spec),
+            self._dump_json(bundle.compile_diagnostics),
+            self._dump_json(bundle.simulation_summary),
+            self._dump_json(
+                [item.model_dump(by_alias=True, mode="json") for item in bundle.compatibility_reports]
+            ),
+            self._dump_json(bundle.release_metadata.model_dump(by_alias=True, mode="json")),
+            self._dump_json(bundle.ui_layout),
+            bundle.release_metadata.spec_hash,
+            bundle.release_metadata.compiler_version,
+            source,
+            bundle_hash,
+            bundle.release_metadata.exported_by,
+            bundle.release_metadata.package_key,
+            bundle.release_metadata.version_label,
+            remote_published_at,
+            update_channel,
+            installed_from_release_uri,
+        )
+        if existing is not None:
+            await self.execute(
+                """
+                UPDATE strategy_package_versions
+                SET package_id = ?, version_no = ?, version_label = ?, state = 'published',
+                    schema_version = ?, package_manifest_json = ?, normalized_spec_json = ?,
+                    compiled_spec_json = ?, compile_diagnostics_json = ?, simulation_summary_json = ?,
+                    compatibility_reports_json = ?, release_metadata_json = ?, ui_layout_json = ?,
+                    spec_hash = ?, compiler_version = ?, import_source = ?, import_bundle_hash = ?,
+                    imported_at = CURRENT_TIMESTAMP, imported_by = ?, remote_package_key = ?,
+                    remote_version_label = ?, remote_published_at = ?, update_channel = ?,
+                    installed_from_release_uri = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (*values, version_id),
+            )
+        else:
+            result = await self.execute(
+                """
+                INSERT INTO strategy_package_versions (
+                    package_id, version_no, version_label, state, schema_version,
+                    package_manifest_json, normalized_spec_json, compiled_spec_json,
+                    compile_diagnostics_json, simulation_summary_json, compatibility_reports_json,
+                    release_metadata_json, ui_layout_json, spec_hash, compiler_version,
+                    import_source, import_bundle_hash, imported_by, remote_package_key,
+                    remote_version_label, remote_published_at, update_channel,
+                    installed_from_release_uri
+                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                values,
+            )
+            version_id = int(result.lastrowid or 0)
+
+        await self.execute(
+            """
+            UPDATE strategy_packages
+            SET latest_published_version_id = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (version_id, package_id),
+        )
+        await self.record_event(
+            package_id=package_id,
+            version_id=version_id,
+            event_scope="import",
+            event_type="package",
+            event_name="strategy_spec.imported",
+            severity="info",
+            payload={
+                "packageKey": package_key,
+                "versionLabel": version_label,
+                "source": source,
+                "overwriteExisting": overwrite_existing,
+            },
+        )
+        return await self.get_version(version_id)
+
+    async def list_packages(self) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT
+                p.id,
+                p.package_key,
+                p.name,
+                p.description,
+                p.schema_version,
+                p.package_type,
+                p.lifecycle_status,
+                p.source_type,
+                p.created_at,
+                p.updated_at,
+                v.id AS latest_version_id,
+                v.version_label AS latest_version_label,
+                v.spec_hash AS latest_spec_hash
+            FROM strategy_packages p
+            LEFT JOIN strategy_package_versions v
+              ON v.id = p.latest_published_version_id
+            ORDER BY p.updated_at DESC, p.id DESC
+            """
+        )
+        return [self._hydrate_package_row(row) for row in rows]
+
+    async def get_package(self, package_id: int) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT
+                p.id,
+                p.package_key,
+                p.name,
+                p.description,
+                p.schema_version,
+                p.package_type,
+                p.lifecycle_status,
+                p.source_type,
+                p.created_at,
+                p.updated_at,
+                v.id AS latest_version_id,
+                v.version_label AS latest_version_label,
+                v.spec_hash AS latest_spec_hash
+            FROM strategy_packages p
+            LEFT JOIN strategy_package_versions v
+              ON v.id = p.latest_published_version_id
+            WHERE p.id = ?
+            """,
+            (package_id,),
+        )
+        return None if row is None else self._hydrate_package_row(row)
+
+    async def list_versions_for_package(self, package_id: int) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT
+                v.id,
+                v.package_id,
+                p.package_key,
+                p.name AS package_name,
+                v.version_no,
+                v.version_label,
+                v.state,
+                v.schema_version,
+                v.spec_hash,
+                v.compiler_version,
+                v.import_source,
+                v.import_bundle_hash,
+                v.imported_at,
+                v.imported_by,
+                v.remote_package_key,
+                v.remote_version_label,
+                v.remote_published_at,
+                v.update_channel,
+                v.installed_from_release_uri,
+                v.created_at,
+                v.updated_at
+            FROM strategy_package_versions v
+            INNER JOIN strategy_packages p ON p.id = v.package_id
+            WHERE v.package_id = ?
+            ORDER BY v.version_no DESC, v.id DESC
+            """,
+            (package_id,),
+        )
+        return [self._hydrate_version_row(row) for row in rows]
+
+    async def get_version(self, version_id: int) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT
+                v.id,
+                v.package_id,
+                p.package_key,
+                p.name AS package_name,
+                v.version_no,
+                v.version_label,
+                v.state,
+                v.schema_version,
+                v.spec_hash,
+                v.compiler_version,
+                v.import_source,
+                v.import_bundle_hash,
+                v.imported_at,
+                v.imported_by,
+                v.remote_package_key,
+                v.remote_version_label,
+                v.remote_published_at,
+                v.update_channel,
+                v.installed_from_release_uri,
+                v.created_at,
+                v.updated_at
+            FROM strategy_package_versions v
+            INNER JOIN strategy_packages p ON p.id = v.package_id
+            WHERE v.id = ?
+            """,
+            (version_id,),
+        )
+        return None if row is None else self._hydrate_version_row(row)
+
+    async def record_event(
+        self,
+        *,
+        package_id: int | None,
+        version_id: int | None,
+        event_scope: str,
+        event_type: str,
+        event_name: str,
+        severity: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        await self.execute(
+            """
+            INSERT INTO spec_runtime_events (
+                package_id, version_id, event_scope, event_type, event_name, severity, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                package_id,
+                version_id,
+                event_scope,
+                event_type,
+                event_name,
+                severity,
+                self._dump_json(payload or {}),
+            ),
+        )
+
+    @staticmethod
+    def compute_bundle_hash(bundle: StrategyPackageBundle) -> str:
+        payload = bundle.model_dump(by_alias=True, mode="json")
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    def _hydrate_package_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "package_key": str(row["package_key"]),
+            "name": str(row["name"]),
+            "description": row.get("description"),
+            "schema_version": str(row["schema_version"]),
+            "package_type": str(row["package_type"]),
+            "lifecycle_status": str(row["lifecycle_status"]),
+            "source_type": str(row["source_type"]),
+            "latest_version_id": int(row["latest_version_id"]) if row.get("latest_version_id") is not None else None,
+            "latest_version_label": row.get("latest_version_label"),
+            "latest_spec_hash": row.get("latest_spec_hash"),
+            "created_at": self._stringify_datetime(row.get("created_at")),
+            "updated_at": self._stringify_datetime(row.get("updated_at")),
+        }
+
+    def _hydrate_version_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "package_id": int(row["package_id"]),
+            "package_key": str(row["package_key"]),
+            "package_name": str(row["package_name"]),
+            "version_no": int(row["version_no"]),
+            "version_label": str(row["version_label"]),
+            "state": str(row["state"]),
+            "schema_version": str(row["schema_version"]),
+            "spec_hash": str(row["spec_hash"]),
+            "compiler_version": row.get("compiler_version"),
+            "import_source": str(row["import_source"]),
+            "import_bundle_hash": str(row["import_bundle_hash"]),
+            "imported_at": self._stringify_datetime(row.get("imported_at")),
+            "imported_by": row.get("imported_by"),
+            "remote_package_key": row.get("remote_package_key"),
+            "remote_version_label": row.get("remote_version_label"),
+            "remote_published_at": self._stringify_datetime(row.get("remote_published_at")),
+            "update_channel": row.get("update_channel"),
+            "installed_from_release_uri": row.get("installed_from_release_uri"),
+            "created_at": self._stringify_datetime(row.get("created_at")),
+            "updated_at": self._stringify_datetime(row.get("updated_at")),
+        }
+
+    @staticmethod
+    def _clean_text(value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @staticmethod
+    def _dump_json(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    @staticmethod
+    def _parse_utc_datetime(value: str | None) -> str | None:
+        if not value:
+            return None
+        normalized = value.strip().replace("Z", "+00:00")
+        try:
+            parsed = datetime.fromisoformat(normalized)
+        except ValueError:
+            return None
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed.strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
+    def _stringify_datetime(value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            return value.isoformat()
+        return str(value)

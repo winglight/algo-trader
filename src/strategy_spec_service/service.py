@@ -1,23 +1,56 @@
-"""Core import validation logic for the Strategy Spec service."""
+"""Core import, query, and update logic for the Strategy Spec service."""
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
+import httpx
+
 from src.common.schemas import StrategyPackageBundle, compute_strategy_spec_hash
 
+from .repository import StrategySpecRepository
 from .schemas import (
+    StrategySpecCloudReleaseMetadata,
     StrategySpecImportIssue,
     StrategySpecImportRequest,
     StrategySpecImportResponse,
     StrategySpecImportSummary,
+    StrategySpecInstallUpdateRequest,
+    StrategySpecInstallUpdateResponse,
+    StrategySpecPackageDetailResponse,
+    StrategySpecPackageListResponse,
+    StrategySpecPackageSummary,
+    StrategySpecUpdateCheckItem,
+    StrategySpecUpdateCheckRequest,
+    StrategySpecUpdateCheckResponse,
+    StrategySpecVersionSummary,
 )
 
 
 class StrategySpecService:
-    """Provide minimal bundle validation for import requests."""
+    """Provide bundle persistence and cloud update checks."""
 
-    def validate_import(
+    def __init__(
+        self,
+        repository: StrategySpecRepository | None = None,
+        *,
+        request_timeout: float = 10.0,
+    ) -> None:
+        self._repository = repository
+        self._request_timeout = request_timeout
+
+    @property
+    def repository(self) -> StrategySpecRepository:
+        if self._repository is None:
+            raise RuntimeError("Strategy Spec repository is not configured")
+        return self._repository
+
+    async def import_bundle(
         self,
         request: StrategySpecImportRequest,
+        *,
+        installed_from_release_uri: str | None = None,
+        update_channel: str | None = None,
     ) -> StrategySpecImportResponse:
         bundle = request.bundle
         issues: list[StrategySpecImportIssue] = []
@@ -29,9 +62,7 @@ class StrategySpecService:
                 StrategySpecImportIssue(
                     severity="error",
                     path="bundle.releaseMetadata.specHash",
-                    message=(
-                        "release metadata specHash does not match normalizedSpec hash"
-                    ),
+                    message="release metadata specHash does not match normalizedSpec hash",
                 )
             )
 
@@ -62,15 +93,15 @@ class StrategySpecService:
                 StrategySpecImportIssue(
                     severity="warning",
                     path="bundle.manifest.metadata.name",
-                    message=(
-                        "manifest metadata.name differs from normalizedSpec metadata.name"
-                    ),
+                    message="manifest metadata.name differs from normalizedSpec metadata.name",
                 )
             )
 
-        compatible = all(
-            report.compatible for report in bundle.compatibility_reports
-        ) if bundle.compatibility_reports else True
+        compatible = (
+            all(report.compatible for report in bundle.compatibility_reports)
+            if bundle.compatibility_reports
+            else True
+        )
         if not compatible:
             issues.append(
                 StrategySpecImportIssue(
@@ -89,9 +120,193 @@ class StrategySpecService:
             compatibilityReportCount=len(bundle.compatibility_reports),
         )
         has_error = any(issue.severity == "error" for issue in issues)
-        return StrategySpecImportResponse(
+        response = StrategySpecImportResponse(
             ok=not has_error,
             accepted=not has_error,
             summary=summary,
             issues=issues,
         )
+        if has_error:
+            return response
+        await self.repository.import_bundle(
+            bundle=bundle,
+            source=request.source,
+            overwrite_existing=request.overwrite_existing,
+            installed_from_release_uri=installed_from_release_uri,
+            update_channel=update_channel,
+        )
+        return response
+
+    async def list_packages(self) -> StrategySpecPackageListResponse:
+        rows = await self.repository.list_packages()
+        return StrategySpecPackageListResponse(
+            items=[StrategySpecPackageSummary.model_validate(row) for row in rows]
+        )
+
+    async def get_package(self, package_id: int) -> StrategySpecPackageDetailResponse | None:
+        package = await self.repository.get_package(package_id)
+        if package is None:
+            return None
+        versions = await self.repository.list_versions_for_package(package_id)
+        return StrategySpecPackageDetailResponse(
+            package=StrategySpecPackageSummary.model_validate(package),
+            versions=[StrategySpecVersionSummary.model_validate(item) for item in versions],
+        )
+
+    async def get_version(self, version_id: int) -> StrategySpecVersionSummary | None:
+        row = await self.repository.get_version(version_id)
+        if row is None:
+            return None
+        return StrategySpecVersionSummary.model_validate(row)
+
+    async def check_updates(
+        self,
+        request: StrategySpecUpdateCheckRequest,
+    ) -> StrategySpecUpdateCheckResponse:
+        packages = await self.repository.list_packages()
+        package_ids = set(request.package_ids)
+        if package_ids:
+            packages = [row for row in packages if int(row["id"]) in package_ids]
+        items: list[StrategySpecUpdateCheckItem] = []
+        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+            for package in packages:
+                package_id = int(package["id"])
+                package_key = str(package["package_key"])
+                local_version_label = package.get("latest_version_label")
+                remote = await self._fetch_remote_release_metadata(
+                    client=client,
+                    cloud_base_url=request.cloud_base_url,
+                    package_key=package_key,
+                    target_version_label=None,
+                    channel=request.channel,
+                )
+                if isinstance(remote, str):
+                    items.append(
+                        StrategySpecUpdateCheckItem(
+                            packageId=package_id,
+                            packageKey=package_key,
+                            localVersionLabel=local_version_label,
+                            remoteVersionLabel=None,
+                            remoteSpecHash=None,
+                            remotePublishedAt=None,
+                            hasUpdate=False,
+                            downloadUrl=None,
+                            releaseNotes=None,
+                            error=remote,
+                        )
+                    )
+                    continue
+                download_url = remote.bundle_download_url or remote.download_url
+                has_update = bool(
+                    remote.version_label and remote.version_label != local_version_label
+                )
+                items.append(
+                    StrategySpecUpdateCheckItem(
+                        packageId=package_id,
+                        packageKey=package_key,
+                        localVersionLabel=local_version_label,
+                        remoteVersionLabel=remote.version_label,
+                        remoteSpecHash=remote.spec_hash,
+                        remotePublishedAt=remote.published_at,
+                        hasUpdate=has_update,
+                        downloadUrl=download_url,
+                        releaseNotes=remote.release_notes,
+                        error=None,
+                    )
+                )
+        return StrategySpecUpdateCheckResponse(items=items)
+
+    async def install_update(
+        self,
+        package_id: int,
+        request: StrategySpecInstallUpdateRequest,
+    ) -> StrategySpecInstallUpdateResponse:
+        package = await self.repository.get_package(package_id)
+        if package is None:
+            raise KeyError("package not found")
+        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+            remote = await self._fetch_remote_release_metadata(
+                client=client,
+                cloud_base_url=request.cloud_base_url,
+                package_key=str(package["package_key"]),
+                target_version_label=request.target_version_label,
+                channel=request.channel,
+            )
+            if isinstance(remote, str):
+                raise ValueError(remote)
+            download_url = remote.bundle_download_url or remote.download_url
+            if not download_url:
+                raise ValueError("remote release metadata does not include download url")
+            bundle = await self._download_bundle(client, download_url)
+        import_request = StrategySpecImportRequest(
+            bundle=bundle,
+            source="cloud_release",
+            overwriteExisting=request.overwrite_existing,
+        )
+        import_result = await self.import_bundle(
+            import_request,
+            installed_from_release_uri=download_url,
+            update_channel=request.channel,
+        )
+        if not import_result.accepted:
+            raise ValueError("remote bundle import failed validation")
+        package_detail = await self.get_package(package_id)
+        if package_detail is None:
+            raise RuntimeError("package disappeared after update install")
+        version = next(
+            (item for item in package_detail.versions if item.version_label == remote.version_label),
+            None,
+        )
+        if version is None:
+            raise RuntimeError("installed version was not found after import")
+        return StrategySpecInstallUpdateResponse(
+            ok=True,
+            package=package_detail.package,
+            version=version,
+            importResult=import_result,
+        )
+
+    async def _fetch_remote_release_metadata(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        cloud_base_url: str,
+        package_key: str,
+        target_version_label: str | None,
+        channel: str | None,
+    ) -> StrategySpecCloudReleaseMetadata | str:
+        base = cloud_base_url.rstrip("/")
+        if target_version_label:
+            path = f"/studio/releases/packages/{package_key}/versions/{target_version_label}"
+        else:
+            path = f"/studio/releases/packages/{package_key}/versions/latest"
+        query = f"?{urlencode({'channel': channel})}" if channel else ""
+        try:
+            response = await client.get(f"{base}{path}{query}")
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            return str(exc)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            return f"invalid remote release payload: {exc}"
+        if isinstance(payload, dict) and "item" in payload and isinstance(payload["item"], dict):
+            payload = payload["item"]
+        if not isinstance(payload, dict):
+            return "remote release payload must be a JSON object"
+        try:
+            return StrategySpecCloudReleaseMetadata.model_validate(payload)
+        except Exception as exc:
+            return f"remote release payload validation failed: {exc}"
+
+    async def _download_bundle(
+        self,
+        client: httpx.AsyncClient,
+        download_url: str,
+    ) -> StrategyPackageBundle:
+        response = await client.get(download_url)
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, dict) and "bundle" in payload and isinstance(payload["bundle"], dict):
+            payload = payload["bundle"]
+        return StrategyPackageBundle.model_validate(payload)
