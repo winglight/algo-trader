@@ -478,9 +478,11 @@ class StrategyStudioWorkspaceStore:
         *,
         repository: StrategyStudioWorkspaceRepository | None = None,
         defaults: StrategyStudioWorkspace | None = None,
+        multi_workspace_enabled: bool = False,
     ) -> None:
         self._path = path
         self._repository = repository
+        self._multi_workspace_enabled = multi_workspace_enabled
         default_workspace = defaults or StrategyStudioWorkspace()
         self._workspaces: dict[str, StrategyStudioWorkspace] = {
             default_workspace.workspace_id: default_workspace
@@ -521,6 +523,8 @@ class StrategyStudioWorkspaceStore:
         items = [
             StrategyStudioWorkspaceSummary(
                 workspaceId=workspace.workspace_id,
+                ownerUserId=workspace.owner_user_id,
+                tenantId=workspace.tenant_id,
                 name=workspace.name,
                 strategyName=workspace.strategy_name,
                 boundStrategyId=workspace.binding.strategy_id,
@@ -552,6 +556,13 @@ class StrategyStudioWorkspaceStore:
         name: str | None = None,
         strategy_name: str | None = None,
     ) -> StrategyStudioWorkspaceResponse:
+        if not self._multi_workspace_enabled and self._workspaces:
+            workspace = self.get_workspace()
+            if isinstance(name, str) and name.strip():
+                workspace.name = name.strip()
+            if isinstance(strategy_name, str) and strategy_name.strip():
+                workspace.strategy_name = strategy_name.strip()
+            return await self.save_workspace(workspace)
         workspace = StrategyStudioWorkspace()
         suffix = f"{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}-{uuid4().hex[:6]}"
         workspace.workspace_id = f"strategy-studio-{suffix}"
@@ -575,6 +586,8 @@ class StrategyStudioWorkspaceStore:
         return StrategyStudioWorkspaceResponse(workspace=workspace, updatedAt=self._updated_at)
 
     async def delete_workspace(self, workspace_id: str) -> bool:
+        if not self._multi_workspace_enabled:
+            return False
         if workspace_id not in self._workspaces:
             return False
         del self._workspaces[workspace_id]
@@ -599,7 +612,7 @@ class StrategyStudioWorkspaceStore:
         if len(remaining) == len(workspace.workflow_definitions):
             return False
         if not remaining:
-            return await self.delete_workspace(workspace_id)
+            return False
         workflow_runs = {
             run_id: run
             for run_id, run in workspace.workflow_runs.items()

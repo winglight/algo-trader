@@ -77,6 +77,7 @@ from .repository import (
     resolve_strategy_studio_workspace_path,
 )
 from .service import StrategyStudioService
+from .schemas import StrategyStudioWorkspace
 
 __all__ = ["create_app"]
 
@@ -282,6 +283,13 @@ def create_app(
             workspace_store = StrategyStudioWorkspaceStore(
                 resolve_strategy_studio_workspace_path(settings.workspace_path),
                 repository=workspace_repository,
+                defaults=StrategyStudioWorkspace(
+                    workspaceId=settings.default_workspace_id,
+                    ownerUserId=settings.default_owner_user_id,
+                    name=settings.default_workspace_name,
+                    strategyName=settings.default_workspace_strategy_name,
+                ),
+                multi_workspace_enabled=settings.multi_workspace_enabled,
             )
             await workspace_store.initialize()
             workflow_store = StrategyStudioWorkflowDefinitionStore(

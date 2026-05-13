@@ -267,7 +267,8 @@
   - 数据库：`src/database`
   - Redis：`src/redis_client`
 - 工作台配置优先写入数据库 `config` 表中的 `strategy_studio.workspace`，文件 `data/strategy_studio/workspace.json` 仅作为 fallback。
-- Strategy Studio 持久化对象不是单一 workspace，而是 `workspaces[] + selectedWorkspaceId`；页面需要支持多策略切换、创建、删除与选择。
+- 当前未实现多用户和授权时，Strategy Studio 运行在单用户模式：系统固定使用 `guest` 用户与 `guest-default-workspace`，该 workspace 是用户级容器，内部可包含多个 `workflow`、多个 `preset` 和多个已发布 `package/version` 产物。
+- 为未来 SaaS 化预留的数据模型必须保留 `ownerUserId / tenantId` 维度；后续扩展为多用户时，应切换为“一用户一个 workspace”，而不是重新引入“一个 workflow 一个 workspace”的模型。
 - Strategy Studio 的异步阶段任务必须通过 Redis -> 主程序 WebSocket 网关 -> 前端订阅链路推送状态，禁止前端对 `stages/jobs/{job_id}` 做轮询刷新；当前推送主题为 `strategy_studio.job`。
 - 当前首个 workflow 的阶段拆分为：
   - `screener`：异常期权活跃度 + 近 1 月价格变化
@@ -293,6 +294,7 @@
 - `binding` 用于记录绑定到 `strategy_service` 的执行策略与是否已上线。
 - `stageRuns` 用于记录每一步最近一次 `dataContext`、输出、`logId`、`auditEventId`、错误信息和耗时。
 - 前端允许通过 CRUD 与排序组合这些节点，以支持不同策略 setup workflow 的复用。
+- 前端信息架构必须遵循逐级导航原则：`workspace -> workflow list -> workflow detail -> node detail / preset detail / package detail`；不同层级对象不得长期以同层平铺面板方式展示。
 - 当前默认周期约束为：
   - `primary_interval=1d`
   - `execution_interval=1h`

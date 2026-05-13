@@ -770,9 +770,11 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
 class StrategyStudioWorkspace(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    workspace_id: str = Field(default="strategy-studio-default", alias="workspaceId")
-    name: str = "Strategy Studio"
-    strategy_name: str = Field(default="Strategy Studio Workflow", alias="strategyName")
+    workspace_id: str = Field(default="guest-default-workspace", alias="workspaceId")
+    owner_user_id: str = Field(default="guest", alias="ownerUserId")
+    tenant_id: str = Field(default="public-cloud", alias="tenantId")
+    name: str = "Guest Strategy Studio"
+    strategy_name: str = Field(default="Guest Strategy Studio Workspace", alias="strategyName")
     notes: str | None = None
     watchlist_symbols: list[str] = Field(default_factory=list, alias="watchlistSymbols")
     screener: StrategyStudioScreenerProfile = Field(default_factory=StrategyStudioScreenerProfile)
@@ -811,6 +813,8 @@ class StrategyStudioWorkspaceSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     workspace_id: str = Field(alias="workspaceId")
+    owner_user_id: str = Field(default="guest", alias="ownerUserId")
+    tenant_id: str = Field(default="public-cloud", alias="tenantId")
     name: str
     strategy_name: str = Field(alias="strategyName")
     bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")

@@ -1,10 +1,10 @@
 :root {
-  --text-primary: #1d1814;
-  --text-secondary: #5f554a;
-  --text-tertiary: #7d7265;
-  font-family: "Space Grotesk", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --text-primary: #ecf6ff;
+  --text-secondary: #95aeca;
+  --text-tertiary: #6f87a3;
+  font-family: "Space Grotesk", "Avenir Next", "PingFang SC", "Microsoft YaHei", sans-serif;
   color: var(--text-primary);
-  background: #efe7da;
+  background: #07111f;
 }
 
 *,
@@ -21,6 +21,7 @@ body,
 
 body {
   margin: 0;
+  background: #07111f;
 }
 
 button,

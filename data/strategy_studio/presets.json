@@ -59,7 +59,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "research",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{duration}}",
           "timezone": "America/New_York",
@@ -67,7 +67,7 @@
           "subscriptionTargets": [
             {
               "subscriptionId": null,
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
               "historyLookback": "{{duration}}",
@@ -265,7 +265,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "research",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{duration}}",
           "timezone": "America/New_York",
@@ -273,7 +273,7 @@
           "subscriptionTargets": [
             {
               "subscriptionId": null,
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
               "historyLookback": "{{duration}}",
@@ -464,7 +464,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "paper",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{duration}}",
           "timezone": "America/New_York",
@@ -472,7 +472,7 @@
           "subscriptionTargets": [
             {
               "subscriptionId": null,
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
               "historyLookback": "{{duration}}",
@@ -754,7 +754,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "research",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{duration}}",
           "timezone": "America/New_York",
@@ -762,7 +762,7 @@
           "subscriptionTargets": [
             {
               "subscriptionId": null,
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
               "historyLookback": "{{duration}}",
@@ -963,7 +963,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "research",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "1d",
           "duration": "260 D",
           "timezone": null,
@@ -971,12 +971,14 @@
           "subscriptionTargets": [
             {
               "subscriptionId": null,
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "1d",
-              "historyLookback": null,
+              "historyLookback": "260 D",
               "realtimeRequired": true,
-              "metadata": {}
+              "metadata": {
+                "source": "execution_profile"
+              }
             },
             {
               "subscriptionId": null,
@@ -1294,7 +1296,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "research",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{lookbackBars}} bars",
           "timezone": null,
@@ -1302,12 +1304,14 @@
           "subscriptionTargets": [
             {
               "subscriptionId": null,
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
-              "historyLookback": null,
+              "historyLookback": "{{lookbackBars}} bars",
               "realtimeRequired": true,
-              "metadata": {}
+              "metadata": {
+                "source": "execution_profile"
+              }
             },
             {
               "subscriptionId": null,
@@ -1675,7 +1679,7 @@
         "entryWorkflow": true,
         "executionProfile": {
           "mode": "research",
-          "symbol": "{{symbol}}",
+          "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{lookbackBars}} bars",
           "timezone": "America/New_York",
@@ -1683,14 +1687,15 @@
           "subscriptionTargets": [
             {
               "subscriptionId": "mnq_5m_bars_subscription",
-              "symbol": "{{symbol}}",
+              "symbol": "{{SYMBOL}}",
               "stream": "bars",
               "timeframe": "{{timeframe}}",
               "historyLookback": "{{lookbackBars}} bars",
               "realtimeRequired": false,
               "metadata": {
                 "instrument": "futures",
-                "sourceNodeId": "mnq_5m_bars"
+                "sourceNodeId": "mnq_5m_bars",
+                "source": "execution_profile"
               }
             },
             {
@@ -1939,5 +1944,5 @@
       "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-13T00:44:11.786030+00:00"
+  "updatedAt": "2026-05-13T06:22:17.979654+00:00"
 }

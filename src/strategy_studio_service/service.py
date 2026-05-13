@@ -869,8 +869,7 @@ class StrategyStudioService:
         category: str | None = None,
         clone_from_workflow_id: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
-        created = await self._workspace_store.create_workspace(name=name, strategy_name=name)
-        workspace = created.workspace.model_copy(deep=True)
+        workspace = self._workspace_store.get_workspace()
         base_workflow = workspace.workflow_definitions[0] if workspace.workflow_definitions else StrategyStudioWorkflowDefinition(
             workflowId=f"workflow-{uuid4().hex[:10]}",
             name=name.strip() if isinstance(name, str) and name.strip() else "Untitled Workflow",
@@ -892,11 +891,8 @@ class StrategyStudioService:
             base_workflow.description = description.strip() or None
         if isinstance(category, str) and category.strip():
             base_workflow.category = category.strip()
-        workspace.name = base_workflow.name
-        workspace.strategy_name = base_workflow.name
-        workspace.workflow_definitions = [base_workflow]
+        workspace.workflow_definitions = [*workspace.workflow_definitions, base_workflow]
         workspace.selected_workflow_id = base_workflow.workflow_id
-        workspace.workflow_runs = {}
         if self._workflow_store is not None:
             await self._workflow_store.save_workflow(base_workflow, source_workspace_id=workspace.workspace_id)
         await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
@@ -973,8 +969,6 @@ class StrategyStudioService:
         workflow_definitions.append(workflow)
         workspace.workflow_definitions = workflow_definitions
         workspace.selected_workflow_id = workflow.workflow_id
-        workspace.name = workflow.name
-        workspace.strategy_name = workflow.name
         await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
         self._emit_audit_event(
             "strategy_studio.workflow.saved",

@@ -9,6 +9,7 @@
 3. 当本地交易系统独立运行时，不依赖本地部署 `Studio`，只需要支持导入 `Studio` 导出的 `SPEC V2` 即可运行。
 4. `Studio` 前端目录固定为 `frontend-studio`，并采用与主程序前端一致的技术架构。
 5. 本轮不兼容旧数据、不导入旧工作台数据、不做灰度或滚动发布，允许全新安装、全新上线。
+6. 当前未实现多用户时，系统固定使用默认用户 `guest` 与默认 workspace `guest-default-workspace`。
 
 本文不再沿用“Studio 本地工作台必须和主程序同机部署”的旧思路，而是将体系明确拆成两个自治域：
 
@@ -128,6 +129,24 @@
 
 ## 3. 系统拆分
 
+## 3.0 对象关系修正
+
+需要明确修正当前实现和旧文档中的错误建模：
+
+1. `workspace` 不是 `workflow` 的一对一容器。
+2. 正确关系是：`User -> Workspace -> Workflows / Presets -> Package / PackageVersion`。
+3. 每个用户只有自己的一个 `workspace`。
+4. 用户在该 workspace 中可以创建、修改、导入多个 `workflow` 和多个 `preset`。
+5. 最终稳定输出物是 `Strategy SPEC package`，而不是 `workspace` 本身。
+
+当前单用户阶段的实际运行模型：
+
+- `tenant_id = public-cloud`
+- `user_id = guest`
+- `workspace_id = guest-default-workspace`
+
+未来 SaaS 化时，只是将这个默认上下文替换为真实用户上下文，不改变对象层级。
+
 ## 3.1 Studio Cloud Domain
 
 职责：
@@ -140,6 +159,7 @@
 - Preset / Template 管理
 - Release / Export
 - 团队协作、审计、资产管理
+- 用户上下文消费（但不自行做主认证）
 
 不承担：
 
@@ -184,6 +204,23 @@
 - 节点编译交互式调试
 - 参数扫面 UI
 - 云端版本协作
+
+## 3.3 前端信息架构约束
+
+云端 `Studio` 前端不得长期把不同层级对象平铺为同层面板。推荐逐级导航：
+
+1. `Workspace Home`
+2. `Workflow List`
+3. `Workflow Detail`
+4. `Node Detail / Preset Detail / Package Detail / Run Detail`
+
+也就是说：
+
+- `workspace` 是顶层容器
+- `workflow / preset / package` 是二级资源
+- `node / artifact / run event` 是三级详情
+
+`market` 当前不实现正式市场产品页，主体先放在 `preset catalog`，方便用户通过 preset 反复生成 workflow / package。
 
 ### 3.2.1 本地最小依赖
 

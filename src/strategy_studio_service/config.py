@@ -17,6 +17,11 @@ class StrategyStudioServiceSettings:
     api_prefix: str = ""
     workspace_path: str = "data/strategy_studio/workspace.json"
     preset_path: str = "data/strategy_studio/presets.json"
+    multi_workspace_enabled: bool = False
+    default_owner_user_id: str = "guest"
+    default_workspace_id: str = "guest-default-workspace"
+    default_workspace_name: str = "Guest Strategy Studio"
+    default_workspace_strategy_name: str = "Guest Strategy Studio Workspace"
     # Runtime service endpoints must come from Redis service discovery.
     # This field is kept only for explicit in-process wiring in tests.
     market_data_service_url: str | None = None
@@ -97,6 +102,30 @@ def load_strategy_studio_service_settings(
         preset_path=(
             env_map.get("STRATEGY_STUDIO_PRESET_PATH", defaults.preset_path)
             or defaults.preset_path
+        ),
+        multi_workspace_enabled=bool(
+            _parse_bool(env_map.get("STRATEGY_STUDIO_MULTI_WORKSPACE_ENABLED"))
+            if env_map.get("STRATEGY_STUDIO_MULTI_WORKSPACE_ENABLED") is not None
+            else defaults.multi_workspace_enabled
+        ),
+        default_owner_user_id=(
+            env_map.get("STRATEGY_STUDIO_DEFAULT_OWNER_USER_ID", defaults.default_owner_user_id)
+            or defaults.default_owner_user_id
+        ),
+        default_workspace_id=(
+            env_map.get("STRATEGY_STUDIO_DEFAULT_WORKSPACE_ID", defaults.default_workspace_id)
+            or defaults.default_workspace_id
+        ),
+        default_workspace_name=(
+            env_map.get("STRATEGY_STUDIO_DEFAULT_WORKSPACE_NAME", defaults.default_workspace_name)
+            or defaults.default_workspace_name
+        ),
+        default_workspace_strategy_name=(
+            env_map.get(
+                "STRATEGY_STUDIO_DEFAULT_WORKSPACE_STRATEGY_NAME",
+                defaults.default_workspace_strategy_name,
+            )
+            or defaults.default_workspace_strategy_name
         ),
         market_data_service_url=defaults.market_data_service_url,
         market_data_request_timeout=_coerce_float(

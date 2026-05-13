@@ -4,6 +4,8 @@ export interface StudioWorkspaceSummary {
   workspaceId: string;
   name: string;
   strategyName: string;
+  boundStrategyId?: string | null;
+  boundStrategyName?: string | null;
   online: boolean;
   updatedAt?: string | null;
 }
@@ -11,6 +13,112 @@ export interface StudioWorkspaceSummary {
 export interface StudioWorkspaceListResponse {
   items: StudioWorkspaceSummary[];
   selectedWorkspaceId?: string | null;
+}
+
+export interface StudioWorkflowSummary {
+  workflowId: string;
+  name: string;
+  category?: string;
+  description?: string | null;
+  tags: string[];
+  status?: 'draft' | 'active' | 'archived';
+  publishable: boolean;
+  sourceWorkspaceId: string;
+  boundStrategyId?: string | null;
+  boundStrategyName?: string | null;
+  online: boolean;
+  updatedAt?: string | null;
+}
+
+export interface StudioWorkflowListResponse {
+  items: StudioWorkflowSummary[];
+  selectedWorkflowId?: string | null;
+}
+
+export interface StudioWorkflowNodeDefinition {
+  nodeId: string;
+  type: string;
+  title: string;
+  description?: string | null;
+  enabled: boolean;
+  config: Record<string, unknown>;
+}
+
+export interface StudioWorkflowEdgeDefinition {
+  fromNodeId: string;
+  toNodeId: string;
+  toInputKey: string;
+  fromPath?: string;
+}
+
+export interface StudioWorkflowDefinition {
+  workflowId: string;
+  name: string;
+  category?: string;
+  description?: string | null;
+  tags: string[];
+  status?: 'draft' | 'active' | 'archived';
+  executionProfile: {
+    mode: 'research' | 'backtest' | 'paper' | 'live' | 'replay';
+    symbol?: string | null;
+    timeframe?: string | null;
+    duration?: string | null;
+    timezone?: string | null;
+    maxConcurrency?: number | null;
+  };
+  nodes: StudioWorkflowNodeDefinition[];
+  edges: StudioWorkflowEdgeDefinition[];
+  outputNodeId?: string | null;
+  layout?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+}
+
+export interface StudioWorkflowDetailResponse {
+  workflow: StudioWorkflowDefinition;
+  sourceWorkspaceId: string;
+  updatedAt?: string | null;
+}
+
+export interface StudioWorkflowValidationIssue {
+  severity: 'error' | 'warning';
+  path: string;
+  message: string;
+}
+
+export interface StudioWorkflowValidateResponse {
+  ok: boolean;
+  workflowId: string;
+  issues: StudioWorkflowValidationIssue[];
+  normalizedWorkflow: StudioWorkflowDefinition;
+}
+
+export interface StudioWorkflowBindingResolutionResponse {
+  workflowId: string;
+  items: Array<{
+    nodeId: string;
+    nodeType: string;
+    inputs: Array<{
+      inputKey: string;
+      sourceType: string;
+      sourceValue?: string | null;
+      transform?: string | null;
+    }>;
+    configKeys: string[];
+  }>;
+}
+
+export interface StudioNodeRegistryResponse {
+  items: Array<{
+    nodeType: string;
+    title: string;
+    category: string;
+    description: string;
+    inputKeys: string[];
+    optionalInputKeys?: string[];
+    configSchema: Record<string, unknown>;
+    outputSchema: Record<string, unknown>;
+  }>;
 }
 
 export interface StudioWorkspaceDetail {
@@ -21,11 +129,55 @@ export interface StudioWorkspaceDetail {
   selectedWorkflowId?: string | null;
   strategySpecHash?: string | null;
   strategySpecUpdatedAt?: string | null;
+  binding?: {
+    strategyId?: string | null;
+    strategyName?: string | null;
+    online: boolean;
+  };
 }
 
 export interface StudioWorkspaceResponse {
   workspace: StudioWorkspaceDetail;
   updatedAt?: string | null;
+}
+
+export interface StudioSpecSubscriptionSummary {
+  subscriptionId: string;
+  symbol: string;
+  stream: string;
+  timeframe?: string | null;
+  historyLookback?: string | null;
+  realtimeRequired: boolean;
+  source?: string | null;
+}
+
+export interface StudioSpecNodeSummary {
+  nodeId: string;
+  nodeType: string;
+  title: string;
+  inputKeys: string[];
+  outputObjectType: string;
+  enabled: boolean;
+}
+
+export interface StudioMountedRiskSummary {
+  strategyRuleCount: number;
+  assetRuleCount: number;
+  globalRuleCount: number;
+}
+
+export interface StudioSpecSummaryResponse {
+  workspaceId: string;
+  workflowId: string;
+  workflowName: string;
+  schemaVersion: string;
+  specHash: string;
+  generatedAt?: string | null;
+  mappings: Record<string, unknown>;
+  subscriptions: StudioSpecSubscriptionSummary[];
+  nodes: StudioSpecNodeSummary[];
+  mountedRisk: StudioMountedRiskSummary;
+  executionWiring: Record<string, unknown>;
 }
 
 export interface StudioSpecDeploymentRecord {
@@ -42,6 +194,95 @@ export interface StudioSpecDeploymentRecord {
 
 export interface StudioSpecDeploymentListResponse {
   items: StudioSpecDeploymentRecord[];
+}
+
+export interface StudioRuntimeSummaryResponse {
+  workspaceId: string;
+  workflowId: string;
+  runId?: string | null;
+  status: string;
+  dataStatus: Record<string, unknown>;
+  latestDeployment?: StudioSpecDeploymentRecord | null;
+  objectSummaries: Array<{
+    nodeId: string;
+    nodeType: string;
+    objectType: string;
+    status: string;
+    preview: Record<string, unknown>;
+  }>;
+}
+
+export interface StudioWorkflowNodeRun {
+  nodeId: string;
+  nodeType: string;
+  status: 'completed' | 'failed' | 'skipped';
+  inputs: Record<string, unknown>;
+  output?: unknown;
+  metrics?: Record<string, unknown>;
+  error?: string | null;
+  durationMs?: number | null;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+}
+
+export interface StudioWorkflowRunState {
+  runId: string;
+  workflowId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'validated';
+  startedAt: string;
+  finishedAt?: string | null;
+  outputNodeId?: string | null;
+  output?: unknown;
+  nodeRuns: StudioWorkflowNodeRun[];
+  validationIssues: Array<{ severity: string; path: string; message: string }>;
+  error?: string | null;
+}
+
+export interface StudioWorkflowRunResponse {
+  run: StudioWorkflowRunState;
+}
+
+export interface StudioWorkflowNodeRunListResponse {
+  runId: string;
+  items: StudioWorkflowNodeRun[];
+}
+
+export interface StudioWorkflowRunEvent {
+  runId: string;
+  workflowId?: string;
+  nodeId?: string;
+  nodeType?: string;
+  kind: string;
+  status?: string;
+  timestamp?: string;
+  metrics?: Record<string, unknown>;
+  error?: string | null;
+}
+
+export interface StudioWorkflowRunEventListResponse {
+  runId: string;
+  items: StudioWorkflowRunEvent[];
+}
+
+export interface StudioArtifactPreviewResponse {
+  artifactId: string;
+  type: string;
+  preview: Record<string, unknown>;
+}
+
+export interface StudioArtifactPageResponse {
+  artifactId: string;
+  type: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+}
+
+export interface StudioArtifactChartResponse {
+  artifactId: string;
+  chart: Record<string, unknown>;
 }
 
 export interface StudioReleasePackageSummary {
@@ -61,30 +302,320 @@ export interface StudioReleasePackageListResponse {
   items: StudioReleasePackageSummary[];
 }
 
-async function fetchJson<T>(path: string): Promise<T> {
+export interface StudioReleaseVersionSummary {
+  packageKey: string;
+  packageName: string;
+  workspaceId: string;
+  workspaceName: string;
+  workflowId: string;
+  workflowName: string;
+  versionLabel: string;
+  specHash: string;
+  schemaVersion: string;
+  publishedAt: string;
+  releaseNotes?: string | null;
+  downloadUrl?: string | null;
+  bundleDownloadUrl?: string | null;
+}
+
+export interface StudioReleaseVersionListResponse {
+  items: StudioReleaseVersionSummary[];
+}
+
+export interface StudioDeployResponse {
+  ok: boolean;
+  deployment: StudioSpecDeploymentRecord;
+  normalizedSpec: Record<string, unknown>;
+  summary: StudioSpecSummaryResponse;
+}
+
+export interface StudioPresetSummary {
+  presetId: string;
+  version: string;
+  name: string;
+  category?: string;
+  description?: string | null;
+  source?: string | null;
+  status: string;
+  requiresReview: boolean;
+  tags: string[];
+  updatedAt?: string | null;
+  installCount: number;
+}
+
+export interface StudioPresetListResponse {
+  items: StudioPresetSummary[];
+}
+
+export interface StudioWorkflowFromPresetResponse {
+  presetId: string;
+  workflow: {
+    workflowId: string;
+    name: string;
+    category?: string;
+  };
+  sourceWorkspaceId: string;
+  updatedAt?: string | null;
+}
+
+class StudioApiError extends Error {
+  constructor(message: string, public readonly status?: number) {
+    super(message);
+    this.name = 'StudioApiError';
+  }
+}
+
+const parseErrorText = (raw: string): string => {
+  const text = raw.trim();
+  if (!text) {
+    return 'Strategy Studio request failed';
+  }
+  try {
+    const parsed = JSON.parse(text) as { detail?: unknown };
+    if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      return parsed.detail.trim();
+    }
+  } catch {
+    return text;
+  }
+  return text;
+};
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(resolveApiUrl(path), {
+    ...init,
     headers: {
-      Accept: 'application/json'
+      Accept: 'application/json',
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers ?? {})
     }
   });
   if (!response.ok) {
-    throw new Error(`Request failed: ${response.status}`);
+    const text = await response.text();
+    throw new StudioApiError(parseErrorText(text), response.status);
   }
   return (await response.json()) as T;
 }
 
+const buildQuery = (params: Record<string, string | null | undefined>): string => {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value) {
+      search.set(key, value);
+    }
+  });
+  const query = search.toString();
+  return query ? `?${query}` : '';
+};
+
 export function fetchWorkspaces() {
-  return fetchJson<StudioWorkspaceListResponse>('/strategy-studio/workspaces');
+  return requestJson<StudioWorkspaceListResponse>('/strategy-studio/workspaces');
 }
 
 export function fetchActiveWorkspace() {
-  return fetchJson<StudioWorkspaceResponse>('/strategy-studio/workspace');
+  return requestJson<StudioWorkspaceResponse>('/strategy-studio/workspace');
 }
 
-export function fetchSpecDeployments() {
-  return fetchJson<StudioSpecDeploymentListResponse>('/strategy-studio/spec/deployments');
+export function selectWorkspace(workspaceId: string) {
+  return requestJson<StudioWorkspaceResponse>(`/strategy-studio/workspaces/${encodeURIComponent(workspaceId)}/select`, {
+    method: 'POST'
+  });
+}
+
+export function fetchWorkflows() {
+  return requestJson<StudioWorkflowListResponse>('/strategy-studio/workflows');
+}
+
+export function createWorkspace(payload: { name?: string | null; strategyName?: string | null }) {
+  return requestJson<StudioWorkspaceResponse>('/strategy-studio/workspaces', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function createWorkflow(payload: {
+  name?: string | null;
+  description?: string | null;
+  category?: string | null;
+  cloneFromWorkflowId?: string | null;
+}) {
+  return requestJson<{ workflow: { workflowId: string; name: string }; sourceWorkspaceId: string; updatedAt?: string | null }>(
+    '/strategy-studio/workflows',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function fetchWorkflowDetail(workflowId: string) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`
+  );
+}
+
+export function saveWorkflow(
+  workflowId: string,
+  payload: {
+    workflow: StudioWorkflowDefinition;
+    sourceWorkspaceId?: string | null;
+  }
+) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function validateWorkflow(workflowId: string, payload: { workflow: StudioWorkflowDefinition }) {
+  return requestJson<StudioWorkflowValidateResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/validate`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function resolveWorkflowBindings(workflowId: string, payload: { workflow: StudioWorkflowDefinition }) {
+  return requestJson<StudioWorkflowBindingResolutionResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/resolve-bindings`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function fetchNodeRegistry() {
+  return requestJson<StudioNodeRegistryResponse>('/strategy-studio/node-registry');
+}
+
+export function fetchSpecSummary(params: { workspaceId?: string | null; workflowId?: string | null }) {
+  return requestJson<StudioSpecSummaryResponse>(
+    `/strategy-studio/spec/summary${buildQuery({
+      workspace_id: params.workspaceId,
+      workflow_id: params.workflowId
+    })}`
+  );
+}
+
+export function fetchSpecDeployments(params: { workspaceId?: string | null; workflowId?: string | null }) {
+  return requestJson<StudioSpecDeploymentListResponse>(
+    `/strategy-studio/spec/deployments${buildQuery({
+      workspace_id: params.workspaceId,
+      workflow_id: params.workflowId
+    })}`
+  );
+}
+
+export function fetchRuntimeSummary(params: { workspaceId?: string | null; workflowId?: string | null }) {
+  return requestJson<StudioRuntimeSummaryResponse>(
+    `/strategy-studio/runtime/summary${buildQuery({
+      workspace_id: params.workspaceId,
+      workflow_id: params.workflowId
+    })}`
+  );
+}
+
+export function deploySpec(payload: { workflowId?: string | null; changeNote?: string | null } = {}) {
+  return requestJson<StudioDeployResponse>('/strategy-studio/spec/deploy', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function fetchReleasePackages() {
-  return fetchJson<StudioReleasePackageListResponse>('/studio/releases/packages');
+  return requestJson<StudioReleasePackageListResponse>('/studio/releases/packages');
+}
+
+export function fetchReleaseVersions(packageKey: string) {
+  return requestJson<StudioReleaseVersionListResponse>(
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions`
+  );
+}
+
+export function fetchPresets() {
+  return requestJson<StudioPresetListResponse>('/strategy-studio/presets');
+}
+
+export function createWorkflowFromPreset(payload: {
+  presetId: string;
+  workspaceId?: string | null;
+  name?: string | null;
+  parameters?: Record<string, unknown>;
+}) {
+  return requestJson<StudioWorkflowFromPresetResponse>('/strategy-studio/workflows/from-preset', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function buildReleaseBundleUrl(packageKey: string, versionLabel: string): string {
+  return resolveApiUrl(
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/${encodeURIComponent(versionLabel)}/bundle`
+  );
+}
+
+export function runWorkflowAsync(payload: {
+  workflowId?: string | null;
+  inputs?: Record<string, unknown>;
+  variables?: Record<string, unknown>;
+}) {
+  return requestJson<StudioWorkflowRunResponse>('/strategy-studio/workflows/run-async', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchWorkflowRun(runId: string) {
+  return requestJson<StudioWorkflowRunState>(`/strategy-studio/runs/${encodeURIComponent(runId)}`);
+}
+
+export function fetchWorkflowRunNodes(runId: string) {
+  return requestJson<StudioWorkflowNodeRunListResponse>(`/strategy-studio/runs/${encodeURIComponent(runId)}/nodes`);
+}
+
+export function fetchWorkflowRunEvents(runId: string) {
+  return requestJson<StudioWorkflowRunEventListResponse>(`/strategy-studio/runs/${encodeURIComponent(runId)}/events`);
+}
+
+export function fetchArtifactPreview(artifactId: string) {
+  return requestJson<StudioArtifactPreviewResponse>(
+    `/strategy-studio/artifacts/${encodeURIComponent(artifactId)}/preview`
+  );
+}
+
+export function fetchArtifactPage(artifactId: string, page = 1, pageSize = 20) {
+  return requestJson<StudioArtifactPageResponse>(
+    `/strategy-studio/artifacts/${encodeURIComponent(artifactId)}/page?page=${encodeURIComponent(String(page))}&page_size=${encodeURIComponent(String(pageSize))}`
+  );
+}
+
+export function fetchArtifactChart(artifactId: string) {
+  return requestJson<StudioArtifactChartResponse>(
+    `/strategy-studio/artifacts/${encodeURIComponent(artifactId)}/chart`
+  );
+}
+
+export function debugRunNode(
+  nodeType: string,
+  payload: {
+    config: Record<string, unknown>;
+    resolvedInputs?: Record<string, unknown>;
+    runtimeMode?: 'research' | 'backtest' | 'paper' | 'live' | 'replay';
+    workflowId?: string | null;
+    variables?: Record<string, unknown>;
+  }
+) {
+  return requestJson<StudioWorkflowNodeRun>(
+    `/strategy-studio/nodes/${encodeURIComponent(nodeType)}/debug-run`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
 }
