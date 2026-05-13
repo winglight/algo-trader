@@ -220,12 +220,27 @@ frontend/vite.config.d.ts
 frontend/vite.config.js
 frontend/.tests-dist
 
+frontend-studio/node_modules/
+frontend-studio/dist/
+frontend-studio/*.tsbuildinfo
+frontend-studio/vite.config.d.ts
+frontend-studio/vite.config.js
+frontend-studio/.tests-dist
+frontend-studio/.vite/
+
 frontend-model-ops/node_modules/
 frontend-model-ops/dist/
 frontend-model-ops/*.tsbuildinfo
 frontend-model-ops/vite.config.d.ts
 frontend-model-ops/vite.config.js
 frontend/.tests-dist
+
+frontend-model-ops/node_modules/
+frontend-model-ops/dist/
+frontend-model-ops/*.tsbuildinfo
+frontend-model-ops/vite.config.d.ts
+frontend-model-ops/vite.config.js
+frontend-model-ops/.tests-dist
 
 front-backtest/node_modules/
 front-backtest/dist/
