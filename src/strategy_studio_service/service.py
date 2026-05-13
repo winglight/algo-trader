@@ -31,6 +31,7 @@ from src.common.schemas import (
     StrategyPackageManifest,
     StrategySpecCompatibilityReport,
     StrategySpecReleaseMetadata,
+    StrategySpecRuntimeProfile,
     StrategySpecDocument,
     StrategySpecMetadata,
     build_subscription_item_id,
@@ -82,10 +83,13 @@ from .schemas import (
     StrategyStudioMountedRiskSummary,
     StrategyStudioRuntimeObjectSummary,
     StrategyStudioRuntimeSummaryResponse,
+    StrategyStudioCompatibilityCheckRequest,
+    StrategyStudioCompatibilityCheckResponse,
     StrategyStudioReleasePackageListResponse,
     StrategyStudioReleasePackageSummary,
     StrategyStudioReleaseVersionListResponse,
     StrategyStudioReleaseVersionSummary,
+    StrategyStudioRuntimeProfileListResponse,
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
@@ -217,6 +221,38 @@ def _release_package_key(workspace_id: str, workflow_id: str) -> str:
 
 def _release_version_label(deploy_version: int) -> str:
     return f"v{max(1, int(deploy_version))}"
+
+
+def _default_runtime_profiles() -> list[StrategySpecRuntimeProfile]:
+    return [
+        StrategySpecRuntimeProfile(
+            profileKey="strategy-spec-service-default",
+            runtimeFamily="strategy-spec-service",
+            runtimeVersion="spec.v2",
+            supportedNodeTypes=[],
+            supportedOrderModes=["paper", "live", "simulation"],
+            supportedRiskSpecTypes=["strategy_rules", "asset_rules", "global_rules"],
+            supportedMarketStreams=["bars", "ticker", "dom", "news", "calendar", "custom"],
+        ),
+        StrategySpecRuntimeProfile(
+            profileKey="algo-trader-local-default",
+            runtimeFamily="algo-trader-local",
+            runtimeVersion="0.1.0",
+            supportedNodeTypes=[
+                "input.market_bars",
+                "source.market_bars",
+                "feature.indicator_pack",
+                "analysis.market_regime",
+                "analysis.news_sentiment",
+                "signal.rule_engine",
+                "signal.trade_plan",
+                "execution.trade_signal_batch",
+            ],
+            supportedOrderModes=["paper", "live"],
+            supportedRiskSpecTypes=["strategy_rules", "asset_rules", "global_rules"],
+            supportedMarketStreams=["bars", "news"],
+        ),
+    ]
 
 
 def _node_output_object_type(node_type: str) -> str:
@@ -569,6 +605,9 @@ class StrategyStudioService:
         self._llm_service = llm_service
         self._audit_reporter = audit_reporter
         self._market_data_client = market_data_client
+        self._runtime_profiles = {
+            item.profile_key: item for item in _default_runtime_profiles()
+        }
         self._stage_jobs: dict[str, _StageJobState] = {}
         self._stage_job_tasks: dict[str, asyncio.Task[None]] = {}
         self._workflow_run_tasks: dict[str, asyncio.Task[None]] = {}
@@ -1451,6 +1490,123 @@ class StrategyStudioService:
                 hydrated = self._hydrate_workspace_strategy_spec(hydrated)
         return hydrated
 
+    def list_runtime_profiles(self) -> StrategyStudioRuntimeProfileListResponse:
+        items = sorted(self._runtime_profiles.values(), key=lambda item: item.profile_key)
+        return StrategyStudioRuntimeProfileListResponse(items=[item.model_copy(deep=True) for item in items])
+
+    def _resolve_runtime_profile(self, runtime_profile_key: str | None) -> StrategySpecRuntimeProfile:
+        key = _coerce_non_empty_str(runtime_profile_key) or "algo-trader-local-default"
+        profile = self._runtime_profiles.get(key)
+        if profile is None:
+            raise KeyError(key)
+        return profile.model_copy(deep=True)
+
+    @staticmethod
+    def _workflow_order_modes(workflow: StrategyStudioWorkflowDefinition) -> list[str]:
+        signal_settings = workflow.settings.get("signal") if isinstance(workflow.settings, Mapping) else None
+        if isinstance(signal_settings, Mapping):
+            raw = signal_settings.get("orderMode") or signal_settings.get("order_mode")
+            if isinstance(raw, str) and raw.strip():
+                return [raw.strip()]
+            raw_modes = signal_settings.get("orderModes") or signal_settings.get("order_modes")
+            if isinstance(raw_modes, Sequence) and not isinstance(raw_modes, (str, bytes)):
+                modes = [str(item).strip() for item in raw_modes if str(item).strip()]
+                if modes:
+                    return modes
+        return []
+
+    def _build_runtime_compatibility_report(
+        self,
+        *,
+        workflow: StrategyStudioWorkflowDefinition,
+        spec: StrategySpecDocument,
+        runtime_profile: StrategySpecRuntimeProfile,
+    ) -> StrategySpecCompatibilityReport:
+        issues: list[str] = []
+        warnings: list[str] = []
+
+        supported_node_types = set(runtime_profile.supported_node_types)
+        if supported_node_types:
+            workflow_node_types = sorted({node.type for node in workflow.nodes if node.enabled})
+            unsupported_node_types = [node_type for node_type in workflow_node_types if node_type not in supported_node_types]
+            if unsupported_node_types:
+                issues.append(f"Unsupported node types: {', '.join(unsupported_node_types)}")
+
+        supported_streams = {str(item).strip().lower() for item in runtime_profile.supported_market_streams if str(item).strip()}
+        if supported_streams:
+            workflow_streams = sorted(
+                {
+                    str(subscription.stream).strip().lower()
+                    for subscription in (spec.data_subscription_spec.subscriptions or [])
+                    if str(subscription.stream).strip()
+                }
+            )
+            unsupported_streams = [stream for stream in workflow_streams if stream not in supported_streams]
+            if unsupported_streams:
+                issues.append(f"Unsupported market streams: {', '.join(unsupported_streams)}")
+
+        supported_risk_spec_types = {str(item).strip().lower() for item in runtime_profile.supported_risk_spec_types if str(item).strip()}
+        if supported_risk_spec_types:
+            required_risk_spec_types: list[str] = []
+            risk_spec = spec.risk_management_spec
+            if risk_spec.strategy_rules:
+                required_risk_spec_types.append("strategy_rules")
+            if risk_spec.asset_rules:
+                required_risk_spec_types.append("asset_rules")
+            if risk_spec.global_rules:
+                required_risk_spec_types.append("global_rules")
+            unsupported_risk_types = [item for item in required_risk_spec_types if item not in supported_risk_spec_types]
+            if unsupported_risk_types:
+                issues.append(f"Unsupported risk spec types: {', '.join(unsupported_risk_types)}")
+
+        supported_order_modes = {str(item).strip().lower() for item in runtime_profile.supported_order_modes if str(item).strip()}
+        if supported_order_modes:
+            workflow_order_modes = [item.lower() for item in self._workflow_order_modes(workflow)]
+            unsupported_order_modes = [item for item in workflow_order_modes if item not in supported_order_modes]
+            if unsupported_order_modes:
+                issues.append(f"Unsupported order modes: {', '.join(unsupported_order_modes)}")
+
+        if workflow.execution_profile.mode in {"research", "backtest", "replay"}:
+            warnings.append(
+                f"Workflow execution mode is '{workflow.execution_profile.mode}', which may differ from runtime deployment semantics."
+            )
+
+        return StrategySpecCompatibilityReport(
+            runtimeFamily=runtime_profile.runtime_family,
+            runtimeVersion=runtime_profile.runtime_version,
+            compatible=not issues,
+            issues=issues,
+            warnings=warnings,
+        )
+
+    def check_runtime_compatibility(
+        self,
+        request: StrategyStudioCompatibilityCheckRequest,
+    ) -> StrategyStudioCompatibilityCheckResponse:
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=request.workspace if request.workspace is not None else self._workspace_store.get_workspace(),
+            workflow_id=request.workflow_id,
+        )
+        workflow = self._resolve_selected_workflow(workspace)
+        spec = workspace.strategy_spec
+        if spec is None:
+            raise ValueError("strategy spec unavailable")
+        runtime_profile = self._resolve_runtime_profile(request.runtime_profile_key)
+        report = self._build_runtime_compatibility_report(
+            workflow=workflow,
+            spec=spec,
+            runtime_profile=runtime_profile,
+        )
+        return StrategyStudioCompatibilityCheckResponse(
+            workspaceId=workspace.workspace_id,
+            workflowId=workflow.workflow_id,
+            runtimeProfile=runtime_profile,
+            compatible=report.compatible,
+            issues=list(report.issues),
+            warnings=list(report.warnings),
+            reports=[report],
+        )
+
     @staticmethod
     def _latest_spec_deployment(
         workspace: StrategyStudioWorkspace,
@@ -1519,20 +1675,15 @@ class StrategyStudioService:
         release_notes: str | None,
     ) -> StrategyPackageBundle:
         package_key = _release_package_key(workspace.workspace_id, workflow.workflow_id)
-        runtime_profile = {
-            "profileKey": "strategy-spec-service-default",
-            "runtimeFamily": "strategy-spec-service",
-            "runtimeVersion": "spec.v2",
-            "supportedNodeTypes": sorted({node.type for node in workflow.nodes}),
-            "supportedOrderModes": ["paper", "live", "simulation"],
-            "supportedRiskSpecTypes": ["strategy_rules", "asset_rules", "global_rules"],
-            "supportedMarketStreams": sorted(
-                {
-                    subscription.stream
-                    for subscription in (spec.data_subscription_spec.subscriptions or [])
-                }
-            ),
-        }
+        runtime_profiles = [item.model_copy(deep=True) for item in self._runtime_profiles.values()]
+        compatibility_reports = [
+            self._build_runtime_compatibility_report(
+                workflow=workflow,
+                spec=spec,
+                runtime_profile=profile,
+            )
+            for profile in runtime_profiles
+        ]
         manifest_metadata = {
             "name": workflow.name,
             "description": workflow.description,
@@ -1548,7 +1699,7 @@ class StrategyStudioService:
                 workflowConfig=workflow.model_dump(by_alias=True, mode="json"),
                 dataSubscriptionSpec=spec.data_subscription_spec.model_dump(by_alias=True, mode="json"),
                 signalGraph=spec.stage_graph_spec.model_dump(by_alias=True, mode="json"),
-                runtimeSpecs={"profiles": [runtime_profile]},
+                runtimeSpecs={"profiles": [item.model_dump(by_alias=True, mode="json") for item in runtime_profiles]},
                 tradePlan={},
                 runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
                 uiLayout=workflow.layout,
@@ -1571,15 +1722,7 @@ class StrategyStudioService:
                 exportedBy="strategy-studio-service",
                 releaseNotes=release_notes,
             ),
-            compatibilityReports=[
-                StrategySpecCompatibilityReport(
-                    runtimeFamily="strategy-spec-service",
-                    runtimeVersion="spec.v2",
-                    compatible=True,
-                    warnings=[],
-                    issues=[],
-                )
-            ],
+            compatibilityReports=compatibility_reports,
         )
 
     @staticmethod
@@ -2062,6 +2205,17 @@ class StrategyStudioService:
             message = "; ".join(item.message for item in blocking_issues)
             raise ValueError(f"strategy spec validation failed: {message}")
         workflow = self._resolve_selected_workflow(workspace)
+        compatibility = self.check_runtime_compatibility(
+            StrategyStudioCompatibilityCheckRequest(
+                workspace=workspace,
+                workflowId=workflow.workflow_id,
+                runtimeProfileKey=request.runtime_profile_key,
+            )
+        )
+        if not compatibility.compatible:
+            raise ValueError(
+                "runtime compatibility check failed: " + "; ".join(compatibility.issues)
+            )
         latest = self._latest_spec_deployment(workspace, workflow_id=workflow.workflow_id)
         deploy_version = (latest.deploy_version + 1) if latest is not None else 1
         deployed_at = datetime.now(UTC).isoformat()

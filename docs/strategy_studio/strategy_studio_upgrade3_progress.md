@@ -9,6 +9,12 @@
 ### 已完成
 
 - `strategy_spec_service` 已存在，`healthz / readyz / service-info` 已落地。
+- `strategy_spec_service` 已有：
+  - bundle import
+  - package/version 查询
+  - 手动 check updates / install update
+  - deployment create / list / detail / start / stop
+  - runtime events / runtime summary / performance summary 的最小 API
 - `frontend-studio` 已存在独立前端目录、独立脚本与独立构建链路。
 - `frontend-studio` 已接入真实 `strategy_studio_service` API，而不是静态 mock。
 - 云端前端已经支持：
@@ -32,6 +38,8 @@
   - release package/version 的列表/详情入口
   - release bundle 详情查看：`manifest / release metadata / compatibility reports / compile diagnostics / normalized spec / compiled spec`
   - runtime summary / deployment 的列表/详情入口
+  - runtime profile registry / compatibility-check API 与前端联调
+  - 发布前 runtime compatibility 检查与前端阻断式 publish 逻辑
   - 基于 `@xyflow/react` 的可视化 DAG 画布
   - 节点拖放插入、节点删除、节点位置持久化、自动布局
   - 画布直接连线 + edge 新增 / 删除前端操作面
@@ -60,8 +68,8 @@
 - stage job 目前是前端可触发/查看结果，但还不是完整的执行编排工作台。
 - workflow 详情里的 node 级 definition / input mapping / output contract 仍未拆成更细的三级详情页。
 - artifact 图表已有轻量图形化面板，但还不是最终完整的数据分析看板。
-- release bundle 已可查看 metadata / compatibility / compile diagnostics / normalized spec / compiled spec，但还没有做到最终的导出前阻断式兼容性检查工作流。
-- normalized spec diff 仍未实现，runtime compatibility 预检查也还没有形成更细的独立 drill-down 视图。
+- release bundle 已可查看 metadata / compatibility / compile diagnostics / normalized spec / compiled spec，且已接入基本的导出前 runtime compatibility 阻断链路，但还没有形成更细的 compatibility drill-down / 矩阵说明 / 差异解释视图。
+- normalized spec diff 仍未实现。
 
 ### 云端后端
 
@@ -69,14 +77,14 @@
 - `package / version / compile diagnostics / compatibility / export` 仍然混在现有 workflow-release 语义里，没有完全按文档拆到最终目标接口。
 - 云端 preview / simulation 虽已有运行基础，但还没有完整对齐文档中的 `preview run / simulation run / artifacts / parameter sweep` 独立产品形态。
 - `parquet_market_data_adapter` 的独立云端数据适配层没有按升级 3 文档完全成型。
-- runtime profile registry / compatibility-check API / export bundle 正式阻断链路还没有完整闭环。
+- runtime profile registry / compatibility-check API / export bundle 基本阻断链路已打通，但还不是最终的 package/version 专属正式模型。
 - package manifest / normalized spec / compiled spec / release metadata 还没有全部提升为云端正式一等对象。
 
 ### 本地运行域
 
 - 本地主前端还没有完全收缩到 `SPEC Packages / Deployment Manager / Runtime Events / Performance` 最小集合。
-- `strategy_spec_service` 还没有完成 deployment / runtime / performance 闭环。
-- 云端 bundle 导出、本地导入、手动检查更新、安装指定版本、切换 deployment 的端到端流程还未完全打通。
+- `strategy_spec_service` 已有最小 deployment / runtime / performance API，但还没有接入真实 runtime 执行、deployment heartbeat、performance 聚合与 position_group 归因。
+- 云端 bundle 导出、本地导入、手动检查更新、安装指定版本、切换 deployment 的端到端流程已具备后端骨架，但还未完全打通真实运行链路。
 - 本地与云端之间的手动更新检查、指定版本安装、兼容性提示，还没有在主程序前端形成用户界面。
 
 ## 3. 下一步建议顺序
@@ -86,8 +94,8 @@
 1. 把 `frontend-studio` 的 designer 从“基础 React Flow 编辑器”推进到“接近主前端 studio 的完整编排器”。
 2. 把 stage job 工作台做成完整的执行编排视图，而不是当前的 stage 卡片触发器。
 3. 完成 preset 管理闭环，尤其是导入 / 更新 / 删除。
-4. 把 stage job 从触发器升级为完整编排工作台。
-5. 再把 release compatibility 做成阻断式工作流，并进入 `strategy_spec_service` 的 deployment / runtime / performance 闭环。
+4. 继续把 stage job 从当前列表/详情推进到完整编排工作台。
+5. 继续把 `strategy_spec_service` 从最小 deployment 状态管理推进到真实 runtime / heartbeat / performance 闭环，并补本地主前端的 `SPEC Packages / Deployment Manager / Runtime Events / Performance`。
 
 ## 4. 本轮结论
 

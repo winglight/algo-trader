@@ -46,7 +46,10 @@ from .schemas import (
     StrategyStudioArtifactPreviewResponse,
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactChartResponse,
+    StrategyStudioCompatibilityCheckRequest,
+    StrategyStudioCompatibilityCheckResponse,
     StrategyStudioRuntimeSummaryResponse,
+    StrategyStudioRuntimeProfileListResponse,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
@@ -293,6 +296,30 @@ async def deploy_strategy_spec(
         return await _get_service(request).deploy_strategy_spec(payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/strategy-studio/runtime/profiles",
+    response_model=StrategyStudioRuntimeProfileListResponse,
+)
+async def list_runtime_profiles(request: Request) -> StrategyStudioRuntimeProfileListResponse:
+    return _get_service(request).list_runtime_profiles()
+
+
+@router.post(
+    "/strategy-studio/spec/compatibility-check",
+    response_model=StrategyStudioCompatibilityCheckResponse,
+)
+async def check_runtime_compatibility(
+    request: Request,
+    payload: StrategyStudioCompatibilityCheckRequest,
+) -> StrategyStudioCompatibilityCheckResponse:
+    try:
+        return _get_service(request).check_runtime_compatibility(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Runtime profile or workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

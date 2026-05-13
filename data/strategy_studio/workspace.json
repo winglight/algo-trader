@@ -3,6 +3,8 @@
   "items": [
     {
       "workspaceId": "strategy-studio-20260424093842-7fbb6c",
+      "ownerUserId": "guest",
+      "tenantId": "public-cloud",
       "name": "Trend Coded Signal",
       "strategyName": "Trend Coded Signal",
       "notes": null,
@@ -582,10 +584,10 @@
           "tickerCacheKeyTemplate": "md:ticker:{symbol}",
           "domCacheKeyTemplate": "md:dom:{symbol}"
         },
-        "specHash": "38bb175b085a490d59ea8779e84c9f1c91dbb2d47410bd2c61e61120b3350cdf"
+        "specHash": "c8b886b12ef9b424f7e0b366c5f9f92ee1c8dacc95b064fbcc2e1c8fd3c4d404"
       },
-      "strategySpecHash": "98646915512b18bbf1c5d36e2e62e8553781784f03125ed1e5657044360201eb",
-      "strategySpecUpdatedAt": "2026-05-13T12:02:52.162206+00:00",
+      "strategySpecHash": "c8b886b12ef9b424f7e0b366c5f9f92ee1c8dacc95b064fbcc2e1c8fd3c4d404",
+      "strategySpecUpdatedAt": "2026-05-13T12:40:47.841817+00:00",
       "specDeployments": [
         {
           "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-wf-8cc432676c-0002",
@@ -1466,6 +1468,8 @@
     },
     {
       "workspaceId": "strategy-studio-20260424122950-c8a04c",
+      "ownerUserId": "guest",
+      "tenantId": "public-cloud",
       "name": "Stock Swing Trend Breakout Research",
       "strategyName": "Stock Swing Trend Breakout Research",
       "notes": null,
@@ -26847,6 +26851,8 @@
     },
     {
       "workspaceId": "strategy-studio-20260513062037-7052df",
+      "ownerUserId": "guest",
+      "tenantId": "public-cloud",
       "name": "TrendTracker Strategy Workflow",
       "strategyName": "TrendTracker Strategy Workflow",
       "notes": null,
@@ -27348,5 +27354,5 @@
       "specDeployments": []
     }
   ],
-  "updatedAt": "2026-05-13T12:02:52.163054+00:00"
+  "updatedAt": "2026-05-13T12:40:47.842062+00:00"
 }

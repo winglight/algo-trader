@@ -78,12 +78,32 @@ class StrategySpecRepository(BaseRepository):
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 package_id BIGINT UNSIGNED NULL,
                 version_id BIGINT UNSIGNED NULL,
+                deployment_id BIGINT UNSIGNED NULL,
                 event_scope VARCHAR(64) NOT NULL,
                 event_type VARCHAR(64) NOT NULL,
                 event_name VARCHAR(128) NOT NULL,
                 severity VARCHAR(16) NOT NULL DEFAULT 'info',
                 payload_json LONGTEXT NULL,
                 occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS strategy_deployments (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                package_id BIGINT UNSIGNED NOT NULL,
+                version_id BIGINT UNSIGNED NOT NULL,
+                runtime_profile_key VARCHAR(128) NOT NULL,
+                status VARCHAR(32) NOT NULL DEFAULT 'draft',
+                symbol_override VARCHAR(64) NULL,
+                runtime_override_json LONGTEXT NULL,
+                compatibility_snapshot_json LONGTEXT NULL,
+                deployment_validation_json LONGTEXT NULL,
+                started_at DATETIME NULL,
+                stopped_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             )
             """
         )
@@ -366,6 +386,7 @@ class StrategySpecRepository(BaseRepository):
         *,
         package_id: int | None,
         version_id: int | None,
+        deployment_id: int | None = None,
         event_scope: str,
         event_type: str,
         event_name: str,
@@ -375,12 +396,13 @@ class StrategySpecRepository(BaseRepository):
         await self.execute(
             """
             INSERT INTO spec_runtime_events (
-                package_id, version_id, event_scope, event_type, event_name, severity, payload_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                package_id, version_id, deployment_id, event_scope, event_type, event_name, severity, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 package_id,
                 version_id,
+                deployment_id,
                 event_scope,
                 event_type,
                 event_name,
@@ -415,6 +437,167 @@ class StrategySpecRepository(BaseRepository):
             "latest_spec_hash": row.get("latest_spec_hash"),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
+        }
+
+    async def create_deployment(
+        self,
+        *,
+        package_id: int,
+        version_id: int,
+        runtime_profile_key: str,
+        symbol_override: str | None,
+        runtime_override: dict[str, Any],
+        compatibility_snapshot: dict[str, Any],
+        deployment_validation: dict[str, Any],
+    ) -> dict[str, Any]:
+        result = await self.execute(
+            """
+            INSERT INTO strategy_deployments (
+                package_id, version_id, runtime_profile_key, status, symbol_override,
+                runtime_override_json, compatibility_snapshot_json, deployment_validation_json
+            ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?)
+            """,
+            (
+                package_id,
+                version_id,
+                runtime_profile_key,
+                symbol_override,
+                self._dump_json(runtime_override),
+                self._dump_json(compatibility_snapshot),
+                self._dump_json(deployment_validation),
+            ),
+        )
+        deployment_id = int(result.lastrowid or 0)
+        return await self.get_deployment(deployment_id)  # type: ignore[return-value]
+
+    async def list_deployments(self) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            """
+            SELECT
+                d.id,
+                d.package_id,
+                d.version_id,
+                p.package_key,
+                v.version_label,
+                d.runtime_profile_key,
+                d.status,
+                d.symbol_override,
+                d.compatibility_snapshot_json,
+                d.deployment_validation_json,
+                d.created_at,
+                d.updated_at,
+                d.started_at,
+                d.stopped_at
+            FROM strategy_deployments d
+            INNER JOIN strategy_packages p ON p.id = d.package_id
+            INNER JOIN strategy_package_versions v ON v.id = d.version_id
+            ORDER BY d.updated_at DESC, d.id DESC
+            """
+        )
+        return [self._hydrate_deployment_row(row) for row in rows]
+
+    async def get_deployment(self, deployment_id: int) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT
+                d.id,
+                d.package_id,
+                d.version_id,
+                p.package_key,
+                v.version_label,
+                d.runtime_profile_key,
+                d.status,
+                d.symbol_override,
+                d.compatibility_snapshot_json,
+                d.deployment_validation_json,
+                d.created_at,
+                d.updated_at,
+                d.started_at,
+                d.stopped_at
+            FROM strategy_deployments d
+            INNER JOIN strategy_packages p ON p.id = d.package_id
+            INNER JOIN strategy_package_versions v ON v.id = d.version_id
+            WHERE d.id = ?
+            """,
+            (deployment_id,),
+        )
+        return None if row is None else self._hydrate_deployment_row(row)
+
+    async def update_deployment_status(self, deployment_id: int, *, status: str) -> dict[str, Any] | None:
+        if status == "running":
+            await self.execute(
+                """
+                UPDATE strategy_deployments
+                SET status = 'running', started_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (deployment_id,),
+            )
+        else:
+            await self.execute(
+                """
+                UPDATE strategy_deployments
+                SET status = ?, stopped_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (status, deployment_id),
+            )
+        return await self.get_deployment(deployment_id)
+
+    async def list_runtime_events(self, *, deployment_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if deployment_id is None:
+            rows = await self.fetch_all(
+                """
+                SELECT id, package_id, version_id, deployment_id, event_scope, event_type, event_name, severity, payload_json, occurred_at
+                FROM spec_runtime_events
+                ORDER BY occurred_at DESC, id DESC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+        else:
+            rows = await self.fetch_all(
+                """
+                SELECT id, package_id, version_id, deployment_id, event_scope, event_type, event_name, severity, payload_json, occurred_at
+                FROM spec_runtime_events
+                WHERE deployment_id = ?
+                ORDER BY occurred_at DESC, id DESC
+                LIMIT ?
+                """,
+                (deployment_id, limit),
+            )
+        return [self._hydrate_runtime_event_row(row) for row in rows]
+
+    def _hydrate_deployment_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "deployment_id": int(row["id"]),
+            "package_id": int(row["package_id"]),
+            "version_id": int(row["version_id"]),
+            "package_key": str(row["package_key"]),
+            "version_label": str(row["version_label"]),
+            "runtime_profile_key": str(row["runtime_profile_key"]),
+            "status": str(row["status"]),
+            "symbol_override": row.get("symbol_override"),
+            "compatibility_snapshot": self._load_json(row.get("compatibility_snapshot_json")),
+            "deployment_validation": self._load_json(row.get("deployment_validation_json")),
+            "created_at": self._stringify_datetime(row.get("created_at")),
+            "updated_at": self._stringify_datetime(row.get("updated_at")),
+            "started_at": self._stringify_datetime(row.get("started_at")),
+            "stopped_at": self._stringify_datetime(row.get("stopped_at")),
+        }
+
+    def _hydrate_runtime_event_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "package_id": int(row["package_id"]) if row.get("package_id") is not None else None,
+            "version_id": int(row["version_id"]) if row.get("version_id") is not None else None,
+            "deployment_id": int(row["deployment_id"]) if row.get("deployment_id") is not None else None,
+            "event_scope": str(row["event_scope"]),
+            "event_type": str(row["event_type"]),
+            "event_name": str(row["event_name"]),
+            "severity": str(row["severity"]),
+            "payload": self._load_json(row.get("payload_json")),
+            "occurred_at": self._stringify_datetime(row.get("occurred_at")),
         }
 
     def _hydrate_version_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -452,6 +635,20 @@ class StrategySpecRepository(BaseRepository):
     @staticmethod
     def _dump_json(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+    @staticmethod
+    def _load_json(value: Any) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if isinstance(value, dict):
+            return dict(value)
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                return {}
+            return dict(parsed) if isinstance(parsed, dict) else {}
+        return {}
 
     @staticmethod
     def _parse_utc_datetime(value: str | None) -> str | None:

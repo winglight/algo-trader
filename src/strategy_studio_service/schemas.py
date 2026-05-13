@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from src.common.schemas import StrategySpecDocument
+from src.common.schemas import StrategySpecCompatibilityReport, StrategySpecDocument, StrategySpecRuntimeProfile
 
 STRATEGY_STUDIO_SPEC_TEMPLATE_ID = "stage_graph_spec"
 _LEGACY_STRATEGY_STUDIO_TEMPLATE_IDS = {"strategy_studio_signal"}
@@ -1008,6 +1008,7 @@ class StrategyStudioStrategySpecDeployRequest(BaseModel):
     workspace: StrategyStudioWorkspace | None = None
     workflow_id: str | None = Field(default=None, alias="workflowId")
     change_note: str | None = Field(default=None, alias="changeNote")
+    runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
 
 
 class StrategyStudioStrategySpecDeployResponse(BaseModel):
@@ -1023,6 +1024,32 @@ class StrategyStudioSpecDeploymentListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     items: list[StrategyStudioSpecDeploymentRecord] = Field(default_factory=list)
+
+
+class StrategyStudioRuntimeProfileListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategySpecRuntimeProfile] = Field(default_factory=list)
+
+
+class StrategyStudioCompatibilityCheckRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workspace: StrategyStudioWorkspace | None = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
+
+
+class StrategyStudioCompatibilityCheckResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workspace_id: str = Field(alias="workspaceId")
+    workflow_id: str = Field(alias="workflowId")
+    runtime_profile: StrategySpecRuntimeProfile = Field(alias="runtimeProfile")
+    compatible: bool
+    issues: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+    reports: list[StrategySpecCompatibilityReport] = Field(default_factory=list)
 
 
 class StrategyStudioReleasePackageSummary(BaseModel):

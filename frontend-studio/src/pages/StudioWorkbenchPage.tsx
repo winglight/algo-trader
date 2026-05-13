@@ -17,6 +17,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   buildReleaseBundleUrl,
+  checkRuntimeCompatibility,
   createWorkflow,
   createWorkflowFromPreset,
   deletePreset,
@@ -32,6 +33,7 @@ import {
   fetchReleaseBundle,
   fetchReleasePackages,
   fetchReleaseVersions,
+  fetchRuntimeProfiles,
   fetchRuntimeSummary,
   fetchSpecDeployments,
   fetchSpecSummary,
@@ -57,9 +59,11 @@ import {
   type StudioPresetImportResponse,
   type StudioPresetSummary,
   type StudioPresetValidateResponse,
+  type StudioCompatibilityCheckResponse,
   type StudioReleaseBundle,
   type StudioReleasePackageSummary,
   type StudioReleaseVersionSummary,
+  type StudioRuntimeProfile,
   type StudioRuntimeSummaryResponse,
   type StudioSpecDeploymentRecord,
   type StudioSpecSummaryResponse,
@@ -464,6 +468,9 @@ function StudioWorkbenchPage() {
 
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
   const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
+  const [runtimeProfiles, setRuntimeProfiles] = useState<StudioRuntimeProfile[]>([]);
+  const [selectedRuntimeProfileKey, setSelectedRuntimeProfileKey] = useState<string>('algo-trader-local-default');
+  const [compatibilityResult, setCompatibilityResult] = useState<StudioCompatibilityCheckResponse | null>(null);
   const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
@@ -479,10 +486,16 @@ function StudioWorkbenchPage() {
   const [stageJobs, setStageJobs] = useState<Record<string, StudioStageJobStatusResponse>>({});
 
   const [detailTab, setDetailTab] = useState<WorkflowDetailTab>('designer');
+  const [selectedStageId, setSelectedStageId] = useState<StageId>('screener');
   const [nodeConfigText, setNodeConfigText] = useState('{}');
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
   const [deployNote, setDeployNote] = useState('');
+  const [isPrimaryRailCollapsed, setIsPrimaryRailCollapsed] = useState(false);
+  const [isCreateWorkflowOpen, setIsCreateWorkflowOpen] = useState(false);
+  const [isWorkflowMetaEditing, setIsWorkflowMetaEditing] = useState(false);
+  const [isRegistryCollapsed, setIsRegistryCollapsed] = useState(false);
+  const [isNodeDetailCollapsed, setIsNodeDetailCollapsed] = useState(false);
   const [edgeDraft, setEdgeDraft] = useState({
     fromNodeId: '',
     toNodeId: '',
@@ -493,6 +506,7 @@ function StudioWorkbenchPage() {
   const [creatingWorkflow, setCreatingWorkflow] = useState(false);
   const [savingWorkflow, setSavingWorkflow] = useState(false);
   const [deploying, setDeploying] = useState(false);
+  const [checkingCompatibility, setCheckingCompatibility] = useState(false);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const [debuggingNode, setDebuggingNode] = useState(false);
   const [installingPresetId, setInstallingPresetId] = useState<string | null>(null);
@@ -527,6 +541,22 @@ function StudioWorkbenchPage() {
     [nodeRegistry, selectedEditorNode]
   );
   const selectedReleaseMetadata = releaseBundle?.releaseMetadata ?? null;
+  const selectedStageState = stageJobs[selectedStageId];
+  const groupedNodeRegistry = useMemo(() => {
+    const groups = new Map<string, StudioNodeRegistryResponse['items']>();
+    nodeRegistry.forEach((item) => {
+      const key = item.category?.trim() || 'general';
+      const current = groups.get(key) ?? [];
+      current.push(item);
+      groups.set(key, current);
+    });
+    return Array.from(groups.entries())
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([category, items]) => ({
+        category,
+        items: [...items].sort((left, right) => left.title.localeCompare(right.title))
+      }));
+  }, [nodeRegistry]);
   const releaseManifestMetadata = useMemo(() => {
     const manifest = releaseBundle?.manifest;
     if (!manifest || typeof manifest !== 'object') {
@@ -552,12 +582,13 @@ function StudioWorkbenchPage() {
   );
 
   const refreshBase = useCallback(async () => {
-    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse] = await Promise.all([
+    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
       fetchActiveWorkspace(),
       fetchWorkflows(),
       fetchPresets(),
       fetchReleasePackages(),
-      fetchNodeRegistry()
+      fetchNodeRegistry(),
+      fetchRuntimeProfiles()
     ]);
 
     const effectiveWorkspace = workspaceResponse.workspace;
@@ -584,6 +615,12 @@ function StudioWorkbenchPage() {
     setPresets(presetResponse.items);
     setReleasePackages(releaseResponse.items);
     setNodeRegistry(registryResponse.items);
+    setRuntimeProfiles(runtimeProfileResponse.items);
+    setSelectedRuntimeProfileKey((previous) =>
+      runtimeProfileResponse.items.some((item) => item.profileKey === previous)
+        ? previous
+        : runtimeProfileResponse.items[0]?.profileKey ?? 'algo-trader-local-default'
+    );
     nodeRegistryRef.current = registryResponse.items;
     setSpecSummary(specResponse);
     setDeployments(deploymentResponse.items);
@@ -1220,7 +1257,8 @@ function StudioWorkbenchPage() {
     try {
       await deploySpec({
         workflowId: selectedWorkflowId,
-        changeNote: deployNote.trim() || null
+        changeNote: deployNote.trim() || null,
+        runtimeProfileKey: selectedRuntimeProfileKey
       });
       setDeployNote('');
       await refreshBase();
@@ -1230,6 +1268,33 @@ function StudioWorkbenchPage() {
       setDeploying(false);
     }
   };
+
+  const handleCheckCompatibility = useCallback(async () => {
+    if (!selectedWorkflowId) {
+      return;
+    }
+    setCheckingCompatibility(true);
+    setError(null);
+    try {
+      const response = await checkRuntimeCompatibility({
+        workflowId: selectedWorkflowId,
+        runtimeProfileKey: selectedRuntimeProfileKey
+      });
+      setCompatibilityResult(response);
+    } catch (compatibilityError) {
+      setError(compatibilityError instanceof Error ? compatibilityError.message : 'Failed to check runtime compatibility');
+    } finally {
+      setCheckingCompatibility(false);
+    }
+  }, [selectedRuntimeProfileKey, selectedWorkflowId]);
+
+  useEffect(() => {
+    if (!selectedWorkflowId || !selectedRuntimeProfileKey) {
+      setCompatibilityResult(null);
+      return;
+    }
+    void handleCheckCompatibility();
+  }, [handleCheckCompatibility, selectedRuntimeProfileKey, selectedWorkflowId]);
 
   const handleStartStageJob = async (stageId: StageId, action: 'collect' | 'analyze') => {
     if (!workflowDraft) {
@@ -1427,7 +1492,12 @@ function StudioWorkbenchPage() {
           <button type="button" className={styles.secondaryButton} onClick={handleRunWorkflow} disabled={runningWorkflow}>
             {runningWorkflow ? 'Queueing...' : 'Run Workflow'}
           </button>
-          <button type="button" className={styles.primaryButton} onClick={handleDeploy} disabled={deploying}>
+          <button
+            type="button"
+            className={styles.primaryButton}
+            onClick={handleDeploy}
+            disabled={deploying || (compatibilityResult !== null && !compatibilityResult.compatible)}
+          >
             {deploying ? 'Publishing...' : 'Publish SPEC'}
           </button>
         </div>
@@ -1440,31 +1510,63 @@ function StudioWorkbenchPage() {
           placeholder="Release note"
         />
       </div>
-      <div className={styles.canvasLayout}>
-        <div className={styles.registryRail}>
-          <div className={styles.registryTitle}>Node Registry</div>
-          <div className={styles.registryList}>
-            {nodeRegistry.map((definition) => (
-              <div
-                key={definition.nodeType}
-                className={styles.registryItem}
-                draggable
-                onDragStart={(event) => {
-                  event.dataTransfer.setData(
-                    'application/strategy-studio-node',
-                    JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
-                  );
-                }}
-              >
-                <strong>{definition.title}</strong>
-                <span>{definition.category}</span>
-                <span>{definition.description}</span>
-                <button type="button" className={styles.linkButton} onClick={() => insertRegistryNode(definition.nodeType)}>
-                  Insert
-                </button>
-              </div>
-            ))}
+      <div
+        className={clsx(
+          styles.canvasLayout,
+          isRegistryCollapsed && styles.canvasLayoutRegistryCollapsed,
+          isNodeDetailCollapsed && styles.canvasLayoutDetailCollapsed,
+          isRegistryCollapsed && isNodeDetailCollapsed && styles.canvasLayoutBothCollapsed
+        )}
+      >
+        <div className={clsx(styles.registryRail, isRegistryCollapsed && styles.sidePanelCollapsed)}>
+          <div className={styles.panelHeader}>
+            {!isRegistryCollapsed ? <div className={styles.registryTitle}>Node Registry</div> : null}
+            <button
+              type="button"
+              className={styles.panelToggle}
+              onClick={() => setIsRegistryCollapsed((current) => !current)}
+            >
+              {isRegistryCollapsed ? '>>' : '<<'}
+            </button>
           </div>
+          {!isRegistryCollapsed ? (
+            <div className={styles.registryList}>
+              {groupedNodeRegistry.map((group) => (
+                <div key={group.category} className={styles.registryGroup}>
+                  <div className={styles.registryGroupHeader}>{group.category}</div>
+                  <div className={styles.registryGroupList}>
+                    {group.items.map((definition) => (
+                      <div
+                        key={definition.nodeType}
+                        className={styles.registryItem}
+                        draggable
+                        onDragStart={(event) => {
+                          event.dataTransfer.setData(
+                            'application/strategy-studio-node',
+                            JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
+                          );
+                        }}
+                      >
+                        <div className={styles.registryItemHeader}>
+                          <strong>{definition.title}</strong>
+                          <button
+                            type="button"
+                            className={styles.iconButton}
+                            onClick={() => insertRegistryNode(definition.nodeType)}
+                            aria-label={`Insert ${definition.title}`}
+                          >
+                            +
+                          </button>
+                        </div>
+                        <span>{definition.nodeType}</span>
+                        <span>{definition.description}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
         <div
           ref={flowWrapperRef}
@@ -1472,7 +1574,7 @@ function StudioWorkbenchPage() {
           onDragOver={(event) => event.preventDefault()}
           onDrop={handleFlowDrop}
         >
-            <ReactFlow
+          <ReactFlow
             nodes={flowNodes.map((node) => ({
               ...node,
               selected: selectedEditorNodeId === node.id,
@@ -1482,13 +1584,12 @@ function StudioWorkbenchPage() {
               }
             }))}
             edges={flowEdges}
-            fitView
-              onInit={((instance: unknown) => {
-                flowInstanceRef.current = instance as ReactFlowInstance;
-              }) as never}
-              onNodesChange={handleFlowNodesChange}
-              onConnect={handleFlowConnect}
-              onNodeClick={(_event: unknown, node: ReactFlowNode<FlowNodeData>) => setSelectedEditorNodeId(node.id)}
+            onInit={((instance: unknown) => {
+              flowInstanceRef.current = instance as ReactFlowInstance;
+            }) as never}
+            onNodesChange={handleFlowNodesChange}
+            onConnect={handleFlowConnect}
+            onNodeClick={(_event: unknown, node: ReactFlowNode<FlowNodeData>) => setSelectedEditorNodeId(node.id)}
             connectionLineType={ConnectionLineType.SmoothStep}
             defaultEdgeOptions={{
               type: 'smoothstep',
@@ -1505,99 +1606,112 @@ function StudioWorkbenchPage() {
             Drag node cards from the registry into the canvas, connect nodes directly on the board, and move nodes to persist layout.
           </div>
         </div>
-        <div className={styles.nodeDetailPanel}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <div className={styles.sectionEyebrow}>Node Detail</div>
-              <h3 className={styles.sectionTitle}>{selectedEditorNode?.title ?? 'Select a node'}</h3>
-            </div>
+        <div className={clsx(styles.nodeDetailPanel, isNodeDetailCollapsed && styles.sidePanelCollapsed)}>
+          <div className={styles.panelHeader}>
+            {!isNodeDetailCollapsed ? (
+              <div>
+                <div className={styles.sectionEyebrow}>Node Detail</div>
+                <h3 className={styles.sectionTitle}>{selectedEditorNode?.title ?? 'Select a node'}</h3>
+              </div>
+            ) : null}
+            <button
+              type="button"
+              className={styles.panelToggle}
+              onClick={() => setIsNodeDetailCollapsed((current) => !current)}
+            >
+              {isNodeDetailCollapsed ? '>>' : '<<'}
+            </button>
           </div>
-          {selectedEditorNode ? (
+          {!isNodeDetailCollapsed ? (
             <>
-              <div className={styles.metaRow}>
-                <span>{selectedEditorNode.type}</span>
-                <span>{selectedEditorNodeDefinition?.category ?? 'uncategorized'}</span>
-                <span>{selectedEditorNode.enabled ? 'enabled' : 'disabled'}</span>
-              </div>
-              <textarea
-                className={styles.configEditor}
-                value={nodeConfigText}
-                onChange={(event) => setNodeConfigText(event.target.value)}
-                spellCheck={false}
-              />
-              <div className={styles.cardActions}>
-                <button type="button" className={styles.secondaryButton} onClick={handleApplyNodeConfig}>
-                  Apply Config
-                </button>
-                <button type="button" className={styles.secondaryButton} onClick={handleDebugNode} disabled={debuggingNode}>
-                  {debuggingNode ? 'Debugging...' : 'Debug Node'}
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className={styles.empty}>Select a node from the canvas.</div>
-          )}
-          <div className={styles.edgeEditor}>
-            <div className={styles.sectionEyebrow}>Edges</div>
-            <div className={styles.formGrid}>
-              <select
-                className={styles.formInput}
-                value={edgeDraft.fromNodeId}
-                onChange={(event) => setEdgeDraft((current) => ({ ...current, fromNodeId: event.target.value }))}
-              >
-                <option value="">From node</option>
-                {workflowDraft.nodes.map((node) => (
-                  <option key={node.nodeId} value={node.nodeId}>
-                    {node.nodeId}
-                  </option>
-                ))}
-              </select>
-              <select
-                className={styles.formInput}
-                value={edgeDraft.toNodeId}
-                onChange={(event) => setEdgeDraft((current) => ({ ...current, toNodeId: event.target.value }))}
-              >
-                <option value="">To node</option>
-                {workflowDraft.nodes.map((node) => (
-                  <option key={node.nodeId} value={node.nodeId}>
-                    {node.nodeId}
-                  </option>
-                ))}
-              </select>
-              <input
-                className={styles.formInput}
-                value={edgeDraft.toInputKey}
-                onChange={(event) => setEdgeDraft((current) => ({ ...current, toInputKey: event.target.value }))}
-                placeholder="Target input key"
-              />
-              <input
-                className={styles.formInput}
-                value={edgeDraft.fromPath}
-                onChange={(event) => setEdgeDraft((current) => ({ ...current, fromPath: event.target.value }))}
-                placeholder="Source path"
-              />
-            </div>
-            <div className={styles.cardActions}>
-              <button type="button" className={styles.secondaryButton} onClick={handleAddEdge}>
-                Add Edge
-              </button>
-            </div>
-            <div className={styles.edgeList}>
-              {workflowDraft.edges.map((edge, index) => (
-                <div key={`${edge.fromNodeId}-${edge.toNodeId}-${edge.toInputKey}-${index}`} className={styles.edgeItem}>
-                  <div>
-                    <strong>{edge.fromNodeId}</strong>
-                    <span>
-                      {edge.fromPath || DEFAULT_EDGE_PATH} {'->'} {edge.toNodeId}.{edge.toInputKey}
-                    </span>
+              {selectedEditorNode ? (
+                <>
+                  <div className={styles.metaRow}>
+                    <span>{selectedEditorNode.type}</span>
+                    <span>{selectedEditorNodeDefinition?.category ?? 'uncategorized'}</span>
+                    <span>{selectedEditorNode.enabled ? 'enabled' : 'disabled'}</span>
                   </div>
-                  <button type="button" className={styles.linkButton} onClick={() => handleDeleteEdge(index)}>
-                    Remove
+                  <textarea
+                    className={styles.configEditor}
+                    value={nodeConfigText}
+                    onChange={(event) => setNodeConfigText(event.target.value)}
+                    spellCheck={false}
+                  />
+                  <div className={styles.cardActions}>
+                    <button type="button" className={styles.secondaryButton} onClick={handleApplyNodeConfig}>
+                      Apply Config
+                    </button>
+                    <button type="button" className={styles.secondaryButton} onClick={handleDebugNode} disabled={debuggingNode}>
+                      {debuggingNode ? 'Debugging...' : 'Debug Node'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className={styles.empty}>Select a node from the canvas.</div>
+              )}
+              <div className={styles.edgeEditor}>
+                <div className={styles.sectionEyebrow}>Edges</div>
+                <div className={styles.formGrid}>
+                  <select
+                    className={styles.formInput}
+                    value={edgeDraft.fromNodeId}
+                    onChange={(event) => setEdgeDraft((current) => ({ ...current, fromNodeId: event.target.value }))}
+                  >
+                    <option value="">From node</option>
+                    {workflowDraft.nodes.map((node) => (
+                      <option key={node.nodeId} value={node.nodeId}>
+                        {node.nodeId}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className={styles.formInput}
+                    value={edgeDraft.toNodeId}
+                    onChange={(event) => setEdgeDraft((current) => ({ ...current, toNodeId: event.target.value }))}
+                  >
+                    <option value="">To node</option>
+                    {workflowDraft.nodes.map((node) => (
+                      <option key={node.nodeId} value={node.nodeId}>
+                        {node.nodeId}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className={styles.formInput}
+                    value={edgeDraft.toInputKey}
+                    onChange={(event) => setEdgeDraft((current) => ({ ...current, toInputKey: event.target.value }))}
+                    placeholder="Target input key"
+                  />
+                  <input
+                    className={styles.formInput}
+                    value={edgeDraft.fromPath}
+                    onChange={(event) => setEdgeDraft((current) => ({ ...current, fromPath: event.target.value }))}
+                    placeholder="Source path"
+                  />
+                </div>
+                <div className={styles.cardActions}>
+                  <button type="button" className={styles.secondaryButton} onClick={handleAddEdge}>
+                    Add Edge
                   </button>
                 </div>
-              ))}
-            </div>
-          </div>
+                <div className={styles.edgeList}>
+                  {workflowDraft.edges.map((edge, index) => (
+                    <div key={`${edge.fromNodeId}-${edge.toNodeId}-${edge.toInputKey}-${index}`} className={styles.edgeItem}>
+                      <div>
+                        <strong>{edge.fromNodeId}</strong>
+                        <span>
+                          {edge.fromPath || DEFAULT_EDGE_PATH} {'->'} {edge.toNodeId}.{edge.toInputKey}
+                        </span>
+                      </div>
+                      <button type="button" className={styles.linkButton} onClick={() => handleDeleteEdge(index)}>
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : null}
         </div>
       </div>
     </div>
@@ -1634,142 +1748,237 @@ function StudioWorkbenchPage() {
       </div>
 
       <div className={styles.workflowMetaPanel}>
-        <div className={styles.formGrid}>
-          <input
-            className={styles.formInput}
-            value={workflowDraft?.name ?? ''}
-            onChange={(event) =>
-              updateWorkflowDraft((current) => ({
-                ...current,
-                name: event.target.value
-              }))
-            }
-            placeholder="Workflow name"
-          />
-          <input
-            className={styles.formInput}
-            value={workflowDraft?.description ?? ''}
-            onChange={(event) =>
-              updateWorkflowDraft((current) => ({
-                ...current,
-                description: event.target.value
-              }))
-            }
-            placeholder="Workflow description"
-          />
-          <input
-            className={styles.formInput}
-            value={workflowDraft?.executionProfile.symbol ?? ''}
-            onChange={(event) =>
-              updateWorkflowDraft((current) => ({
-                ...current,
-                executionProfile: {
-                  ...current.executionProfile,
-                  symbol: event.target.value
-                }
-              }))
-            }
-            placeholder="Primary symbol"
-          />
-          <input
-            className={styles.formInput}
-            value={workflowDraft?.executionProfile.timeframe ?? ''}
-            onChange={(event) =>
-              updateWorkflowDraft((current) => ({
-                ...current,
-                executionProfile: {
-                  ...current.executionProfile,
-                  timeframe: event.target.value
-                }
-              }))
-            }
-            placeholder="Timeframe"
-          />
-          <input
-            className={styles.formInput}
-            value={workflowDraft?.executionProfile.duration ?? ''}
-            onChange={(event) =>
-              updateWorkflowDraft((current) => ({
-                ...current,
-                executionProfile: {
-                  ...current.executionProfile,
-                  duration: event.target.value
-                }
-              }))
-            }
-            placeholder="Duration"
-          />
-          <select
-            className={styles.formInput}
-            value={selectedEditorNodeId ?? ''}
-            onChange={(event) => setSelectedEditorNodeId(event.target.value || null)}
-          >
-            {workflowDraft?.nodes.map((node) => (
-              <option key={node.nodeId} value={node.nodeId}>
-                {node.nodeId} / {node.title}
-              </option>
-            ))}
-          </select>
-        </div>
+        {!isWorkflowMetaEditing ? (
+          <div className={styles.compactMetaStack}>
+            <div className={styles.compactMetaLine}>
+              <span className={styles.compactMetaLabel}>Name</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.name ?? '—'}</strong>
+              <span className={styles.compactMetaLabel}>Symbol</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.executionProfile.symbol ?? '—'}</strong>
+              <span className={styles.compactMetaLabel}>Timeframe</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.executionProfile.timeframe ?? '—'}</strong>
+              <span className={styles.compactMetaLabel}>Duration</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.executionProfile.duration ?? '—'}</strong>
+              <span className={styles.compactMetaLabel}>Mode</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.executionProfile.mode ?? '—'}</strong>
+            </div>
+            <div className={styles.compactMetaLine}>
+              <span className={styles.compactMetaLabel}>Description</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.description ?? '—'}</strong>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.formGrid}>
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.name ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  name: event.target.value
+                }))
+              }
+              placeholder="Workflow name"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.description ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  description: event.target.value
+                }))
+              }
+              placeholder="Workflow description"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.executionProfile.symbol ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  executionProfile: {
+                    ...current.executionProfile,
+                    symbol: event.target.value
+                  }
+                }))
+              }
+              placeholder="Primary symbol"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.executionProfile.timeframe ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  executionProfile: {
+                    ...current.executionProfile,
+                    timeframe: event.target.value
+                  }
+                }))
+              }
+              placeholder="Timeframe"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.executionProfile.duration ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  executionProfile: {
+                    ...current.executionProfile,
+                    duration: event.target.value
+                  }
+                }))
+              }
+              placeholder="Duration"
+            />
+          </div>
+        )}
         <div className={styles.cardActions}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => setIsWorkflowMetaEditing((current) => !current)}
+          >
+            {isWorkflowMetaEditing ? 'Done' : 'Edit'}
+          </button>
           <button type="button" className={styles.secondaryButton} onClick={handleSaveWorkflow} disabled={savingWorkflow || !workflowDraft}>
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
-          </button>
-          <button type="button" className={styles.secondaryButton} onClick={handleValidateWorkflow} disabled={!workflowDraft}>
-            Validate
-          </button>
-          <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings} disabled={!workflowDraft}>
-            Resolve Bindings
           </button>
         </div>
       </div>
 
+      <section className={styles.verificationPanel}>
+        <div className={styles.sectionHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Verification</div>
+            <h3 className={styles.sectionTitle}>Workflow Checks And Repair Loop</h3>
+          </div>
+          <div className={styles.statusRow}>
+            <span className={styles.badge}>{validationResult ? (validationResult.ok ? 'valid' : 'issues') : 'validation idle'}</span>
+            <span className={styles.badge}>{bindingResolution ? 'bindings ready' : 'bindings idle'}</span>
+            <span className={styles.badge}>{compatibilityResult ? (compatibilityResult.compatible ? 'compatible' : 'blocked') : 'compatibility idle'}</span>
+          </div>
+        </div>
+        <div className={styles.verificationToolbar}>
+          <button type="button" className={styles.secondaryButton} onClick={handleValidateWorkflow} disabled={!workflowDraft}>
+            Validate Workflow
+          </button>
+          <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings} disabled={!workflowDraft}>
+            Resolve Bindings
+          </button>
+          <select
+            className={styles.formInput}
+            value={selectedRuntimeProfileKey}
+            onChange={(event) => setSelectedRuntimeProfileKey(event.target.value)}
+          >
+            {runtimeProfiles.map((profile) => (
+              <option key={profile.profileKey} value={profile.profileKey}>
+                {profile.profileKey} / {profile.runtimeFamily}
+              </option>
+            ))}
+          </select>
+          <button type="button" className={styles.secondaryButton} onClick={() => void handleCheckCompatibility()} disabled={checkingCompatibility}>
+            {checkingCompatibility ? 'Checking...' : 'Check Compatibility'}
+          </button>
+        </div>
+        {compatibilityResult && !compatibilityResult.compatible ? (
+          <div className={styles.verificationWarning}>
+            Publish is blocked for runtime profile `{compatibilityResult.runtimeProfile.profileKey}` until compatibility issues are resolved.
+          </div>
+        ) : null}
+      </section>
+
       {detailTab === 'designer' ? designerCanvas : null}
       {detailTab === 'stage-jobs' ? (
         <div className={styles.stageGrid}>
-          {STAGE_ITEMS.map((stage) => {
-            const state = stageJobs[stage.id];
-            return (
-              <article key={stage.id} className={styles.card}>
-                <div className={styles.sectionHeader}>
-                  <div>
-                    <div className={styles.sectionEyebrow}>Stage</div>
-                    <h3 className={styles.sectionTitle}>{stage.label}</h3>
-                  </div>
-                  <span className={styles.badge}>{state?.status ?? 'idle'}</span>
-                </div>
-                <p className={styles.cardText}>{stage.hint}</p>
-                <div className={styles.cardActions}>
+          <article className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Stage List</div>
+                <h3 className={styles.sectionTitle}>Execution Stages</h3>
+              </div>
+            </div>
+            <div className={styles.workflowList}>
+              {STAGE_ITEMS.map((stage) => {
+                const state = stageJobs[stage.id];
+                return (
                   <button
+                    key={stage.id}
                     type="button"
-                    className={styles.secondaryButton}
-                    onClick={() => void handleStartStageJob(stage.id, 'collect')}
-                    disabled={runningStageKey === `${stage.id}:collect`}
+                    className={clsx(styles.workflowItem, selectedStageId === stage.id && styles.workflowItemActive)}
+                    onClick={() => setSelectedStageId(stage.id)}
                   >
-                    {runningStageKey === `${stage.id}:collect` ? 'Collecting...' : 'Collect'}
+                    <strong>{stage.label}</strong>
+                    <span>{stage.hint}</span>
+                    <span>{state?.status ?? 'idle'}</span>
                   </button>
-                  <button
-                    type="button"
-                    className={styles.secondaryButton}
-                    onClick={() => void handleStartStageJob(stage.id, 'analyze')}
-                    disabled={runningStageKey === `${stage.id}:analyze`}
-                  >
-                    {runningStageKey === `${stage.id}:analyze` ? 'Analyzing...' : 'Analyze'}
-                  </button>
+                );
+              })}
+            </div>
+          </article>
+          <article className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Stage Detail</div>
+                <h3 className={styles.sectionTitle}>{STAGE_ITEMS.find((item) => item.id === selectedStageId)?.label ?? 'Stage'}</h3>
+              </div>
+              <span className={styles.badge}>{selectedStageState?.status ?? 'idle'}</span>
+            </div>
+            <p className={styles.cardText}>
+              {STAGE_ITEMS.find((item) => item.id === selectedStageId)?.hint ?? 'Select a stage to inspect its latest execution.'}
+            </p>
+            <div className={styles.cardActions}>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => void handleStartStageJob(selectedStageId, 'collect')}
+                disabled={runningStageKey === `${selectedStageId}:collect`}
+              >
+                {runningStageKey === `${selectedStageId}:collect` ? 'Collecting...' : 'Collect'}
+              </button>
+              <button
+                type="button"
+                className={styles.secondaryButton}
+                onClick={() => void handleStartStageJob(selectedStageId, 'analyze')}
+                disabled={runningStageKey === `${selectedStageId}:analyze`}
+              >
+                {runningStageKey === `${selectedStageId}:analyze` ? 'Analyzing...' : 'Analyze'}
+              </button>
+            </div>
+            {selectedStageState ? (
+              <>
+                <div className={styles.dataList}>
+                  <div className={styles.dataRow}><span>Job ID</span><strong>{selectedStageState.jobId}</strong></div>
+                  <div className={styles.dataRow}><span>Action</span><strong>{selectedStageState.action}</strong></div>
+                  <div className={styles.dataRow}><span>Started</span><strong>{formatTime(selectedStageState.startedAt)}</strong></div>
+                  <div className={styles.dataRow}><span>Finished</span><strong>{formatTime(selectedStageState.finishedAt)}</strong></div>
                 </div>
-                {state ? (
-                  <div className={styles.previewBlock}>
-                    <pre>{JSON.stringify(state.result ?? { error: state.error }, null, 2)}</pre>
+                {selectedStageState.result?.logs?.length ? (
+                  <div className={styles.timelineList}>
+                    {selectedStageState.result.logs.map((log, index) => (
+                      <div key={`${log.phase}-${index}`} className={styles.timelineItem}>
+                        <strong>{log.phase}</strong>
+                        <span>{log.level ?? 'info'}</span>
+                        <span>{log.message}</span>
+                      </div>
+                    ))}
                   </div>
                 ) : null}
-              </article>
-            );
-          })}
+                <div className={styles.previewBlock}>
+                  <pre>{JSON.stringify(selectedStageState.result ?? { error: selectedStageState.error }, null, 2)}</pre>
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>Run collect or analyze to create the first stage job record.</div>
+            )}
+          </article>
         </div>
       ) : null}
       {detailTab === 'checks' ? (
-        <div className={styles.detailGrid}>
-          <div className={styles.card}>
+        <div className={styles.checksStack}>
+          <section className={styles.checkSection}>
             <div className={styles.sectionHeader}>
               <div>
                 <div className={styles.sectionEyebrow}>Validation</div>
@@ -1791,8 +2000,8 @@ function StudioWorkbenchPage() {
             ) : (
               <div className={styles.empty}>Run validation to inspect workflow diagnostics.</div>
             )}
-          </div>
-          <div className={styles.card}>
+          </section>
+          <section className={styles.checkSection}>
             <div className={styles.sectionHeader}>
               <div>
                 <div className={styles.sectionEyebrow}>Bindings</div>
@@ -1806,7 +2015,41 @@ function StudioWorkbenchPage() {
             ) : (
               <div className={styles.empty}>Resolve bindings to inspect the node input map.</div>
             )}
-          </div>
+          </section>
+          <section className={styles.checkSection}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Compatibility</div>
+                <h3 className={styles.sectionTitle}>Runtime Profile Check</h3>
+              </div>
+              <span className={styles.badge}>{compatibilityResult ? (compatibilityResult.compatible ? 'compatible' : 'blocked') : 'idle'}</span>
+            </div>
+            {compatibilityResult ? (
+              <>
+                <div className={styles.timelineList}>
+                  {compatibilityResult.issues.map((issue, index) => (
+                    <div key={`issue-${index}`} className={styles.timelineItem}>
+                      <strong>issue</strong>
+                      <span>{compatibilityResult.runtimeProfile.profileKey}</span>
+                      <span>{issue}</span>
+                    </div>
+                  ))}
+                  {compatibilityResult.warnings.map((warning, index) => (
+                    <div key={`warning-${index}`} className={styles.timelineItem}>
+                      <strong>warning</strong>
+                      <span>{compatibilityResult.runtimeProfile.profileKey}</span>
+                      <span>{warning}</span>
+                    </div>
+                  ))}
+                  {!compatibilityResult.issues.length && !compatibilityResult.warnings.length ? (
+                    <div className={styles.empty}>No compatibility issues or warnings.</div>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>Choose a runtime profile to inspect export compatibility.</div>
+            )}
+          </section>
         </div>
       ) : null}
       {detailTab === 'runs' ? (
@@ -1927,47 +2170,73 @@ function StudioWorkbenchPage() {
   );
 
   const workspaceView = (
-    <section className={styles.contentLayout}>
-      <aside className={styles.workflowRail}>
-        <div className={styles.workspaceSummary}>
-          <div className={styles.workspaceBadge}>Workspace</div>
-          <h2>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</h2>
-          <p>
-            Default cloud workspace for <strong>{DEFAULT_USER_LABEL}</strong>. Login is not enabled yet, so the editor is fixed to a single user and a single workspace.
-          </p>
-        </div>
-        <div className={styles.inlineForm}>
-          <input
-            value={newWorkflowName}
-            onChange={(event) => setNewWorkflowName(event.target.value)}
-            className={styles.formInput}
-            placeholder="New workflow name"
-          />
-          <input
-            value={newWorkflowDescription}
-            onChange={(event) => setNewWorkflowDescription(event.target.value)}
-            className={styles.formInput}
-            placeholder="Short description"
-          />
-          <button type="button" className={styles.primaryButton} onClick={handleCreateWorkflow} disabled={creatingWorkflow}>
-            {creatingWorkflow ? 'Creating...' : 'Create Workflow'}
+    <section className={clsx(styles.contentLayout, isPrimaryRailCollapsed && styles.contentLayoutRailCollapsed)}>
+      <aside className={clsx(styles.workflowRail, isPrimaryRailCollapsed && styles.workflowRailCollapsed)}>
+        <div className={styles.panelHeader}>
+          {!isPrimaryRailCollapsed ? (
+            <div className={styles.workspaceBadge}>Workspace</div>
+          ) : null}
+          <button
+            type="button"
+            className={styles.panelToggle}
+            onClick={() => setIsPrimaryRailCollapsed((current) => !current)}
+          >
+            {isPrimaryRailCollapsed ? '>>' : '<<'}
           </button>
         </div>
-        <div className={styles.workflowList}>
-          {workflows.map((item) => (
-            <button
-              key={item.workflowId}
-              type="button"
-              className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
-              onClick={() => setSelectedWorkflowId(item.workflowId)}
-            >
-              <strong>{item.name}</strong>
-              <span>{item.description || item.category || 'general'}</span>
-              <span>{item.publishable ? 'publishable' : 'draft'}</span>
-            </button>
-          ))}
-          {!workflows.length ? <div className={styles.empty}>No workflow in the default workspace.</div> : null}
-        </div>
+        {!isPrimaryRailCollapsed ? (
+          <>
+            <div className={styles.workspaceSummary}>
+              <h2>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</h2>
+              <p>
+                Default cloud workspace for <strong>{DEFAULT_USER_LABEL}</strong>. Login is not enabled yet, so the editor is fixed to a single user and a single workspace.
+              </p>
+            </div>
+            <div className={styles.cardActions}>
+              <button
+                type="button"
+                className={styles.primaryButton}
+                onClick={() => setIsCreateWorkflowOpen((current) => !current)}
+              >
+                {isCreateWorkflowOpen ? 'Hide New Workflow' : 'New Workflow'}
+              </button>
+            </div>
+            {isCreateWorkflowOpen ? (
+              <div className={styles.inlineForm}>
+                <input
+                  value={newWorkflowName}
+                  onChange={(event) => setNewWorkflowName(event.target.value)}
+                  className={styles.formInput}
+                  placeholder="New workflow name"
+                />
+                <input
+                  value={newWorkflowDescription}
+                  onChange={(event) => setNewWorkflowDescription(event.target.value)}
+                  className={styles.formInput}
+                  placeholder="Short description"
+                />
+                <button type="button" className={styles.primaryButton} onClick={handleCreateWorkflow} disabled={creatingWorkflow}>
+                  {creatingWorkflow ? 'Creating...' : 'Create Workflow'}
+                </button>
+              </div>
+            ) : null}
+            <div className={styles.workflowList}>
+              {workflows.map((item) => (
+                <button
+                  key={item.workflowId}
+                  type="button"
+                  className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
+                  onClick={() => setSelectedWorkflowId(item.workflowId)}
+                >
+                  <strong>{item.name}</strong>
+                  <span>{item.description || item.category || 'general'}</span>
+                  <span>{item.publishable ? 'publishable' : 'draft'}</span>
+                </button>
+              ))}
+              {!workflows.length ? <div className={styles.empty}>No workflow in the default workspace.</div> : null}
+            </div>
+          </>
+        ) : null}
       </aside>
       {workflowDetailView}
     </section>
@@ -2360,6 +2629,47 @@ function StudioWorkbenchPage() {
           </div>
         </div>
         <div className={styles.detailGrid}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Profiles</div>
+                <h3 className={styles.sectionTitle}>Runtime Compatibility</h3>
+              </div>
+              <span className={styles.badge}>{compatibilityResult ? (compatibilityResult.compatible ? 'compatible' : 'blocked') : 'idle'}</span>
+            </div>
+            <div className={styles.formGrid}>
+              <select
+                className={styles.formInput}
+                value={selectedRuntimeProfileKey}
+                onChange={(event) => setSelectedRuntimeProfileKey(event.target.value)}
+              >
+                {runtimeProfiles.map((profile) => (
+                  <option key={profile.profileKey} value={profile.profileKey}>
+                    {profile.profileKey} / {profile.runtimeVersion}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className={styles.cardActions}>
+              <button type="button" className={styles.secondaryButton} onClick={() => void handleCheckCompatibility()} disabled={checkingCompatibility}>
+                {checkingCompatibility ? 'Checking...' : 'Refresh Check'}
+              </button>
+            </div>
+            {compatibilityResult ? (
+              <>
+                <div className={styles.dataList}>
+                  <div className={styles.dataRow}><span>Profile</span><strong>{compatibilityResult.runtimeProfile.profileKey}</strong></div>
+                  <div className={styles.dataRow}><span>Family</span><strong>{compatibilityResult.runtimeProfile.runtimeFamily}</strong></div>
+                  <div className={styles.dataRow}><span>Version</span><strong>{compatibilityResult.runtimeProfile.runtimeVersion}</strong></div>
+                </div>
+                <div className={styles.previewBlock}>
+                  <pre>{formatJson(compatibilityResult)}</pre>
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>No compatibility report yet.</div>
+            )}
+          </div>
           <div className={styles.card}>
             <div className={styles.sectionHeader}>
               <div>

@@ -10,6 +10,9 @@ from src.common.schemas import StrategyPackageBundle, compute_strategy_spec_hash
 
 from .repository import StrategySpecRepository
 from .schemas import (
+    StrategySpecDeploymentCreateRequest,
+    StrategySpecDeploymentListResponse,
+    StrategySpecDeploymentSummary,
     StrategySpecCloudReleaseMetadata,
     StrategySpecImportIssue,
     StrategySpecImportRequest,
@@ -20,6 +23,10 @@ from .schemas import (
     StrategySpecPackageDetailResponse,
     StrategySpecPackageListResponse,
     StrategySpecPackageSummary,
+    StrategySpecPerformanceSummaryResponse,
+    StrategySpecRuntimeEventListResponse,
+    StrategySpecRuntimeEventSummary,
+    StrategySpecRuntimeSummaryResponse,
     StrategySpecUpdateCheckItem,
     StrategySpecUpdateCheckRequest,
     StrategySpecUpdateCheckResponse,
@@ -264,6 +271,125 @@ class StrategySpecService:
             package=package_detail.package,
             version=version,
             importResult=import_result,
+        )
+
+    async def create_deployment(
+        self,
+        request: StrategySpecDeploymentCreateRequest,
+    ) -> StrategySpecDeploymentSummary:
+        package = await self.repository.get_package(request.package_id)
+        if package is None:
+            raise KeyError("package not found")
+        version = await self.repository.get_version(request.version_id)
+        if version is None or int(version["package_id"]) != request.package_id:
+            raise ValueError("version does not belong to package")
+        row = await self.repository.create_deployment(
+            package_id=request.package_id,
+            version_id=request.version_id,
+            runtime_profile_key=request.runtime_profile_key,
+            symbol_override=request.symbol_override,
+            runtime_override=request.runtime_override,
+            compatibility_snapshot={
+                "runtimeProfileKey": request.runtime_profile_key,
+                "compatible": True,
+            },
+            deployment_validation={
+                "ok": True,
+                "symbolOverride": request.symbol_override,
+            },
+        )
+        await self.repository.record_event(
+            package_id=request.package_id,
+            version_id=request.version_id,
+            deployment_id=int(row["deployment_id"]),
+            event_scope="deploy",
+            event_type="deployment",
+            event_name="strategy_spec.deployment.created",
+            severity="info",
+            payload={
+                "deploymentId": row["deployment_id"],
+                "runtimeProfileKey": request.runtime_profile_key,
+            },
+        )
+        return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def list_deployments(self) -> StrategySpecDeploymentListResponse:
+        rows = await self.repository.list_deployments()
+        return StrategySpecDeploymentListResponse(
+            items=[StrategySpecDeploymentSummary.model_validate(row) for row in rows]
+        )
+
+    async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:
+        row = await self.repository.get_deployment(deployment_id)
+        return None if row is None else StrategySpecDeploymentSummary.model_validate(row)
+
+    async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        row = await self.repository.update_deployment_status(deployment_id, status="running")
+        if row is None:
+            raise KeyError("deployment not found")
+        await self.repository.record_event(
+            package_id=int(row["package_id"]),
+            version_id=int(row["version_id"]),
+            deployment_id=deployment_id,
+            event_scope="runtime",
+            event_type="deployment",
+            event_name="strategy_spec.deployment.started",
+            severity="info",
+            payload={"deploymentId": deployment_id, "status": "running"},
+        )
+        return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        row = await self.repository.update_deployment_status(deployment_id, status="stopped")
+        if row is None:
+            raise KeyError("deployment not found")
+        await self.repository.record_event(
+            package_id=int(row["package_id"]),
+            version_id=int(row["version_id"]),
+            deployment_id=deployment_id,
+            event_scope="runtime",
+            event_type="deployment",
+            event_name="strategy_spec.deployment.stopped",
+            severity="info",
+            payload={"deploymentId": deployment_id, "status": "stopped"},
+        )
+        return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def list_runtime_events(
+        self,
+        *,
+        deployment_id: int | None = None,
+        limit: int = 50,
+    ) -> StrategySpecRuntimeEventListResponse:
+        rows = await self.repository.list_runtime_events(deployment_id=deployment_id, limit=limit)
+        return StrategySpecRuntimeEventListResponse(
+            items=[StrategySpecRuntimeEventSummary.model_validate(row) for row in rows]
+        )
+
+    async def get_runtime_summary(self) -> StrategySpecRuntimeSummaryResponse:
+        packages = await self.repository.list_packages()
+        deployments = await self.repository.list_deployments()
+        events = await self.repository.list_runtime_events(limit=20)
+        active_count = sum(1 for item in deployments if str(item["status"]) == "running")
+        return StrategySpecRuntimeSummaryResponse(
+            activeDeploymentCount=active_count,
+            deploymentCount=len(deployments),
+            packageCount=len(packages),
+            latestEvents=[StrategySpecRuntimeEventSummary.model_validate(item) for item in events],
+        )
+
+    async def get_performance_summary(self) -> StrategySpecPerformanceSummaryResponse:
+        packages = await self.repository.list_packages()
+        deployments = await self.repository.list_deployments()
+        version_count = 0
+        for package in packages:
+            version_count += len(await self.repository.list_versions_for_package(int(package["id"])))
+        active_count = sum(1 for item in deployments if str(item["status"]) == "running")
+        return StrategySpecPerformanceSummaryResponse(
+            packageCount=len(packages),
+            versionCount=version_count,
+            deploymentCount=len(deployments),
+            activeDeploymentCount=active_count,
         )
 
     async def _fetch_remote_release_metadata(

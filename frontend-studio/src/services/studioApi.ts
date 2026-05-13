@@ -212,6 +212,36 @@ export interface StudioRuntimeSummaryResponse {
   }>;
 }
 
+export interface StudioRuntimeProfile {
+  profileKey: string;
+  runtimeFamily: string;
+  runtimeVersion: string;
+  supportedNodeTypes: string[];
+  supportedOrderModes: string[];
+  supportedRiskSpecTypes: string[];
+  supportedMarketStreams: string[];
+}
+
+export interface StudioRuntimeProfileListResponse {
+  items: StudioRuntimeProfile[];
+}
+
+export interface StudioCompatibilityCheckResponse {
+  workspaceId: string;
+  workflowId: string;
+  runtimeProfile: StudioRuntimeProfile;
+  compatible: boolean;
+  issues: string[];
+  warnings: string[];
+  reports: Array<{
+    runtimeFamily: string;
+    runtimeVersion: string;
+    compatible: boolean;
+    issues: string[];
+    warnings: string[];
+  }>;
+}
+
 export interface StudioWorkflowNodeRun {
   nodeId: string;
   nodeType: string;
@@ -631,7 +661,21 @@ export function fetchRuntimeSummary(params: { workspaceId?: string | null; workf
   );
 }
 
-export function deploySpec(payload: { workflowId?: string | null; changeNote?: string | null } = {}) {
+export function fetchRuntimeProfiles() {
+  return requestJson<StudioRuntimeProfileListResponse>('/strategy-studio/runtime/profiles');
+}
+
+export function checkRuntimeCompatibility(payload: {
+  workflowId?: string | null;
+  runtimeProfileKey?: string | null;
+}) {
+  return requestJson<StudioCompatibilityCheckResponse>('/strategy-studio/spec/compatibility-check', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function deploySpec(payload: { workflowId?: string | null; changeNote?: string | null; runtimeProfileKey?: string | null } = {}) {
   return requestJson<StudioDeployResponse>('/strategy-studio/spec/deploy', {
     method: 'POST',
     body: JSON.stringify(payload)
