@@ -32,6 +32,9 @@ from .schemas import (
     StrategyStudioStrategySpecDeployRequest,
     StrategyStudioStrategySpecDeployResponse,
     StrategyStudioSpecDeploymentListResponse,
+    StrategyStudioReleasePackageListResponse,
+    StrategyStudioReleaseVersionListResponse,
+    StrategyStudioReleaseVersionSummary,
     StrategyStudioSpecSummaryResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
@@ -72,6 +75,10 @@ def _get_service(request: Request) -> StrategyStudioService:
             detail="Strategy Studio service unavailable",
         )
     return service
+
+
+def _absolute_url(request: Request, path: str) -> str:
+    return str(request.base_url).rstrip("/") + path
 
 
 @router.get("/healthz")
@@ -288,6 +295,85 @@ async def deploy_strategy_spec(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/studio/releases/packages",
+    response_model=StrategyStudioReleasePackageListResponse,
+)
+async def list_release_packages(request: Request) -> StrategyStudioReleasePackageListResponse:
+    return _get_service(request).list_release_packages()
+
+
+@router.get(
+    "/studio/releases/packages/{package_key}/versions",
+    response_model=StrategyStudioReleaseVersionListResponse,
+)
+async def list_release_versions(
+    package_key: str,
+    request: Request,
+) -> StrategyStudioReleaseVersionListResponse:
+    try:
+        response = _get_service(request).list_release_versions(package_key)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release package not found") from exc
+    for item in response.items:
+        path = f"/studio/releases/packages/{package_key}/versions/{item.version_label}/bundle"
+        item.download_url = _absolute_url(request, path)
+        item.bundle_download_url = item.download_url
+    return response
+
+
+@router.get(
+    "/studio/releases/packages/{package_key}/versions/latest",
+    response_model=StrategyStudioReleaseVersionSummary,
+)
+async def get_latest_release_version(
+    package_key: str,
+    request: Request,
+) -> StrategyStudioReleaseVersionSummary:
+    try:
+        item = _get_service(request).get_release_version(package_key)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release package not found") from exc
+    path = f"/studio/releases/packages/{package_key}/versions/{item.version_label}/bundle"
+    item.download_url = _absolute_url(request, path)
+    item.bundle_download_url = item.download_url
+    return item
+
+
+@router.get(
+    "/studio/releases/packages/{package_key}/versions/{version_label}",
+    response_model=StrategyStudioReleaseVersionSummary,
+)
+async def get_release_version(
+    package_key: str,
+    version_label: str,
+    request: Request,
+) -> StrategyStudioReleaseVersionSummary:
+    try:
+        item = _get_service(request).get_release_version(package_key, version_label=version_label)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
+    path = f"/studio/releases/packages/{package_key}/versions/{item.version_label}/bundle"
+    item.download_url = _absolute_url(request, path)
+    item.bundle_download_url = item.download_url
+    return item
+
+
+@router.get("/studio/releases/packages/{package_key}/versions/{version_label}/bundle")
+async def download_release_bundle(
+    package_key: str,
+    version_label: str,
+    request: Request,
+) -> dict[str, Any]:
+    try:
+        bundle = _get_service(request).get_release_bundle(package_key, version_label)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {"bundle": bundle.model_dump(by_alias=True, mode="json")}
 
 
 @router.get(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from typing import Callable, Mapping
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,6 +20,8 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.database.engine import AsyncEngine, create_async_engine
+from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
 from src.redis_client.service_registry import (
     ServiceRegistrar,
@@ -33,6 +36,7 @@ from .config import (
     StrategySpecServiceSettings,
     load_strategy_spec_service_settings,
 )
+from .repository import StrategySpecRepository
 from .service import StrategySpecService
 
 __all__ = ["create_app"]
@@ -59,6 +63,28 @@ def _should_auto_configure_redis(env: dict[str, str]) -> bool:
         if parsed is not None:
             return parsed
     return bool(env.get("REDIS_URL"))
+
+
+def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
+    return "MARIADB_URL" in env
+
+
+def _build_database_factory_from_env(
+    env: Mapping[str, str],
+) -> Callable[[], AsyncEngine] | None:
+    try:
+        settings = DatabaseSettings.from_env(env=env)
+    except Exception as exc:  # pragma: no cover
+        LOGGER.warning(
+            "Failed to load Strategy Spec database settings from environment: %s",
+            exc,
+        )
+        return None
+
+    def factory() -> AsyncEngine:
+        return create_async_engine(settings)
+
+    return factory
 
 
 def _redis_settings_from_url(url: str) -> RedisSettings:
@@ -167,11 +193,23 @@ def create_app(
         app.state.redis_manager = None
         app.state.redis_client = None
         app.state.service_registrar = None
-        app.state.strategy_spec_service = StrategySpecService()
+        app.state.strategy_spec_service = None
+        app.state.strategy_spec_repository = None
 
         if audit_reporter is not None:
             await audit_reporter.start()
         app.state.audit_reporter = audit_reporter
+
+        database_engine: AsyncEngine | None = None
+        repository: StrategySpecRepository | None = None
+        if _should_auto_configure_database(env_map):
+            auto_factory = _build_database_factory_from_env(env_map)
+            if auto_factory is not None:
+                database_engine = auto_factory()
+                app.state.database_engine = database_engine
+                repository = StrategySpecRepository(database_engine.session_factory())
+                await repository.ensure_compat_schema()
+                app.state.strategy_spec_repository = repository
 
         redis_manager: RedisClientManager | None = None
         registrar: ServiceRegistrar | None = None
@@ -212,10 +250,10 @@ def create_app(
                 await registrar.start()
                 app.state.service_registrar = registrar
             except Exception:
-                LOGGER.exception(
-                    "Failed to start Strategy Spec service registrar"
-                )
+                LOGGER.exception("Failed to start Strategy Spec service registrar")
                 registrar = None
+
+        app.state.strategy_spec_service = StrategySpecService(repository=repository)
 
         yield
 
@@ -223,13 +261,13 @@ def create_app(
             try:
                 await registrar.stop()
             except Exception:
-                LOGGER.exception(
-                    "Failed to unregister Strategy Spec service from Redis"
-                )
+                LOGGER.exception("Failed to unregister Strategy Spec service from Redis")
         if audit_reporter is not None:
             await audit_reporter.aclose()
         if redis_manager is not None:
             await redis_manager.close()
+        if database_engine is not None:
+            await database_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,

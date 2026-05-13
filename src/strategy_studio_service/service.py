@@ -27,6 +27,10 @@ from src.common.schemas import (
     StageGraphEdgeSpec,
     StageGraphNodeSpec,
     StageGraphSpec,
+    StrategyPackageBundle,
+    StrategyPackageManifest,
+    StrategySpecCompatibilityReport,
+    StrategySpecReleaseMetadata,
     StrategySpecDocument,
     StrategySpecMetadata,
     build_subscription_item_id,
@@ -78,6 +82,10 @@ from .schemas import (
     StrategyStudioMountedRiskSummary,
     StrategyStudioRuntimeObjectSummary,
     StrategyStudioRuntimeSummaryResponse,
+    StrategyStudioReleasePackageListResponse,
+    StrategyStudioReleasePackageSummary,
+    StrategyStudioReleaseVersionListResponse,
+    StrategyStudioReleaseVersionSummary,
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
@@ -201,6 +209,14 @@ def _coerce_non_empty_str(value: Any) -> str | None:
         return None
     text = value.strip()
     return text or None
+
+
+def _release_package_key(workspace_id: str, workflow_id: str) -> str:
+    return f"{workspace_id}__{workflow_id}"
+
+
+def _release_version_label(deploy_version: int) -> str:
+    return f"v{max(1, int(deploy_version))}"
 
 
 def _node_output_object_type(node_type: str) -> str:
@@ -1454,6 +1470,124 @@ class StrategyStudioService:
             return None
         return max(deployments, key=lambda item: item.deploy_version)
 
+    def _find_release_deployments(
+        self,
+        package_key: str,
+    ) -> tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition, list[StrategyStudioSpecDeploymentRecord]]:
+        for workspace in self._workspace_store.list_workspace_models():
+            for workflow in workspace.workflow_definitions:
+                expected_package_key = _release_package_key(workspace.workspace_id, workflow.workflow_id)
+                if expected_package_key != package_key:
+                    continue
+                deployments = sorted(
+                    [
+                        item
+                        for item in workspace.spec_deployments
+                        if item.workflow_id == workflow.workflow_id and item.package_key == package_key and item.bundle_payload is not None
+                    ],
+                    key=lambda item: (item.deploy_version, item.deployed_at),
+                    reverse=True,
+                )
+                if not deployments:
+                    raise KeyError(package_key)
+                return workspace, workflow, deployments
+        raise KeyError(package_key)
+
+    @staticmethod
+    def _build_release_version_summary(
+        *,
+        workspace: StrategyStudioWorkspace,
+        workflow: StrategyStudioWorkflowDefinition,
+        deployment: StrategyStudioSpecDeploymentRecord,
+    ) -> StrategyStudioReleaseVersionSummary:
+        return StrategyStudioReleaseVersionSummary(
+            packageKey=deployment.package_key,
+            packageName=workflow.name,
+            workspaceId=workspace.workspace_id,
+            workspaceName=workspace.name,
+            workflowId=workflow.workflow_id,
+            workflowName=workflow.name,
+            versionLabel=deployment.version_label,
+            specHash=deployment.spec_hash,
+            schemaVersion=deployment.schema_version,
+            publishedAt=deployment.deployed_at,
+            releaseNotes=deployment.change_note,
+        )
+
+    def _build_release_bundle_payload(
+        self,
+        *,
+        workspace: StrategyStudioWorkspace,
+        workflow: StrategyStudioWorkflowDefinition,
+        spec: StrategySpecDocument,
+        deployed_at: str,
+        version_label: str,
+        release_notes: str | None,
+    ) -> StrategyPackageBundle:
+        package_key = _release_package_key(workspace.workspace_id, workflow.workflow_id)
+        runtime_profile = {
+            "profileKey": "strategy-spec-service-default",
+            "runtimeFamily": "strategy-spec-service",
+            "runtimeVersion": "spec.v2",
+            "supportedNodeTypes": sorted({node.type for node in workflow.nodes}),
+            "supportedOrderModes": ["paper", "live", "simulation"],
+            "supportedRiskSpecTypes": ["strategy_rules", "asset_rules", "global_rules"],
+            "supportedMarketStreams": sorted(
+                {
+                    subscription.stream
+                    for subscription in (spec.data_subscription_spec.subscriptions or [])
+                }
+            ),
+        }
+        manifest_metadata = {
+            "name": workflow.name,
+            "description": workflow.description,
+            "workspaceId": workspace.workspace_id,
+            "workspaceName": workspace.name,
+            "workflowId": workflow.workflow_id,
+            "workflowName": workflow.name,
+            "tags": workflow.tags,
+        }
+        return StrategyPackageBundle(
+            manifest=StrategyPackageManifest(
+                metadata=manifest_metadata,
+                workflowConfig=workflow.model_dump(by_alias=True, mode="json"),
+                dataSubscriptionSpec=spec.data_subscription_spec.model_dump(by_alias=True, mode="json"),
+                signalGraph=spec.stage_graph_spec.model_dump(by_alias=True, mode="json"),
+                runtimeSpecs={"profiles": [runtime_profile]},
+                tradePlan={},
+                runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
+                uiLayout=workflow.layout,
+            ),
+            normalizedSpec=spec,
+            compiledSpec={
+                "workspaceId": workspace.workspace_id,
+                "workflowId": workflow.workflow_id,
+                "specHash": spec.spec_hash,
+            },
+            uiLayout=workflow.layout,
+            compileDiagnostics={"issues": []},
+            simulationSummary={},
+            releaseMetadata=StrategySpecReleaseMetadata(
+                packageKey=package_key,
+                versionLabel=version_label,
+                specHash=spec.spec_hash,
+                compilerVersion="strategy-studio-service",
+                exportedAt=deployed_at,
+                exportedBy="strategy-studio-service",
+                releaseNotes=release_notes,
+            ),
+            compatibilityReports=[
+                StrategySpecCompatibilityReport(
+                    runtimeFamily="strategy-spec-service",
+                    runtimeVersion="spec.v2",
+                    compatible=True,
+                    warnings=[],
+                    issues=[],
+                )
+            ],
+        )
+
     @staticmethod
     def _summarize_runtime_value(value: Any) -> dict[str, Any]:
         if isinstance(value, Mapping):
@@ -1826,6 +1960,94 @@ class StrategyStudioService:
         )
         return StrategyStudioSpecDeploymentListResponse(items=items)
 
+    def list_release_packages(self) -> StrategyStudioReleasePackageListResponse:
+        items: list[StrategyStudioReleasePackageSummary] = []
+        for workspace in self._workspace_store.list_workspace_models():
+            deployment_groups: dict[str, list[StrategyStudioSpecDeploymentRecord]] = {}
+            for deployment in workspace.spec_deployments:
+                if deployment.bundle_payload is None:
+                    continue
+                deployment_groups.setdefault(deployment.workflow_id, []).append(deployment)
+            for workflow in workspace.workflow_definitions:
+                deployments = deployment_groups.get(workflow.workflow_id, [])
+                if not deployments:
+                    continue
+                latest = max(deployments, key=lambda item: item.deploy_version)
+                items.append(
+                    StrategyStudioReleasePackageSummary(
+                        packageKey=latest.package_key,
+                        packageName=workflow.name,
+                        workspaceId=workspace.workspace_id,
+                        workspaceName=workspace.name,
+                        workflowId=workflow.workflow_id,
+                        workflowName=workflow.name,
+                        latestVersionLabel=latest.version_label,
+                        latestSpecHash=latest.spec_hash,
+                        publishedAt=latest.deployed_at,
+                        releaseCount=len(deployments),
+                    )
+                )
+        items.sort(key=lambda item: (item.published_at, item.package_key), reverse=True)
+        return StrategyStudioReleasePackageListResponse(items=items)
+
+    def list_release_versions(self, package_key: str) -> StrategyStudioReleaseVersionListResponse:
+        workspace, workflow, deployments = self._find_release_deployments(package_key)
+        items = [
+            self._build_release_version_summary(
+                workspace=workspace,
+                workflow=workflow,
+                deployment=deployment,
+            )
+            for deployment in deployments
+        ]
+        return StrategyStudioReleaseVersionListResponse(items=items)
+
+    def get_release_version(
+        self,
+        package_key: str,
+        *,
+        version_label: str | None = None,
+    ) -> StrategyStudioReleaseVersionSummary:
+        workspace, workflow, deployments = self._find_release_deployments(package_key)
+        if version_label is None:
+            deployment = max(deployments, key=lambda item: item.deploy_version)
+        else:
+            deployment = next(
+                (
+                    item
+                    for item in deployments
+                    if item.version_label == version_label
+                ),
+                None,
+            )
+            if deployment is None:
+                raise KeyError(version_label)
+        return self._build_release_version_summary(
+            workspace=workspace,
+            workflow=workflow,
+            deployment=deployment,
+        )
+
+    def get_release_bundle(
+        self,
+        package_key: str,
+        version_label: str,
+    ) -> StrategyPackageBundle:
+        _, _, deployments = self._find_release_deployments(package_key)
+        deployment = next(
+            (
+                item
+                for item in deployments
+                if item.version_label == version_label
+            ),
+            None,
+        )
+        if deployment is None:
+            raise KeyError(version_label)
+        if not isinstance(deployment.bundle_payload, Mapping):
+            raise ValueError("release bundle payload unavailable")
+        return StrategyPackageBundle.model_validate(deployment.bundle_payload)
+
     async def deploy_strategy_spec(
         self,
         request: StrategyStudioStrategySpecDeployRequest,
@@ -1848,17 +2070,31 @@ class StrategyStudioService:
         workflow = self._resolve_selected_workflow(workspace)
         latest = self._latest_spec_deployment(workspace, workflow_id=workflow.workflow_id)
         deploy_version = (latest.deploy_version + 1) if latest is not None else 1
+        deployed_at = datetime.now(UTC).isoformat()
+        package_key = _release_package_key(workspace.workspace_id, workflow.workflow_id)
+        version_label = _release_version_label(deploy_version)
+        bundle = self._build_release_bundle_payload(
+            workspace=workspace,
+            workflow=workflow,
+            spec=spec,
+            deployed_at=deployed_at,
+            version_label=version_label,
+            release_notes=_coerce_non_empty_str(request.change_note),
+        )
         deployment = StrategyStudioSpecDeploymentRecord(
             deploymentId=f"spec-deploy-{workspace.workspace_id}-{workflow.workflow_id}-{deploy_version:04d}",
             deployVersion=deploy_version,
+            packageKey=package_key,
+            versionLabel=version_label,
             workspaceId=workspace.workspace_id,
             workflowId=workflow.workflow_id,
             workflowName=workflow.name,
             schemaVersion=spec.metadata.schema_version,
             specHash=spec.spec_hash,
-            deployedAt=datetime.now(UTC).isoformat(),
+            deployedAt=deployed_at,
             specDeployTopic=spec.execution_wiring_spec.spec_deploy_topic,
             changeNote=_coerce_non_empty_str(request.change_note),
+            bundlePayload=bundle.model_dump(by_alias=True, mode="json"),
             published=self._publisher is not None,
         )
         workspace.spec_deployments = ([deployment] + list(workspace.spec_deployments))[:50]

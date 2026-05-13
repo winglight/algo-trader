@@ -976,6 +976,8 @@ class StrategyStudioSpecDeploymentRecord(BaseModel):
 
     deployment_id: str = Field(alias="deploymentId")
     deploy_version: int = Field(alias="deployVersion")
+    package_key: str = Field(default="", alias="packageKey")
+    version_label: str = Field(default="", alias="versionLabel")
     workspace_id: str = Field(alias="workspaceId")
     workflow_id: str = Field(alias="workflowId")
     workflow_name: str = Field(alias="workflowName")
@@ -984,7 +986,16 @@ class StrategyStudioSpecDeploymentRecord(BaseModel):
     deployed_at: str = Field(alias="deployedAt")
     spec_deploy_topic: str = Field(alias="specDeployTopic")
     change_note: str | None = Field(default=None, alias="changeNote")
+    bundle_payload: dict[str, Any] | None = Field(default=None, alias="bundlePayload")
     published: bool = True
+
+    @model_validator(mode="after")
+    def _hydrate_release_identity(self) -> "StrategyStudioSpecDeploymentRecord":
+        if not self.package_key:
+            self.package_key = f"{self.workspace_id}__{self.workflow_id}"
+        if not self.version_label:
+            self.version_label = f"v{max(1, int(self.deploy_version))}"
+        return self
 
 
 class StrategyStudioStrategySpecDeployRequest(BaseModel):
@@ -1008,6 +1019,51 @@ class StrategyStudioSpecDeploymentListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     items: list[StrategyStudioSpecDeploymentRecord] = Field(default_factory=list)
+
+
+class StrategyStudioReleasePackageSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    package_key: str = Field(alias="packageKey")
+    package_name: str = Field(alias="packageName")
+    workspace_id: str = Field(alias="workspaceId")
+    workspace_name: str = Field(alias="workspaceName")
+    workflow_id: str = Field(alias="workflowId")
+    workflow_name: str = Field(alias="workflowName")
+    latest_version_label: str = Field(alias="latestVersionLabel")
+    latest_spec_hash: str = Field(alias="latestSpecHash")
+    published_at: str = Field(alias="publishedAt")
+    release_count: int = Field(alias="releaseCount")
+
+
+class StrategyStudioReleasePackageListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioReleasePackageSummary] = Field(default_factory=list)
+
+
+class StrategyStudioReleaseVersionSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    package_key: str = Field(alias="packageKey")
+    package_name: str = Field(alias="packageName")
+    workspace_id: str = Field(alias="workspaceId")
+    workspace_name: str = Field(alias="workspaceName")
+    workflow_id: str = Field(alias="workflowId")
+    workflow_name: str = Field(alias="workflowName")
+    version_label: str = Field(alias="versionLabel")
+    spec_hash: str = Field(alias="specHash")
+    schema_version: str = Field(alias="schemaVersion")
+    published_at: str = Field(alias="publishedAt")
+    release_notes: str | None = Field(default=None, alias="releaseNotes")
+    download_url: str | None = Field(default=None, alias="downloadUrl")
+    bundle_download_url: str | None = Field(default=None, alias="bundleDownloadUrl")
+
+
+class StrategyStudioReleaseVersionListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioReleaseVersionSummary] = Field(default_factory=list)
 
 
 class StrategyStudioRuntimeObjectSummary(BaseModel):

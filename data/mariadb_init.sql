@@ -126,6 +126,67 @@ CREATE TABLE IF NOT EXISTS studio_workflow_templates (
     CONSTRAINT uq_studio_workflow_templates_template_id UNIQUE KEY (template_id)
 );
 
+CREATE TABLE IF NOT EXISTS strategy_packages (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    package_key VARCHAR(191) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    description TEXT NULL,
+    schema_version VARCHAR(32) NOT NULL DEFAULT 'spec.v2',
+    package_type VARCHAR(64) NOT NULL DEFAULT 'STRATEGY_DEFINITION_PACKAGE',
+    lifecycle_status VARCHAR(32) NOT NULL DEFAULT 'published',
+    source_type VARCHAR(32) NOT NULL DEFAULT 'import',
+    current_draft_version_id BIGINT UNSIGNED NULL,
+    latest_published_version_id BIGINT UNSIGNED NULL,
+    metadata_json LONGTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_strategy_packages_package_key UNIQUE KEY (package_key)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_package_versions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    package_id BIGINT UNSIGNED NOT NULL,
+    version_no INT NOT NULL,
+    version_label VARCHAR(64) NOT NULL,
+    state VARCHAR(32) NOT NULL DEFAULT 'published',
+    schema_version VARCHAR(32) NOT NULL DEFAULT 'spec.v2',
+    package_manifest_json LONGTEXT NOT NULL,
+    normalized_spec_json LONGTEXT NOT NULL,
+    compiled_spec_json LONGTEXT NULL,
+    compile_diagnostics_json LONGTEXT NULL,
+    simulation_summary_json LONGTEXT NULL,
+    compatibility_reports_json LONGTEXT NULL,
+    release_metadata_json LONGTEXT NOT NULL,
+    ui_layout_json LONGTEXT NULL,
+    spec_hash CHAR(64) NOT NULL,
+    compiler_version VARCHAR(64) NULL,
+    import_source VARCHAR(32) NOT NULL DEFAULT 'manual_upload',
+    import_bundle_hash CHAR(64) NOT NULL,
+    imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    imported_by VARCHAR(191) NULL,
+    remote_package_key VARCHAR(191) NULL,
+    remote_version_label VARCHAR(64) NULL,
+    remote_published_at DATETIME NULL,
+    update_channel VARCHAR(64) NULL,
+    installed_from_release_uri TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_strategy_package_versions_package_version UNIQUE KEY (package_id, version_no),
+    CONSTRAINT uq_strategy_package_versions_package_label UNIQUE KEY (package_id, version_label)
+);
+
+CREATE TABLE IF NOT EXISTS spec_runtime_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    package_id BIGINT UNSIGNED NULL,
+    version_id BIGINT UNSIGNED NULL,
+    event_scope VARCHAR(64) NOT NULL,
+    event_type VARCHAR(64) NOT NULL,
+    event_name VARCHAR(128) NOT NULL,
+    severity VARCHAR(16) NOT NULL DEFAULT 'info',
+    payload_json LONGTEXT NULL,
+    occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS orders (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     command_id VARCHAR(191) NULL,
