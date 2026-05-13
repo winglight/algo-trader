@@ -65,22 +65,46 @@ class StrategyStudioWorkflowExecutionProfile(BaseModel):
     @model_validator(mode="after")
     def _sync_legacy_primary_subscription(self) -> "StrategyStudioWorkflowExecutionProfile":
         targets = list(self.subscription_targets)
-        if not targets and self.symbol and self.timeframe:
-            targets.append(
-                StrategyStudioSubscriptionTarget(
-                    symbol=self.symbol,
+        workflow_symbol = self.symbol.strip().upper() if isinstance(self.symbol, str) and self.symbol.strip() else None
+        workflow_timeframe = self.timeframe.strip() if isinstance(self.timeframe, str) and self.timeframe.strip() else None
+        execution_profile_bar = next(
+            (
+                target
+                for target in targets
+                if target.stream == "bars"
+                and isinstance(target.metadata, dict)
+                and str(target.metadata.get("source") or "").strip() == "execution_profile"
+            ),
+            None,
+        )
+        primary_bar = next((target for target in targets if target.stream == "bars"), None)
+        if workflow_symbol and workflow_timeframe:
+            target = execution_profile_bar or primary_bar
+            if target is None:
+                target = StrategyStudioSubscriptionTarget(
+                    symbol=workflow_symbol,
                     stream="bars",
-                    timeframe=self.timeframe,
+                    timeframe=workflow_timeframe,
                     historyLookback=self.duration,
                     realtimeRequired=True,
                     metadata={"source": "execution_profile"},
                 )
-            )
-        if targets:
-            primary_bar = next((target for target in targets if target.stream == "bars"), None)
-            if primary_bar is not None:
-                self.symbol = primary_bar.symbol
-                self.timeframe = primary_bar.timeframe
+                targets.append(target)
+            else:
+                target.symbol = workflow_symbol
+                target.timeframe = workflow_timeframe
+                if self.duration:
+                    target.history_lookback = self.duration
+                metadata = dict(target.metadata)
+                metadata.setdefault("source", "execution_profile")
+                target.metadata = metadata
+            primary_bar = target
+        elif primary_bar is not None:
+            self.symbol = primary_bar.symbol
+            self.timeframe = primary_bar.timeframe
+        if primary_bar is not None:
+            self.symbol = primary_bar.symbol
+            self.timeframe = primary_bar.timeframe
         self.subscription_targets = targets
         return self
 

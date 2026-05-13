@@ -132,6 +132,16 @@ def _interval_seconds(interval: str | None) -> int | None:
     return value * multiplier
 
 
+def _is_transient_market_data_health_reason(reason: str | None) -> bool:
+    token = str(reason or "").strip().lower()
+    return token in {
+        "market_data_health_check_failed",
+        "market_data_health_request_failed",
+        "market_data_unknown",
+        "market_data_streams_degraded",
+    }
+
+
 @dataclass
 class CandleSubscriptionStrategy(BaseStrategy):
     """Base strategy that consumes closed candles from market data."""
@@ -4858,7 +4868,10 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     self.logger.exception("Health check failed with exception: %s", exc)
                     ready = False
                     health_reason = "market_data_health_check_failed"
-            if not ready:
+            transient_health_failure = (
+                not ready and _is_transient_market_data_health_reason(health_reason)
+            )
+            if not ready and not transient_health_failure:
                 if self._subscription_wait_state_changed(
                     "awaiting_market_data_ready", health_reason
                 ):
@@ -4880,6 +4893,12 @@ class CandleSubscriptionStrategy(BaseStrategy):
                     )
                 await asyncio.sleep(wait_interval)
                 continue
+            if transient_health_failure:
+                self.logger.warning(
+                    "Market data readiness probe returned transient failure for %s; attempting subscription registration anyway (%s)",
+                    self.name,
+                    health_reason,
+                )
 
             registered = True
             if callable(registrar) and self.symbol:

@@ -1171,7 +1171,13 @@ class OpeningRangeBreakoutStrategy(CandleSubscriptionStrategy, StrategyTemplate)
         return "SMART", "STK"
 
     def _parse_timestamp(self, candle: Mapping[str, Any]) -> Optional[datetime]:
-        timestamp = candle.get("end") or candle.get("start")
+        timestamp = (
+            candle.get("end")
+            or candle.get("close_time")
+            or candle.get("timestamp")
+            or candle.get("start")
+            or candle.get("open_time")
+        )
         if timestamp is None:
             self.logger.debug("Skipping candle without timestamp: %s", candle)
             return None

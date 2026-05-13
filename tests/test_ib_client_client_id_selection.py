@@ -183,6 +183,50 @@ async def test_competing_live_session_event_does_not_trigger_reconnect() -> None
 
 
 @pytest.mark.asyncio
+async def test_1102_event_does_not_trigger_reconnect() -> None:
+    ib = _FakeIB([])
+    client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    scheduled: list[str | None] = []
+
+    async def fake_schedule_reconnect(*, reason: str | None = None) -> None:
+        scheduled.append(reason)
+
+    client._schedule_reconnect = fake_schedule_reconnect  # type: ignore[method-assign]
+    client._install_core_listeners_once(ib)
+    ib.errorEvent.emit(
+        -1,
+        1102,
+        "Connectivity between IBKR and Trader Workstation has been restored - data maintained.",
+        None,
+    )
+    await asyncio.sleep(0)
+
+    assert scheduled == []
+
+
+@pytest.mark.asyncio
+async def test_1101_event_triggers_reconnect() -> None:
+    ib = _FakeIB([])
+    client = IBAsyncClient(IBGatewaySettings(client_id=20))
+    scheduled: list[str | None] = []
+
+    async def fake_schedule_reconnect(*, reason: str | None = None) -> None:
+        scheduled.append(reason)
+
+    client._schedule_reconnect = fake_schedule_reconnect  # type: ignore[method-assign]
+    client._install_core_listeners_once(ib)
+    ib.errorEvent.emit(
+        -1,
+        1101,
+        "Connectivity between IBKR and Trader Workstation has been restored - data lost.",
+        None,
+    )
+    await asyncio.sleep(0)
+
+    assert scheduled == ["ib_error_1101"]
+
+
+@pytest.mark.asyncio
 async def test_stream_real_time_price_raises_on_competing_live_session_error() -> None:
     client = IBAsyncClient(IBGatewaySettings(client_id=20))
     fake_ib = _FakeStreamingIB()
