@@ -357,6 +357,18 @@ def _validate_exit_rule_payload(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="最大浮亏金额必须 >= 0",
             )
+    if stop_loss_mode == "fixed_price":
+        resolved["stop_loss_offset"] = None
+    else:
+        resolved["stop_loss_price"] = None
+    if take_profit_mode == "fixed_price":
+        resolved["take_profit_offset"] = None
+        resolved["partial_take_profits"] = None
+    elif take_profit_mode == "partial":
+        resolved["take_profit_price"] = None
+        resolved["take_profit_offset"] = None
+    else:
+        resolved["take_profit_price"] = None
     return resolved
 
 

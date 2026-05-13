@@ -1128,6 +1128,21 @@ class RiskService:
             return template_token or default
         return token
 
+    @staticmethod
+    def _effective_exit_scalar(
+        raw_mode: str,
+        resolved_mode: str,
+        *,
+        rule_value: Any,
+        template_value: Any,
+        expected_mode: str,
+    ) -> float | None:
+        if resolved_mode != expected_mode:
+            return None
+        if raw_mode in {"", "inherit"}:
+            return RiskService._to_float(template_value)
+        return RiskService._to_float(rule_value)
+
     def _resolve_summary_exit_prices(
         self,
         *,
@@ -1163,21 +1178,34 @@ class RiskService:
             default="rr",
         )
 
-        stop_price = None if raw_stop_mode in {"", "inherit"} else self._to_float(rule.stop_loss_price)
-        if stop_price is None and raw_stop_mode in {"", "inherit"}:
-            stop_price = self._to_float(template.get("stop_loss_price"))
-
-        take_price = None if raw_take_mode in {"", "inherit"} else self._to_float(rule.take_profit_price)
-        if take_price is None and raw_take_mode in {"", "inherit"}:
-            take_price = self._to_float(template.get("take_profit_price"))
-
-        stop_offset = None if raw_stop_mode in {"", "inherit"} else self._to_float(rule.stop_loss_offset)
-        if stop_offset is None and raw_stop_mode in {"", "inherit"}:
-            stop_offset = self._to_float(template.get("stop_loss_offset"))
-
-        take_offset = None if raw_take_mode in {"", "inherit"} else self._to_float(rule.take_profit_offset)
-        if take_offset is None and raw_take_mode in {"", "inherit"}:
-            take_offset = self._to_float(template.get("take_profit_offset"))
+        stop_price = self._effective_exit_scalar(
+            raw_stop_mode,
+            stop_mode,
+            rule_value=rule.stop_loss_price,
+            template_value=template.get("stop_loss_price"),
+            expected_mode="fixed_price",
+        )
+        take_price = self._effective_exit_scalar(
+            raw_take_mode,
+            take_mode,
+            rule_value=rule.take_profit_price,
+            template_value=template.get("take_profit_price"),
+            expected_mode="fixed_price",
+        )
+        stop_offset = self._effective_exit_scalar(
+            raw_stop_mode,
+            stop_mode,
+            rule_value=rule.stop_loss_offset,
+            template_value=template.get("stop_loss_offset"),
+            expected_mode=stop_mode,
+        )
+        take_offset = self._effective_exit_scalar(
+            raw_take_mode,
+            take_mode,
+            rule_value=rule.take_profit_offset,
+            template_value=template.get("take_profit_offset"),
+            expected_mode=take_mode,
+        )
 
         stop_distance = abs(stop_offset) if stop_offset is not None else None
         take_distance = abs(take_offset) if take_offset is not None else None

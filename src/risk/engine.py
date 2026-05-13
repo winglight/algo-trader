@@ -773,13 +773,20 @@ class RiskEngine:
                 take_profit_mode = self._to_text(config.get("take_profit_mode"))
                 if stop_loss_mode == "fixed_price":
                     stop_loss_price = self._coerce_float(config.get("stop_loss_price")) or stop_loss_price
+                    offset_loss = None
                 elif stop_loss_mode in {"offset", "atr"}:
                     offset_loss = self._coerce_float(config.get("stop_loss_offset")) or offset_loss
+                    stop_loss_price = None
+                else:
+                    stop_loss_price = None
                 if take_profit_mode == "fixed_price":
                     take_profit_price = self._coerce_float(config.get("take_profit_price")) or take_profit_price
+                    offset_profit = None
                 elif take_profit_mode in {"offset", "atr"}:
                     offset_profit = self._coerce_float(config.get("take_profit_offset")) or offset_profit
+                    take_profit_price = None
                 elif take_profit_mode == "rr":
+                    take_profit_price = None
                     rr = self._coerce_float(config.get("take_profit_offset"))
                     stop_distance = None
                     if offset_loss is not None:
@@ -792,6 +799,8 @@ class RiskEngine:
                         # For RR mode, TP should be derived from risk distance and RR multiplier,
                         # not interpreted as a raw absolute offset.
                         offset_profit = None
+                else:
+                    take_profit_price = None
         atr_value = self._resolve_atr_value(context)
         if exit_mode == "atr" or (exit_mode == "trail_atr" and atr_value is not None):
             stop_loss_mode = "atr"
