@@ -1,0 +1,192 @@
+"""Configuration helpers for the Strategy Spec service."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from src.common.env_shared import parse_env_file
+
+__all__ = [
+    "StrategySpecServiceSettings",
+    "load_strategy_spec_service_example_defaults",
+    "load_strategy_spec_service_settings",
+]
+
+
+_ENV_PATH = (
+    Path(__file__).resolve().parents[2] / "config" / "strategy_spec_service.env.example"
+)
+_TRUTHY = {"1", "true", "yes", "on"}
+
+
+@dataclass(slots=True, frozen=True)
+class StrategySpecServiceSettings:
+    app_name: str = "Strategy Spec Service"
+    version: str = "0.1.0"
+    debug: bool = False
+    docs_url: str | None = "/docs"
+    redoc_url: str | None = "/docs"
+    openapi_url: str = "/openapi.json"
+    request_id_header: str = "X-Request-ID"
+    service_registry_enabled: bool = True
+    service_registry_name: str = "strategy-spec"
+    service_registry_scheme: str = "http"
+    service_registry_host: str = "127.0.0.1"
+    service_registry_port: int = 8114
+    service_registry_url: str | None = None
+    service_registry_key: str = "services:registry"
+    service_registry_heartbeat: float = 30.0
+    service_registry_registration_attempts: int = 10
+    service_registry_restart_mode: str | None = None
+    service_registry_docker_container: str | None = None
+    service_registry_docker_host: str | None = None
+
+
+def _coerce_bool(value: str | None, *, default: bool) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in _TRUTHY
+
+
+def _normalize_env(env: Mapping[str, object] | None) -> dict[str, str]:
+    if env is None:
+        return dict(os.environ)
+    resolved: dict[str, str] = {}
+    for key, value in env.items():
+        if value is None:
+            continue
+        resolved[key] = value if isinstance(value, str) else str(value)
+    return resolved
+
+
+def load_strategy_spec_service_example_defaults() -> dict[str, str]:
+    if _ENV_PATH.exists():
+        return parse_env_file(_ENV_PATH)
+    defaults = StrategySpecServiceSettings()
+    return {
+        "STRATEGY_SPEC_APP_NAME": defaults.app_name,
+        "STRATEGY_SPEC_APP_VERSION": defaults.version,
+        "STRATEGY_SPEC_APP_DEBUG": "false",
+        "STRATEGY_SPEC_DOCS_URL": defaults.docs_url or "",
+        "STRATEGY_SPEC_REDOC_URL": defaults.redoc_url or "",
+        "STRATEGY_SPEC_OPENAPI_URL": defaults.openapi_url,
+        "STRATEGY_SPEC_REQUEST_ID_HEADER": defaults.request_id_header,
+        "STRATEGY_SPEC_SERVICE_REGISTRY_ENABLED": (
+            "true" if defaults.service_registry_enabled else "false"
+        ),
+        "STRATEGY_SPEC_SERVICE_REGISTRY_NAME": defaults.service_registry_name,
+        "STRATEGY_SPEC_SERVICE_REGISTRY_SCHEME": defaults.service_registry_scheme,
+        "STRATEGY_SPEC_SERVICE_REGISTRY_HOST": defaults.service_registry_host,
+        "STRATEGY_SPEC_SERVICE_REGISTRY_PORT": str(defaults.service_registry_port),
+        "STRATEGY_SPEC_SERVICE_REGISTRY_URL": defaults.service_registry_url or "",
+        "STRATEGY_SPEC_SERVICE_REGISTRY_KEY": defaults.service_registry_key,
+        "STRATEGY_SPEC_SERVICE_REGISTRY_HEARTBEAT": str(
+            defaults.service_registry_heartbeat
+        ),
+        "STRATEGY_SPEC_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS": str(
+            defaults.service_registry_registration_attempts
+        ),
+        "STRATEGY_SPEC_SERVICE_REGISTRY_RESTART_MODE": (
+            defaults.service_registry_restart_mode or ""
+        ),
+        "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_CONTAINER": (
+            defaults.service_registry_docker_container or ""
+        ),
+        "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST": (
+            defaults.service_registry_docker_host or ""
+        ),
+    }
+
+
+def load_strategy_spec_service_settings(
+    env: Mapping[str, object] | None = None,
+) -> StrategySpecServiceSettings:
+    env_map = load_strategy_spec_service_example_defaults()
+    env_map.update(_normalize_env(env))
+    defaults = StrategySpecServiceSettings()
+    return StrategySpecServiceSettings(
+        app_name=env_map.get("STRATEGY_SPEC_APP_NAME", defaults.app_name),
+        version=env_map.get("STRATEGY_SPEC_APP_VERSION", defaults.version),
+        debug=_coerce_bool(
+            env_map.get("STRATEGY_SPEC_APP_DEBUG"),
+            default=defaults.debug,
+        ),
+        docs_url=env_map.get("STRATEGY_SPEC_DOCS_URL", defaults.docs_url or "") or None,
+        redoc_url=env_map.get("STRATEGY_SPEC_REDOC_URL", defaults.redoc_url or "") or None,
+        openapi_url=env_map.get("STRATEGY_SPEC_OPENAPI_URL", defaults.openapi_url),
+        request_id_header=env_map.get(
+            "STRATEGY_SPEC_REQUEST_ID_HEADER", defaults.request_id_header
+        ),
+        service_registry_enabled=_coerce_bool(
+            env_map.get("STRATEGY_SPEC_SERVICE_REGISTRY_ENABLED"),
+            default=defaults.service_registry_enabled,
+        ),
+        service_registry_name=env_map.get(
+            "STRATEGY_SPEC_SERVICE_REGISTRY_NAME",
+            defaults.service_registry_name,
+        ),
+        service_registry_scheme=env_map.get(
+            "STRATEGY_SPEC_SERVICE_REGISTRY_SCHEME",
+            defaults.service_registry_scheme,
+        ),
+        service_registry_host=env_map.get(
+            "STRATEGY_SPEC_SERVICE_REGISTRY_HOST",
+            defaults.service_registry_host,
+        ),
+        service_registry_port=int(
+            env_map.get(
+                "STRATEGY_SPEC_SERVICE_REGISTRY_PORT",
+                str(defaults.service_registry_port),
+            )
+        ),
+        service_registry_url=(
+            env_map.get(
+                "STRATEGY_SPEC_SERVICE_REGISTRY_URL",
+                defaults.service_registry_url or "",
+            )
+            or None
+        ),
+        service_registry_key=env_map.get(
+            "STRATEGY_SPEC_SERVICE_REGISTRY_KEY",
+            defaults.service_registry_key,
+        ),
+        service_registry_heartbeat=float(
+            env_map.get(
+                "STRATEGY_SPEC_SERVICE_REGISTRY_HEARTBEAT",
+                str(defaults.service_registry_heartbeat),
+            )
+        ),
+        service_registry_registration_attempts=max(
+            1,
+            int(
+                env_map.get(
+                    "STRATEGY_SPEC_SERVICE_REGISTRY_REGISTRATION_ATTEMPTS",
+                    str(defaults.service_registry_registration_attempts),
+                )
+            ),
+        ),
+        service_registry_restart_mode=(
+            env_map.get(
+                "STRATEGY_SPEC_SERVICE_REGISTRY_RESTART_MODE",
+                defaults.service_registry_restart_mode or "",
+            )
+            or None
+        ),
+        service_registry_docker_container=(
+            env_map.get(
+                "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_CONTAINER",
+                defaults.service_registry_docker_container or "",
+            )
+            or None
+        ),
+        service_registry_docker_host=(
+            env_map.get(
+                "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST",
+                defaults.service_registry_docker_host or "",
+            )
+            or None
+        ),
+    )

@@ -90,6 +90,7 @@ generate_service_envs() {
     generate_sim_env.py
     generate_strategy_env.py
     generate_strategy_studio_service_env.py
+    generate_strategy_spec_service_env.py
     generate_agents_service_env.py
     generate_backtest_service_env.py
     generate_ai_model_ops_env.py
@@ -117,6 +118,7 @@ generate_service_envs() {
     sim_service.env
     strategy_service.env
     strategy_studio_service.env
+    strategy_spec_service.env
     agents_service.env
     backtest_service.env
     optimizer_service.env
@@ -207,6 +209,9 @@ copy_or_warn "${LOCAL_CONFIG_DIR}/audit_service.env" "algo-trader-audit" "/app/c
 wait_container "algo-trader-strategy-studio" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-studio" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_studio_service.env" "algo-trader-strategy-studio" "/app/config/strategy_studio_service.env"
+wait_container "algo-trader-strategy-spec" || true
+copy_or_warn "${LOCAL_ENV}" "algo-trader-strategy-spec" "/app/.env"
+copy_or_warn "${LOCAL_CONFIG_DIR}/strategy_spec_service.env" "algo-trader-strategy-spec" "/app/config/strategy_spec_service.env"
 wait_container "algo-trader-agents" || true
 copy_or_warn "${LOCAL_ENV}" "algo-trader-agents" "/app/.env"
 copy_or_warn "${LOCAL_CONFIG_DIR}/agents_service.env" "algo-trader-agents" "/app/config/agents_service.env"

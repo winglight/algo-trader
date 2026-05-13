@@ -13,6 +13,14 @@ from .runtime_objects import (
     RuntimeTraceContext,
     TradeSignal,
 )
+from .strategy_package_bundle import (
+    StrategyPackageBundle,
+    StrategyPackageManifest,
+    StrategySpecCompatibilityReport,
+    StrategySpecReleaseMetadata,
+    StrategySpecReleaseSignature,
+    StrategySpecRuntimeProfile,
+)
 from .strategy_spec import (
     CodeInjectionPluginSpec,
     CodeInjectionSpec,
@@ -59,7 +67,13 @@ __all__ = [
     "StageGraphNodeSpec",
     "StageGraphSpec",
     "StrategySpecDocument",
+    "StrategyPackageBundle",
+    "StrategyPackageManifest",
+    "StrategySpecCompatibilityReport",
     "StrategySpecMetadata",
+    "StrategySpecReleaseMetadata",
+    "StrategySpecReleaseSignature",
+    "StrategySpecRuntimeProfile",
     "TradeSignal",
     "build_subscription_item_id",
     "canonical_strategy_spec_payload",

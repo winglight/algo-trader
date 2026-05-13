@@ -1,0 +1,33 @@
+# syntax=docker/dockerfile:1
+FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
+
+WORKDIR /app
+
+COPY src/__init__.py ./src/__init__.py
+COPY src/config.py ./src/config.py
+COPY src/strategy_spec_service ./src/strategy_spec_service
+COPY src/common ./src/common
+COPY src/app_logging ./src/app_logging
+COPY src/redis_client ./src/redis_client
+COPY src/server ./src/server
+
+RUN mkdir -p ./config
+COPY .env.example ./.env.example
+COPY config/*.env.example ./config/
+
+COPY docker/cleanup_source.py ./cleanup_source.py
+RUN python ./cleanup_source.py
+
+COPY docker/start_managed_service.sh ./docker/start_managed_service.sh
+COPY docker/start_strategy_spec_service.sh ./docker/start_strategy_spec_service.sh
+RUN chmod +x ./docker/start_managed_service.sh ./docker/start_strategy_spec_service.sh
+
+ENV PYTHONPATH=/app/src \
+    LOG_DIR=/app/logs \
+    STRATEGY_SPEC_SERVICE_REGISTRY_RESTART_MODE=docker \
+    STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_CONTAINER=algo-trader-strategy-spec \
+    STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST=unix:///var/run/docker.sock
+
+EXPOSE 8114
+
+CMD ["/bin/sh", "./docker/start_strategy_spec_service.sh"]
