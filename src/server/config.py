@@ -113,6 +113,8 @@ class AppSettings:
     strategy_long_request_timeout: float = 30.0
     strategy_studio_service_url: str | None = None
     strategy_studio_request_timeout: float = 10.0
+    strategy_spec_service_url: str | None = None
+    strategy_spec_request_timeout: float = 10.0
     strategy_screener_results_channel: str = "strategy.screener"
     optimizer_service_url: str | None = None
     optimizer_request_timeout: float = 5.0
@@ -835,6 +837,14 @@ def load_app_settings(
         env.get("STRATEGY_STUDIO_SERVICE_TIMEOUT"),
         defaults.strategy_studio_request_timeout,
     )
+    strategy_spec_fallback = env.get("STRATEGY_SPEC_SERVICE_URL") or None
+    strategy_spec_service_url = _service_url_from_discovery(
+        "strategy-spec", discovered_services, strategy_spec_fallback
+    )
+    strategy_spec_request_timeout = _coerce_float(
+        env.get("STRATEGY_SPEC_SERVICE_TIMEOUT"),
+        defaults.strategy_spec_request_timeout,
+    )
     strategy_screener_results_channel = _coerce_str(
         env.get("STRATEGY_SCREENER_RESULTS_CHANNEL"),
         defaults.strategy_screener_results_channel,
@@ -949,6 +959,8 @@ def load_app_settings(
         strategy_long_request_timeout=strategy_long_request_timeout,
         strategy_studio_service_url=strategy_studio_service_url,
         strategy_studio_request_timeout=strategy_studio_request_timeout,
+        strategy_spec_service_url=strategy_spec_service_url,
+        strategy_spec_request_timeout=strategy_spec_request_timeout,
         strategy_screener_results_channel=strategy_screener_results_channel,
         optimizer_service_url=optimizer_service_url,
         optimizer_request_timeout=optimizer_request_timeout,

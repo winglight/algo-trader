@@ -25,6 +25,9 @@ DEFAULT_EULA_VERSION = "draft-2026-05-08"
 SERVICE_NAME_ALIASES = {
     "strategy-studio": "strategy_studio",
     "strategy_studio": "strategy_studio",
+    "strategy-spec": "strategy_spec",
+    "strategy_spec": "strategy_spec",
+    "strategy-spec-service": "strategy_spec",
     "agents-service": "agents",
     "audit-service": "audit",
     "simulation-service": "simulation",
@@ -50,6 +53,7 @@ PRO_ALLOWED_SERVICES = BASE_ALLOWED_SERVICES + [
     "agents",
     "simulation",
     "strategy_studio",
+    "strategy_spec",
 ]
 
 BOOTSTRAP_ALLOWED_SERVICES = [
@@ -208,6 +212,10 @@ def _service_policies(allowed_services: list[str]) -> dict[str, dict[str, Any]]:
         "strategy_studio": {
             "enabled": "strategy_studio" in allowed_services,
             "nav_visible": "strategy_studio" in allowed_services,
+        },
+        "strategy_spec": {
+            "enabled": "strategy_spec" in allowed_services,
+            "nav_visible": False,
         },
         "simulation": {
             "enabled": "simulation" in allowed_services,

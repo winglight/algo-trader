@@ -39,7 +39,7 @@ from .config import (
 from .repository import StrategySpecRepository
 from .service import StrategySpecService
 
-__all__ = ["create_app"]
+__all__ = ["app", "create_app"]
 
 LOGGER = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -294,3 +294,6 @@ def create_app(
     install_audit_http_middleware(app, service="strategy_spec", reporter=audit_reporter)
     app.include_router(router)
     return app
+
+
+app = create_app()

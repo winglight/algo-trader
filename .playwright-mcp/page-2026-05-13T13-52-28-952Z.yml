@@ -1,0 +1,21 @@
+- main [ref=e4]:
+  - dialog "欢迎登录" [ref=e6]:
+    - heading "欢迎登录" [level=2] [ref=e7]
+    - paragraph [ref=e8]: 请输入您的账号密码以继续使用控制台功能。
+    - generic [ref=e9]: 未检测到登录信息，请先登录。
+    - generic [ref=e10]:
+      - generic [ref=e11]:
+        - generic [ref=e12]: 用户名
+        - textbox "用户名" [active] [ref=e13]:
+          - /placeholder: 请输入用户名
+      - generic [ref=e14]:
+        - generic [ref=e15]: 密码
+        - textbox "密码" [ref=e16]:
+          - /placeholder: 请输入密码
+      - generic [ref=e17] [cursor=pointer]:
+        - checkbox "自动登录 记住用户名和密码，下一次自动登录。" [ref=e18]
+        - generic [ref=e19]:
+          - generic [ref=e20]: 自动登录
+          - generic [ref=e21]: 记住用户名和密码，下一次自动登录。
+      - button "登录" [ref=e23] [cursor=pointer]
+    - paragraph [ref=e24]: 登录成功后将自动恢复您的会话数据。

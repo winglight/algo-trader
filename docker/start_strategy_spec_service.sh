@@ -6,4 +6,4 @@ exec /app/docker/start_managed_service.sh \
   "config/strategy_spec_service.env" \
   "scripts/env/generate_strategy_spec_service_env.py" \
   "8114" \
-  "src.strategy_spec_service.application:create_app"
+  "src.strategy_spec_service.application:app"

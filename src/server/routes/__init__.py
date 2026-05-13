@@ -25,6 +25,7 @@ from . import (
     simulation,
     strategy_studio,
     strategy,
+    strategy_spec,
     trade_logs,
     services,
     system,
@@ -63,6 +64,8 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(simulation.compat_router)
     app.include_router(strategy_studio.router)
     app.include_router(strategy_studio.compat_router)
+    app.include_router(strategy_spec.router)
+    app.include_router(strategy_spec.compat_router)
     app.include_router(strategy.router)
     app.include_router(strategy.compat_router)
     app.include_router(market.router)
