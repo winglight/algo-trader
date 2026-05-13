@@ -15,6 +15,12 @@
   - 手动 check updates / install update
   - deployment create / list / detail / start / stop
   - runtime events / runtime summary / performance summary 的最小 API
+- 主程序前端已新增 `SPEC Runtime` 页面，并已接入：
+  - SPEC package 列表 / 详情 / version 列表
+  - 云端 check updates / install update
+  - deployment create / list / detail / start / stop
+  - runtime events 列表
+  - performance summary 最小面板
 - `frontend-studio` 已存在独立前端目录、独立脚本与独立构建链路。
 - `frontend-studio` 已接入真实 `strategy_studio_service` API，而不是静态 mock。
 - 云端前端已经支持：
@@ -82,10 +88,10 @@
 
 ### 本地运行域
 
-- 本地主前端还没有完全收缩到 `SPEC Packages / Deployment Manager / Runtime Events / Performance` 最小集合。
-- `strategy_spec_service` 已有最小 deployment / runtime / performance API，但还没有接入真实 runtime 执行、deployment heartbeat、performance 聚合与 position_group 归因。
-- 云端 bundle 导出、本地导入、手动检查更新、安装指定版本、切换 deployment 的端到端流程已具备后端骨架，但还未完全打通真实运行链路。
-- 本地与云端之间的手动更新检查、指定版本安装、兼容性提示，还没有在主程序前端形成用户界面。
+- 主程序前端虽然已补出 `SPEC Runtime` 工作台，但还没有拆成更细的独立 `SPEC Packages / Deployment Manager / Runtime Events / Performance` 最终信息架构。
+- `strategy_spec_service` 已有最小 deployment / runtime / performance API，主程序前端也已接上 package/detail/update/deployment/runtime/performance 基础交互，但还没有接入真实 runtime 执行、deployment heartbeat、performance 聚合与 position_group 归因。
+- 云端 bundle 导出、本地导入、手动检查更新、安装指定版本、切换 deployment 的端到端流程已具备前后端骨架，但还未完全打通真实运行链路。
+- compatibility / deployment validation 当前仅以 JSON 快照展示，还没有最终的解释式修复界面。
 
 ## 3. 下一步建议顺序
 
@@ -95,7 +101,7 @@
 2. 把 stage job 工作台做成完整的执行编排视图，而不是当前的 stage 卡片触发器。
 3. 完成 preset 管理闭环，尤其是导入 / 更新 / 删除。
 4. 继续把 stage job 从当前列表/详情推进到完整编排工作台。
-5. 继续把 `strategy_spec_service` 从最小 deployment 状态管理推进到真实 runtime / heartbeat / performance 闭环，并补本地主前端的 `SPEC Packages / Deployment Manager / Runtime Events / Performance`。
+5. 继续把 `strategy_spec_service` 从最小 deployment 状态管理推进到真实 runtime / heartbeat / performance 闭环，并把主前端 `SPEC Runtime` 拆成更完整的运行态工作台。
 
 ## 4. 本轮结论
 

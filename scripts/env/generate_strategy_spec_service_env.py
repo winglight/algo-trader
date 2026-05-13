@@ -62,7 +62,7 @@ def _default_content() -> str:
     for key, value in computed.items():
         set_value_from_template(config, template_values, key, value)
     shared_env = load_shared_env_values(
-        ("LOG_DIR", "LOG_LEVEL", "LOG_STREAM", "REDIS_URL"),
+        ("LOG_DIR", "LOG_LEVEL", "LOG_STREAM", "REDIS_URL", "MARIADB_URL"),
         keep_quotes=True,
         prefer_env=False,
     )

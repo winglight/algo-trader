@@ -359,7 +359,7 @@ get_service_module() {
     audit) echo "src.audit_service.main:create_app" ;;
     sim) echo "src.sim_service.application:create_app" ;;
     strategy_studio) echo "src.strategy_studio_service.application:create_app" ;;
-    strategy_spec) echo "src.strategy_spec_service.application:create_app" ;;
+    strategy_spec) echo "src.strategy_spec_service.application:app" ;;
     agents) echo "src.agents_service.main:create_app" ;;
     backtest) echo "src.backtest_service.main:create_app" ;;
     *) return 1 ;;
