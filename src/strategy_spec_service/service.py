@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import re
 from urllib.parse import urlencode
 
 import httpx
 
-from src.common.schemas import StrategyPackageBundle, compute_strategy_spec_hash
+from src.common.schemas import (
+    StrategyPackageBundle,
+    StrategyPackageManifest,
+    StrategySpecCompatibilityReport,
+    StrategySpecReleaseMetadata,
+    compute_strategy_spec_hash,
+)
 
 from .repository import StrategySpecRepository
 from .schemas import (
+    StrategySpecBundleResponse,
+    StrategySpecBundleSaveRequest,
+    StrategySpecBundleSaveResponse,
+    StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentSummary,
@@ -51,6 +63,25 @@ class StrategySpecService:
         if self._repository is None:
             raise RuntimeError("Strategy Spec repository is not configured")
         return self._repository
+
+    async def create_package_from_spec(
+        self,
+        request: StrategySpecCreateFromSpecRequest,
+    ) -> StrategySpecBundleSaveResponse:
+        bundle = self._build_bundle_from_spec(request)
+        import_request = StrategySpecImportRequest(
+            bundle=bundle,
+            source="inline_json",
+            overwriteExisting=request.overwrite_existing,
+        )
+        import_result = await self.import_bundle(import_request)
+        if not import_result.accepted:
+            raise ValueError("spec bundle import failed validation")
+        return await self._build_bundle_save_response(
+            package_key=bundle.release_metadata.package_key,
+            version_label=bundle.release_metadata.version_label,
+            import_result=import_result,
+        )
 
     async def import_bundle(
         self,
@@ -165,6 +196,49 @@ class StrategySpecService:
         if row is None:
             return None
         return StrategySpecVersionSummary.model_validate(row)
+
+    async def get_version_bundle(self, version_id: int) -> StrategySpecBundleResponse | None:
+        version = await self.repository.get_version(version_id)
+        if version is None:
+            return None
+        bundle = await self.repository.get_version_bundle(version_id)
+        if bundle is None:
+            return None
+        return StrategySpecBundleResponse(
+            packageId=int(version["package_id"]),
+            versionId=version_id,
+            bundle=bundle,
+        )
+
+    async def save_version_bundle(
+        self,
+        version_id: int,
+        request: StrategySpecBundleSaveRequest,
+    ) -> StrategySpecBundleSaveResponse:
+        version = await self.repository.get_version(version_id)
+        if version is None:
+            raise KeyError("version not found")
+        package = await self.repository.get_package(int(version["package_id"]))
+        if package is None:
+            raise KeyError("package not found")
+        bundle = request.bundle
+        if bundle.release_metadata.package_key != str(package["package_key"]):
+            raise ValueError("bundle packageKey does not match target package")
+        if bundle.release_metadata.version_label != str(version["version_label"]):
+            raise ValueError("bundle versionLabel does not match target version")
+        import_request = StrategySpecImportRequest(
+            bundle=bundle,
+            source="inline_json",
+            overwriteExisting=True,
+        )
+        import_result = await self.import_bundle(import_request)
+        if not import_result.accepted:
+            raise ValueError("bundle save failed validation")
+        return await self._build_bundle_save_response(
+            package_key=bundle.release_metadata.package_key,
+            version_label=bundle.release_metadata.version_label,
+            import_result=import_result,
+        )
 
     async def check_updates(
         self,
@@ -391,6 +465,87 @@ class StrategySpecService:
             deploymentCount=len(deployments),
             activeDeploymentCount=active_count,
         )
+
+    async def _build_bundle_save_response(
+        self,
+        *,
+        package_key: str,
+        version_label: str,
+        import_result: StrategySpecImportResponse,
+    ) -> StrategySpecBundleSaveResponse:
+        package = await self.repository.get_package_by_key(package_key)
+        if package is None:
+            raise RuntimeError("package not found after save")
+        version = await self.repository.get_version_by_label(int(package["id"]), version_label)
+        if version is None:
+            raise RuntimeError("version not found after save")
+        return StrategySpecBundleSaveResponse(
+            ok=True,
+            package=StrategySpecPackageSummary.model_validate(package),
+            version=StrategySpecVersionSummary.model_validate(version),
+            importResult=import_result,
+        )
+
+    def _build_bundle_from_spec(
+        self,
+        request: StrategySpecCreateFromSpecRequest,
+    ) -> StrategyPackageBundle:
+        spec = request.normalized_spec.model_copy(deep=True)
+        spec.metadata.name = request.name.strip() or spec.metadata.name
+        spec.metadata.tags = [str(item).strip() for item in request.tags if str(item).strip()]
+        spec.spec_hash = compute_strategy_spec_hash(spec)
+        package_key = self._normalize_package_key(request.package_key, spec.metadata.workflow_id)
+        exported_at = datetime.now(timezone.utc).isoformat()
+        return StrategyPackageBundle(
+            manifest=StrategyPackageManifest(
+                metadata={
+                    "name": request.name.strip(),
+                    "description": request.description,
+                    "workflowId": spec.metadata.workflow_id,
+                    "workflowName": spec.metadata.name,
+                    "tags": spec.metadata.tags,
+                },
+                workflowConfig={},
+                dataSubscriptionSpec=spec.data_subscription_spec.model_dump(by_alias=True, mode="json"),
+                signalGraph=spec.stage_graph_spec.model_dump(by_alias=True, mode="json"),
+                runtimeSpecs={},
+                simulationSpec=request.simulation_summary,
+                runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
+                uiLayout=request.ui_layout,
+            ),
+            normalizedSpec=spec,
+            compiledSpec=request.compiled_spec or {
+                "workflowId": spec.metadata.workflow_id,
+                "specHash": spec.spec_hash,
+            },
+            uiLayout=request.ui_layout,
+            compileDiagnostics=request.compile_diagnostics,
+            simulationSummary=request.simulation_summary,
+            releaseMetadata=StrategySpecReleaseMetadata(
+                packageKey=package_key,
+                versionLabel=request.version_label.strip(),
+                specHash=spec.spec_hash,
+                compilerVersion="strategy-spec-service",
+                exportedAt=exported_at,
+                exportedBy="strategy-spec-service",
+                releaseNotes=request.release_notes,
+            ),
+            compatibilityReports=[
+                StrategySpecCompatibilityReport(
+                    runtimeFamily="algo-trader-local",
+                    runtimeVersion="default",
+                    compatible=True,
+                    issues=[],
+                    warnings=[],
+                )
+            ],
+        )
+
+    @staticmethod
+    def _normalize_package_key(raw_value: str, fallback: str) -> str:
+        candidate = (raw_value or "").strip() or fallback
+        normalized = re.sub(r"[^a-zA-Z0-9._-]+", "-", candidate).strip("-_.").lower()
+        return normalized or "spec-package"
 
     async def _fetch_remote_release_metadata(
         self,

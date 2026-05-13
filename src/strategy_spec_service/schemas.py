@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from typing import Any
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.common.schemas import StrategyPackageBundle
+from src.common.schemas import StrategyPackageBundle, StrategySpecDocument
 
 
 class StrategySpecImportIssue(BaseModel):
@@ -147,6 +148,52 @@ class StrategySpecInstallUpdateResponse(BaseModel):
     package: StrategySpecPackageSummary
     version: StrategySpecVersionSummary
     import_result: StrategySpecImportResponse = Field(alias="importResult")
+
+
+class StrategySpecBundleResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_id: int = Field(alias="packageId")
+    version_id: int = Field(alias="versionId")
+    bundle: StrategyPackageBundle
+
+
+class StrategySpecBundleSaveRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    bundle: StrategyPackageBundle
+
+
+class StrategySpecBundleSaveResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ok: bool
+    package: StrategySpecPackageSummary
+    version: StrategySpecVersionSummary
+    import_result: StrategySpecImportResponse = Field(alias="importResult")
+
+
+class StrategySpecCreateFromSpecRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_key: str = Field(alias="packageKey")
+    version_label: str = Field(alias="versionLabel")
+    name: str
+    description: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    release_notes: str | None = Field(default=None, alias="releaseNotes")
+    normalized_spec: StrategySpecDocument = Field(alias="normalizedSpec")
+    compiled_spec: dict[str, Any] = Field(default_factory=dict, alias="compiledSpec")
+    ui_layout: dict[str, Any] = Field(default_factory=dict, alias="uiLayout")
+    compile_diagnostics: dict[str, Any] = Field(
+        default_factory=dict,
+        alias="compileDiagnostics",
+    )
+    simulation_summary: dict[str, Any] = Field(
+        default_factory=dict,
+        alias="simulationSummary",
+    )
+    overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
 
 
 class StrategySpecCloudReleaseMetadata(BaseModel):
