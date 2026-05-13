@@ -480,3 +480,56 @@ async def test_strategy_intent_uses_matching_strategy_rule_control_before_generi
     summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
     assert summary["items"][0]["stats"]["intercepted_orders"] == 1
     assert summary["items"][0]["stats"]["blocked_orders"] == 1
+
+
+@pytest.mark.asyncio
+async def test_exit_engine_summary_ignores_stale_fixed_prices_for_short_atr_rule() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -3,
+                    "avg_cost": 29433.75,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    await state_store.update_price(
+        {
+            "symbol": "MNQ",
+            "last": 29388.0,
+        }
+    )
+    state_store._atr_values["MNQ"] = {"5m": 32.0}
+
+    service = RiskService(RiskServiceSettings(), state_store=state_store)
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit:1",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            stop_loss_price=29248.5,
+            take_profit_price=29370.0,
+            stop_loss_offset=1.0,
+            take_profit_offset=2.0,
+            notes=(
+                'exit_config: {"template_id":"t1","exit_mode":"atr","atr_timeframe":"5m",'
+                '"stop_loss_mode":"atr","take_profit_mode":"atr",'
+                '"stop_loss_price":29248.5,"take_profit_price":29370.0,'
+                '"stop_loss_offset":1.0,"take_profit_offset":2.0}'
+            ),
+        )
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    runtime = summary["items"][0]["runtime"]
+
+    assert runtime["stop_loss_price"] == pytest.approx(29465.75)
+    assert runtime["take_profit_price"] == pytest.approx(29369.75)

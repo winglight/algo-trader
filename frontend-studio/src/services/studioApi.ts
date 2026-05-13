@@ -264,6 +264,41 @@ export interface StudioWorkflowRunEventListResponse {
   items: StudioWorkflowRunEvent[];
 }
 
+export interface StudioStageRunResponse {
+  ok: boolean;
+  stageId: 'screener' | 'technical' | 'options' | 'signal';
+  llmModule: string;
+  text?: string | null;
+  jsonPayload?: unknown;
+  dataContext: Record<string, unknown>;
+  error?: string | null;
+  status?: string | null;
+  durationMs?: number | null;
+  model?: string | null;
+  logId?: string | null;
+  logs: Array<{
+    phase: string;
+    level?: string | null;
+    message: string;
+    details?: Record<string, unknown> | null;
+    timestamp?: string | null;
+  }>;
+}
+
+export interface StudioStageJobStatusResponse {
+  jobId: string;
+  clientRequestId?: string | null;
+  action: 'collect' | 'analyze';
+  stageId: 'screener' | 'technical' | 'options' | 'signal';
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  createdAt: string;
+  updatedAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  error?: string | null;
+  result?: StudioStageRunResponse | null;
+}
+
 export interface StudioArtifactPreviewResponse {
   artifactId: string;
   type: string;
@@ -322,6 +357,40 @@ export interface StudioReleaseVersionListResponse {
   items: StudioReleaseVersionSummary[];
 }
 
+export interface StudioReleaseBundleCompatibilityReport {
+  runtimeFamily: string;
+  runtimeVersion: string;
+  compatible: boolean;
+  issues: string[];
+  warnings: string[];
+}
+
+export interface StudioReleaseBundle {
+  manifest: Record<string, unknown>;
+  normalizedSpec: Record<string, unknown>;
+  compiledSpec: Record<string, unknown>;
+  uiLayout: Record<string, unknown>;
+  compileDiagnostics: Record<string, unknown>;
+  simulationSummary: Record<string, unknown>;
+  releaseMetadata: {
+    bundleVersion: string;
+    schemaVersion: string;
+    packageKey: string;
+    versionLabel: string;
+    specHash: string;
+    compilerVersion: string;
+    exportedAt: string;
+    exportedBy: string;
+    releaseNotes?: string | null;
+    signature?: Record<string, unknown> | null;
+  };
+  compatibilityReports: StudioReleaseBundleCompatibilityReport[];
+}
+
+export interface StudioReleaseBundleResponse {
+  bundle: StudioReleaseBundle;
+}
+
 export interface StudioDeployResponse {
   ok: boolean;
   deployment: StudioSpecDeploymentRecord;
@@ -345,6 +414,47 @@ export interface StudioPresetSummary {
 
 export interface StudioPresetListResponse {
   items: StudioPresetSummary[];
+}
+
+export interface StudioPresetDefinition {
+  presetId: string;
+  version: string;
+  name: string;
+  category: string;
+  description?: string | null;
+  lifecycle: Record<string, unknown>;
+  tags: string[];
+  parameters: Record<string, unknown>;
+  workflow: StudioWorkflowDefinition;
+  source?: string | null;
+  createdBy?: string | null;
+  updatedAt?: string | null;
+  installCount: number;
+}
+
+export interface StudioPresetDetailResponse {
+  preset: StudioPresetDefinition;
+  presetYaml?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface StudioPresetValidateIssue {
+  severity: 'error' | 'warning';
+  path: string;
+  message: string;
+}
+
+export interface StudioPresetValidateResponse {
+  ok: boolean;
+  presetId?: string | null;
+  issues: StudioPresetValidateIssue[];
+  normalizedPreset?: StudioPresetDefinition | null;
+}
+
+export interface StudioPresetImportResponse {
+  preset: StudioPresetDefinition;
+  created: boolean;
+  updatedAt?: string | null;
 }
 
 export interface StudioWorkflowFromPresetResponse {
@@ -538,8 +648,59 @@ export function fetchReleaseVersions(packageKey: string) {
   );
 }
 
+export function fetchReleaseBundle(packageKey: string, versionLabel: string) {
+  return requestJson<StudioReleaseBundleResponse>(
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/${encodeURIComponent(versionLabel)}/bundle`
+  );
+}
+
 export function fetchPresets() {
   return requestJson<StudioPresetListResponse>('/strategy-studio/presets');
+}
+
+export function fetchPresetDetail(presetId: string) {
+  return requestJson<StudioPresetDetailResponse>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`);
+}
+
+export function validatePreset(payload: {
+  contentType: 'yaml' | 'json';
+  content: string | Record<string, unknown>;
+}) {
+  return requestJson<StudioPresetValidateResponse>('/strategy-studio/presets/validate', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function importPreset(payload: {
+  contentType: 'yaml' | 'json';
+  content: string | Record<string, unknown>;
+  conflictPolicy?: 'reject' | 'overwrite' | 'version';
+}) {
+  return requestJson<StudioPresetImportResponse>('/strategy-studio/presets/import', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function updatePreset(
+  presetId: string,
+  payload: {
+    contentType: 'yaml' | 'json';
+    content: string | Record<string, unknown>;
+    conflictPolicy?: 'reject' | 'overwrite' | 'version';
+  }
+) {
+  return requestJson<StudioPresetImportResponse>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function deletePreset(presetId: string) {
+  return requestJson<{ deleted: boolean }>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`, {
+    method: 'DELETE'
+  });
 }
 
 export function createWorkflowFromPreset(payload: {
@@ -617,5 +778,23 @@ export function debugRunNode(
       method: 'POST',
       body: JSON.stringify(payload)
     }
+  );
+}
+
+export function startStageJob(payload: {
+  action: 'collect' | 'analyze';
+  stageId: 'screener' | 'technical' | 'options' | 'signal';
+  symbol?: string | null;
+  variables?: Record<string, unknown>;
+}) {
+  return requestJson<StudioStageJobStatusResponse>('/strategy-studio/stages/jobs', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchStageJob(jobId: string) {
+  return requestJson<StudioStageJobStatusResponse>(
+    `/strategy-studio/stages/jobs/${encodeURIComponent(jobId)}`
   );
 }

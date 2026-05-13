@@ -63,13 +63,13 @@
     {
       "workflowId": "wf-8cc432676c",
       "binding": {
-        "strategyId": "18",
+        "strategyId": "24",
         "strategyName": "Trend Coded Signal",
         "templateId": "stage_graph_spec",
         "online": true,
-        "lastSyncedAt": "2026-05-13T00:44:41.269Z"
+        "lastSyncedAt": "2026-05-13T12:02:54.733Z"
       }
     }
   ],
-  "updatedAt": "2026-05-13T06:22:16.236143+00:00"
+  "updatedAt": "2026-05-13T12:02:54.759419+00:00"
 }

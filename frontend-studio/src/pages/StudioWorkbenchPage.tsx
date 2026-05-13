@@ -1,10 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import clsx from 'clsx';
+import {
+  Background,
+  ConnectionLineType,
+  Controls,
+  MarkerType,
+  MiniMap,
+  Position,
+  ReactFlow,
+  type Connection,
+  type Edge as ReactFlowEdge,
+  type Node as ReactFlowNode,
+  type NodeChange,
+  type ReactFlowInstance
+} from '@xyflow/react';
+import '@xyflow/react/dist/style.css';
 import {
   buildReleaseBundleUrl,
   createWorkflow,
   createWorkflowFromPreset,
-  createWorkspace,
+  deletePreset,
   debugRunNode,
   deploySpec,
   fetchArtifactChart,
@@ -12,65 +27,115 @@ import {
   fetchArtifactPreview,
   fetchActiveWorkspace,
   fetchNodeRegistry,
+  fetchPresetDetail,
   fetchPresets,
+  fetchReleaseBundle,
   fetchReleasePackages,
   fetchReleaseVersions,
   fetchRuntimeSummary,
   fetchSpecDeployments,
   fetchSpecSummary,
+  fetchStageJob,
   fetchWorkflowDetail,
   fetchWorkflowRun,
   fetchWorkflowRunEvents,
   fetchWorkflowRunNodes,
   fetchWorkflows,
-  fetchWorkspaces,
+  importPreset,
   resolveWorkflowBindings,
   runWorkflowAsync,
   saveWorkflow,
-  selectWorkspace,
+  startStageJob,
+  updatePreset,
+  validatePreset,
   validateWorkflow,
   type StudioArtifactChartResponse,
   type StudioArtifactPageResponse,
   type StudioArtifactPreviewResponse,
   type StudioNodeRegistryResponse,
+  type StudioPresetDetailResponse,
+  type StudioPresetImportResponse,
   type StudioPresetSummary,
+  type StudioPresetValidateResponse,
+  type StudioReleaseBundle,
   type StudioReleasePackageSummary,
   type StudioReleaseVersionSummary,
-  type StudioWorkflowBindingResolutionResponse,
-  type StudioWorkflowDefinition,
-  type StudioWorkflowDetailResponse,
-  type StudioWorkflowNodeRun,
-  type StudioWorkflowRunEvent,
-  type StudioWorkflowRunState,
-  type StudioWorkflowValidateResponse,
   type StudioRuntimeSummaryResponse,
   type StudioSpecDeploymentRecord,
   type StudioSpecSummaryResponse,
+  type StudioStageJobStatusResponse,
+  type StudioWorkflowBindingResolutionResponse,
+  type StudioWorkflowDefinition,
+  type StudioWorkflowDetailResponse,
+  type StudioWorkflowNodeDefinition,
+  type StudioWorkflowNodeRun,
+  type StudioWorkflowRunEvent,
+  type StudioWorkflowRunState,
   type StudioWorkflowSummary,
-  type StudioWorkspaceDetail,
-  type StudioWorkspaceSummary
+  type StudioWorkflowValidateResponse,
+  type StudioWorkspaceDetail
 } from '@services/studioApi';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
 import styles from './StudioWorkbenchPage.module.css';
 
+type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
+type StageId = 'screener' | 'technical' | 'options' | 'signal';
+type FlowNodeData = {
+  title: string;
+  nodeType: string;
+  statusLabel: string;
+  summary: string[];
+};
+type NodePosition = { x: number; y: number };
+type ArtifactChartBar = {
+  timestamp?: string | number | null;
+  time?: string | number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  close?: number | null;
+};
+type ArtifactChartMarker = {
+  id?: string | null;
+  timestamp?: string | number | null;
+  side?: string | null;
+  price?: number | null;
+};
+
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
+  { key: 'workflow-market', label: 'Presets', short: 'PR' },
   { key: 'releases', label: 'Releases', short: 'RL' },
-  { key: 'runtime', label: 'Runtime', short: 'RT' },
-  { key: 'workflow-market', label: 'Workflow Market', short: 'WF' },
-  { key: 'spec-market', label: 'SPEC Market', short: 'SP' }
+  { key: 'runtime', label: 'Runtime', short: 'RT' }
 ];
+
+const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
+  { key: 'designer', label: 'Designer' },
+  { key: 'stage-jobs', label: 'Stage Jobs' },
+  { key: 'checks', label: 'Checks' },
+  { key: 'runs', label: 'Runs' }
+];
+
+const STAGE_ITEMS: Array<{ id: StageId; label: string; hint: string }> = [
+  { id: 'screener', label: 'Screener', hint: 'Prepare candidate list and market context.' },
+  { id: 'technical', label: 'Technical', hint: 'Collect technical ranking context and indicators.' },
+  { id: 'options', label: 'Options', hint: 'Collect option chain and pricing context.' },
+  { id: 'signal', label: 'Signal', hint: 'Generate normalized trade signal payload.' }
+];
+
+const CANVAS_NODE_WIDTH = 240;
+const CANVAS_NODE_HEIGHT = 110;
+const DEFAULT_EDGE_PATH = '$';
+const DEFAULT_WORKSPACE_ID = 'guest-default-workspace';
+const DEFAULT_USER_LABEL = 'guest';
 
 const formatTime = (value?: string | null): string => {
   if (!value) {
     return '—';
   }
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-  return date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 };
 
 const compactHash = (value?: string | null): string => {
@@ -80,96 +145,454 @@ const compactHash = (value?: string | null): string => {
   return value.length > 18 ? `${value.slice(0, 12)}...${value.slice(-4)}` : value;
 };
 
+const summarizeValue = (value: unknown): string => {
+  if (value == null) {
+    return '—';
+  }
+  if (typeof value === 'string') {
+    return value.length > 88 ? `${value.slice(0, 88)}...` : value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return `${value.length} items`;
+  }
+  if (typeof value === 'object') {
+    const text = JSON.stringify(value);
+    return text.length > 88 ? `${text.slice(0, 88)}...` : text;
+  }
+  return String(value);
+};
+
+const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+
+const parseChartNumber = (value: unknown): number | null => {
+  const next = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(next) ? next : null;
+};
+
+const formatCompactTimestamp = (value: string | number | null | undefined): string => {
+  if (value == null) {
+    return '—';
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+const inferStageId = (node?: StudioWorkflowNodeDefinition | null): StageId | null => {
+  if (!node) {
+    return null;
+  }
+  const text = `${node.type} ${node.title}`.toLowerCase();
+  if (text.includes('screener')) {
+    return 'screener';
+  }
+  if (text.includes('technical')) {
+    return 'technical';
+  }
+  if (text.includes('option')) {
+    return 'options';
+  }
+  if (text.includes('signal')) {
+    return 'signal';
+  }
+  return null;
+};
+
+const buildNodeId = (nodeType: string, existingIds: Set<string>): string => {
+  const base = (nodeType.split('.').pop() || 'node').replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase();
+  let index = 1;
+  let candidate = `${base}-${index}`;
+  while (existingIds.has(candidate)) {
+    index += 1;
+    candidate = `${base}-${index}`;
+  }
+  return candidate;
+};
+
+const readNodePositions = (workflow: StudioWorkflowDefinition | null): Record<string, NodePosition> => {
+  if (!workflow || !workflow.layout || typeof workflow.layout !== 'object') {
+    return {};
+  }
+  const layout = workflow.layout as Record<string, unknown>;
+  const candidate = (layout.nodePositions ?? layout.nodes) as Record<string, unknown> | undefined;
+  if (!candidate || typeof candidate !== 'object') {
+    return {};
+  }
+  const positions: Record<string, NodePosition> = {};
+  Object.entries(candidate).forEach(([nodeId, value]) => {
+    if (!value || typeof value !== 'object') {
+      return;
+    }
+    const raw = value as Record<string, unknown>;
+    const x = Number(raw.x);
+    const y = Number(raw.y);
+    positions[nodeId] = {
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0
+    };
+  });
+  return positions;
+};
+
+const autoLayoutPositions = (nodes: StudioWorkflowNodeDefinition[]): Record<string, NodePosition> => {
+  const positions: Record<string, NodePosition> = {};
+  nodes.forEach((node, index) => {
+    positions[node.nodeId] = {
+      x: 32 + (index % 3) * 280,
+      y: 32 + Math.floor(index / 3) * 160
+    };
+  });
+  return positions;
+};
+
+const withNodePositions = (
+  workflow: StudioWorkflowDefinition,
+  positions: Record<string, NodePosition>
+): StudioWorkflowDefinition => ({
+  ...workflow,
+  layout: {
+    ...(workflow.layout ?? {}),
+    nodePositions: positions,
+    nodes: positions
+  }
+});
+
+const buildFlowNodeStatus = (nodeId: string, runNodes: StudioWorkflowNodeRun[]): string => {
+  const runState = runNodes.find((item) => item.nodeId === nodeId);
+  if (!runState) {
+    return 'Not run';
+  }
+  return runState.status;
+};
+
+const buildFlowNodes = (
+  workflow: StudioWorkflowDefinition | null,
+  positions: Record<string, NodePosition>,
+  runNodes: StudioWorkflowNodeRun[]
+): Array<ReactFlowNode<FlowNodeData>> => {
+  if (!workflow) {
+    return [];
+  }
+  return workflow.nodes.map((node, index) => {
+    const position = positions[node.nodeId] ?? autoLayoutPositions(workflow.nodes)[node.nodeId] ?? { x: 32 + index * 40, y: 32 };
+    const summary: string[] = [];
+    const symbol = node.config?.symbol;
+    const timeframe = node.config?.timeframe;
+    if (typeof symbol === 'string' && symbol.trim()) {
+      summary.push(`Symbol: ${symbol.trim()}`);
+    }
+    if (typeof timeframe === 'string' && timeframe.trim()) {
+      summary.push(`Timeframe: ${timeframe.trim()}`);
+    }
+    if (!summary.length && node.description) {
+      summary.push(node.description);
+    }
+    return {
+      id: node.nodeId,
+      position,
+      draggable: true,
+      sourcePosition: Position.Right,
+      targetPosition: Position.Left,
+      data: {
+        title: node.title,
+        nodeType: node.type,
+        statusLabel: buildFlowNodeStatus(node.nodeId, runNodes),
+        summary
+      },
+      style: {
+        width: CANVAS_NODE_WIDTH,
+        minHeight: CANVAS_NODE_HEIGHT
+      }
+    };
+  });
+};
+
+const buildFlowEdges = (workflow: StudioWorkflowDefinition | null): ReactFlowEdge[] => {
+  if (!workflow) {
+    return [];
+  }
+  return workflow.edges.map((edge, index) => ({
+    id: `${edge.fromNodeId}-${edge.toNodeId}-${edge.toInputKey}-${index}`,
+    source: edge.fromNodeId,
+    target: edge.toNodeId,
+    label: edge.toInputKey,
+    type: 'smoothstep',
+    markerEnd: { type: MarkerType.ArrowClosed }
+  }));
+};
+
+function ArtifactCandlesChart({
+  bars,
+  markers
+}: {
+  bars: ArtifactChartBar[];
+  markers: ArtifactChartMarker[];
+}) {
+  const width = 760;
+  const height = 260;
+  const padding = { top: 16, right: 16, bottom: 30, left: 44 };
+  const normalizedBars = bars
+    .map((item) => ({
+      timestamp: item.timestamp ?? item.time ?? null,
+      open: parseChartNumber(item.open),
+      high: parseChartNumber(item.high),
+      low: parseChartNumber(item.low),
+      close: parseChartNumber(item.close)
+    }))
+    .filter(
+      (item): item is { timestamp: string | number | null; open: number; high: number; low: number; close: number } =>
+        item.open !== null && item.high !== null && item.low !== null && item.close !== null
+    );
+
+  if (!normalizedBars.length) {
+    return <div className={styles.empty}>No candle data available.</div>;
+  }
+
+  const priceValues = normalizedBars.flatMap((item) => [item.high, item.low]);
+  const minPrice = Math.min(...priceValues);
+  const maxPrice = Math.max(...priceValues);
+  const priceSpan = Math.max(maxPrice - minPrice, Math.max(maxPrice * 0.01, 1));
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const candleGap = plotWidth / normalizedBars.length;
+  const candleWidth = Math.max(4, Math.min(14, candleGap * 0.58));
+  const mapY = (price: number) => padding.top + ((maxPrice - price) / priceSpan) * plotHeight;
+
+  const markerDots = markers
+    .map((marker, index) => {
+      const markerPrice = parseChartNumber(marker.price);
+      const targetIndex = normalizedBars.findIndex((bar) => (bar.timestamp ?? '') === (marker.timestamp ?? ''));
+      if (markerPrice === null || targetIndex < 0) {
+        return null;
+      }
+      const x = padding.left + targetIndex * candleGap + candleGap / 2;
+      const y = mapY(markerPrice);
+      return {
+        id: marker.id ?? String(index),
+        x,
+        y,
+        side: marker.side === 'sell' ? 'sell' : 'buy'
+      };
+    })
+    .filter((item): item is { id: string; x: number; y: number; side: 'buy' | 'sell' } => item !== null);
+
+  const yTicks = Array.from({ length: 5 }, (_, index) => minPrice + (priceSpan * index) / 4);
+  const xTickIndexes = Array.from(new Set([0, Math.floor(normalizedBars.length / 3), Math.floor((normalizedBars.length * 2) / 3), normalizedBars.length - 1]))
+    .filter((value) => value >= 0 && value < normalizedBars.length);
+
+  return (
+    <div className={styles.chartPanel}>
+      <svg viewBox={`0 0 ${width} ${height}`} className={styles.chartSvg} role="img" aria-label="Artifact candle chart">
+        <rect x="0" y="0" width={width} height={height} rx="16" fill="#ffffff" />
+        {yTicks.map((tick) => {
+          const y = mapY(tick);
+          return (
+            <g key={tick}>
+              <line x1={padding.left} x2={width - padding.right} y1={y} y2={y} stroke="rgba(148, 163, 184, 0.25)" strokeDasharray="4 6" />
+              <text x={padding.left - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#64748b">
+                {tick.toFixed(2)}
+              </text>
+            </g>
+          );
+        })}
+        {normalizedBars.map((bar, index) => {
+          const x = padding.left + index * candleGap + candleGap / 2;
+          const wickTop = mapY(bar.high);
+          const wickBottom = mapY(bar.low);
+          const openY = mapY(bar.open);
+          const closeY = mapY(bar.close);
+          const bodyTop = Math.min(openY, closeY);
+          const bodyHeight = Math.max(Math.abs(closeY - openY), 2);
+          const color = bar.close >= bar.open ? '#14b8a6' : '#ef4444';
+          return (
+            <g key={`${bar.timestamp ?? index}`}>
+              <line x1={x} x2={x} y1={wickTop} y2={wickBottom} stroke={color} strokeWidth="1.5" />
+              <rect x={x - candleWidth / 2} y={bodyTop} width={candleWidth} height={bodyHeight} rx="2" fill={color} opacity="0.92" />
+            </g>
+          );
+        })}
+        {markerDots.map((marker) => (
+          <g key={marker.id}>
+            <circle cx={marker.x} cy={marker.y} r="5" fill={marker.side === 'buy' ? '#2563eb' : '#f97316'} stroke="#ffffff" strokeWidth="2" />
+          </g>
+        ))}
+        {xTickIndexes.map((index) => {
+          const x = padding.left + index * candleGap + candleGap / 2;
+          const label = formatCompactTimestamp(normalizedBars[index]?.timestamp ?? null);
+          return (
+            <text key={`${label}-${index}`} x={x} y={height - 10} textAnchor="middle" fontSize="11" fill="#64748b">
+              {label}
+            </text>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 function StudioWorkbenchPage() {
   const dispatch = useAppDispatch();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
+
   const [loading, setLoading] = useState(true);
-  const [deploying, setDeploying] = useState(false);
-  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
-  const [creatingWorkflow, setCreatingWorkflow] = useState(false);
-  const [runningWorkflow, setRunningWorkflow] = useState(false);
-  const [savingWorkflow, setSavingWorkflow] = useState(false);
-  const [debuggingNode, setDebuggingNode] = useState(false);
-  const [installingPresetId, setInstallingPresetId] = useState<string | null>(null);
-  const [selectingWorkspaceId, setSelectingWorkspaceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [deployNote, setDeployNote] = useState('');
-  const [newWorkspaceName, setNewWorkspaceName] = useState('');
-  const [newWorkflowName, setNewWorkflowName] = useState('');
-  const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
-  const [workspaces, setWorkspaces] = useState<StudioWorkspaceSummary[]>([]);
+
   const [workspace, setWorkspace] = useState<StudioWorkspaceDetail | null>(null);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
-  const [selectedWorkflowEditorId, setSelectedWorkflowEditorId] = useState<string | null>(null);
   const [workflowDetail, setWorkflowDetail] = useState<StudioWorkflowDetailResponse | null>(null);
   const [workflowDraft, setWorkflowDraft] = useState<StudioWorkflowDefinition | null>(null);
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [selectedEditorNodeId, setSelectedEditorNodeId] = useState<string | null>(null);
-  const [nodeConfigText, setNodeConfigText] = useState('{}');
-  const [nodeRegistry, setNodeRegistry] = useState<StudioNodeRegistryResponse['items']>([]);
-  const [bindingResolution, setBindingResolution] = useState<StudioWorkflowBindingResolutionResponse | null>(null);
-  const [validationResult, setValidationResult] = useState<StudioWorkflowValidateResponse | null>(null);
-  const [nodeDebugResult, setNodeDebugResult] = useState<StudioWorkflowNodeRun | null>(null);
+
   const [presets, setPresets] = useState<StudioPresetSummary[]>([]);
-  const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
-  const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
-  const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
-  const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
-  const [runEvents, setRunEvents] = useState<StudioWorkflowRunEvent[]>([]);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [artifactPreview, setArtifactPreview] = useState<StudioArtifactPreviewResponse | null>(null);
-  const [artifactPage, setArtifactPage] = useState<StudioArtifactPageResponse | null>(null);
-  const [artifactChart, setArtifactChart] = useState<StudioArtifactChartResponse | null>(null);
-  const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [presetDetail, setPresetDetail] = useState<StudioPresetDetailResponse | null>(null);
+  const [presetYamlText, setPresetYamlText] = useState('');
+  const [presetValidation, setPresetValidation] = useState<StudioPresetValidateResponse | null>(null);
+  const [presetConflictPolicy, setPresetConflictPolicy] = useState<'reject' | 'overwrite' | 'version'>('overwrite');
+
   const [releasePackages, setReleasePackages] = useState<StudioReleasePackageSummary[]>([]);
   const [selectedPackageKey, setSelectedPackageKey] = useState<string | null>(null);
   const [releaseVersions, setReleaseVersions] = useState<StudioReleaseVersionSummary[]>([]);
-  const selectedWorkflowId = workspace?.selectedWorkflowId ?? null;
-  const selectedWorkspaceId = workspace?.workspaceId ?? null;
+  const [selectedVersionLabel, setSelectedVersionLabel] = useState<string | null>(null);
+  const [releaseBundle, setReleaseBundle] = useState<StudioReleaseBundle | null>(null);
 
-  const refreshDashboard = async (targetWorkspaceId?: string | null) => {
-    const nextWorkspaceId = targetWorkspaceId ?? selectedWorkspaceId;
-    const [workspaceListResponse, workspaceResponse, workflowResponse, releaseResponse, presetResponse] = await Promise.all([
-      fetchWorkspaces(),
-      nextWorkspaceId ? selectWorkspace(nextWorkspaceId) : fetchActiveWorkspace(),
-      fetchWorkflows(),
-      fetchReleasePackages(),
-      fetchPresets()
-    ]);
-    const effectiveWorkspace = workspaceResponse.workspace;
-    const effectiveWorkflowId = effectiveWorkspace.selectedWorkflowId ?? null;
-    const [specResponse, deploymentResponse, runtimeResponse] = await Promise.all([
-      fetchSpecSummary({
-        workspaceId: effectiveWorkspace.workspaceId,
-        workflowId: effectiveWorkflowId
-      }),
-      fetchSpecDeployments({
-        workspaceId: effectiveWorkspace.workspaceId,
-        workflowId: effectiveWorkflowId
-      }),
-      fetchRuntimeSummary({
-        workspaceId: effectiveWorkspace.workspaceId,
-        workflowId: effectiveWorkflowId
-      })
-    ]);
+  const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
+  const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
+  const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
+  const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
+  const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
+  const [runEvents, setRunEvents] = useState<StudioWorkflowRunEvent[]>([]);
+  const [selectedRunNodeId, setSelectedRunNodeId] = useState<string | null>(null);
+  const [artifactPreview, setArtifactPreview] = useState<StudioArtifactPreviewResponse | null>(null);
+  const [artifactPage, setArtifactPage] = useState<StudioArtifactPageResponse | null>(null);
+  const [artifactChart, setArtifactChart] = useState<StudioArtifactChartResponse | null>(null);
 
-    setWorkspaces(workspaceListResponse.items);
-    setWorkspace(effectiveWorkspace);
-    setWorkflows(workflowResponse.items.filter((item) => item.sourceWorkspaceId === effectiveWorkspace.workspaceId));
-    setSelectedWorkflowEditorId(effectiveWorkflowId);
-    setPresets(presetResponse.items);
-    setSpecSummary(specResponse);
-    setRuntimeSummary(runtimeResponse);
-    setDeployments(deploymentResponse.items);
-    setReleasePackages(releaseResponse.items);
+  const [validationResult, setValidationResult] = useState<StudioWorkflowValidateResponse | null>(null);
+  const [bindingResolution, setBindingResolution] = useState<StudioWorkflowBindingResolutionResponse | null>(null);
+  const [nodeDebugResult, setNodeDebugResult] = useState<StudioWorkflowNodeRun | null>(null);
+  const [stageJobs, setStageJobs] = useState<Record<string, StudioStageJobStatusResponse>>({});
 
-    const defaultPackageKey =
-      releaseResponse.items.find(
-        (item) => item.workspaceId === effectiveWorkspace.workspaceId && item.workflowId === effectiveWorkflowId
+  const [detailTab, setDetailTab] = useState<WorkflowDetailTab>('designer');
+  const [nodeConfigText, setNodeConfigText] = useState('{}');
+  const [newWorkflowName, setNewWorkflowName] = useState('');
+  const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
+  const [deployNote, setDeployNote] = useState('');
+  const [edgeDraft, setEdgeDraft] = useState({
+    fromNodeId: '',
+    toNodeId: '',
+    toInputKey: '',
+    fromPath: DEFAULT_EDGE_PATH
+  });
+
+  const [creatingWorkflow, setCreatingWorkflow] = useState(false);
+  const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [deploying, setDeploying] = useState(false);
+  const [runningWorkflow, setRunningWorkflow] = useState(false);
+  const [debuggingNode, setDebuggingNode] = useState(false);
+  const [installingPresetId, setInstallingPresetId] = useState<string | null>(null);
+  const [validatingPreset, setValidatingPreset] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
+  const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
+
+  const nodeRegistryRef = useRef<StudioNodeRegistryResponse['items']>([]);
+  const [nodeRegistry, setNodeRegistry] = useState<StudioNodeRegistryResponse['items']>([]);
+  const flowInstanceRef = useRef<ReactFlowInstance | null>(null);
+  const flowWrapperRef = useRef<HTMLDivElement | null>(null);
+
+  const selectedPreset = useMemo(
+    () => presets.find((item) => item.presetId === selectedPresetId) ?? presets[0] ?? null,
+    [presets, selectedPresetId]
+  );
+  const selectedReleasePackage = useMemo(
+    () => releasePackages.find((item) => item.packageKey === selectedPackageKey) ?? null,
+    [releasePackages, selectedPackageKey]
+  );
+  const selectedReleaseVersion = useMemo(
+    () => releaseVersions.find((item) => item.versionLabel === selectedVersionLabel) ?? releaseVersions[0] ?? null,
+    [releaseVersions, selectedVersionLabel]
+  );
+  const selectedEditorNode = useMemo(
+    () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
+    [selectedEditorNodeId, workflowDraft]
+  );
+  const selectedEditorNodeDefinition = useMemo(
+    () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
+    [nodeRegistry, selectedEditorNode]
+  );
+  const selectedReleaseMetadata = releaseBundle?.releaseMetadata ?? null;
+  const releaseManifestMetadata = useMemo(() => {
+    const manifest = releaseBundle?.manifest;
+    if (!manifest || typeof manifest !== 'object') {
+      return {};
+    }
+    const metadata = (manifest as { metadata?: unknown }).metadata;
+    return metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>) : {};
+  }, [releaseBundle]);
+  const nodePositions = useMemo(() => readNodePositions(workflowDraft), [workflowDraft]);
+  const flowNodes = useMemo(
+    () => buildFlowNodes(workflowDraft, nodePositions, runNodes),
+    [nodePositions, runNodes, workflowDraft]
+  );
+  const flowEdges = useMemo(() => buildFlowEdges(workflowDraft), [workflowDraft]);
+  const defaultPackageKey = useMemo(
+    () =>
+      releasePackages.find(
+        (item) => item.workflowId === selectedWorkflowId && item.workspaceId === (workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID)
       )?.packageKey ??
-      releaseResponse.items[0]?.packageKey ??
+      releasePackages[0]?.packageKey ??
+      null,
+    [releasePackages, selectedWorkflowId, workspace?.workspaceId]
+  );
+
+  const refreshBase = useCallback(async () => {
+    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse] = await Promise.all([
+      fetchActiveWorkspace(),
+      fetchWorkflows(),
+      fetchPresets(),
+      fetchReleasePackages(),
+      fetchNodeRegistry()
+    ]);
+
+    const effectiveWorkspace = workspaceResponse.workspace;
+    const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
+    const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
+    const effectiveWorkflowId =
+      scopedWorkflows.find((item) => item.workflowId === selectedWorkflowId)?.workflowId ??
+      effectiveWorkspace.selectedWorkflowId ??
+      scopedWorkflows[0]?.workflowId ??
       null;
-    setSelectedPackageKey(defaultPackageKey);
-  };
+
+    const [specResponse, deploymentResponse, runtimeResponse] = await Promise.all([
+      fetchSpecSummary({ workspaceId, workflowId: effectiveWorkflowId }),
+      fetchSpecDeployments({ workspaceId, workflowId: effectiveWorkflowId }),
+      fetchRuntimeSummary({ workspaceId, workflowId: effectiveWorkflowId })
+    ]);
+
+    setWorkspace({
+      ...effectiveWorkspace,
+      workspaceId,
+      name: effectiveWorkspace.name || DEFAULT_WORKSPACE_ID
+    });
+    setWorkflows(scopedWorkflows);
+    setPresets(presetResponse.items);
+    setReleasePackages(releaseResponse.items);
+    setNodeRegistry(registryResponse.items);
+    nodeRegistryRef.current = registryResponse.items;
+    setSpecSummary(specResponse);
+    setDeployments(deploymentResponse.items);
+    setRuntimeSummary(runtimeResponse);
+    setSelectedPresetId((previous) =>
+      presetResponse.items.some((item) => item.presetId === previous) ? previous : presetResponse.items[0]?.presetId ?? null
+    );
+    setSelectedWorkflowId(effectiveWorkflowId);
+  }, [selectedWorkflowId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -177,10 +600,10 @@ function StudioWorkbenchPage() {
       setLoading(true);
       setError(null);
       try {
-        await refreshDashboard(null);
+        await refreshBase();
       } catch (loadError) {
         if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load Strategy Studio Cloud');
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load studio workspace');
         }
       } finally {
         if (!cancelled) {
@@ -192,20 +615,63 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshBase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadWorkflow = async () => {
+      if (!selectedWorkflowId) {
+        setWorkflowDetail(null);
+        setWorkflowDraft(null);
+        setSelectedEditorNodeId(null);
+        return;
+      }
+      try {
+        const response = await fetchWorkflowDetail(selectedWorkflowId);
+        if (cancelled) {
+          return;
+        }
+        setWorkflowDetail(response);
+        setWorkflowDraft(response.workflow);
+        setSelectedEditorNodeId((previous) =>
+          response.workflow.nodes.some((item) => item.nodeId === previous)
+            ? previous
+            : response.workflow.nodes[0]?.nodeId ?? null
+        );
+        setValidationResult(null);
+        setBindingResolution(null);
+        setNodeDebugResult(null);
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow detail');
+        }
+      }
+    };
+    void loadWorkflow();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkflowId]);
 
   useEffect(() => {
     let cancelled = false;
     const loadVersions = async () => {
-      if (!selectedPackageKey) {
+      const packageKey = selectedPackageKey ?? defaultPackageKey;
+      if (!packageKey) {
         setReleaseVersions([]);
+        setSelectedVersionLabel(null);
+        setReleaseBundle(null);
         return;
       }
       try {
-        const response = await fetchReleaseVersions(selectedPackageKey);
-        if (!cancelled) {
-          setReleaseVersions(response.items);
+        const response = await fetchReleaseVersions(packageKey);
+        if (cancelled) {
+          return;
         }
+        setReleaseVersions(response.items);
+        setSelectedVersionLabel((previous) =>
+          response.items.some((item) => item.versionLabel === previous) ? previous : response.items[0]?.versionLabel ?? null
+        );
       } catch (loadError) {
         if (!cancelled) {
           setError(loadError instanceof Error ? loadError.message : 'Failed to load release versions');
@@ -216,57 +682,98 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedPackageKey]);
+  }, [defaultPackageKey, selectedPackageKey]);
 
   useEffect(() => {
     let cancelled = false;
-    const loadEditorContext = async () => {
-      if (!selectedWorkflowEditorId) {
-        setWorkflowDetail(null);
-        setWorkflowDraft(null);
-        setNodeRegistry([]);
+    const loadBundle = async () => {
+      const packageKey = selectedPackageKey ?? defaultPackageKey;
+      const versionLabel = selectedReleaseVersion?.versionLabel ?? null;
+      if (!packageKey || !versionLabel) {
+        setReleaseBundle(null);
         return;
       }
       try {
-        const [workflowResponse, registryResponse] = await Promise.all([
-          fetchWorkflowDetail(selectedWorkflowEditorId),
-          fetchNodeRegistry()
-        ]);
+        const response = await fetchReleaseBundle(packageKey, versionLabel);
         if (!cancelled) {
-          setWorkflowDetail(workflowResponse);
-          setWorkflowDraft(workflowResponse.workflow);
-          setSelectedEditorNodeId(workflowResponse.workflow.nodes[0]?.nodeId ?? null);
-          setNodeRegistry(registryResponse.items);
-          setBindingResolution(null);
-          setValidationResult(null);
-          setNodeDebugResult(null);
+          setReleaseBundle(response.bundle);
         }
       } catch (loadError) {
         if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow editor context');
+          setReleaseBundle(null);
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load release bundle');
         }
       }
     };
-    void loadEditorContext();
+    void loadBundle();
     return () => {
       cancelled = true;
     };
-  }, [selectedWorkflowEditorId]);
+  }, [defaultPackageKey, selectedPackageKey, selectedReleaseVersion?.versionLabel]);
 
   useEffect(() => {
-    if (!workflowDraft || !selectedEditorNodeId) {
+    let cancelled = false;
+    const loadPresetDetail = async () => {
+      if (!selectedPresetId) {
+        setPresetDetail(null);
+        setPresetYamlText('');
+        setPresetValidation(null);
+        return;
+      }
+      try {
+        const response = await fetchPresetDetail(selectedPresetId);
+        if (cancelled) {
+          return;
+        }
+        setPresetDetail(response);
+        setPresetYamlText(response.presetYaml ?? '');
+        setPresetValidation(null);
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load preset detail');
+        }
+      }
+    };
+    void loadPresetDetail();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPresetId]);
+
+  useEffect(() => {
+    if (!selectedEditorNode) {
       setNodeConfigText('{}');
       return;
     }
-    const node = workflowDraft.nodes.find((item) => item.nodeId === selectedEditorNodeId);
-    setNodeConfigText(JSON.stringify(node?.config ?? {}, null, 2));
-  }, [workflowDraft, selectedEditorNodeId]);
+    setNodeConfigText(JSON.stringify(selectedEditorNode.config ?? {}, null, 2));
+  }, [selectedEditorNode]);
 
   useEffect(() => {
-    if (!workflowRun) {
+    if (!workflowDraft) {
+      setEdgeDraft({
+        fromNodeId: '',
+        toNodeId: '',
+        toInputKey: '',
+        fromPath: DEFAULT_EDGE_PATH
+      });
       return;
     }
-    if (workflowRun.status !== 'queued' && workflowRun.status !== 'running') {
+    setEdgeDraft((current) => ({
+      fromNodeId:
+        workflowDraft.nodes.some((item) => item.nodeId === current.fromNodeId)
+          ? current.fromNodeId
+          : workflowDraft.nodes[0]?.nodeId ?? '',
+      toNodeId:
+        workflowDraft.nodes.some((item) => item.nodeId === current.toNodeId)
+          ? current.toNodeId
+          : workflowDraft.nodes[1]?.nodeId ?? workflowDraft.nodes[0]?.nodeId ?? '',
+      toInputKey: current.toInputKey,
+      fromPath: current.fromPath || DEFAULT_EDGE_PATH
+    }));
+  }, [workflowDraft]);
+
+  useEffect(() => {
+    if (!workflowRun || (workflowRun.status !== 'queued' && workflowRun.status !== 'running')) {
       return;
     }
     let cancelled = false;
@@ -288,10 +795,11 @@ function StudioWorkbenchPage() {
 
   useEffect(() => {
     let cancelled = false;
-    const loadRunDetails = async () => {
+    const loadRunDetail = async () => {
       if (!workflowRun?.runId) {
         setRunNodes([]);
         setRunEvents([]);
+        setSelectedRunNodeId(null);
         return;
       }
       try {
@@ -299,46 +807,50 @@ function StudioWorkbenchPage() {
           fetchWorkflowRunNodes(workflowRun.runId),
           fetchWorkflowRunEvents(workflowRun.runId)
         ]);
-        if (!cancelled) {
-          setRunNodes(nodesResponse.items);
-          setRunEvents(eventsResponse.items);
-          if (!selectedNodeId && nodesResponse.items[0]) {
-            setSelectedNodeId(nodesResponse.items[0].nodeId);
-          }
+        if (cancelled) {
+          return;
         }
+        setRunNodes(nodesResponse.items);
+        setRunEvents(eventsResponse.items);
+        setSelectedRunNodeId((previous) =>
+          nodesResponse.items.some((item) => item.nodeId === previous)
+            ? previous
+            : nodesResponse.items[0]?.nodeId ?? null
+        );
       } catch (loadError) {
         if (!cancelled) {
           setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow run details');
         }
       }
     };
-    void loadRunDetails();
+    void loadRunDetail();
     return () => {
       cancelled = true;
     };
-  }, [workflowRun?.runId, workflowRun?.status, selectedNodeId]);
+  }, [workflowRun?.runId, workflowRun?.status]);
 
   useEffect(() => {
     let cancelled = false;
     const loadArtifact = async () => {
-      if (!workflowRun?.runId || !selectedNodeId) {
+      if (!workflowRun?.runId || !selectedRunNodeId) {
         setArtifactPreview(null);
         setArtifactPage(null);
         setArtifactChart(null);
         return;
       }
-      const artifactId = `${workflowRun.runId}:${selectedNodeId}:output`;
+      const artifactId = `${workflowRun.runId}:${selectedRunNodeId}:output`;
       try {
         const [previewResponse, pageResponse, chartResponse] = await Promise.all([
           fetchArtifactPreview(artifactId),
           fetchArtifactPage(artifactId),
           fetchArtifactChart(artifactId)
         ]);
-        if (!cancelled) {
-          setArtifactPreview(previewResponse);
-          setArtifactPage(pageResponse);
-          setArtifactChart(chartResponse);
+        if (cancelled) {
+          return;
         }
+        setArtifactPreview(previewResponse);
+        setArtifactPage(pageResponse);
+        setArtifactChart(chartResponse);
       } catch {
         if (!cancelled) {
           setArtifactPreview(null);
@@ -351,36 +863,222 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowRun?.runId, selectedNodeId]);
+  }, [selectedRunNodeId, workflowRun?.runId]);
 
-  const handleSelectWorkspace = async (workspaceId: string) => {
-    setSelectingWorkspaceId(workspaceId);
-    setError(null);
-    try {
-      await refreshDashboard(workspaceId);
-    } catch (selectError) {
-      setError(selectError instanceof Error ? selectError.message : 'Failed to switch workspace');
-    } finally {
-      setSelectingWorkspaceId(null);
-    }
-  };
+  const updateWorkflowDraft = useCallback(
+    (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
+      setWorkflowDraft((current) => (current ? updater(current) : current));
+    },
+    []
+  );
 
-  const handleCreateWorkspace = async () => {
-    setCreatingWorkspace(true);
-    setError(null);
-    try {
-      const response = await createWorkspace({
-        name: newWorkspaceName.trim() || null,
-        strategyName: newWorkspaceName.trim() || null
+  const persistNodePositions = useCallback(
+    (positionUpdates: Array<{ nodeId: string; position: NodePosition }>) => {
+      if (!positionUpdates.length) {
+        return;
+      }
+      updateWorkflowDraft((current) => {
+        const nextPositions = {
+          ...readNodePositions(current)
+        };
+        positionUpdates.forEach((item) => {
+          nextPositions[item.nodeId] = item.position;
+        });
+        return withNodePositions(current, nextPositions);
       });
-      setNewWorkspaceName('');
-      await refreshDashboard(response.workspace.workspaceId);
-    } catch (createError) {
-      setError(createError instanceof Error ? createError.message : 'Failed to create workspace');
-    } finally {
-      setCreatingWorkspace(false);
+    },
+    [updateWorkflowDraft]
+  );
+
+  const handleFlowNodesChange = useCallback(
+    (changes: Array<NodeChange<ReactFlowNode<FlowNodeData>>>) => {
+      const updates = changes
+        .filter(
+          (
+            change
+          ): change is NodeChange<ReactFlowNode<FlowNodeData>> & {
+            type: 'position';
+            position: { x: number; y: number };
+          } => change.type === 'position' && !!change.position
+        )
+        .map((change) => ({ nodeId: change.id, position: change.position }));
+      persistNodePositions(updates);
+    },
+    [persistNodePositions]
+  );
+
+  const deleteWorkflowNode = useCallback(
+    (nodeId: string) => {
+      updateWorkflowDraft((current) => {
+        const remainingNodes = current.nodes.filter((node) => node.nodeId !== nodeId);
+        const remainingEdges = current.edges.filter((edge) => edge.fromNodeId !== nodeId && edge.toNodeId !== nodeId);
+        const nextPositions = {
+          ...readNodePositions(current)
+        };
+        delete nextPositions[nodeId];
+        return withNodePositions(
+          {
+            ...current,
+            nodes: remainingNodes,
+            edges: remainingEdges,
+            outputNodeId:
+              current.outputNodeId === nodeId ? remainingNodes[remainingNodes.length - 1]?.nodeId ?? null : current.outputNodeId
+          },
+          nextPositions
+        );
+      });
+      setSelectedEditorNodeId((previous) => (previous === nodeId ? workflowDraft?.nodes.find((item) => item.nodeId !== nodeId)?.nodeId ?? null : previous));
+    },
+    [updateWorkflowDraft, workflowDraft?.nodes]
+  );
+
+  const createWorkflowEdge = useCallback(
+    (fromNodeId: string, toNodeId: string) => {
+      if (!workflowDraft || fromNodeId === toNodeId) {
+        return;
+      }
+      const targetNode = workflowDraft.nodes.find((item) => item.nodeId === toNodeId);
+      if (!targetNode) {
+        return;
+      }
+      const definition = nodeRegistryRef.current.find((item) => item.nodeType === targetNode.type);
+      const occupied = new Set(
+        workflowDraft.edges.filter((edge) => edge.toNodeId === toNodeId).map((edge) => edge.toInputKey)
+      );
+      const inputKey = definition?.inputKeys.find((item) => !occupied.has(item)) ?? definition?.inputKeys[0] ?? 'input';
+      const duplicate = workflowDraft.edges.some(
+        (edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === toNodeId && edge.toInputKey === inputKey
+      );
+      if (duplicate) {
+        return;
+      }
+      updateWorkflowDraft((current) => ({
+        ...current,
+        edges: [
+          ...current.edges,
+          {
+            fromNodeId,
+            toNodeId,
+            toInputKey: inputKey,
+            fromPath: DEFAULT_EDGE_PATH
+          }
+        ]
+      }));
+    },
+    [updateWorkflowDraft, workflowDraft]
+  );
+
+  const handleFlowConnect = useCallback(
+    (connection: Connection) => {
+      if (!connection.source || !connection.target) {
+        return;
+      }
+      createWorkflowEdge(connection.source, connection.target);
+    },
+    [createWorkflowEdge]
+  );
+
+  const clampFlowPosition = useCallback((position: { x: number; y: number }) => {
+    const flowInstance = flowInstanceRef.current;
+    if (!flowInstance || !flowWrapperRef.current) {
+      return {
+        x: Math.max(16, position.x),
+        y: Math.max(16, position.y)
+      };
     }
-  };
+    const viewport = flowInstance.getViewport();
+    const rect = flowWrapperRef.current.getBoundingClientRect();
+    const minX = (-viewport.x) / viewport.zoom + 16;
+    const minY = (-viewport.y) / viewport.zoom + 16;
+    const maxX = minX + rect.width / viewport.zoom - CANVAS_NODE_WIDTH - 16;
+    const maxY = minY + rect.height / viewport.zoom - CANVAS_NODE_HEIGHT - 16;
+    return {
+      x: Math.min(Math.max(position.x, minX), Math.max(minX, maxX)),
+      y: Math.min(Math.max(position.y, minY), Math.max(minY, maxY))
+    };
+  }, []);
+
+  const insertRegistryNode = useCallback(
+    (nodeType: string, nextPosition?: NodePosition) => {
+      if (!workflowDraft) {
+        return;
+      }
+      const definition = nodeRegistryRef.current.find((item) => item.nodeType === nodeType);
+      if (!definition) {
+        return;
+      }
+      const existingIds = new Set(workflowDraft.nodes.map((item) => item.nodeId));
+      const nextNodeId = buildNodeId(definition.nodeType, existingIds);
+      const requiredKeys = Array.isArray((definition.configSchema as { required?: unknown }).required)
+        ? ((definition.configSchema as { required?: unknown }).required as unknown[]).filter(
+            (item): item is string => typeof item === 'string'
+          )
+        : [];
+      const nextNode: StudioWorkflowNodeDefinition = {
+        nodeId: nextNodeId,
+        type: definition.nodeType,
+        title: definition.title,
+        description: definition.description,
+        enabled: true,
+        config: Object.fromEntries(requiredKeys.map((key) => [key, '']))
+      };
+      const viewport = flowInstanceRef.current?.getViewport();
+      const wrapperRect = flowWrapperRef.current?.getBoundingClientRect();
+      const fallbackPosition =
+        viewport && wrapperRect
+          ? {
+              x: (-viewport.x) / viewport.zoom + 32 + (workflowDraft.nodes.length % 3) * 48,
+              y: (-viewport.y) / viewport.zoom + 56 + Math.floor(workflowDraft.nodes.length / 3) * 36
+            }
+          : {
+              x: 32 + (workflowDraft.nodes.length % 3) * 280,
+              y: 32 + Math.floor(workflowDraft.nodes.length / 3) * 160
+            };
+      const resolvedPosition = clampFlowPosition(nextPosition ?? fallbackPosition);
+      updateWorkflowDraft((current) =>
+        withNodePositions(
+          {
+            ...current,
+            nodes: [...current.nodes, nextNode]
+          },
+          {
+            ...readNodePositions(current),
+            [nextNodeId]: resolvedPosition
+          }
+        )
+      );
+      setSelectedEditorNodeId(nextNodeId);
+      setDetailTab('designer');
+    },
+    [clampFlowPosition, updateWorkflowDraft, workflowDraft]
+  );
+
+  const handleFlowDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      const raw = event.dataTransfer.getData('application/strategy-studio-node');
+      if (!raw) {
+        return;
+      }
+      let payload: { kind?: string; nodeType?: string } = {};
+      try {
+        payload = JSON.parse(raw) as { kind?: string; nodeType?: string };
+      } catch {
+        return;
+      }
+      if (payload.kind !== 'registry' || !payload.nodeType) {
+        return;
+      }
+      const projectedPosition = flowInstanceRef.current
+        ? flowInstanceRef.current.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+        : { x: event.clientX, y: event.clientY };
+      insertRegistryNode(payload.nodeType, {
+        x: projectedPosition.x - CANVAS_NODE_WIDTH / 2,
+        y: projectedPosition.y - CANVAS_NODE_HEIGHT / 2
+      });
+    },
+    [insertRegistryNode]
+  );
 
   const handleCreateWorkflow = async () => {
     setCreatingWorkflow(true);
@@ -393,7 +1091,8 @@ function StudioWorkbenchPage() {
       });
       setNewWorkflowName('');
       setNewWorkflowDescription('');
-      await refreshDashboard(response.sourceWorkspaceId);
+      await refreshBase();
+      setSelectedWorkflowId(response.workflow.workflowId);
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : 'Failed to create workflow');
     } finally {
@@ -401,74 +1100,15 @@ function StudioWorkbenchPage() {
     }
   };
 
-  const handleInstallPreset = async (presetId: string) => {
-    if (!selectedWorkspaceId) {
-      return;
-    }
-    setInstallingPresetId(presetId);
-    setError(null);
-    try {
-      await createWorkflowFromPreset({
-        presetId,
-        workspaceId: selectedWorkspaceId
-      });
-      await refreshDashboard(selectedWorkspaceId);
-    } catch (installError) {
-      setError(installError instanceof Error ? installError.message : 'Failed to install preset');
-    } finally {
-      setInstallingPresetId(null);
-    }
-  };
-
-  const handleDeploy = async () => {
-    setDeploying(true);
-    setError(null);
-    try {
-      await deploySpec({
-        workflowId: selectedWorkflowId,
-        changeNote: deployNote.trim() || null
-      });
-      setDeployNote('');
-      await refreshDashboard(selectedWorkspaceId);
-    } catch (deployError) {
-      setError(deployError instanceof Error ? deployError.message : 'Failed to publish SPEC release');
-    } finally {
-      setDeploying(false);
-    }
-  };
-
-  const handleWorkflowFieldChange = (field: 'name' | 'description', value: string) => {
-    if (!workflowDraft) {
-      return;
-    }
-    setWorkflowDraft({
-      ...workflowDraft,
-      [field]: value
-    });
-  };
-
-  const handleExecutionProfileChange = (field: 'symbol' | 'timeframe' | 'duration', value: string) => {
-    if (!workflowDraft) {
-      return;
-    }
-    setWorkflowDraft({
-      ...workflowDraft,
-      executionProfile: {
-        ...workflowDraft.executionProfile,
-        [field]: value
-      }
-    });
-  };
-
   const handleApplyNodeConfig = () => {
-    if (!workflowDraft || !selectedEditorNodeId) {
+    if (!selectedEditorNodeId) {
       return;
     }
     try {
       const parsed = JSON.parse(nodeConfigText) as Record<string, unknown>;
-      setWorkflowDraft({
-        ...workflowDraft,
-        nodes: workflowDraft.nodes.map((node) =>
+      updateWorkflowDraft((current) => ({
+        ...current,
+        nodes: current.nodes.map((node) =>
           node.nodeId === selectedEditorNodeId
             ? {
                 ...node,
@@ -476,7 +1116,7 @@ function StudioWorkbenchPage() {
               }
             : node
         )
-      });
+      }));
       setError(null);
     } catch (parseError) {
       setError(parseError instanceof Error ? parseError.message : 'Invalid node config JSON');
@@ -484,19 +1124,19 @@ function StudioWorkbenchPage() {
   };
 
   const handleSaveWorkflow = async () => {
-    if (!workflowDraft || !selectedWorkflowEditorId || !workflowDetail) {
+    if (!workflowDraft || !workflowDetail || !selectedWorkflowId) {
       return;
     }
     setSavingWorkflow(true);
     setError(null);
     try {
-      const response = await saveWorkflow(selectedWorkflowEditorId, {
+      const response = await saveWorkflow(selectedWorkflowId, {
         workflow: workflowDraft,
         sourceWorkspaceId: workflowDetail.sourceWorkspaceId
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
-      await refreshDashboard(response.sourceWorkspaceId);
+      await refreshBase();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow');
     } finally {
@@ -505,50 +1145,47 @@ function StudioWorkbenchPage() {
   };
 
   const handleValidateWorkflow = async () => {
-    if (!workflowDraft || !selectedWorkflowEditorId) {
+    if (!workflowDraft || !selectedWorkflowId) {
       return;
     }
-    setError(null);
     try {
-      const response = await validateWorkflow(selectedWorkflowEditorId, { workflow: workflowDraft });
+      const response = await validateWorkflow(selectedWorkflowId, { workflow: workflowDraft });
       setValidationResult(response);
+      setDetailTab('checks');
     } catch (validateError) {
       setError(validateError instanceof Error ? validateError.message : 'Failed to validate workflow');
     }
   };
 
   const handleResolveBindings = async () => {
-    if (!workflowDraft || !selectedWorkflowEditorId) {
+    if (!workflowDraft || !selectedWorkflowId) {
       return;
     }
-    setError(null);
     try {
-      const response = await resolveWorkflowBindings(selectedWorkflowEditorId, { workflow: workflowDraft });
+      const response = await resolveWorkflowBindings(selectedWorkflowId, { workflow: workflowDraft });
       setBindingResolution(response);
+      setDetailTab('checks');
     } catch (resolveError) {
       setError(resolveError instanceof Error ? resolveError.message : 'Failed to resolve workflow bindings');
     }
   };
 
   const handleDebugNode = async () => {
-    if (!workflowDraft || !selectedEditorNodeId) {
-      return;
-    }
-    const node = workflowDraft.nodes.find((item) => item.nodeId === selectedEditorNodeId);
-    if (!node) {
+    if (!selectedEditorNode) {
       return;
     }
     setDebuggingNode(true);
     setError(null);
     try {
-      const response = await debugRunNode(node.type, {
-        config: node.config,
+      const response = await debugRunNode(selectedEditorNode.type, {
+        config: selectedEditorNode.config,
         resolvedInputs: {},
-        runtimeMode: workflowDraft.executionProfile.mode,
-        workflowId: workflowDraft.workflowId,
+        runtimeMode: workflowDraft?.executionProfile.mode ?? 'research',
+        workflowId: workflowDraft?.workflowId ?? null,
         variables: {}
       });
       setNodeDebugResult(response);
+      setDetailTab('runs');
     } catch (debugError) {
       setError(debugError instanceof Error ? debugError.message : 'Failed to debug node');
     } finally {
@@ -569,480 +1206,618 @@ function StudioWorkbenchPage() {
         variables: {}
       });
       setWorkflowRun(response.run);
-      setSelectedNodeId(null);
+      setDetailTab('runs');
     } catch (runError) {
-      setError(runError instanceof Error ? runError.message : 'Failed to run workflow');
+      setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
     } finally {
       setRunningWorkflow(false);
     }
   };
 
-  const selectedReleasePackage = useMemo(
-    () => releasePackages.find((item) => item.packageKey === selectedPackageKey) ?? null,
-    [releasePackages, selectedPackageKey]
+  const handleDeploy = async () => {
+    setDeploying(true);
+    setError(null);
+    try {
+      await deploySpec({
+        workflowId: selectedWorkflowId,
+        changeNote: deployNote.trim() || null
+      });
+      setDeployNote('');
+      await refreshBase();
+    } catch (deployError) {
+      setError(deployError instanceof Error ? deployError.message : 'Failed to publish spec release');
+    } finally {
+      setDeploying(false);
+    }
+  };
+
+  const handleStartStageJob = async (stageId: StageId, action: 'collect' | 'analyze') => {
+    if (!workflowDraft) {
+      return;
+    }
+    const stageNode = workflowDraft.nodes.find((item) => inferStageId(item) === stageId) ?? null;
+    const stageKey = `${stageId}:${action}`;
+    setRunningStageKey(stageKey);
+    setDetailTab('stage-jobs');
+    try {
+      const initial = await startStageJob({
+        action,
+        stageId,
+        symbol: workflowDraft.executionProfile.symbol ?? null,
+        variables: stageNode ? { nodeId: stageNode.nodeId } : {}
+      });
+      setStageJobs((current) => ({ ...current, [stageId]: initial }));
+      let currentJob = initial;
+      while (currentJob.status === 'queued' || currentJob.status === 'running') {
+        await new Promise((resolve) => window.setTimeout(resolve, 1200));
+        currentJob = await fetchStageJob(currentJob.jobId);
+        setStageJobs((current) => ({ ...current, [stageId]: currentJob }));
+      }
+    } catch (stageError) {
+      setError(stageError instanceof Error ? stageError.message : 'Failed to run stage job');
+    } finally {
+      setRunningStageKey(null);
+    }
+  };
+
+  const handleInstallPreset = async (presetId: string) => {
+    setInstallingPresetId(presetId);
+    setError(null);
+    try {
+      await createWorkflowFromPreset({
+        presetId,
+        workspaceId: workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID
+      });
+      await refreshBase();
+    } catch (installError) {
+      setError(installError instanceof Error ? installError.message : 'Failed to install preset');
+    } finally {
+      setInstallingPresetId(null);
+    }
+  };
+
+  const handleValidatePreset = async () => {
+    if (!presetYamlText.trim()) {
+      setError('Preset YAML is empty');
+      return;
+    }
+    setValidatingPreset(true);
+    setError(null);
+    try {
+      const response = await validatePreset({
+        contentType: 'yaml',
+        content: presetYamlText
+      });
+      setPresetValidation(response);
+    } catch (validateError) {
+      setError(validateError instanceof Error ? validateError.message : 'Failed to validate preset');
+    } finally {
+      setValidatingPreset(false);
+    }
+  };
+
+  const handleImportPreset = async () => {
+    if (!presetYamlText.trim()) {
+      setError('Preset YAML is empty');
+      return;
+    }
+    setSavingPreset(true);
+    setError(null);
+    try {
+      const response: StudioPresetImportResponse = await importPreset({
+        contentType: 'yaml',
+        content: presetYamlText,
+        conflictPolicy: presetConflictPolicy
+      });
+      await refreshBase();
+      setSelectedPresetId(response.preset.presetId);
+    } catch (importError) {
+      setError(importError instanceof Error ? importError.message : 'Failed to import preset');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleUpdatePreset = async () => {
+    if (!selectedPresetId || !presetYamlText.trim()) {
+      setError('Preset YAML is empty');
+      return;
+    }
+    setSavingPreset(true);
+    setError(null);
+    try {
+      await updatePreset(selectedPresetId, {
+        contentType: 'yaml',
+        content: presetYamlText,
+        conflictPolicy: 'overwrite'
+      });
+      await refreshBase();
+      const detailResponse = await fetchPresetDetail(selectedPresetId);
+      setPresetDetail(detailResponse);
+      setPresetYamlText(detailResponse.presetYaml ?? '');
+    } catch (updateError) {
+      setError(updateError instanceof Error ? updateError.message : 'Failed to update preset');
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
+  const handleDeletePreset = async () => {
+    if (!selectedPresetId) {
+      return;
+    }
+    setDeletingPresetId(selectedPresetId);
+    setError(null);
+    try {
+      await deletePreset(selectedPresetId);
+      await refreshBase();
+      setSelectedPresetId((previous) => (previous === selectedPresetId ? null : previous));
+      setPresetDetail(null);
+      setPresetYamlText('');
+      setPresetValidation(null);
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete preset');
+    } finally {
+      setDeletingPresetId(null);
+    }
+  };
+
+  const handleAddEdge = () => {
+    if (!edgeDraft.fromNodeId || !edgeDraft.toNodeId || !edgeDraft.toInputKey.trim()) {
+      return;
+    }
+    updateWorkflowDraft((current) => ({
+      ...current,
+      edges: [
+        ...current.edges,
+        {
+          fromNodeId: edgeDraft.fromNodeId,
+          toNodeId: edgeDraft.toNodeId,
+          toInputKey: edgeDraft.toInputKey.trim(),
+          fromPath: edgeDraft.fromPath.trim() || DEFAULT_EDGE_PATH
+        }
+      ]
+    }));
+  };
+
+  const handleDeleteEdge = (index: number) => {
+    updateWorkflowDraft((current) => ({
+      ...current,
+      edges: current.edges.filter((_, edgeIndex) => edgeIndex !== index)
+    }));
+  };
+
+  const renderFlowLabel = (node: ReactFlowNode<FlowNodeData>) => (
+    <div className={styles.flowNodeLabel}>
+      <div className={styles.flowNodeHeader}>
+        <strong>{node.data.title}</strong>
+        <button
+          type="button"
+          className={styles.flowNodeDelete}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            deleteWorkflowNode(node.id);
+          }}
+        >
+          Delete
+        </button>
+      </div>
+      <span className={styles.flowNodeType}>{node.data.nodeType}</span>
+      {node.data.summary.slice(0, 2).map((item) => (
+        <span key={item} className={styles.flowNodeMeta}>
+          {item}
+        </span>
+      ))}
+      <span className={styles.flowNodeStatus}>{node.data.statusLabel}</span>
+    </div>
   );
 
-  const latestDeployment = deployments[0] ?? null;
-  const latestReleaseVersion = releaseVersions[0] ?? null;
-  const workflowStats = useMemo(() => {
-    const publishableCount = workflows.filter((item) => item.publishable).length;
-    const onlineCount = workflows.filter((item) => item.online).length;
-    return { publishableCount, onlineCount };
-  }, [workflows]);
+  const designerCanvas = workflowDraft ? (
+    <div className={styles.canvasCard}>
+      <div className={styles.sectionHeader}>
+        <div>
+          <div className={styles.sectionEyebrow}>Graph Editor</div>
+          <h3 className={styles.sectionTitle}>Workflow Designer</h3>
+        </div>
+        <div className={styles.cardActions}>
+          <button type="button" className={styles.secondaryButton} onClick={() => updateWorkflowDraft((current) => withNodePositions(current, autoLayoutPositions(current.nodes)))}>
+            Auto Layout
+          </button>
+          <button type="button" className={styles.secondaryButton} onClick={handleRunWorkflow} disabled={runningWorkflow}>
+            {runningWorkflow ? 'Queueing...' : 'Run Workflow'}
+          </button>
+          <button type="button" className={styles.primaryButton} onClick={handleDeploy} disabled={deploying}>
+            {deploying ? 'Publishing...' : 'Publish SPEC'}
+          </button>
+        </div>
+      </div>
+      <div className={styles.canvasToolbar}>
+        <input
+          value={deployNote}
+          onChange={(event) => setDeployNote(event.target.value)}
+          className={styles.formInput}
+          placeholder="Release note"
+        />
+      </div>
+      <div className={styles.canvasLayout}>
+        <div className={styles.registryRail}>
+          <div className={styles.registryTitle}>Node Registry</div>
+          <div className={styles.registryList}>
+            {nodeRegistry.map((definition) => (
+              <div
+                key={definition.nodeType}
+                className={styles.registryItem}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.setData(
+                    'application/strategy-studio-node',
+                    JSON.stringify({ kind: 'registry', nodeType: definition.nodeType })
+                  );
+                }}
+              >
+                <strong>{definition.title}</strong>
+                <span>{definition.category}</span>
+                <span>{definition.description}</span>
+                <button type="button" className={styles.linkButton} onClick={() => insertRegistryNode(definition.nodeType)}>
+                  Insert
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div
+          ref={flowWrapperRef}
+          className={styles.workflowCanvas}
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={handleFlowDrop}
+        >
+            <ReactFlow
+            nodes={flowNodes.map((node) => ({
+              ...node,
+              selected: selectedEditorNodeId === node.id,
+              data: {
+                ...node.data,
+                label: renderFlowLabel(node)
+              }
+            }))}
+            edges={flowEdges}
+            fitView
+              onInit={((instance: unknown) => {
+                flowInstanceRef.current = instance as ReactFlowInstance;
+              }) as never}
+              onNodesChange={handleFlowNodesChange}
+              onConnect={handleFlowConnect}
+              onNodeClick={(_event: unknown, node: ReactFlowNode<FlowNodeData>) => setSelectedEditorNodeId(node.id)}
+            connectionLineType={ConnectionLineType.SmoothStep}
+            defaultEdgeOptions={{
+              type: 'smoothstep',
+              animated: false,
+              markerEnd: { type: MarkerType.ArrowClosed }
+            }}
+            className={styles.reactFlowPane}
+          >
+            <Background gap={24} size={1} />
+            <MiniMap pannable zoomable className={styles.miniMap} />
+            <Controls />
+          </ReactFlow>
+          <div className={styles.canvasHint}>
+            Drag node cards from the registry into the canvas, connect nodes directly on the board, and move nodes to persist layout.
+          </div>
+        </div>
+        <div className={styles.nodeDetailPanel}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Node Detail</div>
+              <h3 className={styles.sectionTitle}>{selectedEditorNode?.title ?? 'Select a node'}</h3>
+            </div>
+          </div>
+          {selectedEditorNode ? (
+            <>
+              <div className={styles.metaRow}>
+                <span>{selectedEditorNode.type}</span>
+                <span>{selectedEditorNodeDefinition?.category ?? 'uncategorized'}</span>
+                <span>{selectedEditorNode.enabled ? 'enabled' : 'disabled'}</span>
+              </div>
+              <textarea
+                className={styles.configEditor}
+                value={nodeConfigText}
+                onChange={(event) => setNodeConfigText(event.target.value)}
+                spellCheck={false}
+              />
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.secondaryButton} onClick={handleApplyNodeConfig}>
+                  Apply Config
+                </button>
+                <button type="button" className={styles.secondaryButton} onClick={handleDebugNode} disabled={debuggingNode}>
+                  {debuggingNode ? 'Debugging...' : 'Debug Node'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className={styles.empty}>Select a node from the canvas.</div>
+          )}
+          <div className={styles.edgeEditor}>
+            <div className={styles.sectionEyebrow}>Edges</div>
+            <div className={styles.formGrid}>
+              <select
+                className={styles.formInput}
+                value={edgeDraft.fromNodeId}
+                onChange={(event) => setEdgeDraft((current) => ({ ...current, fromNodeId: event.target.value }))}
+              >
+                <option value="">From node</option>
+                {workflowDraft.nodes.map((node) => (
+                  <option key={node.nodeId} value={node.nodeId}>
+                    {node.nodeId}
+                  </option>
+                ))}
+              </select>
+              <select
+                className={styles.formInput}
+                value={edgeDraft.toNodeId}
+                onChange={(event) => setEdgeDraft((current) => ({ ...current, toNodeId: event.target.value }))}
+              >
+                <option value="">To node</option>
+                {workflowDraft.nodes.map((node) => (
+                  <option key={node.nodeId} value={node.nodeId}>
+                    {node.nodeId}
+                  </option>
+                ))}
+              </select>
+              <input
+                className={styles.formInput}
+                value={edgeDraft.toInputKey}
+                onChange={(event) => setEdgeDraft((current) => ({ ...current, toInputKey: event.target.value }))}
+                placeholder="Target input key"
+              />
+              <input
+                className={styles.formInput}
+                value={edgeDraft.fromPath}
+                onChange={(event) => setEdgeDraft((current) => ({ ...current, fromPath: event.target.value }))}
+                placeholder="Source path"
+              />
+            </div>
+            <div className={styles.cardActions}>
+              <button type="button" className={styles.secondaryButton} onClick={handleAddEdge}>
+                Add Edge
+              </button>
+            </div>
+            <div className={styles.edgeList}>
+              {workflowDraft.edges.map((edge, index) => (
+                <div key={`${edge.fromNodeId}-${edge.toNodeId}-${edge.toInputKey}-${index}`} className={styles.edgeItem}>
+                  <div>
+                    <strong>{edge.fromNodeId}</strong>
+                    <span>
+                      {edge.fromPath || DEFAULT_EDGE_PATH} {'->'} {edge.toNodeId}.{edge.toInputKey}
+                    </span>
+                  </div>
+                  <button type="button" className={styles.linkButton} onClick={() => handleDeleteEdge(index)}>
+                    Remove
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  ) : (
+    <div className={styles.empty}>No workflow selected.</div>
+  );
 
-  return (
-    <div className={styles.page}>
-      <div className={styles.backdrop} />
-
-      <aside className={styles.rail}>
-        <div className={styles.logo}>S</div>
-        <div className={styles.railTitle}>Studio</div>
-        <div className={styles.railNav}>
-          {NAV_ITEMS.map((item) => (
+  const workflowDetailView = (
+    <section className={styles.detailPane}>
+      <div className={styles.detailHeader}>
+        <div>
+          <div className={styles.sectionEyebrow}>Workflow Detail</div>
+          <h2 className={styles.detailTitle}>{workflowDraft?.name ?? 'Workflow'}</h2>
+          <div className={styles.breadcrumbs}>
+            <span>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</span>
+            <span>/</span>
+            <span>{workflowDraft?.name ?? 'workflow'}</span>
+            <span>/</span>
+            <span>{detailTab}</span>
+          </div>
+        </div>
+        <div className={styles.tabRow}>
+          {WORKFLOW_TABS.map((item) => (
             <button
               key={item.key}
               type="button"
-              className={clsx(styles.railButton, activeView === item.key && styles.railButtonActive)}
-              onClick={() => dispatch(setActiveView(item.key))}
+              className={clsx(styles.tabButton, detailTab === item.key && styles.tabButtonActive)}
+              onClick={() => setDetailTab(item.key)}
             >
-              <strong>{item.short}</strong>
-              <span>{item.label}</span>
+              {item.label}
             </button>
           ))}
         </div>
-        <div className={styles.railBadge}>BroYu Series</div>
-      </aside>
+      </div>
 
-      <main className={styles.main}>
-        <header className={styles.headerBar}>
-          <div>
-            <div className={styles.brandLine}>BroYu Studio / Strategy Studio Cloud</div>
-            <h1 className={styles.headerTitle}>Workflow-native SPEC design, release, runtime, and preset market control.</h1>
-          </div>
-          <div className={styles.headerMeta}>
-            <span>Data-driven</span>
-            <span>Builder-focused</span>
-            <span>Independent</span>
-          </div>
-        </header>
+      <div className={styles.workflowMetaPanel}>
+        <div className={styles.formGrid}>
+          <input
+            className={styles.formInput}
+            value={workflowDraft?.name ?? ''}
+            onChange={(event) =>
+              updateWorkflowDraft((current) => ({
+                ...current,
+                name: event.target.value
+              }))
+            }
+            placeholder="Workflow name"
+          />
+          <input
+            className={styles.formInput}
+            value={workflowDraft?.description ?? ''}
+            onChange={(event) =>
+              updateWorkflowDraft((current) => ({
+                ...current,
+                description: event.target.value
+              }))
+            }
+            placeholder="Workflow description"
+          />
+          <input
+            className={styles.formInput}
+            value={workflowDraft?.executionProfile.symbol ?? ''}
+            onChange={(event) =>
+              updateWorkflowDraft((current) => ({
+                ...current,
+                executionProfile: {
+                  ...current.executionProfile,
+                  symbol: event.target.value
+                }
+              }))
+            }
+            placeholder="Primary symbol"
+          />
+          <input
+            className={styles.formInput}
+            value={workflowDraft?.executionProfile.timeframe ?? ''}
+            onChange={(event) =>
+              updateWorkflowDraft((current) => ({
+                ...current,
+                executionProfile: {
+                  ...current.executionProfile,
+                  timeframe: event.target.value
+                }
+              }))
+            }
+            placeholder="Timeframe"
+          />
+          <input
+            className={styles.formInput}
+            value={workflowDraft?.executionProfile.duration ?? ''}
+            onChange={(event) =>
+              updateWorkflowDraft((current) => ({
+                ...current,
+                executionProfile: {
+                  ...current.executionProfile,
+                  duration: event.target.value
+                }
+              }))
+            }
+            placeholder="Duration"
+          />
+          <select
+            className={styles.formInput}
+            value={selectedEditorNodeId ?? ''}
+            onChange={(event) => setSelectedEditorNodeId(event.target.value || null)}
+          >
+            {workflowDraft?.nodes.map((node) => (
+              <option key={node.nodeId} value={node.nodeId}>
+                {node.nodeId} / {node.title}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className={styles.cardActions}>
+          <button type="button" className={styles.secondaryButton} onClick={handleSaveWorkflow} disabled={savingWorkflow || !workflowDraft}>
+            {savingWorkflow ? 'Saving...' : 'Save Workflow'}
+          </button>
+          <button type="button" className={styles.secondaryButton} onClick={handleValidateWorkflow} disabled={!workflowDraft}>
+            Validate
+          </button>
+          <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings} disabled={!workflowDraft}>
+            Resolve Bindings
+          </button>
+        </div>
+      </div>
 
-        <section className={styles.hero}>
-          <div className={styles.heroCopy}>
-            <span className={styles.eyebrow}>Product Workspace</span>
-            <h2>One cloud console for authoring workflows, publishing SPEC packages, installing presets, and feeding local runtimes.</h2>
-            <p>
-              Workspace state, workflow inventory, preset market, SPEC summary, deployments, release package feed, and release versions are all wired to live `strategy_studio_service` APIs.
-            </p>
-            <div className={styles.heroActions}>
-              <input
-                value={deployNote}
-                onChange={(event) => setDeployNote(event.target.value)}
-                className={styles.deployInput}
-                placeholder="Release note for this SPEC publish"
-              />
-              <button
-                type="button"
-                className={styles.primaryButton}
-                onClick={handleDeploy}
-                disabled={deploying || !selectedWorkflowId}
-              >
-                {deploying ? 'Publishing...' : 'Publish SPEC Release'}
-              </button>
-              <button
-                type="button"
-                className={styles.secondaryButton}
-                onClick={handleRunWorkflow}
-                disabled={runningWorkflow || !selectedWorkflowId}
-              >
-                {runningWorkflow ? 'Queueing Run...' : 'Run Workflow'}
-              </button>
-            </div>
-          </div>
-
-          <div className={styles.heroMetrics}>
-            <div className={styles.metricCard}>
-              <div className={styles.metricLabel}>Workspaces</div>
-              <div className={styles.metricValue}>{workspaces.length}</div>
-            </div>
-            <div className={styles.metricCard}>
-              <div className={styles.metricLabel}>Workflows</div>
-              <div className={styles.metricValue}>{workflows.length}</div>
-            </div>
-            <div className={styles.metricCard}>
-              <div className={styles.metricLabel}>Presets</div>
-              <div className={styles.metricValue}>{presets.length}</div>
-            </div>
-            <div className={styles.metricCard}>
-              <div className={styles.metricLabel}>Latest Release</div>
-              <div className={styles.metricValue}>{latestDeployment?.versionLabel ?? '—'}</div>
-            </div>
-          </div>
-        </section>
-
-        {error ? <div className={styles.errorBanner}>{error}</div> : null}
-
-        <section className={styles.topGrid}>
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <div className={styles.panelEyebrow}>Workspace rail</div>
-                <div className={styles.panelTitle}>Cloud Workspaces</div>
-              </div>
-              <span className={styles.pill}>{selectedWorkspaceId ?? 'No selection'}</span>
-            </div>
-            <div className={styles.inlineForm}>
-              <input
-                value={newWorkspaceName}
-                onChange={(event) => setNewWorkspaceName(event.target.value)}
-                className={styles.formInput}
-                placeholder="New workspace name"
-              />
-              <button type="button" className={styles.secondaryButton} onClick={handleCreateWorkspace} disabled={creatingWorkspace}>
-                {creatingWorkspace ? 'Creating...' : 'Create'}
-              </button>
-            </div>
-            <div className={styles.workspaceList}>
-              {workspaces.map((item) => (
-                <button
-                  key={item.workspaceId}
-                  type="button"
-                  className={clsx(styles.workspaceCard, item.workspaceId === selectedWorkspaceId && styles.workspaceCardActive)}
-                  onClick={() => void handleSelectWorkspace(item.workspaceId)}
-                  disabled={selectingWorkspaceId === item.workspaceId}
-                >
-                  <div className={styles.workspaceCardHeader}>
-                    <strong>{item.name}</strong>
-                    <span className={item.online ? styles.statusOnline : styles.statusMuted}>{item.online ? 'Online' : 'Idle'}</span>
+      {detailTab === 'designer' ? designerCanvas : null}
+      {detailTab === 'stage-jobs' ? (
+        <div className={styles.stageGrid}>
+          {STAGE_ITEMS.map((stage) => {
+            const state = stageJobs[stage.id];
+            return (
+              <article key={stage.id} className={styles.card}>
+                <div className={styles.sectionHeader}>
+                  <div>
+                    <div className={styles.sectionEyebrow}>Stage</div>
+                    <h3 className={styles.sectionTitle}>{stage.label}</h3>
                   </div>
-                  <div className={styles.workspaceCardMeta}>{item.strategyName}</div>
-                  <div className={styles.workspaceCardMeta}>{formatTime(item.updatedAt)}</div>
-                </button>
-              ))}
-              {!workspaces.length ? <div className={styles.empty}>{loading ? 'Loading workspaces...' : 'No workspaces found.'}</div> : null}
-            </div>
-          </div>
-
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <div className={styles.panelEyebrow}>Workflow lane</div>
-                <div className={styles.panelTitle}>Selected Workspace Workflows</div>
-              </div>
-              <span className={styles.pill}>{workflowStats.onlineCount} online</span>
-            </div>
-            <div className={styles.inlineForm}>
-              <input
-                value={newWorkflowName}
-                onChange={(event) => setNewWorkflowName(event.target.value)}
-                className={styles.formInput}
-                placeholder="New workflow name"
-              />
-              <input
-                value={newWorkflowDescription}
-                onChange={(event) => setNewWorkflowDescription(event.target.value)}
-                className={styles.formInput}
-                placeholder="Short description"
-              />
-              <button type="button" className={styles.secondaryButton} onClick={handleCreateWorkflow} disabled={creatingWorkflow}>
-                {creatingWorkflow ? 'Creating...' : 'Add Workflow'}
-              </button>
-            </div>
-            <div className={styles.workflowList}>
-              {workflows.map((item) => (
-                <article key={item.workflowId} className={styles.workflowCard}>
-                  <div className={styles.workflowCardHeader}>
-                    <strong>{item.name}</strong>
-                    <span className={clsx(styles.tag, item.publishable ? styles.tagInfo : styles.tagMuted)}>
-                      {item.publishable ? 'Publishable' : 'Draft only'}
-                    </span>
-                  </div>
-                  <div className={styles.workflowDescription}>{item.description || 'No description provided.'}</div>
-                  <div className={styles.workflowMeta}>
-                    <span>{item.workflowId}</span>
-                    <span>{item.category ?? 'general'}</span>
-                    <span>{item.status ?? 'draft'}</span>
-                  </div>
-                </article>
-              ))}
-              {!workflows.length ? <div className={styles.empty}>{loading ? 'Loading workflows...' : 'No workflow in this workspace.'}</div> : null}
-            </div>
-          </div>
-        </section>
-
-        <section className={styles.middleGrid}>
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <div className={styles.panelEyebrow}>Editor</div>
-                <div className={styles.panelTitle}>Workflow Editor</div>
-              </div>
-              <span className={styles.pill}>{selectedWorkflowEditorId ?? 'No workflow'}</span>
-            </div>
-            {workflowDraft ? (
-              <>
-                <div className={styles.inlineForm}>
-                  <select
-                    className={styles.formInput}
-                    value={selectedWorkflowEditorId ?? ''}
-                    onChange={(event) => setSelectedWorkflowEditorId(event.target.value || null)}
-                  >
-                    {workflows.map((item) => (
-                      <option key={item.workflowId} value={item.workflowId}>
-                        {item.name}
-                      </option>
-                    ))}
-                  </select>
+                  <span className={styles.badge}>{state?.status ?? 'idle'}</span>
                 </div>
-                <div className={styles.editorGrid}>
-                  <input
-                    className={styles.formInput}
-                    value={workflowDraft.name}
-                    onChange={(event) => handleWorkflowFieldChange('name', event.target.value)}
-                    placeholder="Workflow name"
-                  />
-                  <input
-                    className={styles.formInput}
-                    value={workflowDraft.description ?? ''}
-                    onChange={(event) => handleWorkflowFieldChange('description', event.target.value)}
-                    placeholder="Workflow description"
-                  />
-                  <input
-                    className={styles.formInput}
-                    value={workflowDraft.executionProfile.symbol ?? ''}
-                    onChange={(event) => handleExecutionProfileChange('symbol', event.target.value)}
-                    placeholder="Primary symbol"
-                  />
-                  <input
-                    className={styles.formInput}
-                    value={workflowDraft.executionProfile.timeframe ?? ''}
-                    onChange={(event) => handleExecutionProfileChange('timeframe', event.target.value)}
-                    placeholder="Timeframe"
-                  />
-                  <input
-                    className={styles.formInput}
-                    value={workflowDraft.executionProfile.duration ?? ''}
-                    onChange={(event) => handleExecutionProfileChange('duration', event.target.value)}
-                    placeholder="Duration"
-                  />
-                  <select
-                    className={styles.formInput}
-                    value={selectedEditorNodeId ?? ''}
-                    onChange={(event) => setSelectedEditorNodeId(event.target.value || null)}
-                  >
-                    {workflowDraft.nodes.map((node) => (
-                      <option key={node.nodeId} value={node.nodeId}>
-                        {node.nodeId} / {node.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className={styles.nodeRegistryMeta}>
-                  {selectedEditorNodeId ? (
-                    (() => {
-                      const currentNode = workflowDraft.nodes.find((item) => item.nodeId === selectedEditorNodeId);
-                      const definition = nodeRegistry.find((item) => item.nodeType === currentNode?.type);
-                      return (
-                        <>
-                          <span>{currentNode?.type ?? '—'}</span>
-                          <span>{definition?.category ?? 'uncategorized'}</span>
-                          <span>{definition?.inputKeys.join(', ') || 'no inputs'}</span>
-                        </>
-                      );
-                    })()
-                  ) : (
-                    <span>No node selected</span>
-                  )}
-                </div>
-                <textarea
-                  className={styles.configEditor}
-                  value={nodeConfigText}
-                  onChange={(event) => setNodeConfigText(event.target.value)}
-                  spellCheck={false}
-                />
+                <p className={styles.cardText}>{stage.hint}</p>
                 <div className={styles.cardActions}>
-                  <button type="button" className={styles.secondaryButton} onClick={handleApplyNodeConfig}>
-                    Apply Node Config
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => void handleStartStageJob(stage.id, 'collect')}
+                    disabled={runningStageKey === `${stage.id}:collect`}
+                  >
+                    {runningStageKey === `${stage.id}:collect` ? 'Collecting...' : 'Collect'}
                   </button>
-                  <button type="button" className={styles.secondaryButton} onClick={handleValidateWorkflow}>
-                    Validate
-                  </button>
-                  <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings}>
-                    Resolve Bindings
-                  </button>
-                  <button type="button" className={styles.secondaryButton} onClick={handleSaveWorkflow} disabled={savingWorkflow}>
-                    {savingWorkflow ? 'Saving...' : 'Save Workflow'}
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => void handleStartStageJob(stage.id, 'analyze')}
+                    disabled={runningStageKey === `${stage.id}:analyze`}
+                  >
+                    {runningStageKey === `${stage.id}:analyze` ? 'Analyzing...' : 'Analyze'}
                   </button>
                 </div>
-              </>
+                {state ? (
+                  <div className={styles.previewBlock}>
+                    <pre>{JSON.stringify(state.result ?? { error: state.error }, null, 2)}</pre>
+                  </div>
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
+      ) : null}
+      {detailTab === 'checks' ? (
+        <div className={styles.detailGrid}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Validation</div>
+                <h3 className={styles.sectionTitle}>Diagnostics</h3>
+              </div>
+              <span className={styles.badge}>{validationResult ? (validationResult.ok ? 'valid' : 'issues') : 'idle'}</span>
+            </div>
+            {validationResult ? (
+              <div className={styles.timelineList}>
+                {validationResult.issues.map((issue, index) => (
+                  <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
+                    <strong>{issue.severity}</strong>
+                    <span>{issue.path}</span>
+                    <span>{issue.message}</span>
+                  </div>
+                ))}
+                {!validationResult.issues.length ? <div className={styles.empty}>No validation issues.</div> : null}
+              </div>
             ) : (
-              <div className={styles.empty}>Select a workflow to edit structure and node config.</div>
+              <div className={styles.empty}>Run validation to inspect workflow diagnostics.</div>
             )}
           </div>
-
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
               <div>
-                <div className={styles.panelEyebrow}>Workflow Market</div>
-                <div className={styles.panelTitle}>Preset Catalog</div>
+                <div className={styles.sectionEyebrow}>Bindings</div>
+                <h3 className={styles.sectionTitle}>Resolved Inputs</h3>
               </div>
-              <span className={styles.pill}>{presets.length} presets</span>
             </div>
-            <div className={styles.workflowList}>
-              {presets.map((item) => (
-                <article key={item.presetId} className={styles.workflowCard}>
-                  <div className={styles.workflowCardHeader}>
-                    <strong>{item.name}</strong>
-                    <span className={clsx(styles.tag, styles.tagInfo)}>{item.version}</span>
-                  </div>
-                  <div className={styles.workflowDescription}>{item.description || 'No preset description provided.'}</div>
-                  <div className={styles.workflowMeta}>
-                    <span>{item.category ?? 'general'}</span>
-                    <span>{item.installCount} installs</span>
-                    <span>{item.status}</span>
-                  </div>
-                  <div className={styles.cardActions}>
-                    <button
-                      type="button"
-                      className={styles.secondaryButton}
-                      onClick={() => void handleInstallPreset(item.presetId)}
-                      disabled={!selectedWorkspaceId || installingPresetId === item.presetId}
-                    >
-                      {installingPresetId === item.presetId ? 'Installing...' : 'Install to Workspace'}
-                    </button>
-                  </div>
-                </article>
-              ))}
-              {!presets.length ? <div className={styles.empty}>{loading ? 'Loading presets...' : 'No presets available.'}</div> : null}
-            </div>
+            {bindingResolution ? (
+              <div className={styles.previewBlock}>
+                <pre>{JSON.stringify(bindingResolution.items, null, 2)}</pre>
+              </div>
+            ) : (
+              <div className={styles.empty}>Resolve bindings to inspect the node input map.</div>
+            )}
           </div>
-
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
+        </div>
+      ) : null}
+      {detailTab === 'runs' ? (
+        <div className={styles.detailGrid}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
               <div>
-                <div className={styles.panelEyebrow}>SPEC Market</div>
-                <div className={styles.panelTitle}>Release Packages</div>
+                <div className={styles.sectionEyebrow}>Async Run</div>
+                <h3 className={styles.sectionTitle}>Workflow Timeline</h3>
               </div>
-              <span className={styles.pill}>{releasePackages.length} packages</span>
-            </div>
-            <div className={styles.releaseList}>
-              {releasePackages.map((item) => (
-                <button
-                  key={item.packageKey}
-                  type="button"
-                  className={clsx(styles.releaseItem, selectedPackageKey === item.packageKey && styles.stackCardActive)}
-                  onClick={() => setSelectedPackageKey(item.packageKey)}
-                >
-                  <div className={styles.releaseHeader}>
-                    <div>
-                      <strong>{item.packageName}</strong>
-                      <div>{item.packageKey}</div>
-                    </div>
-                    <strong>{item.latestVersionLabel}</strong>
-                  </div>
-                  <div className={styles.releaseTags}>
-                    <span>{item.workflowName}</span>
-                    <span>{item.workspaceName}</span>
-                    <span>{item.releaseCount} releases</span>
-                  </div>
-                </button>
-              ))}
-              {!releasePackages.length ? <div className={styles.empty}>{loading ? 'Loading release packages...' : 'No release package published yet.'}</div> : null}
-            </div>
-          </div>
-        </section>
-
-        <section className={styles.boardSection}>
-          <div className={styles.panelWide}>
-            <div className={styles.panelHeader}>
-              <div>
-                <div className={styles.panelEyebrow}>n8n-inspired board</div>
-                <div className={styles.panelTitle}>Design / Release / Runtime</div>
-              </div>
-              <span className={styles.pill}>Workflow + SPEC Market online</span>
-            </div>
-
-            <div className={styles.board}>
-              <div className={styles.lane}>
-                <div className={styles.laneTitle}>
-                  <span>Design</span>
-                  <strong>{specSummary?.nodes.length ?? 0}</strong>
-                </div>
-                <div className={styles.laneCards}>
-                  {specSummary?.nodes.map((node) => (
-                    <article key={node.nodeId} className={styles.boardCard}>
-                      <strong>{node.title}</strong>
-                      <div>{node.nodeType}</div>
-                      <div className={styles.workflowMeta}>
-                        <span>{node.outputObjectType}</span>
-                        <span>{node.inputKeys.length} inputs</span>
-                      </div>
-                    </article>
-                  ))}
-                  {!specSummary?.nodes.length ? <div className={styles.empty}>No SPEC nodes available.</div> : null}
-                </div>
-              </div>
-
-              <div className={styles.lane}>
-                <div className={styles.laneTitle}>
-                  <span>Release</span>
-                  <strong>{releaseVersions.length}</strong>
-                </div>
-                <div className={styles.laneCards}>
-                  {releaseVersions.map((item) => (
-                    <article key={`${item.packageKey}-${item.versionLabel}`} className={styles.boardCard}>
-                      <strong>{item.versionLabel}</strong>
-                      <div>{compactHash(item.specHash)}</div>
-                      <div className={styles.workflowMeta}>
-                        <span>{item.schemaVersion}</span>
-                        <span>{formatTime(item.publishedAt)}</span>
-                      </div>
-                      <div className={styles.cardActions}>
-                        <a
-                          className={styles.linkButton}
-                          href={buildReleaseBundleUrl(item.packageKey, item.versionLabel)}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Download Bundle
-                        </a>
-                      </div>
-                    </article>
-                  ))}
-                  {!releaseVersions.length ? <div className={styles.empty}>{loading ? 'Loading releases...' : 'No release version yet.'}</div> : null}
-                </div>
-              </div>
-
-              <div className={styles.lane}>
-                <div className={styles.laneTitle}>
-                  <span>Runtime</span>
-                  <strong>{runtimeSummary?.objectSummaries.length ?? 0}</strong>
-                </div>
-                <div className={styles.laneCards}>
-                  {runtimeSummary?.objectSummaries.map((item) => (
-                    <article key={`${item.nodeId}-${item.objectType}`} className={styles.boardCard}>
-                      <strong>{item.nodeId}</strong>
-                      <div>{item.objectType}</div>
-                      <div className={styles.workflowMeta}>
-                        <span>{item.nodeType}</span>
-                        <span>{item.status}</span>
-                      </div>
-                    </article>
-                  ))}
-                  {!runtimeSummary?.objectSummaries.length ? <div className={styles.empty}>No runtime object summary yet.</div> : null}
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className={styles.middleGrid}>
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <div className={styles.panelEyebrow}>Execution</div>
-                <div className={styles.panelTitle}>Workflow Run Timeline</div>
-              </div>
-              <span className={styles.pill}>{workflowRun?.status ?? 'No run'}</span>
+              <span className={styles.badge}>{workflowRun?.status ?? 'idle'}</span>
             </div>
             {workflowRun ? (
               <>
@@ -1060,29 +1835,27 @@ function StudioWorkbenchPage() {
                       <span>{formatTime(item.timestamp)}</span>
                     </div>
                   ))}
-                  {!runEvents.length ? <div className={styles.empty}>No workflow events captured yet.</div> : null}
                 </div>
               </>
             ) : (
-              <div className={styles.empty}>Run a workflow to inspect status and event timeline.</div>
+              <div className={styles.empty}>Run a workflow to inspect the event timeline.</div>
             )}
           </div>
-
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
               <div>
-                <div className={styles.panelEyebrow}>Artifacts</div>
-                <div className={styles.panelTitle}>Node Outputs</div>
+                <div className={styles.sectionEyebrow}>Artifacts</div>
+                <h3 className={styles.sectionTitle}>Node Outputs</h3>
               </div>
-              <span className={styles.pill}>{selectedNodeId ?? 'No node'}</span>
+              <span className={styles.badge}>{selectedRunNodeId ?? 'No node'}</span>
             </div>
-            <div className={styles.nodePicker}>
+            <div className={styles.nodePillRow}>
               {runNodes.map((node) => (
                 <button
                   key={node.nodeId}
                   type="button"
-                  className={clsx(styles.nodePill, selectedNodeId === node.nodeId && styles.nodePillActive)}
-                  onClick={() => setSelectedNodeId(node.nodeId)}
+                  className={clsx(styles.nodePill, selectedRunNodeId === node.nodeId && styles.nodePillActive)}
+                  onClick={() => setSelectedRunNodeId(node.nodeId)}
                 >
                   {node.nodeId}
                 </button>
@@ -1090,11 +1863,6 @@ function StudioWorkbenchPage() {
             </div>
             {artifactPreview ? (
               <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Artifact Type</span><strong>{artifactPreview.type}</strong></div>
-                  <div className={styles.dataRow}><span>Row Count</span><strong>{artifactPage?.total ?? 0}</strong></div>
-                  <div className={styles.dataRow}><span>Chart Type</span><strong>{String(artifactChart?.chart?.chartType ?? '—')}</strong></div>
-                </div>
                 <div className={styles.previewBlock}>
                   <pre>{JSON.stringify(artifactPreview.preview, null, 2)}</pre>
                 </div>
@@ -1109,10 +1877,12 @@ function StudioWorkbenchPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {artifactPage.rows.slice(0, 5).map((row, rowIndex) => (
+                        {artifactPage.rows.slice(0, 6).map((row, rowIndex) => (
                           <tr key={rowIndex}>
                             {artifactPage.columns.map((column) => (
-                              <td key={`${rowIndex}-${column}`}>{typeof row[column] === 'object' ? JSON.stringify(row[column]) : String(row[column] ?? '')}</td>
+                              <td key={`${rowIndex}-${column}`}>
+                                {typeof row[column] === 'object' ? JSON.stringify(row[column]) : String(row[column] ?? '')}
+                              </td>
                             ))}
                           </tr>
                         ))}
@@ -1120,132 +1890,560 @@ function StudioWorkbenchPage() {
                     </table>
                   </div>
                 ) : null}
+                {artifactChart?.chart ? (
+                  <div className={styles.previewBlock}>
+                    {(artifactChart.chart.chartType as string | undefined) === 'candles_with_markers' ? (
+                      <ArtifactCandlesChart
+                        bars={Array.isArray(artifactChart.chart.bars) ? (artifactChart.chart.bars as ArtifactChartBar[]) : []}
+                        markers={Array.isArray(artifactChart.chart.markers) ? (artifactChart.chart.markers as ArtifactChartMarker[]) : []}
+                      />
+                    ) : null}
+                    <pre>{JSON.stringify(artifactChart.chart, null, 2)}</pre>
+                  </div>
+                ) : null}
               </>
             ) : (
-              <div className={styles.empty}>Select a completed node output to inspect artifact preview.</div>
+              <div className={styles.empty}>Select a run node to inspect artifacts.</div>
             )}
           </div>
-        </section>
-
-        <section className={styles.middleGrid}>
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
               <div>
-                <div className={styles.panelEyebrow}>Node Debug</div>
-                <div className={styles.panelTitle}>Single Node Debug Run</div>
+                <div className={styles.sectionEyebrow}>Debug</div>
+                <h3 className={styles.sectionTitle}>Single Node Debug</h3>
               </div>
-              <span className={styles.pill}>{selectedEditorNodeId ?? 'No node'}</span>
-            </div>
-            <div className={styles.cardActions}>
-              <button type="button" className={styles.secondaryButton} onClick={handleDebugNode} disabled={debuggingNode || !selectedEditorNodeId}>
-                {debuggingNode ? 'Debugging...' : 'Debug Selected Node'}
-              </button>
             </div>
             {nodeDebugResult ? (
               <div className={styles.previewBlock}>
                 <pre>{JSON.stringify(nodeDebugResult, null, 2)}</pre>
               </div>
             ) : (
-              <div className={styles.empty}>Run a node debug session to inspect raw output.</div>
+              <div className={styles.empty}>Run node debug to inspect raw output.</div>
             )}
           </div>
+        </div>
+      ) : null}
+    </section>
+  );
 
-          <div className={styles.panel}>
-            <div className={styles.panelHeader}>
-              <div>
-                <div className={styles.panelEyebrow}>Validation</div>
-                <div className={styles.panelTitle}>Workflow Checks</div>
+  const workspaceView = (
+    <section className={styles.contentLayout}>
+      <aside className={styles.workflowRail}>
+        <div className={styles.workspaceSummary}>
+          <div className={styles.workspaceBadge}>Workspace</div>
+          <h2>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</h2>
+          <p>
+            Default cloud workspace for <strong>{DEFAULT_USER_LABEL}</strong>. Login is not enabled yet, so the editor is fixed to a single user and a single workspace.
+          </p>
+        </div>
+        <div className={styles.inlineForm}>
+          <input
+            value={newWorkflowName}
+            onChange={(event) => setNewWorkflowName(event.target.value)}
+            className={styles.formInput}
+            placeholder="New workflow name"
+          />
+          <input
+            value={newWorkflowDescription}
+            onChange={(event) => setNewWorkflowDescription(event.target.value)}
+            className={styles.formInput}
+            placeholder="Short description"
+          />
+          <button type="button" className={styles.primaryButton} onClick={handleCreateWorkflow} disabled={creatingWorkflow}>
+            {creatingWorkflow ? 'Creating...' : 'Create Workflow'}
+          </button>
+        </div>
+        <div className={styles.workflowList}>
+          {workflows.map((item) => (
+            <button
+              key={item.workflowId}
+              type="button"
+              className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
+              onClick={() => setSelectedWorkflowId(item.workflowId)}
+            >
+              <strong>{item.name}</strong>
+              <span>{item.description || item.category || 'general'}</span>
+              <span>{item.publishable ? 'publishable' : 'draft'}</span>
+            </button>
+          ))}
+          {!workflows.length ? <div className={styles.empty}>No workflow in the default workspace.</div> : null}
+        </div>
+      </aside>
+      {workflowDetailView}
+    </section>
+  );
+
+  const presetView = (
+    <section className={styles.contentLayout}>
+      <aside className={styles.workflowRail}>
+        <div className={styles.workspaceSummary}>
+          <div className={styles.workspaceBadge}>Preset Catalog</div>
+          <h2>Presets</h2>
+          <p>Preset is the primary reusable object for repeatedly generating workflows and later packages.</p>
+        </div>
+        <div className={styles.workflowList}>
+          {presets.map((item) => (
+            <button
+              key={item.presetId}
+              type="button"
+              className={clsx(styles.workflowItem, item.presetId === selectedPreset?.presetId && styles.workflowItemActive)}
+              onClick={() => setSelectedPresetId(item.presetId)}
+            >
+              <strong>{item.name}</strong>
+              <span>{item.category ?? 'general'}</span>
+              <span>{item.version}</span>
+            </button>
+          ))}
+        </div>
+      </aside>
+      <section className={styles.detailPane}>
+        <div className={styles.detailHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Preset Detail</div>
+            <h2 className={styles.detailTitle}>{selectedPreset?.name ?? 'Preset'}</h2>
+          </div>
+        </div>
+        {selectedPreset ? (
+          <div className={styles.detailGrid}>
+            <div className={styles.card}>
+              <div className={styles.dataList}>
+                <div className={styles.dataRow}><span>Preset ID</span><strong>{selectedPreset.presetId}</strong></div>
+                <div className={styles.dataRow}><span>Version</span><strong>{presetDetail?.preset.version ?? selectedPreset.version}</strong></div>
+                <div className={styles.dataRow}><span>Status</span><strong>{selectedPreset.status}</strong></div>
+                <div className={styles.dataRow}><span>Installs</span><strong>{selectedPreset.installCount}</strong></div>
+                <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</strong></div>
               </div>
-              <span className={styles.pill}>{validationResult?.ok ? 'Valid' : validationResult ? 'Needs fixes' : 'Not checked'}</span>
+              <div className={styles.cardActions}>
+                <button
+                  type="button"
+                  className={styles.primaryButton}
+                  onClick={() => void handleInstallPreset(selectedPreset.presetId)}
+                  disabled={installingPresetId === selectedPreset.presetId}
+                >
+                  {installingPresetId === selectedPreset.presetId ? 'Installing...' : 'Install to Guest Workspace'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void handleDeletePreset()}
+                  disabled={deletingPresetId === selectedPreset.presetId}
+                >
+                  {deletingPresetId === selectedPreset.presetId ? 'Deleting...' : 'Delete Preset'}
+                </button>
+              </div>
             </div>
-            {validationResult ? (
-              <div className={styles.timelineList}>
-                {validationResult.issues.map((issue, index) => (
-                  <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
-                    <strong>{issue.severity}</strong>
-                    <span>{issue.path}</span>
-                    <span>{issue.message}</span>
-                    <span>validator</span>
-                  </div>
-                ))}
-                {!validationResult.issues.length ? <div className={styles.empty}>No validation issues.</div> : null}
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Description</div>
+                  <h3 className={styles.sectionTitle}>What this preset generates</h3>
+                </div>
               </div>
-            ) : (
-              <div className={styles.empty}>Run validation to see workflow issues.</div>
-            )}
-            {bindingResolution ? (
+              <p className={styles.cardText}>{selectedPreset.description || 'No preset description provided.'}</p>
               <div className={styles.previewBlock}>
-                <pre>{JSON.stringify(bindingResolution.items, null, 2)}</pre>
+                <pre>{formatJson({ source: presetDetail?.preset.source ?? selectedPreset.source, tags: selectedPreset.tags })}</pre>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Preset YAML</div>
+                  <h3 className={styles.sectionTitle}>Import / Update / Validate</h3>
+                </div>
+              </div>
+              <div className={styles.formGrid}>
+                <select
+                  className={styles.formInput}
+                  value={presetConflictPolicy}
+                  onChange={(event) =>
+                    setPresetConflictPolicy(event.target.value as 'reject' | 'overwrite' | 'version')
+                  }
+                >
+                  <option value="overwrite">overwrite</option>
+                  <option value="reject">reject</option>
+                  <option value="version">version</option>
+                </select>
+              </div>
+              <textarea
+                className={styles.configEditor}
+                value={presetYamlText}
+                onChange={(event) => setPresetYamlText(event.target.value)}
+                spellCheck={false}
+              />
+              <div className={styles.cardActions}>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void handleValidatePreset()}
+                  disabled={validatingPreset}
+                >
+                  {validatingPreset ? 'Validating...' : 'Validate Preset'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void handleUpdatePreset()}
+                  disabled={savingPreset || !selectedPresetId}
+                >
+                  {savingPreset ? 'Saving...' : 'Update Preset'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.primaryButton}
+                  onClick={() => void handleImportPreset()}
+                  disabled={savingPreset}
+                >
+                  {savingPreset ? 'Saving...' : 'Import Preset'}
+                </button>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Validation</div>
+                  <h3 className={styles.sectionTitle}>Preset Diagnostics</h3>
+                </div>
+                <span className={styles.badge}>{presetValidation ? (presetValidation.ok ? 'valid' : 'issues') : 'idle'}</span>
+              </div>
+              {presetValidation ? (
+                <>
+                  <div className={styles.timelineList}>
+                    {presetValidation.issues.map((issue, index) => (
+                      <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
+                        <strong>{issue.severity}</strong>
+                        <span>{issue.path}</span>
+                        <span>{issue.message}</span>
+                      </div>
+                    ))}
+                  </div>
+                  {!presetValidation.issues.length ? <div className={styles.empty}>No preset validation issues.</div> : null}
+                  {presetValidation.normalizedPreset ? (
+                    <div className={styles.previewBlock}>
+                      <pre>{formatJson(presetValidation.normalizedPreset)}</pre>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <div className={styles.empty}>Validate preset YAML to inspect normalized output.</div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className={styles.empty}>No preset available.</div>
+        )}
+      </section>
+    </section>
+  );
+
+  const releaseView = (
+    <section className={styles.contentLayout}>
+      <aside className={styles.workflowRail}>
+        <div className={styles.workspaceSummary}>
+          <div className={styles.workspaceBadge}>Packages</div>
+          <h2>Release Packages</h2>
+          <p>Cloud release feed for manual update checks and bundle export.</p>
+        </div>
+        <div className={styles.workflowList}>
+          {releasePackages.map((item) => (
+            <button
+              key={item.packageKey}
+              type="button"
+              className={clsx(styles.workflowItem, item.packageKey === (selectedPackageKey ?? defaultPackageKey) && styles.workflowItemActive)}
+              onClick={() => setSelectedPackageKey(item.packageKey)}
+            >
+              <strong>{item.packageName}</strong>
+              <span>{item.workflowName}</span>
+              <span>{item.latestVersionLabel}</span>
+            </button>
+          ))}
+        </div>
+      </aside>
+      <section className={styles.detailPane}>
+        <div className={styles.detailHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Package Detail</div>
+            <h2 className={styles.detailTitle}>{selectedReleasePackage?.packageName ?? 'Release package'}</h2>
+            <div className={styles.breadcrumbs}>
+              <span>{selectedReleasePackage?.packageKey ?? 'package'}</span>
+              <span>/</span>
+              <span>{selectedReleaseVersion?.versionLabel ?? 'latest'}</span>
+            </div>
+          </div>
+        </div>
+        <div className={styles.detailGrid}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Version List</div>
+                <h3 className={styles.sectionTitle}>Published Versions</h3>
+              </div>
+            </div>
+            <div className={styles.workflowList}>
+              {releaseVersions.map((item) => (
+                <button
+                  key={`${item.packageKey}-${item.versionLabel}`}
+                  type="button"
+                  className={clsx(styles.workflowItem, item.versionLabel === selectedReleaseVersion?.versionLabel && styles.workflowItemActive)}
+                  onClick={() => setSelectedVersionLabel(item.versionLabel)}
+                >
+                  <strong>{item.versionLabel}</strong>
+                  <span>{compactHash(item.specHash)}</span>
+                  <span>{formatTime(item.publishedAt)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className={styles.card}>
+            <div className={styles.dataList}>
+              <div className={styles.dataRow}><span>Version</span><strong>{selectedReleaseVersion?.versionLabel ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Schema</span><strong>{selectedReleaseVersion?.schemaVersion ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Hash</span><strong>{compactHash(selectedReleaseVersion?.specHash ?? null)}</strong></div>
+              <div className={styles.dataRow}><span>Published</span><strong>{formatTime(selectedReleaseVersion?.publishedAt)}</strong></div>
+              <div className={styles.dataRow}><span>Workflow</span><strong>{selectedReleaseVersion?.workflowName ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Compiler</span><strong>{selectedReleaseMetadata?.compilerVersion ?? '—'}</strong></div>
+            </div>
+            {selectedReleaseVersion ? (
+              <div className={styles.cardActions}>
+                <a
+                  className={styles.primaryButton}
+                  href={buildReleaseBundleUrl(selectedReleaseVersion.packageKey, selectedReleaseVersion.versionLabel)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Download Bundle
+                </a>
               </div>
             ) : null}
           </div>
-        </section>
-      </main>
-
-      <aside className={styles.inspector}>
-        <div className={styles.inspectorCard}>
-          <div className={styles.inspectorTitle}>SPEC Snapshot</div>
-          {specSummary ? (
-            <div className={styles.dataList}>
-              <div className={styles.dataRow}><span>Workflow</span><strong>{specSummary.workflowName}</strong></div>
-              <div className={styles.dataRow}><span>Schema</span><strong>{specSummary.schemaVersion}</strong></div>
-              <div className={styles.dataRow}><span>Spec Hash</span><strong>{compactHash(specSummary.specHash)}</strong></div>
-              <div className={styles.dataRow}><span>Subscriptions</span><strong>{specSummary.subscriptions.length}</strong></div>
-              <div className={styles.dataRow}><span>Risk Rules</span><strong>{specSummary.mountedRisk.strategyRuleCount}</strong></div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Release Metadata</div>
+                <h3 className={styles.sectionTitle}>Export Envelope</h3>
+              </div>
+              <span className={styles.badge}>{selectedReleaseMetadata?.bundleVersion ?? '—'}</span>
             </div>
-          ) : (
-            <div className={styles.empty}>{loading ? 'Loading SPEC summary...' : 'No SPEC summary available.'}</div>
-          )}
-        </div>
-
-        <div className={styles.inspectorCard}>
-          <div className={styles.inspectorTitle}>Release Package</div>
-          {selectedReleasePackage ? (
-            <div className={styles.dataList}>
-              <div className={styles.dataRow}><span>Package</span><strong>{selectedReleasePackage.packageName}</strong></div>
-              <div className={styles.dataRow}><span>Key</span><strong>{selectedReleasePackage.packageKey}</strong></div>
-              <div className={styles.dataRow}><span>Latest</span><strong>{selectedReleasePackage.latestVersionLabel}</strong></div>
-              <div className={styles.dataRow}><span>Releases</span><strong>{selectedReleasePackage.releaseCount}</strong></div>
-              <div className={styles.dataRow}><span>Published</span><strong>{formatTime(selectedReleasePackage.publishedAt)}</strong></div>
+            {selectedReleaseMetadata ? (
+              <>
+                <div className={styles.dataList}>
+                  <div className={styles.dataRow}><span>Package Key</span><strong>{selectedReleaseMetadata.packageKey}</strong></div>
+                  <div className={styles.dataRow}><span>Exported At</span><strong>{formatTime(selectedReleaseMetadata.exportedAt)}</strong></div>
+                  <div className={styles.dataRow}><span>Exported By</span><strong>{selectedReleaseMetadata.exportedBy}</strong></div>
+                  <div className={styles.dataRow}><span>Bundle Schema</span><strong>{selectedReleaseMetadata.schemaVersion}</strong></div>
+                </div>
+                <div className={styles.previewBlock}>
+                  <pre>{formatJson(selectedReleaseMetadata)}</pre>
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>Select a version to inspect release metadata.</div>
+            )}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Manifest</div>
+                <h3 className={styles.sectionTitle}>Package Identity</h3>
+              </div>
             </div>
-          ) : (
-            <div className={styles.empty}>{loading ? 'Resolving release package...' : 'No package selected.'}</div>
-          )}
-        </div>
-
-        <div className={styles.inspectorCard}>
-          <div className={styles.inspectorTitle}>Latest Version</div>
-          {latestReleaseVersion ? (
-            <div className={styles.dataList}>
-              <div className={styles.dataRow}><span>Version</span><strong>{latestReleaseVersion.versionLabel}</strong></div>
-              <div className={styles.dataRow}><span>Hash</span><strong>{compactHash(latestReleaseVersion.specHash)}</strong></div>
-              <div className={styles.dataRow}><span>Released</span><strong>{formatTime(latestReleaseVersion.publishedAt)}</strong></div>
-              <div className={styles.dataRow}><span>Notes</span><strong>{latestReleaseVersion.releaseNotes || '—'}</strong></div>
+            {releaseBundle ? (
+              <>
+                <div className={styles.dataList}>
+                  <div className={styles.dataRow}><span>Name</span><strong>{String(releaseManifestMetadata.name ?? selectedReleasePackage?.packageName ?? '—')}</strong></div>
+                  <div className={styles.dataRow}><span>Workspace</span><strong>{String(releaseManifestMetadata.workspaceName ?? selectedReleasePackage?.workspaceName ?? '—')}</strong></div>
+                  <div className={styles.dataRow}><span>Workflow</span><strong>{String(releaseManifestMetadata.workflowName ?? selectedReleasePackage?.workflowName ?? '—')}</strong></div>
+                  <div className={styles.dataRow}><span>Type</span><strong>{String((releaseBundle.manifest as { packageType?: unknown }).packageType ?? '—')}</strong></div>
+                </div>
+                <div className={styles.previewBlock}>
+                  <pre>{formatJson(releaseBundle.manifest)}</pre>
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>Bundle manifest is not loaded.</div>
+            )}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Compatibility</div>
+                <h3 className={styles.sectionTitle}>Runtime Checks</h3>
+              </div>
             </div>
-          ) : (
-            <div className={styles.empty}>{loading ? 'Loading versions...' : 'No version selected.'}</div>
-          )}
-        </div>
-
-        <div className={styles.inspectorCard}>
-          <div className={styles.inspectorTitle}>Recent Deployments</div>
-          <div className={styles.stackList}>
-            {deployments.map((item) => (
-              <button
-                key={item.deploymentId}
-                type="button"
-                className={clsx(styles.stackCard, selectedPackageKey === item.packageKey && styles.stackCardActive)}
-                onClick={() => setSelectedPackageKey(item.packageKey)}
-              >
-                <strong>{item.versionLabel}</strong>
-                <span>{item.workflowName}</span>
-                <span>{formatTime(item.deployedAt)}</span>
-              </button>
-            ))}
-            {!deployments.length ? <div className={styles.empty}>{loading ? 'Loading deployments...' : 'No deployment record yet.'}</div> : null}
+            {releaseBundle?.compatibilityReports?.length ? (
+              <div className={styles.timelineList}>
+                {releaseBundle.compatibilityReports.map((item) => (
+                  <div key={`${item.runtimeFamily}-${item.runtimeVersion}`} className={styles.workflowItem}>
+                    <strong>{item.runtimeFamily}</strong>
+                    <span>{item.runtimeVersion}</span>
+                    <span>{item.compatible ? 'compatible' : 'incompatible'}</span>
+                    <span>Warnings: {item.warnings.length} / Issues: {item.issues.length}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className={styles.empty}>No compatibility report available for this bundle.</div>
+            )}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Compile Diagnostics</div>
+                <h3 className={styles.sectionTitle}>Compiler Output</h3>
+              </div>
+            </div>
+            {releaseBundle ? (
+              <div className={styles.previewBlock}>
+                <pre>{formatJson(releaseBundle.compileDiagnostics)}</pre>
+              </div>
+            ) : (
+              <div className={styles.empty}>Compile diagnostics are unavailable.</div>
+            )}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Normalized SPEC</div>
+                <h3 className={styles.sectionTitle}>Canonical Strategy Document</h3>
+              </div>
+            </div>
+            {releaseBundle ? (
+              <div className={styles.previewBlock}>
+                <pre>{formatJson(releaseBundle.normalizedSpec)}</pre>
+              </div>
+            ) : (
+              <div className={styles.empty}>Normalized SPEC is unavailable.</div>
+            )}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Compiled SPEC</div>
+                <h3 className={styles.sectionTitle}>Runtime Projection</h3>
+              </div>
+            </div>
+            {releaseBundle ? (
+              <div className={styles.previewBlock}>
+                <pre>{formatJson(releaseBundle.compiledSpec)}</pre>
+              </div>
+            ) : (
+              <div className={styles.empty}>Compiled SPEC is unavailable.</div>
+            )}
           </div>
         </div>
+      </section>
+    </section>
+  );
+
+  const runtimeView = (
+    <section className={styles.contentLayout}>
+      <aside className={styles.workflowRail}>
+        <div className={styles.workspaceSummary}>
+          <div className={styles.workspaceBadge}>Runtime</div>
+          <h2>Deployments</h2>
+          <p>Current local-facing release and runtime summary snapshots.</p>
+        </div>
+        <div className={styles.workflowList}>
+          {deployments.map((item) => (
+            <button key={item.deploymentId} type="button" className={styles.workflowItem}>
+              <strong>{item.versionLabel}</strong>
+              <span>{item.workflowName}</span>
+              <span>{formatTime(item.deployedAt)}</span>
+            </button>
+          ))}
+        </div>
       </aside>
+      <section className={styles.detailPane}>
+        <div className={styles.detailHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Runtime Detail</div>
+            <h2 className={styles.detailTitle}>{runtimeSummary?.workflowId ?? 'Runtime summary'}</h2>
+          </div>
+        </div>
+        <div className={styles.detailGrid}>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Objects</div>
+                <h3 className={styles.sectionTitle}>Runtime Object Summary</h3>
+              </div>
+            </div>
+            <div className={styles.timelineList}>
+              {(runtimeSummary?.objectSummaries ?? []).map((item) => (
+                <div key={`${item.nodeId}-${item.objectType}`} className={styles.timelineItem}>
+                  <strong>{item.nodeId}</strong>
+                  <span>{item.objectType}</span>
+                  <span>{item.status}</span>
+                  <span>{summarizeValue(item.preview)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Data Status</div>
+                <h3 className={styles.sectionTitle}>Subscriptions</h3>
+              </div>
+            </div>
+            <div className={styles.previewBlock}>
+              <pre>{JSON.stringify(runtimeSummary?.dataStatus ?? {}, null, 2)}</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
+  );
+
+  return (
+    <div className={styles.page}>
+      <aside className={styles.rail}>
+        <div className={styles.logo}>S</div>
+        <div className={styles.railTitle}>Studio</div>
+        <div className={styles.railNav}>
+          {NAV_ITEMS.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className={clsx(styles.railButton, activeView === item.key && styles.railButtonActive)}
+              onClick={() =>
+                startTransition(() => {
+                  dispatch(setActiveView(item.key));
+                })
+              }
+            >
+              <strong>{item.short}</strong>
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+        <div className={styles.railBadge}>{DEFAULT_USER_LABEL} / {workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID}</div>
+      </aside>
+
+      <main className={styles.main}>
+        <header className={styles.headerBar}>
+          <div>
+            <div className={styles.brandLine}>Strategy Studio Cloud</div>
+            <h1 className={styles.headerTitle}>
+              Single-workspace editor for guest users, with a real drag-and-drop workflow designer.
+            </h1>
+            <p className={styles.headerText}>
+              The studio is currently fixed to the default guest user and the default workspace. Presets, workflows, releases, and runtime snapshots are shown as progressive list/detail views instead of parallel panels.
+            </p>
+          </div>
+          <div className={styles.headerMeta}>
+            <span>Light editor</span>
+            <span>Guest workspace</span>
+            <span>React Flow designer</span>
+          </div>
+        </header>
+
+        {error ? <div className={styles.errorBanner}>{error}</div> : null}
+        {loading ? <div className={styles.loadingState}>Loading studio workspace...</div> : null}
+        {!loading && activeView === 'workspace' ? workspaceView : null}
+        {!loading && activeView === 'workflow-market' ? presetView : null}
+        {!loading && activeView === 'releases' ? releaseView : null}
+        {!loading && activeView === 'runtime' ? runtimeView : null}
+      </main>
     </div>
   );
 }
