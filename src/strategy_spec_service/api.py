@@ -5,6 +5,10 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Request, status
 
 from .schemas import (
+    StrategySpecBundleResponse,
+    StrategySpecBundleSaveRequest,
+    StrategySpecBundleSaveResponse,
+    StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentSummary,
@@ -61,6 +65,25 @@ async def service_info(request: Request) -> dict[str, object]:
             "performance": True,
         },
     }
+
+
+@router.post(
+    "/spec/packages/from-spec",
+    response_model=StrategySpecBundleSaveResponse,
+)
+async def create_package_from_spec(
+    request: Request,
+    payload: StrategySpecCreateFromSpecRequest,
+) -> StrategySpecBundleSaveResponse:
+    try:
+        return await _get_service(request).create_package_from_spec(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(
@@ -134,6 +157,48 @@ async def get_version(
     if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
     return response
+
+
+@router.get(
+    "/spec/versions/{version_id}/bundle",
+    response_model=StrategySpecBundleResponse,
+)
+async def get_version_bundle(
+    version_id: int,
+    request: Request,
+) -> StrategySpecBundleResponse:
+    try:
+        response = await _get_service(request).get_version_bundle(version_id)
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    if response is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Version not found")
+    return response
+
+
+@router.put(
+    "/spec/versions/{version_id}/bundle",
+    response_model=StrategySpecBundleSaveResponse,
+)
+async def save_version_bundle(
+    version_id: int,
+    request: Request,
+    payload: StrategySpecBundleSaveRequest,
+) -> StrategySpecBundleSaveResponse:
+    try:
+        return await _get_service(request).save_version_bundle(version_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(

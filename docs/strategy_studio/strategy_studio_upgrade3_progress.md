@@ -17,10 +17,14 @@
   - runtime events / runtime summary / performance summary 的最小 API
 - 主程序前端已新增 `SPEC Runtime` 页面，并已接入：
   - SPEC package 列表 / 详情 / version 列表
+  - 新建 SPEC package（from raw spec）
+  - 编辑已安装 version 的完整 bundle 并覆盖保存
+  - 导入外部 bundle JSON
   - 云端 check updates / install update
   - deployment create / list / detail / start / stop
   - runtime events 列表
   - performance summary 最小面板
+  - `/strategies` 主页面中的 SPEC 策略列表入口
 - `frontend-studio` 已存在独立前端目录、独立脚本与独立构建链路。
 - `frontend-studio` 已接入真实 `strategy_studio_service` API，而不是静态 mock。
 - 云端前端已经支持：
@@ -88,7 +92,7 @@
 
 ### 本地运行域
 
-- 主程序前端虽然已补出 `SPEC Runtime` 工作台，但还没有拆成更细的独立 `SPEC Packages / Deployment Manager / Runtime Events / Performance` 最终信息架构。
+- 主程序前端虽然已补出 `SPEC Runtime` 工作台，并已具备新建 / 编辑 / 导入 / deployment 的基础闭环，但还没有拆成更细的独立 `SPEC Packages / Deployment Manager / Runtime Events / Performance` 最终信息架构。
 - `strategy_spec_service` 已有最小 deployment / runtime / performance API，主程序前端也已接上 package/detail/update/deployment/runtime/performance 基础交互，但还没有接入真实 runtime 执行、deployment heartbeat、performance 聚合与 position_group 归因。
 - 云端 bundle 导出、本地导入、手动检查更新、安装指定版本、切换 deployment 的端到端流程已具备前后端骨架，但还未完全打通真实运行链路。
 - compatibility / deployment validation 当前仅以 JSON 快照展示，还没有最终的解释式修复界面。

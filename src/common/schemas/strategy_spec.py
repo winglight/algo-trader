@@ -20,6 +20,7 @@ def build_subscription_item_id(stream: str, symbol: str, timeframe: str | None =
 
 def canonical_strategy_spec_payload(spec: "StrategySpecDocument") -> str:
     payload = spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+    payload.pop("specHash", None)
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 

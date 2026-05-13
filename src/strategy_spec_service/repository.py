@@ -314,6 +314,32 @@ class StrategySpecRepository(BaseRepository):
         )
         return None if row is None else self._hydrate_package_row(row)
 
+    async def get_package_by_key(self, package_key: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT
+                p.id,
+                p.package_key,
+                p.name,
+                p.description,
+                p.schema_version,
+                p.package_type,
+                p.lifecycle_status,
+                p.source_type,
+                p.created_at,
+                p.updated_at,
+                v.id AS latest_version_id,
+                v.version_label AS latest_version_label,
+                v.spec_hash AS latest_spec_hash
+            FROM strategy_packages p
+            LEFT JOIN strategy_package_versions v
+              ON v.id = p.latest_published_version_id
+            WHERE p.package_key = ?
+            """,
+            (package_key,),
+        )
+        return None if row is None else self._hydrate_package_row(row)
+
     async def list_versions_for_package(self, package_id: int) -> list[dict[str, Any]]:
         rows = await self.fetch_all(
             """
@@ -380,6 +406,70 @@ class StrategySpecRepository(BaseRepository):
             (version_id,),
         )
         return None if row is None else self._hydrate_version_row(row)
+
+    async def get_version_by_label(self, package_id: int, version_label: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT
+                v.id,
+                v.package_id,
+                p.package_key,
+                p.name AS package_name,
+                v.version_no,
+                v.version_label,
+                v.state,
+                v.schema_version,
+                v.spec_hash,
+                v.compiler_version,
+                v.import_source,
+                v.import_bundle_hash,
+                v.imported_at,
+                v.imported_by,
+                v.remote_package_key,
+                v.remote_version_label,
+                v.remote_published_at,
+                v.update_channel,
+                v.installed_from_release_uri,
+                v.created_at,
+                v.updated_at
+            FROM strategy_package_versions v
+            INNER JOIN strategy_packages p ON p.id = v.package_id
+            WHERE v.package_id = ? AND v.version_label = ?
+            """,
+            (package_id, version_label),
+        )
+        return None if row is None else self._hydrate_version_row(row)
+
+    async def get_version_bundle(self, version_id: int) -> StrategyPackageBundle | None:
+        row = await self.fetch_one(
+            """
+            SELECT
+                package_manifest_json,
+                normalized_spec_json,
+                compiled_spec_json,
+                ui_layout_json,
+                compile_diagnostics_json,
+                simulation_summary_json,
+                release_metadata_json,
+                compatibility_reports_json
+            FROM strategy_package_versions
+            WHERE id = ?
+            """,
+            (version_id,),
+        )
+        if row is None:
+            return None
+        payload = {
+            "manifest": self._load_json_object(row.get("package_manifest_json")),
+            "normalizedSpec": self._load_json_object(row.get("normalized_spec_json")),
+            "compiledSpec": self._load_json_object(row.get("compiled_spec_json")),
+            "uiLayout": self._load_json_object(row.get("ui_layout_json")),
+            "compileDiagnostics": self._load_json_object(row.get("compile_diagnostics_json")),
+            "simulationSummary": self._load_json_object(row.get("simulation_summary_json")),
+            "releaseMetadata": self._load_json_object(row.get("release_metadata_json")),
+            "compatibilityReports": self._load_json_list(row.get("compatibility_reports_json")),
+        }
+        return StrategyPackageBundle.model_validate(payload)
 
     async def record_event(
         self,
@@ -649,6 +739,25 @@ class StrategySpecRepository(BaseRepository):
                 return {}
             return dict(parsed) if isinstance(parsed, dict) else {}
         return {}
+
+    @staticmethod
+    def _load_json_object(value: Any) -> dict[str, Any]:
+        return StrategySpecRepository._load_json(value)
+
+    @staticmethod
+    def _load_json_list(value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [dict(item) for item in value if isinstance(item, dict)]
+        if isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                return []
+            if isinstance(parsed, list):
+                return [dict(item) for item in parsed if isinstance(item, dict)]
+        return []
 
     @staticmethod
     def _parse_utc_datetime(value: str | None) -> str | None:
