@@ -2721,9 +2721,11 @@ class IBAsyncClient:
                 code, msg = args[:2]
             else:
                 return
-            # Connectivity-related codes: 1100 (Connectivity between IBKR and TWS has been lost),
-            # 1101 (Connectivity restored), 1102 (Connectivity between IBKR and TWS has been restored - data lost)
-            if code in {1100, 1102}:
+            # Connectivity-related codes:
+            # 1100 = connectivity lost
+            # 1101 = connectivity restored, data lost and requests should be recovered
+            # 1102 = connectivity restored, data maintained
+            if code in {1100, 1101}:
                 LOGGER.warning("IB disconnected or data lost (code %s): %s", code, msg)
                 asyncio.create_task(
                     self._schedule_reconnect(reason=f"ib_error_{code}")
@@ -2739,9 +2741,8 @@ class IBAsyncClient:
                     code,
                     msg,
                 )
-            elif code == 1101:
-                # Connectivity restored; rely on ping loop to verify
-                LOGGER.debug("IB connectivity restored (code 1101): %s", msg)
+            elif code == 1102:
+                LOGGER.info("IB connectivity restored with data maintained (code 1102): %s", msg)
             else:
                 LOGGER.debug("IB error %s: %s", code, msg)
 

@@ -53,6 +53,36 @@ async def test_market_data_ready_accepts_stream_only_degradation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_market_data_ready_accepts_ok_status_with_degraded_streams() -> None:
+    coordinator = StrategyMarketDataCoordinator(
+        SimpleNamespace(_client=None),
+        owner_id="strategy-service",
+        throttles={},
+    )
+    coordinator._reconciliation_client = _Client(
+        {
+            "status": "ok",
+            "dependencies": {
+                "provider": True,
+                "indexer": True,
+                "ib": True,
+                "streams": False,
+            },
+            "upstream": {
+                "ib_connection_required": True,
+                "stale_stream_count": 2,
+            },
+            "stream_status": "degraded",
+        }
+    )
+
+    ready, reason = await coordinator.market_data_ready("test-strategy")
+
+    assert ready is True
+    assert reason is None
+
+
+@pytest.mark.asyncio
 async def test_ensure_stream_active_rejects_stale_bar_activity() -> None:
     coordinator = StrategyMarketDataCoordinator(
         SimpleNamespace(_client=None),

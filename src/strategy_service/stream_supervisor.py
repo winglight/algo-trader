@@ -94,6 +94,7 @@ def _is_transient_market_data_health_reason(reason: str | None) -> bool:
     return token in {
         "market_data_health_request_failed",
         "market_data_unknown",
+        "market_data_streams_degraded",
     }
 
 

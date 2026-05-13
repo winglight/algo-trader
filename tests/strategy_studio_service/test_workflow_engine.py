@@ -1194,7 +1194,7 @@ workflow:
 
     assert validation.ok is True
     assert validation.normalized_preset is not None
-    assert validation.normalized_preset.workflow.edges[0].from_path == "$.data"
+    assert validation.normalized_preset.workflow.edges[0].from_path == "$.data.bars"
 
 
 @pytest.mark.asyncio

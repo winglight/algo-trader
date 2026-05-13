@@ -13,6 +13,29 @@ class _Facade:
         return True
 
 
+class _StartupFacade:
+    def __init__(self) -> None:
+        self.ensure_calls: list[tuple[str, str, str | None, str | None]] = []
+
+    async def market_data_ready(self, strategy_id: str | None = None) -> tuple[bool, str | None]:
+        return False, "market_data_health_request_failed"
+
+    async def ensure_bar_subscription(
+        self,
+        strategy_id: str,
+        *,
+        symbol: str,
+        timeframe: str | None,
+        channel: str | None = None,
+        metadata=None,
+    ) -> bool:
+        self.ensure_calls.append((strategy_id, symbol, timeframe, channel))
+        return True
+
+    async def is_strategy_registered(self, strategy_id: str) -> bool:
+        return True
+
+
 class _SignalOnCandleStrategy(CandleSubscriptionStrategy):
     async def on_candle(self, candle):  # noqa: ANN001
         self.queue_order(
@@ -180,6 +203,34 @@ async def test_unified_startup_backfill_prefers_cached_history_over_forced_ib() 
 
     assert force_ib_flags
     assert all(flag is False for flag in force_ib_flags)
+
+
+@pytest.mark.asyncio
+async def test_transient_market_data_health_failure_does_not_block_subscription_registration() -> None:
+    strategy = CandleSubscriptionStrategy(name="StartupRetry", symbol="MNQ", interval="5m")
+    strategy.active = True
+    strategy.enabled = True
+    strategy._use_unified_data = True
+    strategy.intervals = ["5m", "1h"]
+    strategy._telemetry_set_phase_status = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    strategy._telemetry_log = lambda *args, **kwargs: None  # type: ignore[method-assign]
+    strategy._subscription_wait_state_changed = lambda *args, **kwargs: True  # type: ignore[method-assign]
+
+    facade = _StartupFacade()
+    strategy._coordinator_facade = lambda: facade  # type: ignore[method-assign]
+
+    started: list[bool] = []
+
+    async def _capture_start() -> bool:
+        started.append(True)
+        return True
+
+    strategy._start_unified_subscription = _capture_start  # type: ignore[method-assign]
+
+    await strategy._await_market_data_ready_and_subscribe()
+
+    assert started == [True]
+    assert [call[2] for call in facade.ensure_calls] == ["5m", "1h"]
 
 
 @pytest.mark.asyncio
