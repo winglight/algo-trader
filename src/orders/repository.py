@@ -638,6 +638,18 @@ class OrderRepository(BaseRepository):
         if query.exec_plan_id and "exec_plan_id" in available:
             conditions.append("exec_plan_id = ?")
             params.append(query.exec_plan_id)
+        if query.package_id is not None and "package_id" in available:
+            conditions.append("package_id = ?")
+            params.append(query.package_id)
+        if query.package_version_id is not None and "package_version_id" in available:
+            conditions.append("package_version_id = ?")
+            params.append(query.package_version_id)
+        if query.deployment_id is not None and "deployment_id" in available:
+            conditions.append("deployment_id = ?")
+            params.append(query.deployment_id)
+        if query.position_group_id is not None and "position_group_id" in available:
+            conditions.append("position_group_id = ?")
+            params.append(query.position_group_id)
         owner_value = query.metrics_owner_id
         if owner_value and "metrics_owner_id" in available:
             identifier_conditions.append("metrics_owner_id = ?")

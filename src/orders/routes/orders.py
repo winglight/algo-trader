@@ -451,6 +451,10 @@ def _resolve_trade_strategy_labels(trade: Mapping[str, Any]) -> list[str]:
     if isinstance(raw_names, list):
         for item in raw_names:
             raw_name_values.append(str(item))
+    if not raw_name_values:
+        fallback_label = _resolve_strategy_label(trade)
+        if fallback_label:
+            raw_name_values.append(fallback_label)
     return _clean_strategy_labels(raw_name_values)
 
 
@@ -920,6 +924,10 @@ async def list_orders(
     decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
     exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
+    package_id: int | None = Query(None, description="Filter by SPEC package id"),
+    package_version_id: int | None = Query(None, description="Filter by SPEC package version id"),
+    deployment_id: int | None = Query(None, description="Filter by SPEC deployment id"),
+    position_group_id: int | None = Query(None, description="Filter by SPEC position group id"),
     status: List[OrderStatus] = Query(default_factory=list, description="Filter by status"),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
     metrics_owner_id: str | None = Query(
@@ -956,6 +964,10 @@ async def list_orders(
         decision_trace_id=decision_trace_id,
         sim_run_id=sim_run_id,
         exec_plan_id=exec_plan_id,
+        package_id=package_id,
+        package_version_id=package_version_id,
+        deployment_id=deployment_id,
+        position_group_id=position_group_id,
         metrics_owner_id=metrics_owner_id,
         order_source=order_source,
         rule_id=rule_id,

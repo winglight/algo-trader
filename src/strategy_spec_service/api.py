@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from .schemas import (
     StrategySpecBundleResponse,
@@ -13,13 +13,16 @@ from .schemas import (
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
+    StrategySpecDeploymentPerformanceListResponse,
     StrategySpecDeploymentSummary,
+    StrategySpecDeploymentUpdateRequest,
     StrategySpecImportRequest,
     StrategySpecImportResponse,
     StrategySpecInstallUpdateRequest,
     StrategySpecInstallUpdateResponse,
     StrategySpecPackageDetailResponse,
     StrategySpecPackageListResponse,
+    StrategySpecPerformanceDetailResponse,
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
     StrategySpecRuntimeSummaryResponse,
@@ -176,6 +179,27 @@ async def get_package(
     if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found")
     return response
+
+
+@router.delete(
+    "/spec/packages/{package_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_package(
+    package_id: int,
+    request: Request,
+) -> Response:
+    try:
+        await _get_service(request).delete_package(package_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get(
@@ -341,6 +365,39 @@ async def get_deployment(
     return response
 
 
+@router.delete(
+    "/spec/deployments/{deployment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+)
+async def delete_deployment(
+    deployment_id: int,
+    request: Request,
+) -> Response:
+    try:
+        await _get_service(request).delete_deployment(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put(
+    "/spec/deployments/{deployment_id}",
+    response_model=StrategySpecDeploymentSummary,
+)
+async def update_deployment(
+    deployment_id: int,
+    payload: StrategySpecDeploymentUpdateRequest,
+    request: Request,
+) -> StrategySpecDeploymentSummary:
+    try:
+        return await _get_service(request).update_deployment(deployment_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 @router.post(
     "/spec/deployments/{deployment_id}/start",
     response_model=StrategySpecDeploymentSummary,
@@ -353,6 +410,8 @@ async def start_deployment(
         return await _get_service(request).start_deployment(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except NotImplementedError as exc:
+        raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail=str(exc)) from exc
 
 
 @router.post(
@@ -395,3 +454,41 @@ async def get_runtime_summary(request: Request) -> StrategySpecRuntimeSummaryRes
 )
 async def get_performance_summary(request: Request) -> StrategySpecPerformanceSummaryResponse:
     return await _get_service(request).get_performance_summary()
+
+
+@router.get(
+    "/spec/performance/deployments",
+    response_model=StrategySpecDeploymentPerformanceListResponse,
+)
+async def list_deployment_performance(
+    request: Request,
+) -> StrategySpecDeploymentPerformanceListResponse:
+    return await _get_service(request).list_deployment_performance()
+
+
+@router.get(
+    "/spec/packages/{package_id}/performance",
+    response_model=StrategySpecPerformanceDetailResponse,
+)
+async def get_package_performance(
+    package_id: int,
+    request: Request,
+) -> StrategySpecPerformanceDetailResponse:
+    try:
+        return await _get_service(request).get_package_performance(package_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/performance",
+    response_model=StrategySpecPerformanceDetailResponse,
+)
+async def get_deployment_performance(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecPerformanceDetailResponse:
+    try:
+        return await _get_service(request).get_deployment_performance(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc

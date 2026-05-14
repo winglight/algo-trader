@@ -44,6 +44,11 @@ class StrategySpecServiceSettings:
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
     cloud_base_url: str | None = None
+    service_discovery_enabled: bool = True
+    service_discovery_registry_key: str = "services:registry"
+    orders_service_url: str | None = None
+    orders_request_timeout: float = 10.0
+    runtime_heartbeat_interval_seconds: float = 15.0
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -100,6 +105,15 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
             defaults.service_registry_docker_host or ""
         ),
         "STRATEGY_SPEC_CLOUD_BASE_URL": defaults.cloud_base_url or "",
+        "SERVICE_DISCOVERY_ENABLED": (
+            "true" if defaults.service_discovery_enabled else "false"
+        ),
+        "SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
+        "ORDERS_SERVICE_URL": defaults.orders_service_url or "",
+        "ORDERS_SERVICE_TIMEOUT": str(defaults.orders_request_timeout),
+        "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": str(
+            defaults.runtime_heartbeat_interval_seconds
+        ),
     }
 
 
@@ -194,5 +208,29 @@ def load_strategy_spec_service_settings(
         cloud_base_url=(
             env_map.get("STRATEGY_SPEC_CLOUD_BASE_URL", defaults.cloud_base_url or "")
             or None
+        ),
+        service_discovery_enabled=_coerce_bool(
+            env_map.get("SERVICE_DISCOVERY_ENABLED"),
+            default=defaults.service_discovery_enabled,
+        ),
+        service_discovery_registry_key=(
+            env_map.get(
+                "SERVICE_DISCOVERY_REGISTRY_KEY",
+                defaults.service_discovery_registry_key,
+            )
+            or defaults.service_discovery_registry_key
+        ),
+        orders_service_url=(env_map.get("ORDERS_SERVICE_URL") or "").strip() or None,
+        orders_request_timeout=float(
+            env_map.get(
+                "ORDERS_SERVICE_TIMEOUT",
+                str(defaults.orders_request_timeout),
+            )
+        ),
+        runtime_heartbeat_interval_seconds=float(
+            env_map.get(
+                "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS",
+                str(defaults.runtime_heartbeat_interval_seconds),
+            )
         ),
     )

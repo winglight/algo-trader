@@ -58,6 +58,13 @@ def _default_content() -> str:
         "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST": (
             defaults.service_registry_docker_host or ""
         ),
+        "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": (
+            defaults.runtime_heartbeat_interval_seconds
+        ),
+        "SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
+        "SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
+        "ORDERS_SERVICE_URL": defaults.orders_service_url or "",
+        "ORDERS_SERVICE_TIMEOUT": defaults.orders_request_timeout,
     }
     for key, value in computed.items():
         set_value_from_template(config, template_values, key, value)

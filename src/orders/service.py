@@ -212,6 +212,18 @@ class OrderSubmission:
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
+    package_id: int | None = None
+    package_version_id: int | None = None
+    deployment_id: int | None = None
+    position_group_id: int | None = None
+    order_spec_id: str | None = None
+    signal_node_id: str | None = None
+    ee_rule_id: str | None = None
+    intent_type: str | None = None
+    intent_id: str | None = None
+    correlation_id: str | None = None
+    pricing_policy: str | None = None
+    pricing_trace_json: Mapping[str, Any] | None = None
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
@@ -1494,6 +1506,20 @@ class OrderExecutionService:
             "runtime_source": runtime_source,
             "reduce_only": bool(intent.reduce_only),
         }
+        package_id = self._metadata_int(metadata, "package_id", "packageId")
+        package_version_id = self._metadata_int(
+            metadata,
+            "package_version_id",
+            "packageVersionId",
+            "version_id",
+            "versionId",
+        )
+        deployment_id = self._metadata_int(metadata, "deployment_id", "deploymentId")
+        position_group_id = self._metadata_int(
+            metadata,
+            "position_group_id",
+            "positionGroupId",
+        )
         submission = OrderSubmission(
             symbol=intent.symbol,
             side=OrderSide.BUY if intent.side == "buy" else OrderSide.SELL,
@@ -1520,11 +1546,31 @@ class OrderExecutionService:
                 "decision_trace_id": intent.trace.decision_trace_id,
                 "sim_run_id": metadata_sim_run_id,
                 "exec_plan_id": metadata_exec_plan_id,
+                "package_id": package_id,
+                "package_version_id": package_version_id,
+                "deployment_id": deployment_id,
+                "position_group_id": position_group_id,
+                "signal_node_id": self._metadata_text(metadata, "signal_node_id", "signalNodeId"),
+                "ee_rule_id": self._metadata_text(metadata, "ee_rule_id", "eeRuleId"),
+                "intent_type": self._metadata_text(metadata, "intent_type", "intentType"),
+                "correlation_id": intent.trace.correlation_id,
                 "metadata": raw_metadata,
             },
             decision_trace_id=intent.trace.decision_trace_id,
             sim_run_id=metadata_sim_run_id,
             exec_plan_id=metadata_exec_plan_id,
+            package_id=package_id,
+            package_version_id=package_version_id,
+            deployment_id=deployment_id,
+            position_group_id=position_group_id,
+            order_spec_id=self._metadata_text(metadata, "order_spec_id", "orderSpecId"),
+            signal_node_id=self._metadata_text(metadata, "signal_node_id", "signalNodeId"),
+            ee_rule_id=self._metadata_text(metadata, "ee_rule_id", "eeRuleId"),
+            intent_type=self._metadata_text(metadata, "intent_type", "intentType"),
+            intent_id=intent.intent_id,
+            correlation_id=intent.trace.correlation_id,
+            pricing_policy=self._metadata_text(metadata, "pricing_policy", "pricingPolicy"),
+            pricing_trace_json=self._metadata_mapping(metadata, "pricing_trace", "pricingTrace"),
             metrics_owner_id=self._metadata_text(metadata, "metrics_owner_id", "metricsOwnerId"),
             outside_rth=self._boolish(metadata.get("outside_rth"))
             if "outside_rth" in metadata
@@ -2402,6 +2448,20 @@ class OrderExecutionService:
             decision_trace_id=decision_trace_id,
             sim_run_id=sim_run_id,
             exec_plan_id=exec_plan_id,
+            package_id=submission.package_id,
+            package_version_id=submission.package_version_id,
+            deployment_id=submission.deployment_id,
+            position_group_id=submission.position_group_id,
+            order_spec_id=_truncate_varchar(submission.order_spec_id),
+            signal_node_id=_truncate_varchar(submission.signal_node_id),
+            ee_rule_id=_truncate_varchar(submission.ee_rule_id),
+            intent_type=_truncate_varchar(submission.intent_type),
+            intent_id=_truncate_varchar(submission.intent_id),
+            correlation_id=_truncate_varchar(submission.correlation_id) or decision_trace_id,
+            pricing_policy=_truncate_varchar(submission.pricing_policy),
+            pricing_trace_json=dict(submission.pricing_trace_json)
+            if isinstance(submission.pricing_trace_json, Mapping)
+            else None,
             metrics_owner_id=metrics_owner_value,
         )
         display_payload = self._resolve_order_display_payload(record)
@@ -2426,6 +2486,29 @@ class OrderExecutionService:
                 owner = self._normalise_identifier(metadata.get("metrics_owner_id"))
                 if owner:
                     return owner
+        return None
+
+    @staticmethod
+    def _metadata_int(metadata: Mapping[str, Any], *keys: str) -> int | None:
+        for key in keys:
+            value = metadata.get(key)
+            if value is None:
+                continue
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    @staticmethod
+    def _metadata_mapping(
+        metadata: Mapping[str, Any],
+        *keys: str,
+    ) -> Mapping[str, Any] | None:
+        for key in keys:
+            value = metadata.get(key)
+            if isinstance(value, Mapping):
+                return dict(value)
         return None
 
     async def _finalise_submission(

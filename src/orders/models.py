@@ -190,6 +190,18 @@ class OrderRecord(BaseModel):
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
+    package_id: int | None = None
+    package_version_id: int | None = None
+    deployment_id: int | None = None
+    position_group_id: int | None = None
+    order_spec_id: str | None = None
+    signal_node_id: str | None = None
+    ee_rule_id: str | None = None
+    intent_type: str | None = None
+    intent_id: str | None = None
+    correlation_id: str | None = None
+    pricing_policy: str | None = None
+    pricing_trace_json: Mapping[str, Any] | None = None
     metrics_owner_id: str | None = None
     is_deleted: bool = False
 
@@ -251,6 +263,18 @@ class OrderRecord(BaseModel):
         "decision_trace_id": "decision_trace_id",
         "sim_run_id": "sim_run_id",
         "exec_plan_id": "exec_plan_id",
+        "package_id": "package_id",
+        "package_version_id": "package_version_id",
+        "deployment_id": "deployment_id",
+        "position_group_id": "position_group_id",
+        "order_spec_id": "order_spec_id",
+        "signal_node_id": "signal_node_id",
+        "ee_rule_id": "ee_rule_id",
+        "intent_type": "intent_type",
+        "intent_id": "intent_id",
+        "correlation_id": "correlation_id",
+        "pricing_policy": "pricing_policy",
+        "pricing_trace_json": "pricing_trace_json",
         "metrics_owner_id": "metrics_owner_id",
         "is_deleted": "is_deleted",
     }
@@ -460,6 +484,10 @@ class OrderQuery:
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
+    package_id: int | None = None
+    package_version_id: int | None = None
+    deployment_id: int | None = None
+    position_group_id: int | None = None
     metrics_owner_id: str | None = None
     attributed_strategy_id: str | None = None
     order_source: OrderSource | None = None

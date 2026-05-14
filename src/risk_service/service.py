@@ -494,7 +494,7 @@ class RiskService:
     def _rule_uses_atr(self, rule: RiskRule) -> bool:
         if (rule.rule_type or "").strip().lower() != "strategy_exit":
             return False
-        config = self._extract_exit_config_from_notes(rule.notes)
+        config = self._resolve_effective_exit_config(rule)
         modes = (
             config.get("exit_mode"),
             config.get("stop_loss_mode"),
@@ -514,7 +514,7 @@ class RiskService:
                 return self._normalize_atr_timeframe(raw_value)
         if not self._rule_uses_atr(rule):
             return None
-        config = self._extract_exit_config_from_notes(rule.notes)
+        config = self._resolve_effective_exit_config(rule)
         return self._normalize_atr_timeframe(config.get("atr_timeframe"))
 
     def atr_targets_for_symbol_and_source(
@@ -938,55 +938,29 @@ class RiskService:
     ) -> RiskRule | None:
         if (rule.rule_type or "").strip().lower() != "strategy_exit":
             return None
-        exit_config = self._extract_exit_config_from_notes(rule.notes)
-        if not exit_config or not template_settings:
+        if not template_settings:
             return None
-        raw_stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
-        raw_take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
-        stop_mode = self._resolve_exit_mode_token(
-            raw_stop_mode,
-            template_settings.get("stop_loss_mode"),
-            default="offset",
+        template_id = str(
+            self._extract_exit_config_from_notes(rule.notes).get("template_id") or ""
+        ).strip()
+        template_settings_by_id = (
+            {template_id: dict(template_settings)}
+            if template_id
+            else {}
         )
-        take_mode = self._resolve_exit_mode_token(
-            raw_take_mode,
-            template_settings.get("take_profit_mode"),
-            default="rr",
+        resolved_exit_config = self._resolve_effective_exit_config(
+            rule,
+            template_settings_by_id,
         )
-        stop_loss_price = (
-            template_settings.get("stop_loss_price")
-            if raw_stop_mode in {"", "inherit"}
-            else exit_config.get("stop_loss_price")
-        )
-        take_profit_price = (
-            template_settings.get("take_profit_price")
-            if raw_take_mode in {"", "inherit"}
-            else exit_config.get("take_profit_price")
-        )
-        stop_loss_offset = (
-            template_settings.get("stop_loss_offset")
-            if raw_stop_mode in {"", "inherit"}
-            else exit_config.get("stop_loss_offset")
-        )
-        take_profit_offset = (
-            template_settings.get("take_profit_offset")
-            if raw_take_mode in {"", "inherit"}
-            else exit_config.get("take_profit_offset")
-        )
-        resolved_exit_config = dict(exit_config)
-        resolved_exit_config["stop_loss_mode"] = stop_mode
-        resolved_exit_config["take_profit_mode"] = take_mode
-        resolved_exit_config["stop_loss_price"] = self._to_float(stop_loss_price)
-        resolved_exit_config["take_profit_price"] = self._to_float(take_profit_price)
-        resolved_exit_config["stop_loss_offset"] = self._to_float(stop_loss_offset)
-        resolved_exit_config["take_profit_offset"] = self._to_float(take_profit_offset)
+        if not resolved_exit_config:
+            return None
         resolved_notes = f"exit_config: {json.dumps(resolved_exit_config, ensure_ascii=False)}"
         updated_rule = replace(
             rule,
-            stop_loss_offset=self._to_float(stop_loss_offset),
-            take_profit_offset=self._to_float(take_profit_offset),
-            stop_loss_price=self._to_float(stop_loss_price),
-            take_profit_price=self._to_float(take_profit_price),
+            stop_loss_offset=self._to_float(resolved_exit_config.get("stop_loss_offset")),
+            take_profit_offset=self._to_float(resolved_exit_config.get("take_profit_offset")),
+            stop_loss_price=self._to_float(resolved_exit_config.get("stop_loss_price")),
+            take_profit_price=self._to_float(resolved_exit_config.get("take_profit_price")),
             notes=resolved_notes,
         )
         if updated_rule == rule:
@@ -1143,12 +1117,116 @@ class RiskService:
             return RiskService._to_float(template_value)
         return RiskService._to_float(rule_value)
 
+    def _template_settings_by_id(self) -> dict[str, dict[str, Any]]:
+        return {
+            str(candidate.id): self._extract_exit_config_from_notes(candidate.notes)
+            for candidate in self.engine.list_rules()
+            if (candidate.rule_type or "").strip().lower() == "exit_template"
+        }
+
+    def _resolve_effective_exit_config(
+        self,
+        rule: RiskRule,
+        template_settings_by_id: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        if (rule.rule_type or "").strip().lower() != "strategy_exit":
+            return {}
+        exit_config = self._extract_exit_config_from_notes(rule.notes)
+        if not exit_config:
+            return {}
+
+        templates = template_settings_by_id or self._template_settings_by_id()
+        template_id = str(exit_config.get("template_id") or "").strip()
+        template = dict(templates.get(template_id) or {})
+
+        raw_exit_mode = str(exit_config.get("exit_mode") or "").strip().lower()
+        raw_stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
+        raw_take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
+        raw_atr_timeframe = str(exit_config.get("atr_timeframe") or "").strip().lower()
+
+        effective_atr_timeframe = (
+            template.get("atr_timeframe")
+            if raw_atr_timeframe in {"", "inherit"}
+            else exit_config.get("atr_timeframe")
+        )
+
+        resolved = dict(exit_config)
+        resolved["template_id"] = template_id or None
+        resolved["exit_mode"] = self._resolve_exit_mode_token(
+            raw_exit_mode,
+            template.get("exit_mode"),
+            default="strategy_exit",
+        )
+        resolved["atr_timeframe"] = self._normalize_atr_timeframe(effective_atr_timeframe)
+        resolved["stop_loss_mode"] = self._resolve_exit_mode_token(
+            raw_stop_mode,
+            template.get("stop_loss_mode"),
+            default="offset",
+        )
+        resolved["take_profit_mode"] = self._resolve_exit_mode_token(
+            raw_take_mode,
+            template.get("take_profit_mode"),
+            default="rr",
+        )
+        resolved["stop_loss_price"] = self._effective_exit_scalar(
+            raw_stop_mode,
+            resolved["stop_loss_mode"],
+            rule_value=rule.stop_loss_price,
+            template_value=template.get("stop_loss_price"),
+            expected_mode="fixed_price",
+        )
+        resolved["take_profit_price"] = self._effective_exit_scalar(
+            raw_take_mode,
+            resolved["take_profit_mode"],
+            rule_value=rule.take_profit_price,
+            template_value=template.get("take_profit_price"),
+            expected_mode="fixed_price",
+        )
+        resolved["stop_loss_offset"] = self._effective_exit_scalar(
+            raw_stop_mode,
+            resolved["stop_loss_mode"],
+            rule_value=rule.stop_loss_offset,
+            template_value=template.get("stop_loss_offset"),
+            expected_mode=resolved["stop_loss_mode"],
+        )
+        resolved["take_profit_offset"] = self._effective_exit_scalar(
+            raw_take_mode,
+            resolved["take_profit_mode"],
+            rule_value=rule.take_profit_offset,
+            template_value=template.get("take_profit_offset"),
+            expected_mode=resolved["take_profit_mode"],
+        )
+
+        for key in (
+            "trailing_enabled",
+            "trailing_offset",
+            "break_even_enabled",
+            "break_even_trigger_r",
+            "partial_take_profits",
+            "exit_cooldown_seconds",
+            "strategy_signal_exit_enabled",
+            "dom_signal_exit_enabled",
+            "candle_signal_exit_enabled",
+            "reverse_signal_policy",
+            "reverse_signal_min_hold_seconds",
+            "reverse_signal_cooldown_seconds",
+            "reverse_signal_confirm_ticks",
+            "reverse_signal_max_triggers_per_window",
+            "reverse_signal_window_seconds",
+            "reverse_signal_min_favorable_pnl",
+        ):
+            resolved[key] = (
+                exit_config.get(key)
+                if exit_config.get(key) is not None
+                else template.get(key)
+            )
+        return resolved
+
     def _resolve_summary_exit_prices(
         self,
         *,
         rule: RiskRule | None,
         exit_config: Mapping[str, Any],
-        template_config: Mapping[str, Any] | None,
         position: Any,
         price: Any,
         atr_value: float | None,
@@ -1156,7 +1234,6 @@ class RiskService:
         if rule is None:
             return None, None
 
-        template = dict(template_config or {})
         position_qty = float(position.quantity) if position is not None else 0.0
         direction = 1.0 if position_qty > 0 else -1.0 if position_qty < 0 else 1.0
         base_price = (
@@ -1164,47 +1241,28 @@ class RiskService:
             or self._to_float(price.best_price() if price is not None else None)
         )
         exit_mode = str(exit_config.get("exit_mode") or "").strip().lower()
+        stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
+        take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
 
-        raw_stop_mode = str(exit_config.get("stop_loss_mode") or "").strip().lower()
-        raw_take_mode = str(exit_config.get("take_profit_mode") or "").strip().lower()
-        stop_mode = self._resolve_exit_mode_token(
-            raw_stop_mode,
-            template.get("stop_loss_mode"),
-            default="offset",
+        stop_price = (
+            self._to_float(exit_config.get("stop_loss_price"))
+            if stop_mode == "fixed_price"
+            else None
         )
-        take_mode = self._resolve_exit_mode_token(
-            raw_take_mode,
-            template.get("take_profit_mode"),
-            default="rr",
+        take_price = (
+            self._to_float(exit_config.get("take_profit_price"))
+            if take_mode == "fixed_price"
+            else None
         )
-
-        stop_price = self._effective_exit_scalar(
-            raw_stop_mode,
-            stop_mode,
-            rule_value=rule.stop_loss_price,
-            template_value=template.get("stop_loss_price"),
-            expected_mode="fixed_price",
+        stop_offset = (
+            self._to_float(exit_config.get("stop_loss_offset"))
+            if stop_mode in {"offset", "atr"}
+            else None
         )
-        take_price = self._effective_exit_scalar(
-            raw_take_mode,
-            take_mode,
-            rule_value=rule.take_profit_price,
-            template_value=template.get("take_profit_price"),
-            expected_mode="fixed_price",
-        )
-        stop_offset = self._effective_exit_scalar(
-            raw_stop_mode,
-            stop_mode,
-            rule_value=rule.stop_loss_offset,
-            template_value=template.get("stop_loss_offset"),
-            expected_mode=stop_mode,
-        )
-        take_offset = self._effective_exit_scalar(
-            raw_take_mode,
-            take_mode,
-            rule_value=rule.take_profit_offset,
-            template_value=template.get("take_profit_offset"),
-            expected_mode=take_mode,
+        take_offset = (
+            self._to_float(exit_config.get("take_profit_offset"))
+            if take_mode in {"offset", "atr", "rr"}
+            else None
         )
 
         stop_distance = abs(stop_offset) if stop_offset is not None else None
@@ -1233,7 +1291,17 @@ class RiskService:
             and atr_value > 0
             and abs(position_qty) > 1e-9
         ):
-            multiplier = self.engine.resolve_atr_multiplier(rule)
+            summary_rule = rule
+            if (rule.rule_type or "").strip().lower() == "strategy_exit":
+                summary_rule = replace(
+                    rule,
+                    stop_loss_offset=self._to_float(exit_config.get("stop_loss_offset")),
+                    take_profit_offset=self._to_float(exit_config.get("take_profit_offset")),
+                    stop_loss_price=self._to_float(exit_config.get("stop_loss_price")),
+                    take_profit_price=self._to_float(exit_config.get("take_profit_price")),
+                    notes=f"exit_config: {json.dumps(dict(exit_config), ensure_ascii=False)}",
+                )
+            multiplier = self.engine.resolve_atr_multiplier(summary_rule)
             market_price = self._to_float(price.best_price() if price is not None else None) or base_price
             entry_price = self._to_float(position.avg_cost if position is not None else None) or base_price
             if (
@@ -2375,9 +2443,18 @@ class RiskService:
                             exit_config = candidate
                     except (TypeError, ValueError):
                         exit_config = {}
-            atr_timeframe = self._normalize_atr_timeframe(exit_config.get("atr_timeframe"))
+            effective_exit_config = (
+                self._resolve_effective_exit_config(rule, template_settings_by_id)
+                if rule is not None
+                else {}
+            )
+            atr_timeframe = self._normalize_atr_timeframe(
+                effective_exit_config.get("atr_timeframe")
+                if effective_exit_config
+                else exit_config.get("atr_timeframe")
+            )
             uses_atr = any(
-                str(exit_config.get(field) or "").strip().lower() in {"atr", "trail_atr", "trailing_atr"}
+                str(effective_exit_config.get(field) or "").strip().lower() in {"atr", "trail_atr", "trailing_atr"}
                 for field in ("exit_mode", "stop_loss_mode", "take_profit_mode")
             )
             if uses_atr and (
@@ -2390,11 +2467,9 @@ class RiskService:
             active_atr_value = (
                 (await store.get_atr(key, atr_timeframe)) if store is not None and uses_atr else None
             )
-            template_config = template_settings_by_id.get(str(exit_config.get("template_id") or ""))
             resolved_stop_loss, resolved_take_profit = self._resolve_summary_exit_prices(
                 rule=rule,
-                exit_config=exit_config,
-                template_config=template_config,
+                exit_config=effective_exit_config or exit_config,
                 position=position,
                 price=price,
                 atr_value=active_atr_value,

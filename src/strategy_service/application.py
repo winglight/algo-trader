@@ -21,12 +21,10 @@ from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
-from src.common.schemas import StrategySpecDocument
 from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     RetryPolicy,
 )
-from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -1808,126 +1806,6 @@ def create_app(
             )
             background_tasks.append(task)
 
-        async def _upsert_stage_graph_strategy(
-            *,
-            spec_payload: Mapping[str, Any],
-            deployment_payload: Mapping[str, Any] | None = None,
-        ) -> None:
-            spec = StrategySpecDocument.model_validate(spec_payload)
-            strategy_name = (
-                str(spec.metadata.name or "").strip() or str(spec.metadata.workflow_id).strip()
-            )
-            if not strategy_name:
-                raise ValueError("Deployed StrategySpec is missing workflow/name metadata")
-
-            bar_subscriptions = [
-                item
-                for item in spec.data_subscription_spec.subscriptions
-                if item.stream == "bars" and item.timeframe
-            ]
-            if not bar_subscriptions:
-                raise ValueError("Deployed StrategySpec must define at least one bars subscription")
-            primary_symbol = str(bar_subscriptions[0].symbol).strip().upper()
-            existing_record = (
-                await repository.get_by_title(strategy_name) if repository is not None else None
-            )
-            default_quantity = 1
-            if existing_record is not None:
-                raw_default_quantity = existing_record.parameters.get("default_quantity")
-                try:
-                    default_quantity = max(1, int(raw_default_quantity))
-                except (TypeError, ValueError):
-                    default_quantity = 1
-            config = StrategyConfigModel(
-                id=existing_record.id if existing_record is not None else None,
-                strategy_type="stage_graph_spec",
-                title=strategy_name,
-                description=f"StrategySpec runtime for {spec.metadata.workflow_id}",
-                enabled=existing_record.enabled if existing_record is not None else True,
-                parameters={
-                    "workflow_id": spec.metadata.workflow_id,
-                    "strategy_spec": spec.model_dump(by_alias=True, mode="json"),
-                    "default_quantity": default_quantity,
-                },
-                schedule=existing_record.schedule if existing_record is not None else None,
-                primary_symbol=primary_symbol,
-            )
-            persisted_record = await repository.save(config) if repository is not None else None
-            if persisted_record is not None:
-                config.id = persisted_record.id
-            try:
-                existing_runtime = resources.manager.get(strategy_name)
-            except StrategyRegistrationError:
-                existing_runtime = None
-            if existing_runtime is not None:
-                resources.manager.unregister(strategy_name)
-            strategy = resources.registry.create_instance(config)
-            resources.manager.register(strategy, auto_start=False)
-            resources.record_strategy_identity(
-                strategy_name,
-                config.id,
-                config=config,
-            )
-            actions = resources.manager.synchronize()
-            await _apply_synchronization_actions(actions, stage="spec_deploy")
-            LOGGER.info(
-                "StrategySpec deployment mounted in strategy service",
-                extra={
-                    "event": "strategy.spec.deploy.mounted",
-                    "strategy_name": strategy_name,
-                    "workflow_id": spec.metadata.workflow_id,
-                    "spec_hash": spec.spec_hash,
-                    "deploy_version": deployment_payload.get("deployVersion")
-                    if isinstance(deployment_payload, Mapping)
-                    else None,
-                },
-            )
-
-        async def _start_spec_deploy_listener(channel: str) -> None:
-            try:
-                listener = await pubsub_channel.listen(channel)
-            except Exception:
-                LOGGER.exception("Failed to subscribe to spec deploy channel %s", channel)
-                return
-            predictive_listeners.append(listener)
-
-            async def _consume() -> None:
-                try:
-                    async for message in listener:
-                        if not isinstance(message, Mapping):
-                            continue
-                        spec_payload = message.get("spec")
-                        deployment_payload = message.get("deployment")
-                        if not isinstance(spec_payload, Mapping):
-                            LOGGER.warning(
-                                "Ignoring StrategySpec deployment without spec payload: %s",
-                                message,
-                            )
-                            continue
-                        await _upsert_stage_graph_strategy(
-                            spec_payload=spec_payload,
-                            deployment_payload=deployment_payload
-                            if isinstance(deployment_payload, Mapping)
-                            else None,
-                        )
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    LOGGER.exception("StrategySpec deploy listener failed for channel %s", channel)
-                finally:
-                    close = getattr(listener, "aclose", None)
-                    if callable(close):
-                        try:
-                            await close()
-                        except Exception:
-                            LOGGER.exception(
-                                "Failed to close StrategySpec deploy listener for %s",
-                                channel,
-                            )
-
-            task = asyncio.create_task(_consume(), name="strategy-spec-deploy-listener")
-            background_tasks.append(task)
-
         if pubsub_channel is not None:
             trade_signal_channel = _resolve_redis_channel(
                 getattr(settings, "news_trade_signal_channel", None)
@@ -1949,9 +1827,6 @@ def create_app(
                     signal_source="strategy_studio",
                     task_name="strategy-studio-signal-listener",
                 )
-            spec_deploy_channel = _resolve_redis_channel(SPEC_CHANNEL_DEFAULTS["spec_deploy"])
-            if spec_deploy_channel:
-                await _start_spec_deploy_listener(spec_deploy_channel)
 
         async def _synchronize_strategies_with_schedule() -> None:
             interval_cfg = getattr(

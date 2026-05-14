@@ -244,9 +244,17 @@ class StrategySpecDeploymentCreateRequest(BaseModel):
 
     package_id: int = Field(alias="packageId")
     version_id: int = Field(alias="versionId")
-    runtime_profile_key: str = Field(default="algo-trader-local-default", alias="runtimeProfileKey")
+    runtime_profile_key: str = Field(default="strategy-spec-service-default", alias="runtimeProfileKey")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
+
+
+class StrategySpecDeploymentUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
+    symbol_override: str | None = Field(default=None, alias="symbolOverride")
+    runtime_override: dict[str, object] | None = Field(default=None, alias="runtimeOverride")
 
 
 class StrategySpecDeploymentSummary(BaseModel):
@@ -259,13 +267,21 @@ class StrategySpecDeploymentSummary(BaseModel):
     version_label: str = Field(alias="versionLabel")
     runtime_profile_key: str = Field(alias="runtimeProfileKey")
     status: str
+    run_id: str | None = Field(default=None, alias="runId")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
+    runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
+    runtime_state: dict[str, object] = Field(default_factory=dict, alias="runtimeState")
+    subscription_bindings: list[dict[str, object]] = Field(
+        default_factory=list,
+        alias="subscriptionBindings",
+    )
     compatibility_snapshot: dict[str, object] = Field(default_factory=dict, alias="compatibilitySnapshot")
     deployment_validation: dict[str, object] = Field(default_factory=dict, alias="deploymentValidation")
     created_at: str | None = Field(default=None, alias="createdAt")
     updated_at: str | None = Field(default=None, alias="updatedAt")
     started_at: str | None = Field(default=None, alias="startedAt")
     stopped_at: str | None = Field(default=None, alias="stoppedAt")
+    last_heartbeat_at: str | None = Field(default=None, alias="lastHeartbeatAt")
 
 
 class StrategySpecDeploymentListResponse(BaseModel):
@@ -281,9 +297,16 @@ class StrategySpecRuntimeEventSummary(BaseModel):
     package_id: int | None = Field(default=None, alias="packageId")
     version_id: int | None = Field(default=None, alias="versionId")
     deployment_id: int | None = Field(default=None, alias="deploymentId")
+    run_id: str | None = Field(default=None, alias="runId")
     event_scope: str = Field(alias="eventScope")
     event_type: str = Field(alias="eventType")
     event_name: str = Field(alias="eventName")
+    trace_type: str | None = Field(default=None, alias="traceType")
+    trace_id: str | None = Field(default=None, alias="traceId")
+    node_id: str | None = Field(default=None, alias="nodeId")
+    order_id: int | None = Field(default=None, alias="orderId")
+    position_group_id: int | None = Field(default=None, alias="positionGroupId")
+    correlation_id: str | None = Field(default=None, alias="correlationId")
     severity: str
     payload: dict[str, object] = Field(default_factory=dict)
     occurred_at: str | None = Field(default=None, alias="occurredAt")
@@ -311,3 +334,111 @@ class StrategySpecPerformanceSummaryResponse(BaseModel):
     version_count: int = Field(alias="versionCount")
     deployment_count: int = Field(alias="deploymentCount")
     active_deployment_count: int = Field(alias="activeDeploymentCount")
+    total_realized_pnl: float = Field(default=0.0, alias="totalRealizedPnl")
+    total_unrealized_pnl: float = Field(default=0.0, alias="totalUnrealizedPnl")
+    total_trade_count: int = Field(default=0, alias="totalTradeCount")
+
+
+class StrategySpecDeploymentPerformanceSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_id: int = Field(alias="deploymentId")
+    package_id: int = Field(alias="packageId")
+    version_id: int = Field(alias="versionId")
+    package_key: str = Field(alias="packageKey")
+    package_name: str = Field(alias="packageName")
+    version_label: str = Field(alias="versionLabel")
+    status: str
+    symbol: str | None = None
+    run_id: str | None = Field(default=None, alias="runId")
+    net_pnl: float = Field(default=0.0, alias="netPnl")
+    realized_pnl: float = Field(default=0.0, alias="realizedPnl")
+    unrealized_pnl: float = Field(default=0.0, alias="unrealizedPnl")
+    trade_count: int = Field(default=0, alias="tradeCount")
+    filled_order_count: int = Field(default=0, alias="filledOrderCount")
+    open_position_group_count: int = Field(default=0, alias="openPositionGroupCount")
+    closed_position_group_count: int = Field(default=0, alias="closedPositionGroupCount")
+    last_heartbeat_at: str | None = Field(default=None, alias="lastHeartbeatAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategySpecDeploymentPerformanceListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecDeploymentPerformanceSummary] = Field(default_factory=list)
+
+
+class StrategySpecPerformanceDayPoint(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    date: str
+    realized_pnl: float = Field(default=0.0, alias="realizedPnl")
+    unrealized_pnl: float = Field(default=0.0, alias="unrealizedPnl")
+    net_pnl: float = Field(default=0.0, alias="netPnl")
+    trade_count: int = Field(default=0, alias="tradeCount")
+
+
+class StrategySpecPerformanceOrderSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    order_id: int = Field(alias="orderId")
+    position_group_id: int | None = Field(default=None, alias="positionGroupId")
+    symbol: str
+    side: str | None = None
+    status: str | None = None
+    quantity: float | None = None
+    filled_quantity: float | None = Field(default=None, alias="filledQuantity")
+    avg_fill_price: float | None = Field(default=None, alias="avgFillPrice")
+    realized_pnl: float | None = Field(default=None, alias="realizedPnl")
+    unrealized_pnl: float | None = Field(default=None, alias="unrealizedPnl")
+    commission: float | None = None
+    intent_type: str | None = Field(default=None, alias="intentType")
+    intent_id: str | None = Field(default=None, alias="intentId")
+    signal_node_id: str | None = Field(default=None, alias="signalNodeId")
+    correlation_id: str | None = Field(default=None, alias="correlationId")
+    executed_at: str | None = Field(default=None, alias="executedAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class StrategySpecPositionGroupSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    position_group_id: int = Field(alias="positionGroupId")
+    group_key: str | None = Field(default=None, alias="groupKey")
+    symbol: str
+    status: str
+    net_quantity: float | None = Field(default=None, alias="netQuantity")
+    realized_pnl: float | None = Field(default=None, alias="realizedPnl")
+    unrealized_pnl: float | None = Field(default=None, alias="unrealizedPnl")
+    opened_at: str | None = Field(default=None, alias="openedAt")
+    closed_at: str | None = Field(default=None, alias="closedAt")
+    metadata: dict[str, object] = Field(default_factory=dict)
+
+
+class StrategySpecPerformanceDetailResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    scope: str
+    package_id: int | None = Field(default=None, alias="packageId")
+    version_id: int | None = Field(default=None, alias="versionId")
+    deployment_id: int | None = Field(default=None, alias="deploymentId")
+    package_key: str | None = Field(default=None, alias="packageKey")
+    package_name: str | None = Field(default=None, alias="packageName")
+    version_label: str | None = Field(default=None, alias="versionLabel")
+    deployment_status: str | None = Field(default=None, alias="deploymentStatus")
+    realized_pnl: float = Field(default=0.0, alias="realizedPnl")
+    unrealized_pnl: float = Field(default=0.0, alias="unrealizedPnl")
+    commission: float = Field(default=0.0)
+    net_pnl: float = Field(default=0.0, alias="netPnl")
+    trade_count: int = Field(default=0, alias="tradeCount")
+    filled_order_count: int = Field(default=0, alias="filledOrderCount")
+    win_rate: float | None = Field(default=None, alias="winRate")
+    profit_factor: float | None = Field(default=None, alias="profitFactor")
+    max_drawdown: float | None = Field(default=None, alias="maxDrawdown")
+    open_position_group_count: int = Field(default=0, alias="openPositionGroupCount")
+    closed_position_group_count: int = Field(default=0, alias="closedPositionGroupCount")
+    by_day: list[StrategySpecPerformanceDayPoint] = Field(default_factory=list, alias="byDay")
+    recent_orders: list[StrategySpecPerformanceOrderSummary] = Field(default_factory=list, alias="recentOrders")
+    position_groups: list[StrategySpecPositionGroupSummary] = Field(default_factory=list, alias="positionGroups")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
