@@ -122,7 +122,7 @@ class StrategySpecUpdateCheckRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     package_ids: list[int] = Field(default_factory=list, alias="packageIds")
-    cloud_base_url: str = Field(alias="cloudBaseUrl")
+    cloud_base_url: str | None = Field(default=None, alias="cloudBaseUrl")
     channel: str | None = None
 
 
@@ -135,7 +135,7 @@ class StrategySpecUpdateCheckResponse(BaseModel):
 class StrategySpecInstallUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    cloud_base_url: str = Field(alias="cloudBaseUrl")
+    cloud_base_url: str | None = Field(default=None, alias="cloudBaseUrl")
     target_version_label: str | None = Field(default=None, alias="targetVersionLabel")
     channel: str | None = None
     overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
@@ -206,6 +206,37 @@ class StrategySpecCloudReleaseMetadata(BaseModel):
     release_notes: str | None = Field(default=None, alias="releaseNotes")
     download_url: str | None = Field(default=None, alias="downloadUrl")
     bundle_download_url: str | None = Field(default=None, alias="bundleDownloadUrl")
+
+
+class StrategySpecCloudWorkflowSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    workflow_id: str = Field(alias="workflowId")
+    name: str
+    description: str | None = None
+    category: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    status: str | None = None
+    publishable: bool = False
+    source_workspace_id: str = Field(alias="sourceWorkspaceId")
+    bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")
+    bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
+    online: bool = False
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategySpecCloudWorkflowListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecCloudWorkflowSummary] = Field(default_factory=list)
+
+
+class StrategySpecCloudWorkflowImportRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    workflow_id: str = Field(alias="workflowId")
+    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
+    overwrite_existing: bool = Field(default=True, alias="overwriteExisting")
 
 
 class StrategySpecDeploymentCreateRequest(BaseModel):
