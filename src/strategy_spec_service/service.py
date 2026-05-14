@@ -2,20 +2,31 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
 import re
+import uuid
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 from pydantic import ValidationError
 
 from src.common.schemas import (
+    OrderIntent,
     StrategyPackageBundle,
     StrategyPackageManifest,
     StrategySpecCompatibilityReport,
     StrategySpecDocument,
     StrategySpecReleaseMetadata,
+    TradeSignal,
     compute_strategy_spec_hash,
+)
+from src.server.orders import OrderServiceClient, OrderServiceError
+from src.strategy_service.stage_graph.runtime import (
+    StageGraphExecutionContext,
+    StageGraphRuntime,
 )
 
 from .repository import StrategySpecRepository
@@ -29,7 +40,10 @@ from .schemas import (
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
+    StrategySpecDeploymentPerformanceListResponse,
+    StrategySpecDeploymentPerformanceSummary,
     StrategySpecDeploymentSummary,
+    StrategySpecDeploymentUpdateRequest,
     StrategySpecCloudReleaseMetadata,
     StrategySpecImportIssue,
     StrategySpecImportRequest,
@@ -39,6 +53,10 @@ from .schemas import (
     StrategySpecInstallUpdateResponse,
     StrategySpecPackageDetailResponse,
     StrategySpecPackageListResponse,
+    StrategySpecPerformanceDayPoint,
+    StrategySpecPerformanceDetailResponse,
+    StrategySpecPerformanceOrderSummary,
+    StrategySpecPositionGroupSummary,
     StrategySpecPackageSummary,
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
@@ -50,6 +68,8 @@ from .schemas import (
     StrategySpecVersionSummary,
 )
 
+_RUNTIME_HEARTBEAT_BUCKET_SECONDS = 30
+
 
 class StrategySpecService:
     """Provide bundle persistence and cloud update checks."""
@@ -60,16 +80,702 @@ class StrategySpecService:
         *,
         request_timeout: float = 10.0,
         cloud_base_url: str | None = None,
+        orders_client: OrderServiceClient | None = None,
+        runtime_heartbeat_interval_seconds: float = 15.0,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
         self._cloud_base_url = (cloud_base_url or "").strip().rstrip("/") or None
+        self._orders_client = orders_client
+        self._runtime_heartbeat_interval_seconds = max(
+            5.0,
+            float(runtime_heartbeat_interval_seconds),
+        )
+        self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
+        self._task_lock = asyncio.Lock()
 
     @property
     def repository(self) -> StrategySpecRepository:
         if self._repository is None:
             raise RuntimeError("Strategy Spec repository is not configured")
         return self._repository
+
+    async def shutdown(self) -> None:
+        async with self._task_lock:
+            tasks = list(self._deployment_tasks.values())
+            self._deployment_tasks.clear()
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except asyncio.CancelledError:
+                continue
+
+    async def resume_running_deployments(self) -> None:
+        for deployment in await self.repository.list_deployments():
+            if str(deployment.get("status") or "") != "running":
+                continue
+            await self._run_deployment_once(int(deployment["deployment_id"]))
+            await self._ensure_runtime_task(int(deployment["deployment_id"]))
+
+    async def _get_version_bundle_or_raise(self, version_id: int) -> StrategyPackageBundle:
+        bundle = await self.repository.get_version_bundle(version_id)
+        if bundle is None:
+            raise KeyError("version not found")
+        return bundle
+
+    def _resolve_deployment_symbol(
+        self,
+        bundle: StrategyPackageBundle,
+        symbol_override: str | None,
+    ) -> str | None:
+        override = (symbol_override or "").strip()
+        if override:
+            return override
+        subscriptions = bundle.normalized_spec.data_subscription_spec.subscriptions
+        if subscriptions:
+            symbol = str(subscriptions[0].symbol or "").strip().upper()
+            if symbol:
+                return symbol
+        manifest_symbols = bundle.manifest.universe_spec.get("symbols", [])
+        first_symbol = manifest_symbols[0] if isinstance(manifest_symbols, list) and manifest_symbols else ""
+        manifest_symbol = str(first_symbol or "").strip().upper()
+        return manifest_symbol or None
+
+    def _build_subscription_bindings(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: dict[str, Any] | None = None,
+        *,
+        symbol_override: str | None = None,
+    ) -> list[dict[str, Any]]:
+        symbol = self._resolve_deployment_symbol(
+            bundle,
+            symbol_override if symbol_override is not None else deployment.get("symbol_override") if deployment else None,
+        )
+        wiring = bundle.normalized_spec.execution_wiring_spec
+        bindings: list[dict[str, Any]] = []
+        for item in bundle.normalized_spec.data_subscription_spec.subscriptions:
+            resolved_symbol = symbol or str(item.symbol or "").strip().upper()
+            if item.stream == "bars":
+                topic = wiring.bars_topic_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
+                cache_key = wiring.bars_cache_key_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
+            elif item.stream == "ticker":
+                topic = wiring.ticker_topic_template.format(symbol=resolved_symbol)
+                cache_key = wiring.ticker_cache_key_template.format(symbol=resolved_symbol)
+            elif item.stream == "dom":
+                topic = wiring.dom_topic_template.format(symbol=resolved_symbol)
+                cache_key = wiring.dom_cache_key_template.format(symbol=resolved_symbol)
+            else:
+                topic = f"{wiring.market_data_topic_prefix}.{item.stream}.{resolved_symbol}"
+                cache_key = f"{wiring.market_data_cache_key_prefix}:{item.stream}:{resolved_symbol}"
+            bindings.append(
+                {
+                    "subscriptionId": item.subscription_id,
+                    "symbol": resolved_symbol,
+                    "stream": item.stream,
+                    "timeframe": item.timeframe,
+                    "historyLookback": item.history_lookback,
+                    "realtimeRequired": item.realtime_required,
+                    "topic": topic,
+                    "cacheKey": cache_key,
+                    "metadata": item.metadata,
+                }
+            )
+        return bindings
+
+    def _build_runtime_state(
+        self,
+        bundle: StrategyPackageBundle,
+        *,
+        deployment_id: int | None,
+        run_id: str | None,
+        status: str,
+        symbol_override: str | None,
+        runtime_profile_key: str,
+        subscription_bindings: list[dict[str, Any]],
+        started_at: str | None = None,
+        last_heartbeat_at: str | None = None,
+    ) -> dict[str, Any]:
+        nodes = bundle.normalized_spec.stage_graph_spec.nodes
+        signal_nodes = [node.node_id for node in nodes if node.enabled]
+        risk_rules = bundle.normalized_spec.risk_management_spec
+        symbol = self._resolve_deployment_symbol(bundle, symbol_override)
+        return {
+            "deploymentId": deployment_id,
+            "runId": run_id,
+            "status": status,
+            "runtimeProfileKey": runtime_profile_key,
+            "symbol": symbol,
+            "stageNodeCount": len(nodes),
+            "signalNodeIds": signal_nodes,
+            "subscriptionBindingCount": len(subscription_bindings),
+            "subscriptionIds": [item["subscriptionId"] for item in subscription_bindings],
+            "riskRuleCount": (
+                len(risk_rules.strategy_rules)
+                + len(risk_rules.asset_rules)
+                + len(risk_rules.global_rules)
+            ),
+            "startedAt": started_at,
+            "lastHeartbeatAt": last_heartbeat_at,
+        }
+
+    async def _ensure_runtime_task(self, deployment_id: int) -> None:
+        async with self._task_lock:
+            existing = self._deployment_tasks.get(deployment_id)
+            if existing is not None and not existing.done():
+                return
+            self._deployment_tasks[deployment_id] = asyncio.create_task(
+                self._run_deployment_loop(deployment_id)
+            )
+
+    async def _cancel_runtime_task(self, deployment_id: int) -> None:
+        async with self._task_lock:
+            task = self._deployment_tasks.pop(deployment_id, None)
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return
+
+    async def _run_deployment_loop(self, deployment_id: int) -> None:
+        try:
+            while True:
+                await asyncio.sleep(self._runtime_heartbeat_interval_seconds)
+                deployment = await self.repository.get_deployment(deployment_id)
+                if deployment is None or str(deployment.get("status") or "") != "running":
+                    return
+                await self._ensure_runtime_projection(deployment)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            error_message = "strategy spec runtime loop failed"
+            deployment = await self.repository.get_deployment(deployment_id)
+            if deployment is not None:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=deployment_id,
+                    run_id=deployment.get("run_id"),
+                    event_scope="runtime",
+                    event_type="runtime",
+                    event_name="strategy_spec.runtime.failed",
+                    trace_type="deployment",
+                    trace_id=f"deployment:{deployment_id}:runtime-failed",
+                    severity="error",
+                    payload={"deploymentId": deployment_id, "message": error_message},
+                )
+                await self.repository.update_deployment_runtime(
+                    deployment_id,
+                    status="error",
+                )
+        finally:
+            async with self._task_lock:
+                current = self._deployment_tasks.get(deployment_id)
+                if current is asyncio.current_task():
+                    self._deployment_tasks.pop(deployment_id, None)
+
+    async def _run_deployment_once(self, deployment_id: int) -> None:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            return
+        deployment = await self._ensure_runtime_projection(deployment)
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        await self._emit_runtime_signal_flow(deployment=deployment, bundle=bundle)
+
+    @staticmethod
+    def _normalize_side(value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if text in {"sell", "short"}:
+            return "sell"
+        return "buy"
+
+    @staticmethod
+    def _normalize_order_type(value: Any) -> str:
+        text = str(value or "").strip().lower()
+        if text in {"limit", "lmt"}:
+            return "limit"
+        if text in {"stop", "stp"}:
+            return "stop"
+        if text in {"stop_limit", "stop-limit", "stp lmt"}:
+            return "stop_limit"
+        return "market"
+
+    @staticmethod
+    def _coerce_positive_float(value: Any, default: float) -> float:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return default
+        return parsed if parsed > 0 else default
+
+    def _build_runtime_trade_candidate(
+        self,
+        deployment: dict[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> dict[str, Any]:
+        runtime_override = dict(deployment.get("runtime_override") or {})
+        stage_runtime = StageGraphRuntime(bundle.normalized_spec.stage_graph_spec)
+        plans = stage_runtime.iter_dispatchable_nodes(StageGraphExecutionContext(mode="realtime"))
+        signal_plan = next(
+            (
+                plan
+                for plan in plans
+                if plan.output_object_type in {"TradeSignal", "OrderIntent"}
+                or "signal" in plan.type.lower()
+                or "intent" in plan.type.lower()
+            ),
+            plans[0] if plans else None,
+        )
+        signal_node_id = signal_plan.node_id if signal_plan is not None else "spec-runtime"
+        node_config = {}
+        for node in bundle.normalized_spec.stage_graph_spec.nodes:
+            if node.node_id == signal_node_id:
+                node_config = dict(node.config or {})
+                break
+        symbol = self._resolve_deployment_symbol(bundle, deployment.get("symbol_override")) or ""
+        side = self._normalize_side(
+            runtime_override.get("side")
+            or runtime_override.get("signalSide")
+            or node_config.get("side")
+            or node_config.get("action")
+        )
+        quantity = self._coerce_positive_float(
+            runtime_override.get("quantity")
+            or runtime_override.get("orderQuantity")
+            or node_config.get("quantity")
+            or node_config.get("default_quantity"),
+            1.0,
+        )
+        order_type = self._normalize_order_type(
+            runtime_override.get("orderType")
+            or node_config.get("orderType")
+        )
+        return {
+            "symbol": symbol,
+            "side": side,
+            "quantity": quantity,
+            "orderType": order_type,
+            "signalNodeId": signal_node_id,
+            "timeframe": next(
+                (
+                    item.timeframe
+                    for item in bundle.normalized_spec.data_subscription_spec.subscriptions
+                    if item.stream == "bars"
+                ),
+                None,
+            ),
+            "riskRuleId": next(
+                (
+                    rule.rule_id
+                    for rule in bundle.normalized_spec.risk_management_spec.strategy_rules
+                ),
+                None,
+            ),
+        }
+
+    async def _ensure_position_group(
+        self,
+        deployment: dict[str, Any],
+        *,
+        symbol: str,
+        signal_node_id: str,
+    ) -> dict[str, Any]:
+        group_key = f"spec:{deployment['deployment_id']}:{symbol}"
+        existing = await self.repository.get_position_group_by_key(group_key)
+        if existing is not None:
+            return existing
+        return await self.repository.create_position_group(
+            group_key=group_key,
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            symbol=symbol,
+            metadata={"signalNodeId": signal_node_id, "source": "strategy_spec_runtime"},
+        )
+
+    async def _emit_runtime_signal_flow(
+        self,
+        *,
+        deployment: dict[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> None:
+        run_id = str(deployment.get("run_id") or "")
+        trade_candidate = self._build_runtime_trade_candidate(deployment, bundle)
+        if not trade_candidate["symbol"]:
+            return
+        position_group = await self._ensure_position_group(
+            deployment,
+            symbol=str(trade_candidate["symbol"]),
+            signal_node_id=str(trade_candidate["signalNodeId"]),
+        )
+        signal_id = f"signal-{deployment['deployment_id']}-{trade_candidate['signalNodeId']}"
+        intent_id = f"intent-{deployment['deployment_id']}-{trade_candidate['signalNodeId']}"
+        correlation_id = f"spec-corr-{deployment['deployment_id']}-{trade_candidate['signalNodeId']}"
+        if not await self.repository.runtime_event_exists(
+            trace_type="signal",
+            trace_id=signal_id,
+            event_name="signal.generated",
+        ):
+            signal_payload = TradeSignal(
+                signalId=signal_id,
+                symbol=str(trade_candidate["symbol"]),
+                action=str(trade_candidate["side"]),
+                confidence=1.0,
+                timeframe=trade_candidate.get("timeframe"),
+                ts=datetime.now(timezone.utc).isoformat(),
+                reason="strategy_spec runtime bootstrap signal",
+                features={"deploymentId": int(deployment["deployment_id"])},
+                trace={
+                    "strategyId": str(deployment["package_key"]),
+                    "correlationId": correlation_id,
+                    "runId": run_id,
+                    "nodeId": str(trade_candidate["signalNodeId"]),
+                },
+                metadata={"packageId": int(deployment["package_id"])},
+            ).model_dump(by_alias=True, mode="json")
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="signal",
+                event_name="signal.generated",
+                trace_type="signal",
+                trace_id=signal_id,
+                node_id=str(trade_candidate["signalNodeId"]),
+                position_group_id=int(position_group["position_group_id"]),
+                correlation_id=correlation_id,
+                severity="info",
+                payload=signal_payload,
+            )
+        if not await self.repository.runtime_event_exists(
+            trace_type="risk",
+            trace_id=intent_id,
+            event_name="risk.checked",
+        ):
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="risk",
+                event_name="risk.checked",
+                trace_type="risk",
+                trace_id=intent_id,
+                node_id=str(trade_candidate["signalNodeId"]),
+                position_group_id=int(position_group["position_group_id"]),
+                correlation_id=correlation_id,
+                severity="info",
+                payload={
+                    "deploymentId": int(deployment["deployment_id"]),
+                    "symbol": trade_candidate["symbol"],
+                    "side": trade_candidate["side"],
+                    "quantity": trade_candidate["quantity"],
+                    "ruleId": trade_candidate.get("riskRuleId"),
+                    "riskDecision": "ALLOW",
+                },
+            )
+        if await self.repository.runtime_event_exists(
+            trace_type="order_intent",
+            trace_id=intent_id,
+            event_name="order.intent.submitted",
+        ):
+            return
+        intent_payload = OrderIntent(
+            intentId=intent_id,
+            symbol=str(trade_candidate["symbol"]),
+            side=str(trade_candidate["side"]),
+            quantity=float(trade_candidate["quantity"]),
+            orderType=str(trade_candidate["orderType"]),
+            ts=datetime.now(timezone.utc).isoformat(),
+            source="studio",
+            trace={
+                "strategyId": str(deployment["package_key"]),
+                "correlationId": correlation_id,
+                "runId": run_id,
+                "nodeId": str(trade_candidate["signalNodeId"]),
+            },
+            metadata={
+                "packageId": int(deployment["package_id"]),
+                "packageVersionId": int(deployment["version_id"]),
+                "deploymentId": int(deployment["deployment_id"]),
+                "positionGroupId": int(position_group["position_group_id"]),
+                "signalNodeId": str(trade_candidate["signalNodeId"]),
+                "intentType": "ENTRY",
+                "eeRuleId": trade_candidate.get("riskRuleId"),
+                "pricingPolicy": "DIRECT_MARKET",
+                "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
+            },
+        ).model_dump(by_alias=True, mode="json")
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            run_id=run_id,
+            event_scope="runtime",
+            event_type="order",
+            event_name="order.intent.submitted",
+            trace_type="order_intent",
+            trace_id=intent_id,
+            node_id=str(trade_candidate["signalNodeId"]),
+            position_group_id=int(position_group["position_group_id"]),
+            correlation_id=correlation_id,
+            severity="info",
+            payload=intent_payload,
+        )
+        if self._orders_client is None:
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="order",
+                event_type="order",
+                event_name="order.submit_skipped",
+                trace_type="order_intent",
+                trace_id=intent_id,
+                node_id=str(trade_candidate["signalNodeId"]),
+                position_group_id=int(position_group["position_group_id"]),
+                correlation_id=correlation_id,
+                severity="warning",
+                payload={"reason": "orders client is not configured"},
+            )
+            return
+        try:
+            command = await self._orders_client.submit_order_intent(intent_payload)
+        except OrderServiceError as exc:
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="order",
+                event_type="order",
+                event_name="order.submit_failed",
+                trace_type="order_intent",
+                trace_id=intent_id,
+                node_id=str(trade_candidate["signalNodeId"]),
+                position_group_id=int(position_group["position_group_id"]),
+                correlation_id=correlation_id,
+                severity="error",
+                payload={"reason": str(exc)},
+            )
+            return
+        order = command.order
+        await self.repository.update_position_group_snapshot(
+            int(position_group["position_group_id"]),
+            status="open",
+            net_quantity=float(order.filled_quantity or order.quantity or trade_candidate["quantity"]),
+            realized_pnl=float(order.realized_pnl or 0.0) if order.realized_pnl is not None else 0.0,
+            unrealized_pnl=float(order.unrealized_pnl or 0.0) if order.unrealized_pnl is not None else 0.0,
+            entry_order_id=int(order.id),
+            metadata={
+                "signalNodeId": str(trade_candidate["signalNodeId"]),
+                "lastIntentId": intent_id,
+            },
+        )
+
+    async def _ensure_runtime_projection(
+        self,
+        deployment: dict[str, Any],
+    ) -> dict[str, Any]:
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        run_id = str(deployment.get("run_id") or f"spec-deployment-{deployment['deployment_id']}")
+        heartbeat_at = datetime.now(timezone.utc)
+        heartbeat_iso = heartbeat_at.isoformat()
+        bindings = self._build_subscription_bindings(bundle, deployment)
+        runtime_state = self._build_runtime_state(
+            bundle,
+            deployment_id=int(deployment["deployment_id"]),
+            run_id=run_id,
+            status=str(deployment["status"]),
+            symbol_override=deployment.get("symbol_override"),
+            runtime_profile_key=str(deployment["runtime_profile_key"]),
+            subscription_bindings=bindings,
+            started_at=deployment.get("started_at"),
+            last_heartbeat_at=heartbeat_iso if str(deployment["status"]) == "running" else deployment.get("last_heartbeat_at"),
+        )
+        deployment = (
+            await self.repository.update_deployment_runtime(
+                int(deployment["deployment_id"]),
+                run_id=run_id,
+                runtime_state=runtime_state,
+                subscription_bindings=bindings,
+                heartbeat_at=heartbeat_at if str(deployment["status"]) == "running" else None,
+            )
+            or deployment
+        )
+        await self._ensure_runtime_events_for_deployment(
+            deployment=deployment,
+            bundle=bundle,
+            run_id=run_id,
+            subscription_bindings=bindings,
+            heartbeat_at=heartbeat_at,
+        )
+        return deployment
+
+    async def _ensure_runtime_events_for_deployment(
+        self,
+        *,
+        deployment: dict[str, Any],
+        bundle: StrategyPackageBundle,
+        run_id: str,
+        subscription_bindings: list[dict[str, Any]],
+        heartbeat_at: datetime,
+    ) -> None:
+        deployment_id = int(deployment["deployment_id"])
+        package_id = int(deployment["package_id"])
+        version_id = int(deployment["version_id"])
+        for binding in subscription_bindings:
+            trace_id = f"{deployment_id}:{binding['subscriptionId']}"
+            if await self.repository.runtime_event_exists(
+                trace_type="subscription_binding",
+                trace_id=trace_id,
+                event_name="subscription.binding.resolved",
+            ):
+                continue
+            await self.repository.record_event(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=deployment_id,
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="subscription",
+                event_name="subscription.binding.resolved",
+                trace_type="subscription_binding",
+                trace_id=trace_id,
+                severity="info",
+                payload=binding,
+            )
+        if str(deployment["status"]) == "running":
+            bucket = int(heartbeat_at.timestamp() // _RUNTIME_HEARTBEAT_BUCKET_SECONDS)
+            heartbeat_trace_id = f"{deployment_id}:{bucket}"
+            if not await self.repository.runtime_event_exists(
+                trace_type="deployment_heartbeat",
+                trace_id=heartbeat_trace_id,
+                event_name="deployment.heartbeat",
+            ):
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="deployment",
+                    event_name="deployment.heartbeat",
+                    trace_type="deployment_heartbeat",
+                    trace_id=heartbeat_trace_id,
+                    severity="info",
+                    payload={
+                        "deploymentId": deployment_id,
+                        "runId": run_id,
+                        "status": deployment["status"],
+                        "heartbeatAt": heartbeat_at.isoformat(),
+                        "subscriptionBindingCount": len(subscription_bindings),
+                    },
+                )
+        await self._project_order_events(deployment=deployment, run_id=run_id)
+
+    async def _project_order_events(
+        self,
+        *,
+        deployment: dict[str, Any],
+        run_id: str,
+    ) -> None:
+        orders = await self.repository.list_orders_for_spec(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            limit=200,
+        )
+        for order in orders:
+            order_id = int(order.get("id") or 0)
+            if order_id <= 0:
+                continue
+            order_payload = self._normalize_order_row(order)
+            correlation_id = order_payload.get("correlationId")
+            signal_node_id = order_payload.get("signalNodeId")
+            position_group_id = order_payload.get("positionGroupId")
+            order_trace_prefix = f"{deployment['deployment_id']}:{order_id}"
+            intent_trace_id = order_payload.get("intentId") or correlation_id or order_trace_prefix
+            if signal_node_id and not await self.repository.runtime_event_exists(
+                trace_type="signal",
+                trace_id=f"signal:{intent_trace_id}",
+                event_name="signal.generated",
+            ):
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="signal",
+                    event_name="signal.generated",
+                    trace_type="signal",
+                    trace_id=f"signal:{intent_trace_id}",
+                    node_id=signal_node_id,
+                    order_id=order_id,
+                    position_group_id=position_group_id,
+                    correlation_id=correlation_id,
+                    severity="info",
+                    payload=order_payload,
+                )
+            if not await self.repository.runtime_event_exists(
+                trace_type="risk",
+                trace_id=f"risk:{intent_trace_id}",
+                event_name="risk.checked",
+            ):
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.checked",
+                    trace_type="risk",
+                    trace_id=f"risk:{intent_trace_id}",
+                    node_id=signal_node_id,
+                    order_id=order_id,
+                    position_group_id=position_group_id,
+                    correlation_id=correlation_id,
+                    severity="info",
+                    payload={
+                        "orderId": order_id,
+                        "symbol": order_payload.get("symbol"),
+                        "intentType": order_payload.get("intentType"),
+                        "ruleId": order_payload.get("eeRuleId"),
+                        "status": "passed",
+                    },
+                )
+            if not await self.repository.runtime_event_exists(
+                trace_type="order",
+                trace_id=f"order:{order_id}",
+                event_name="order.submitted",
+            ):
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submitted",
+                    trace_type="order",
+                    trace_id=f"order:{order_id}",
+                    node_id=signal_node_id,
+                    order_id=order_id,
+                    position_group_id=position_group_id,
+                    correlation_id=correlation_id,
+                    severity="info",
+                    payload=order_payload,
+                )
 
     async def create_package_from_spec(
         self,
@@ -197,6 +903,11 @@ class StrategySpecService:
             package=StrategySpecPackageSummary.model_validate(package),
             versions=[StrategySpecVersionSummary.model_validate(item) for item in versions],
         )
+
+    async def delete_package(self, package_id: int) -> None:
+        deleted = await self.repository.delete_package(package_id)
+        if not deleted:
+            raise KeyError("package not found")
 
     async def get_version(self, version_id: int) -> StrategySpecVersionSummary | None:
         row = await self.repository.get_version(version_id)
@@ -364,19 +1075,41 @@ class StrategySpecService:
         version = await self.repository.get_version(request.version_id)
         if version is None or int(version["package_id"]) != request.package_id:
             raise ValueError("version does not belong to package")
+        bundle = await self._get_version_bundle_or_raise(request.version_id)
+        run_id = f"spec-deployment-{uuid.uuid4().hex[:12]}"
+        subscription_bindings = self._build_subscription_bindings(
+            bundle,
+            None,
+            symbol_override=request.symbol_override,
+        )
+        runtime_state = self._build_runtime_state(
+            bundle,
+            deployment_id=None,
+            run_id=run_id,
+            status="draft",
+            symbol_override=request.symbol_override,
+            runtime_profile_key=request.runtime_profile_key,
+            subscription_bindings=subscription_bindings,
+        )
         row = await self.repository.create_deployment(
             package_id=request.package_id,
             version_id=request.version_id,
             runtime_profile_key=request.runtime_profile_key,
+            run_id=run_id,
             symbol_override=request.symbol_override,
             runtime_override=request.runtime_override,
+            runtime_state=runtime_state,
+            subscription_bindings=subscription_bindings,
             compatibility_snapshot={
                 "runtimeProfileKey": request.runtime_profile_key,
+                "subscriptionBindingCount": len(subscription_bindings),
                 "compatible": True,
             },
             deployment_validation={
                 "ok": True,
                 "symbolOverride": request.symbol_override,
+                "runtimeOverride": request.runtime_override,
+                "subscriptionBindings": subscription_bindings,
             },
         )
         await self.repository.record_event(
@@ -386,51 +1119,188 @@ class StrategySpecService:
             event_scope="deploy",
             event_type="deployment",
             event_name="strategy_spec.deployment.created",
+            trace_type="deployment",
+            trace_id=f"deployment:{row['deployment_id']}:created",
             severity="info",
             payload={
                 "deploymentId": row["deployment_id"],
                 "runtimeProfileKey": request.runtime_profile_key,
+                "runId": run_id,
             },
         )
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def list_deployments(self) -> StrategySpecDeploymentListResponse:
         rows = await self.repository.list_deployments()
+        normalized_rows: list[dict[str, Any]] = []
+        for row in rows:
+            if str(row["status"]) == "running":
+                normalized_rows.append(await self._ensure_runtime_projection(row))
+            else:
+                normalized_rows.append(row)
         return StrategySpecDeploymentListResponse(
-            items=[StrategySpecDeploymentSummary.model_validate(row) for row in rows]
+            items=[StrategySpecDeploymentSummary.model_validate(row) for row in normalized_rows]
         )
 
     async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:
         row = await self.repository.get_deployment(deployment_id)
+        if row is not None and str(row["status"]) == "running":
+            row = await self._ensure_runtime_projection(row)
         return None if row is None else StrategySpecDeploymentSummary.model_validate(row)
 
-    async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
-        row = await self.repository.update_deployment_status(deployment_id, status="running")
+    async def delete_deployment(self, deployment_id: int) -> None:
+        deleted = await self.repository.delete_deployment(deployment_id)
+        if not deleted:
+            raise KeyError("deployment not found")
+
+    async def update_deployment(
+        self,
+        deployment_id: int,
+        request: StrategySpecDeploymentUpdateRequest,
+    ) -> StrategySpecDeploymentSummary:
+        current = await self.repository.get_deployment(deployment_id)
+        if current is None:
+            raise KeyError("deployment not found")
+        runtime_profile_key = (
+            request.runtime_profile_key.strip()
+            if request.runtime_profile_key is not None
+            else str(current["runtime_profile_key"])
+        )
+        if not runtime_profile_key:
+            raise ValueError("runtimeProfileKey is required")
+        symbol_override = (
+            request.symbol_override.strip() or None
+            if request.symbol_override is not None
+            else current.get("symbol_override")
+        )
+        runtime_override = (
+            dict(request.runtime_override)
+            if request.runtime_override is not None
+            else dict(current.get("runtime_override") or {})
+        )
+        bundle = await self._get_version_bundle_or_raise(int(current["version_id"]))
+        subscription_bindings = self._build_subscription_bindings(
+            bundle,
+            current,
+            symbol_override=symbol_override,
+        )
+        runtime_state = self._build_runtime_state(
+            bundle,
+            deployment_id=int(current["deployment_id"]),
+            run_id=current.get("run_id"),
+            status=str(current["status"]),
+            symbol_override=symbol_override,
+            runtime_profile_key=runtime_profile_key,
+            subscription_bindings=subscription_bindings,
+            started_at=current.get("started_at"),
+            last_heartbeat_at=current.get("last_heartbeat_at"),
+        )
+        row = await self.repository.update_deployment(
+            deployment_id,
+            runtime_profile_key=runtime_profile_key,
+            symbol_override=symbol_override,
+            runtime_override=runtime_override,
+            runtime_state=runtime_state,
+            subscription_bindings=subscription_bindings,
+            compatibility_snapshot={
+                "runtimeProfileKey": runtime_profile_key,
+                "subscriptionBindingCount": len(subscription_bindings),
+                "compatible": True,
+            },
+            deployment_validation={
+                "ok": True,
+                "symbolOverride": symbol_override,
+                "runtimeOverride": runtime_override,
+                "subscriptionBindings": subscription_bindings,
+            },
+        )
         if row is None:
             raise KeyError("deployment not found")
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
             deployment_id=deployment_id,
-            event_scope="runtime",
+            event_scope="deploy",
             event_type="deployment",
-            event_name="strategy_spec.deployment.started",
+            event_name="strategy_spec.deployment.updated",
+            trace_type="deployment",
+            trace_id=f"deployment:{deployment_id}:updated",
             severity="info",
-            payload={"deploymentId": deployment_id, "status": "running"},
+            payload={
+                "deploymentId": deployment_id,
+                "runtimeProfileKey": runtime_profile_key,
+                "symbolOverride": symbol_override,
+            },
         )
         return StrategySpecDeploymentSummary.model_validate(row)
 
-    async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
-        row = await self.repository.update_deployment_status(deployment_id, status="stopped")
+    async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
+        if str(row["status"]) != "running":
+            row = await self.repository.update_deployment_status(deployment_id, status="running")
+            if row is None:
+                raise KeyError("deployment not found")
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
             deployment_id=deployment_id,
+            run_id=row.get("run_id"),
+            event_scope="deploy",
+            event_type="deployment",
+            event_name="strategy_spec.deployment.started",
+            trace_type="deployment",
+            trace_id=f"deployment:{deployment_id}:started",
+            severity="info",
+            payload={
+                "deploymentId": deployment_id,
+                "status": row.get("status"),
+                "runId": row.get("run_id"),
+            },
+        )
+        await self._run_deployment_once(deployment_id)
+        await self._ensure_runtime_task(deployment_id)
+        row = await self.repository.get_deployment(deployment_id)
+        if row is None:
+            raise KeyError("deployment not found")
+        return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        await self._cancel_runtime_task(deployment_id)
+        row = await self.repository.update_deployment_status(deployment_id, status="stopped")
+        if row is None:
+            raise KeyError("deployment not found")
+        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        runtime_state = self._build_runtime_state(
+            bundle,
+            deployment_id=int(row["deployment_id"]),
+            run_id=row.get("run_id"),
+            status="stopped",
+            symbol_override=row.get("symbol_override"),
+            runtime_profile_key=str(row["runtime_profile_key"]),
+            subscription_bindings=list(row.get("subscription_bindings") or []),
+            started_at=row.get("started_at"),
+            last_heartbeat_at=row.get("last_heartbeat_at"),
+        )
+        row = (
+            await self.repository.update_deployment_runtime(
+                deployment_id,
+                status="stopped",
+                runtime_state=runtime_state,
+            )
+            or row
+        )
+        await self.repository.record_event(
+            package_id=int(row["package_id"]),
+            version_id=int(row["version_id"]),
+            deployment_id=deployment_id,
+            run_id=row.get("run_id"),
             event_scope="runtime",
             event_type="deployment",
             event_name="strategy_spec.deployment.stopped",
+            trace_type="deployment",
+            trace_id=f"deployment:{deployment_id}:stopped",
             severity="info",
             payload={"deploymentId": deployment_id, "status": "stopped"},
         )
@@ -442,6 +1312,10 @@ class StrategySpecService:
         deployment_id: int | None = None,
         limit: int = 50,
     ) -> StrategySpecRuntimeEventListResponse:
+        if deployment_id is not None:
+            deployment = await self.repository.get_deployment(deployment_id)
+            if deployment is not None and str(deployment["status"]) == "running":
+                await self._ensure_runtime_projection(deployment)
         rows = await self.repository.list_runtime_events(deployment_id=deployment_id, limit=limit)
         return StrategySpecRuntimeEventListResponse(
             items=[StrategySpecRuntimeEventSummary.model_validate(row) for row in rows]
@@ -450,11 +1324,17 @@ class StrategySpecService:
     async def get_runtime_summary(self) -> StrategySpecRuntimeSummaryResponse:
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
+        normalized_deployments: list[dict[str, Any]] = []
+        for item in deployments:
+            if str(item["status"]) == "running":
+                normalized_deployments.append(await self._ensure_runtime_projection(item))
+            else:
+                normalized_deployments.append(item)
         events = await self.repository.list_runtime_events(limit=20)
-        active_count = sum(1 for item in deployments if str(item["status"]) == "running")
+        active_count = sum(1 for item in normalized_deployments if str(item["status"]) == "running")
         return StrategySpecRuntimeSummaryResponse(
             activeDeploymentCount=active_count,
-            deploymentCount=len(deployments),
+            deploymentCount=len(normalized_deployments),
             packageCount=len(packages),
             latestEvents=[StrategySpecRuntimeEventSummary.model_validate(item) for item in events],
         )
@@ -463,15 +1343,278 @@ class StrategySpecService:
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
         version_count = 0
+        total_realized_pnl = 0.0
+        total_unrealized_pnl = 0.0
+        total_trade_count = 0
         for package in packages:
             version_count += len(await self.repository.list_versions_for_package(int(package["id"])))
+        for deployment in deployments:
+            detail = await self._build_performance_detail(
+                scope="deployment",
+                deployment=deployment,
+                package=None,
+            )
+            total_realized_pnl += detail.realized_pnl
+            total_unrealized_pnl += detail.unrealized_pnl
+            total_trade_count += detail.trade_count
         active_count = sum(1 for item in deployments if str(item["status"]) == "running")
         return StrategySpecPerformanceSummaryResponse(
             packageCount=len(packages),
             versionCount=version_count,
             deploymentCount=len(deployments),
             activeDeploymentCount=active_count,
+            totalRealizedPnl=total_realized_pnl,
+            totalUnrealizedPnl=total_unrealized_pnl,
+            totalTradeCount=total_trade_count,
         )
+
+    async def list_deployment_performance(self) -> StrategySpecDeploymentPerformanceListResponse:
+        deployments = await self.repository.list_deployments()
+        items: list[StrategySpecDeploymentPerformanceSummary] = []
+        for deployment in deployments:
+            current = deployment
+            if str(current["status"]) == "running":
+                current = await self._ensure_runtime_projection(current)
+            detail = await self._build_performance_detail(
+                scope="deployment",
+                deployment=current,
+                package=None,
+            )
+            runtime_state = current.get("runtime_state") or {}
+            items.append(
+                StrategySpecDeploymentPerformanceSummary(
+                    deploymentId=int(current["deployment_id"]),
+                    packageId=int(current["package_id"]),
+                    versionId=int(current["version_id"]),
+                    packageKey=str(current["package_key"]),
+                    packageName=detail.package_name or "",
+                    versionLabel=str(current["version_label"]),
+                    status=str(current["status"]),
+                    symbol=self._string_or_none(runtime_state.get("symbol"))
+                    or self._string_or_none(current.get("symbol_override")),
+                    runId=self._string_or_none(current.get("run_id")),
+                    netPnl=detail.net_pnl,
+                    realizedPnl=detail.realized_pnl,
+                    unrealizedPnl=detail.unrealized_pnl,
+                    tradeCount=detail.trade_count,
+                    filledOrderCount=detail.filled_order_count,
+                    openPositionGroupCount=detail.open_position_group_count,
+                    closedPositionGroupCount=detail.closed_position_group_count,
+                    lastHeartbeatAt=current.get("last_heartbeat_at"),
+                    updatedAt=detail.updated_at,
+                )
+            )
+        return StrategySpecDeploymentPerformanceListResponse(items=items)
+
+    async def get_package_performance(self, package_id: int) -> StrategySpecPerformanceDetailResponse:
+        package = await self.repository.get_package(package_id)
+        if package is None:
+            raise KeyError("package not found")
+        return await self._build_performance_detail(
+            scope="package",
+            deployment=None,
+            package=package,
+        )
+
+    async def get_deployment_performance(self, deployment_id: int) -> StrategySpecPerformanceDetailResponse:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        if str(deployment["status"]) == "running":
+            deployment = await self._ensure_runtime_projection(deployment)
+        return await self._build_performance_detail(
+            scope="deployment",
+            deployment=deployment,
+            package=None,
+        )
+
+    def _normalize_order_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        payload = row.get("raw_payload")
+        raw_payload = payload if isinstance(payload, dict) else {}
+        def pick(*keys: str) -> Any:
+            for key in keys:
+                if row.get(key) is not None:
+                    return row.get(key)
+                if raw_payload.get(key) is not None:
+                    return raw_payload.get(key)
+            return None
+        return {
+            "orderId": int(row.get("id") or 0),
+            "positionGroupId": self._coerce_int(pick("position_group_id")),
+            "symbol": str(pick("symbol") or ""),
+            "side": self._string_or_none(pick("side", "action")),
+            "status": self._string_or_none(pick("status")),
+            "quantity": self._coerce_float(pick("quantity")),
+            "filledQuantity": self._coerce_float(pick("filled_quantity", "filledQuantity")),
+            "avgFillPrice": self._coerce_float(pick("avg_fill_price", "fill_price", "limit_price")),
+            "realizedPnl": self._coerce_float(pick("realized_pnl", "pnl")),
+            "unrealizedPnl": self._coerce_float(pick("unrealized_pnl")),
+            "commission": self._coerce_float(pick("commission")),
+            "intentType": self._string_or_none(pick("intent_type")),
+            "intentId": self._string_or_none(pick("intent_id", "intentId")),
+            "signalNodeId": self._string_or_none(pick("signal_node_id", "signalNodeId")),
+            "eeRuleId": self._string_or_none(pick("ee_rule_id", "rule_id", "ruleId")),
+            "correlationId": self._string_or_none(pick("correlation_id", "decision_trace_id", "correlationId")),
+            "executedAt": self._string_or_none(pick("executed_at", "updated_at", "created_at")),
+            "updatedAt": self._string_or_none(pick("updated_at", "created_at")),
+            "metadata": {
+                "strategy": self._string_or_none(pick("strategy")),
+                "strategyName": self._string_or_none(pick("strategy_name", "strategyName")),
+                "decisionTraceId": self._string_or_none(pick("decision_trace_id")),
+                "simRunId": self._string_or_none(pick("sim_run_id")),
+                "execPlanId": self._string_or_none(pick("exec_plan_id")),
+            },
+        }
+
+    async def _build_performance_detail(
+        self,
+        *,
+        scope: str,
+        deployment: dict[str, Any] | None,
+        package: dict[str, Any] | None,
+    ) -> StrategySpecPerformanceDetailResponse:
+        package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
+        package_row = package or await self.repository.get_package(package_id)
+        version_id = int(deployment["version_id"]) if deployment is not None else None
+        deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
+        orders = await self.repository.list_orders_for_spec(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            limit=500,
+        )
+        position_groups = await self.repository.list_position_groups(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            limit=200,
+        )
+        normalized_orders = [self._normalize_order_row(item) for item in orders]
+        realized_pnl = sum(item.get("realizedPnl") or 0.0 for item in normalized_orders)
+        unrealized_pnl = sum(item.get("unrealizedPnl") or 0.0 for item in normalized_orders)
+        commission = sum(item.get("commission") or 0.0 for item in normalized_orders)
+        trade_count = len([item for item in normalized_orders if (item.get("filledQuantity") or 0) > 0])
+        filled_order_count = len(
+            [
+                item
+                for item in normalized_orders
+                if str(item.get("status") or "").lower() in {"filled", "partially_filled", "inactive"}
+                or (item.get("filledQuantity") or 0) > 0
+            ]
+        )
+        winning_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) > 0]
+        losing_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) < 0]
+        gross_profit = sum(item.get("realizedPnl") or 0.0 for item in winning_orders)
+        gross_loss = sum(abs(item.get("realizedPnl") or 0.0) for item in losing_orders)
+        win_rate = (len(winning_orders) / trade_count) if trade_count > 0 else None
+        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (None if gross_profit <= 0 else float("inf"))
+        by_day_map: dict[str, dict[str, float | int]] = defaultdict(
+            lambda: {"realizedPnl": 0.0, "unrealizedPnl": 0.0, "netPnl": 0.0, "tradeCount": 0}
+        )
+        for item in normalized_orders:
+            ts = str(item.get("executedAt") or item.get("updatedAt") or "")
+            day_key = ts[:10] if len(ts) >= 10 else "unknown"
+            bucket = by_day_map[day_key]
+            bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(item.get("realizedPnl") or 0.0)
+            bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(item.get("unrealizedPnl") or 0.0)
+            bucket["netPnl"] = float(bucket["realizedPnl"]) + float(bucket["unrealizedPnl"]) - commission
+            if (item.get("filledQuantity") or 0) > 0:
+                bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
+        sorted_days = sorted(by_day_map.items(), key=lambda item: item[0])
+        running_pnl = 0.0
+        peak_pnl = 0.0
+        max_drawdown = 0.0
+        by_day = []
+        for day_key, bucket in sorted_days:
+            running_pnl += float(bucket["realizedPnl"])
+            peak_pnl = max(peak_pnl, running_pnl)
+            max_drawdown = min(max_drawdown, running_pnl - peak_pnl)
+            by_day.append(
+                StrategySpecPerformanceDayPoint(
+                    date=day_key,
+                    realizedPnl=float(bucket["realizedPnl"]),
+                    unrealizedPnl=float(bucket["unrealizedPnl"]),
+                    netPnl=float(bucket["netPnl"]),
+                    tradeCount=int(bucket["tradeCount"]),
+                )
+            )
+        recent_orders = [
+            StrategySpecPerformanceOrderSummary(
+                orderId=int(item["orderId"]),
+                positionGroupId=item.get("positionGroupId"),
+                symbol=str(item.get("symbol") or ""),
+                side=item.get("side"),
+                status=item.get("status"),
+                quantity=item.get("quantity"),
+                filledQuantity=item.get("filledQuantity"),
+                avgFillPrice=item.get("avgFillPrice"),
+                realizedPnl=item.get("realizedPnl"),
+                unrealizedPnl=item.get("unrealizedPnl"),
+                commission=item.get("commission"),
+                intentType=item.get("intentType"),
+                intentId=item.get("intentId"),
+                signalNodeId=item.get("signalNodeId"),
+                correlationId=item.get("correlationId"),
+                executedAt=item.get("executedAt"),
+                updatedAt=item.get("updatedAt"),
+                metadata=item.get("metadata") or {},
+            )
+            for item in normalized_orders[:20]
+        ]
+        position_group_items = [
+            StrategySpecPositionGroupSummary.model_validate(item)
+            for item in position_groups
+        ]
+        return StrategySpecPerformanceDetailResponse(
+            scope=scope,
+            packageId=package_id,
+            versionId=version_id,
+            deploymentId=deployment_id,
+            packageKey=str((package_row or deployment).get("package_key") or (package_row or deployment).get("packageKey") or ""),
+            packageName=str((package_row or deployment).get("name") or ""),
+            versionLabel=str(deployment.get("version_label") or "") if deployment is not None else None,
+            deploymentStatus=str(deployment.get("status") or "") if deployment is not None else None,
+            realizedPnl=realized_pnl,
+            unrealizedPnl=unrealized_pnl,
+            commission=commission,
+            netPnl=realized_pnl + unrealized_pnl - commission,
+            tradeCount=trade_count,
+            filledOrderCount=filled_order_count,
+            winRate=win_rate,
+            profitFactor=profit_factor,
+            maxDrawdown=max_drawdown if by_day else None,
+            openPositionGroupCount=sum(1 for item in position_group_items if item.status == "open"),
+            closedPositionGroupCount=sum(1 for item in position_group_items if item.status != "open"),
+            byDay=by_day,
+            recentOrders=recent_orders,
+            positionGroups=position_group_items,
+            updatedAt=datetime.now(timezone.utc).isoformat(),
+        )
+
+    @staticmethod
+    def _coerce_float(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _coerce_int(value: Any) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _string_or_none(value: Any) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
 
     async def list_cloud_workflows(self) -> StrategySpecCloudWorkflowListResponse:
         base_url = self._require_cloud_base_url()

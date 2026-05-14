@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Callable, Mapping
 
 from fastapi import FastAPI
@@ -28,8 +29,11 @@ from src.redis_client.service_registry import (
     ServiceRegistrationConfig,
 )
 from src.redis_client.settings import RedisSettings
+from src.server.discovery import RedisServiceDiscovery, build_service_url
+from src.server.orders import OrderServiceClient
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
+from src.common.env_shared import parse_env_file
 
 from .api import router
 from .config import (
@@ -67,6 +71,22 @@ def _should_auto_configure_redis(env: dict[str, str]) -> bool:
 
 def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
     return "MARIADB_URL" in env
+
+
+def _load_strategy_spec_env() -> dict[str, str]:
+    env_map: dict[str, str] = dict(os.environ)
+    root_dir = Path(__file__).resolve().parents[2]
+    candidate = root_dir / "config" / "strategy_spec_service.env"
+    if candidate.exists():
+        try:
+            parsed = parse_env_file(candidate)
+        except Exception:
+            LOGGER.exception("Failed to parse Strategy Spec env file: %s", candidate)
+        else:
+            for key, value in parsed.items():
+                if key not in env_map and value is not None:
+                    env_map[key] = value
+    return env_map
 
 
 def _build_database_factory_from_env(
@@ -176,7 +196,7 @@ def _build_registration_metadata(
 def create_app(
     settings: StrategySpecServiceSettings | None = None,
 ) -> FastAPI:
-    env_map = dict(os.environ)
+    env_map = _load_strategy_spec_env()
     settings = settings or load_strategy_spec_service_settings(env_map)
     logging_config = build_logging_config(
         module_name="strategy_spec_service",
@@ -193,6 +213,8 @@ def create_app(
         app.state.redis_manager = None
         app.state.redis_client = None
         app.state.service_registrar = None
+        app.state.service_discovery = None
+        app.state.orders_client = None
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
 
@@ -253,10 +275,43 @@ def create_app(
                 LOGGER.exception("Failed to start Strategy Spec service registrar")
                 registrar = None
 
+        service_discovery: RedisServiceDiscovery | None = None
+        if redis_manager is not None and settings.service_discovery_enabled:
+            service_discovery = RedisServiceDiscovery(
+                redis_manager,
+                registry_key=settings.service_discovery_registry_key,
+            )
+            app.state.service_discovery = service_discovery
+
+        orders_client: OrderServiceClient | None = None
+        orders_base_url = (settings.orders_service_url or "").strip() or None
+        if orders_base_url:
+            orders_client = OrderServiceClient(
+                orders_base_url,
+                timeout=settings.orders_request_timeout,
+            )
+        elif service_discovery is not None:
+            orders_client = OrderServiceClient(
+                "http://orders-service:8101",
+                timeout=settings.orders_request_timeout,
+            )
+
+            async def _resolve_orders_base_url() -> str | None:
+                instance = await service_discovery.get_service("orders")
+                resolved = build_service_url(instance)
+                return (resolved or "").strip().rstrip("/") or None
+
+            orders_client.set_base_url_resolver(_resolve_orders_base_url)
+        app.state.orders_client = orders_client
+
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,
             cloud_base_url=settings.cloud_base_url,
+            orders_client=orders_client,
+            runtime_heartbeat_interval_seconds=settings.runtime_heartbeat_interval_seconds,
         )
+        if repository is not None:
+            await app.state.strategy_spec_service.resume_running_deployments()
 
         yield
 
@@ -267,6 +322,11 @@ def create_app(
                 LOGGER.exception("Failed to unregister Strategy Spec service from Redis")
         if audit_reporter is not None:
             await audit_reporter.aclose()
+        service = getattr(app.state, "strategy_spec_service", None)
+        if isinstance(service, StrategySpecService):
+            await service.shutdown()
+        if orders_client is not None:
+            await orders_client.aclose()
         if redis_manager is not None:
             await redis_manager.close()
         if database_engine is not None:

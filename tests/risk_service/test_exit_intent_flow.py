@@ -533,3 +533,66 @@ async def test_exit_engine_summary_ignores_stale_fixed_prices_for_short_atr_rule
 
     assert runtime["stop_loss_price"] == pytest.approx(29465.75)
     assert runtime["take_profit_price"] == pytest.approx(29369.75)
+
+
+@pytest.mark.asyncio
+async def test_exit_engine_summary_resolves_trail_atr_targets_from_inherited_template() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 29540.0,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    await state_store.update_price({"symbol": "MNQ", "last": 29553.5})
+    state_store._atr_values["MNQ"] = {"15m": 26.0}
+
+    service = RiskService(RiskServiceSettings(), state_store=state_store)
+    service.engine.upsert_rule(
+        RiskRule(
+            id="template:trail-atr",
+            symbol=None,
+            enabled=True,
+            rule_type="exit_template",
+            notes=(
+                'exit_config: {"template_name":"Trail ATR","exit_mode":"trail_atr",'
+                '"atr_timeframe":"15m","stop_loss_mode":"atr","take_profit_mode":"atr",'
+                '"stop_loss_offset":1.0,"take_profit_offset":2.0,"trailing_enabled":true,'
+                '"trailing_offset":5.0}'
+            ),
+        )
+    )
+    rule = RiskRule(
+        id="mnq:strategy_exit:trail",
+        symbol="MNQ",
+        enabled=True,
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"template_id":"template:trail-atr","exit_mode":"trail_atr",'
+            '"atr_timeframe":"inherit","stop_loss_mode":"inherit","take_profit_mode":"inherit",'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    service.engine.upsert_rule(rule)
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    item = summary["items"][0]
+    runtime = item["runtime"]
+
+    assert runtime["atr_value"] == pytest.approx(26.0)
+    assert runtime["atr_timeframe"] == "15m"
+    assert runtime["stop_loss_price"] == pytest.approx(29527.5)
+    assert runtime["take_profit_price"] == pytest.approx(29592.0)
+    assert service._rule_uses_atr(rule) is True
+    assert service._rule_atr_timeframe(rule) == "15m"

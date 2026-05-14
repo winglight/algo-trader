@@ -371,6 +371,10 @@ async def list_orders(
     decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
     exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
+    package_id: int | None = Query(None, description="Filter by SPEC package id"),
+    package_version_id: int | None = Query(None, description="Filter by SPEC package version id"),
+    deployment_id: int | None = Query(None, description="Filter by SPEC deployment id"),
+    position_group_id: int | None = Query(None, description="Filter by SPEC position group id"),
     order_status: list[str] = Query(
         default_factory=list,
         description="Filter by status",
@@ -404,6 +408,14 @@ async def list_orders(
         params["sim_run_id"] = sim_run_id
     if exec_plan_id:
         params["exec_plan_id"] = exec_plan_id
+    if package_id is not None:
+        params["package_id"] = package_id
+    if package_version_id is not None:
+        params["package_version_id"] = package_version_id
+    if deployment_id is not None:
+        params["deployment_id"] = deployment_id
+    if position_group_id is not None:
+        params["position_group_id"] = position_group_id
     if order_status:
         params["status"] = order_status
     if strategy:

@@ -79,9 +79,17 @@ class StrategySpecRepository(BaseRepository):
                 package_id BIGINT UNSIGNED NULL,
                 version_id BIGINT UNSIGNED NULL,
                 deployment_id BIGINT UNSIGNED NULL,
+                simulation_run_id BIGINT UNSIGNED NULL,
+                run_id VARCHAR(64) NULL,
                 event_scope VARCHAR(64) NOT NULL,
                 event_type VARCHAR(64) NOT NULL,
                 event_name VARCHAR(128) NOT NULL,
+                trace_type VARCHAR(64) NULL,
+                trace_id VARCHAR(191) NULL,
+                node_id VARCHAR(128) NULL,
+                order_id BIGINT UNSIGNED NULL,
+                position_group_id BIGINT UNSIGNED NULL,
+                correlation_id VARCHAR(191) NULL,
                 severity VARCHAR(16) NOT NULL DEFAULT 'info',
                 payload_json LONGTEXT NULL,
                 occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -96,16 +104,156 @@ class StrategySpecRepository(BaseRepository):
                 version_id BIGINT UNSIGNED NOT NULL,
                 runtime_profile_key VARCHAR(128) NOT NULL,
                 status VARCHAR(32) NOT NULL DEFAULT 'draft',
+                run_id VARCHAR(64) NULL,
                 symbol_override VARCHAR(64) NULL,
                 runtime_override_json LONGTEXT NULL,
+                runtime_state_json LONGTEXT NULL,
+                subscription_bindings_json LONGTEXT NULL,
                 compatibility_snapshot_json LONGTEXT NULL,
                 deployment_validation_json LONGTEXT NULL,
                 started_at DATETIME NULL,
                 stopped_at DATETIME NULL,
+                last_heartbeat_at DATETIME NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
             )
             """
+        )
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS position_groups (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                group_key VARCHAR(64) NOT NULL,
+                package_id BIGINT UNSIGNED NOT NULL,
+                version_id BIGINT UNSIGNED NOT NULL,
+                deployment_id BIGINT UNSIGNED NOT NULL,
+                asset_family VARCHAR(32) NOT NULL DEFAULT 'NON_OPTION',
+                underlying_symbol VARCHAR(64) NOT NULL,
+                instrument_type VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN',
+                grouping_mode VARCHAR(32) NOT NULL DEFAULT 'STRATEGY_SYMBOL',
+                status VARCHAR(32) NOT NULL DEFAULT 'open',
+                entry_order_id BIGINT UNSIGNED NULL,
+                exit_order_id BIGINT UNSIGNED NULL,
+                net_quantity DECIMAL(24,8) NULL,
+                avg_entry_price DECIMAL(24,8) NULL,
+                avg_exit_price DECIMAL(24,8) NULL,
+                realized_pnl DECIMAL(24,8) NULL,
+                unrealized_pnl DECIMAL(24,8) NULL,
+                metadata_json LONGTEXT NULL,
+                opened_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                closed_at DATETIME NULL,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_position_groups_group_key UNIQUE KEY (group_key)
+            )
+            """
+        )
+        await self._ensure_runtime_event_columns()
+        await self._ensure_deployment_columns()
+        await self._ensure_position_group_columns()
+        await self._ensure_orders_spec_columns()
+
+    async def _table_exists(self, table_name: str) -> bool:
+        try:
+            row = await self.fetch_one(f"SHOW TABLES LIKE '{table_name}'")
+        except Exception:
+            return False
+        return row is not None
+
+    async def _list_columns(self, table_name: str) -> set[str]:
+        try:
+            rows = await self.fetch_all(f"SHOW COLUMNS FROM {table_name}")
+        except Exception:
+            return set()
+        columns: set[str] = set()
+        for row in rows:
+            field = row.get("Field") or row.get("field")
+            if isinstance(field, str) and field:
+                columns.add(field)
+        return columns
+
+    async def _ensure_table_columns(
+        self,
+        table_name: str,
+        definitions: dict[str, str],
+    ) -> None:
+        if not await self._table_exists(table_name):
+            return
+        available = await self._list_columns(table_name)
+        for column_name, definition in definitions.items():
+            if column_name in available:
+                continue
+            try:
+                await self.execute(
+                    f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
+                )
+            except Exception:
+                continue
+
+    async def _ensure_runtime_event_columns(self) -> None:
+        await self._ensure_table_columns(
+            "spec_runtime_events",
+            {
+                "simulation_run_id": "BIGINT UNSIGNED NULL",
+                "run_id": "VARCHAR(64) NULL",
+                "trace_type": "VARCHAR(64) NULL",
+                "trace_id": "VARCHAR(191) NULL",
+                "node_id": "VARCHAR(128) NULL",
+                "order_id": "BIGINT UNSIGNED NULL",
+                "position_group_id": "BIGINT UNSIGNED NULL",
+                "correlation_id": "VARCHAR(191) NULL",
+            },
+        )
+
+    async def _ensure_deployment_columns(self) -> None:
+        await self._ensure_table_columns(
+            "strategy_deployments",
+            {
+                "run_id": "VARCHAR(64) NULL",
+                "runtime_state_json": "LONGTEXT NULL",
+                "subscription_bindings_json": "LONGTEXT NULL",
+                "last_heartbeat_at": "DATETIME NULL",
+            },
+        )
+
+    async def _ensure_position_group_columns(self) -> None:
+        await self._ensure_table_columns(
+            "position_groups",
+            {
+                "asset_family": "VARCHAR(32) NOT NULL DEFAULT 'NON_OPTION'",
+                "instrument_type": "VARCHAR(32) NOT NULL DEFAULT 'UNKNOWN'",
+                "grouping_mode": "VARCHAR(32) NOT NULL DEFAULT 'STRATEGY_SYMBOL'",
+                "status": "VARCHAR(32) NOT NULL DEFAULT 'open'",
+                "entry_order_id": "BIGINT UNSIGNED NULL",
+                "exit_order_id": "BIGINT UNSIGNED NULL",
+                "net_quantity": "DECIMAL(24,8) NULL",
+                "avg_entry_price": "DECIMAL(24,8) NULL",
+                "avg_exit_price": "DECIMAL(24,8) NULL",
+                "realized_pnl": "DECIMAL(24,8) NULL",
+                "unrealized_pnl": "DECIMAL(24,8) NULL",
+                "metadata_json": "LONGTEXT NULL",
+                "closed_at": "DATETIME NULL",
+            },
+        )
+
+    async def _ensure_orders_spec_columns(self) -> None:
+        if not await self._table_exists("orders"):
+            return
+        await self._ensure_table_columns(
+            "orders",
+            {
+                "package_id": "BIGINT UNSIGNED NULL",
+                "package_version_id": "BIGINT UNSIGNED NULL",
+                "deployment_id": "BIGINT UNSIGNED NULL",
+                "position_group_id": "BIGINT UNSIGNED NULL",
+                "order_spec_id": "VARCHAR(128) NULL",
+                "signal_node_id": "VARCHAR(128) NULL",
+                "ee_rule_id": "VARCHAR(128) NULL",
+                "intent_type": "VARCHAR(64) NULL",
+                "intent_id": "VARCHAR(128) NULL",
+                "correlation_id": "VARCHAR(191) NULL",
+                "pricing_policy": "VARCHAR(64) NULL",
+                "pricing_trace_json": "LONGTEXT NULL",
+            },
         )
 
     async def import_bundle(
@@ -340,6 +488,69 @@ class StrategySpecRepository(BaseRepository):
         )
         return None if row is None else self._hydrate_package_row(row)
 
+    async def delete_package(self, package_id: int) -> bool:
+        package = await self.get_package(package_id)
+        if package is None:
+            return False
+        version_rows = await self.fetch_all(
+            """
+            SELECT id FROM strategy_package_versions
+            WHERE package_id = ?
+            """,
+            (package_id,),
+        )
+        version_ids = [int(row["id"]) for row in version_rows]
+        deployment_rows = await self.fetch_all(
+            """
+            SELECT id FROM strategy_deployments
+            WHERE package_id = ?
+            """,
+            (package_id,),
+        )
+        deployment_ids = [int(row["id"]) for row in deployment_rows]
+
+        if deployment_ids:
+            placeholders = ", ".join(["?"] * len(deployment_ids))
+            await self.execute(
+                f"DELETE FROM spec_runtime_events WHERE deployment_id IN ({placeholders})",
+                deployment_ids,
+            )
+        if version_ids:
+            placeholders = ", ".join(["?"] * len(version_ids))
+            await self.execute(
+                f"DELETE FROM spec_runtime_events WHERE version_id IN ({placeholders})",
+                version_ids,
+            )
+        await self.execute(
+            """
+            DELETE FROM spec_runtime_events
+            WHERE package_id = ?
+            """,
+            (package_id,),
+        )
+        await self.execute(
+            """
+            DELETE FROM strategy_deployments
+            WHERE package_id = ?
+            """,
+            (package_id,),
+        )
+        await self.execute(
+            """
+            DELETE FROM strategy_package_versions
+            WHERE package_id = ?
+            """,
+            (package_id,),
+        )
+        await self.execute(
+            """
+            DELETE FROM strategy_packages
+            WHERE id = ?
+            """,
+            (package_id,),
+        )
+        return True
+
     async def list_versions_for_package(self, package_id: int) -> list[dict[str, Any]]:
         rows = await self.fetch_all(
             """
@@ -477,29 +688,67 @@ class StrategySpecRepository(BaseRepository):
         package_id: int | None,
         version_id: int | None,
         deployment_id: int | None = None,
+        simulation_run_id: int | None = None,
+        run_id: str | None = None,
         event_scope: str,
         event_type: str,
         event_name: str,
+        trace_type: str | None = None,
+        trace_id: str | None = None,
+        node_id: str | None = None,
+        order_id: int | None = None,
+        position_group_id: int | None = None,
+        correlation_id: str | None = None,
         severity: str,
         payload: dict[str, Any] | None = None,
     ) -> None:
         await self.execute(
             """
             INSERT INTO spec_runtime_events (
-                package_id, version_id, deployment_id, event_scope, event_type, event_name, severity, payload_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                package_id, version_id, deployment_id, simulation_run_id, run_id,
+                event_scope, event_type, event_name, trace_type, trace_id, node_id,
+                order_id, position_group_id, correlation_id, severity, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 package_id,
                 version_id,
                 deployment_id,
+                simulation_run_id,
+                run_id,
                 event_scope,
                 event_type,
                 event_name,
+                trace_type,
+                trace_id,
+                node_id,
+                order_id,
+                position_group_id,
+                correlation_id,
                 severity,
                 self._dump_json(payload or {}),
             ),
         )
+
+    async def runtime_event_exists(
+        self,
+        *,
+        trace_type: str | None,
+        trace_id: str | None,
+        event_name: str,
+    ) -> bool:
+        if not trace_type or not trace_id:
+            return False
+        row = await self.fetch_one(
+            """
+            SELECT id
+            FROM spec_runtime_events
+            WHERE trace_type = ? AND trace_id = ? AND event_name = ?
+            LIMIT 1
+            """,
+            (trace_type, trace_id, event_name),
+        )
+        return row is not None
 
     @staticmethod
     def compute_bundle_hash(bundle: StrategyPackageBundle) -> str:
@@ -535,24 +784,31 @@ class StrategySpecRepository(BaseRepository):
         package_id: int,
         version_id: int,
         runtime_profile_key: str,
+        run_id: str | None,
         symbol_override: str | None,
         runtime_override: dict[str, Any],
+        runtime_state: dict[str, Any],
+        subscription_bindings: list[dict[str, Any]],
         compatibility_snapshot: dict[str, Any],
         deployment_validation: dict[str, Any],
     ) -> dict[str, Any]:
         result = await self.execute(
             """
             INSERT INTO strategy_deployments (
-                package_id, version_id, runtime_profile_key, status, symbol_override,
-                runtime_override_json, compatibility_snapshot_json, deployment_validation_json
-            ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?)
+                package_id, version_id, runtime_profile_key, status, run_id, symbol_override,
+                runtime_override_json, runtime_state_json, subscription_bindings_json,
+                compatibility_snapshot_json, deployment_validation_json
+            ) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 package_id,
                 version_id,
                 runtime_profile_key,
+                run_id,
                 symbol_override,
                 self._dump_json(runtime_override),
+                self._dump_json(runtime_state),
+                self._dump_json(subscription_bindings),
                 self._dump_json(compatibility_snapshot),
                 self._dump_json(deployment_validation),
             ),
@@ -571,13 +827,18 @@ class StrategySpecRepository(BaseRepository):
                 v.version_label,
                 d.runtime_profile_key,
                 d.status,
+                d.run_id,
                 d.symbol_override,
+                d.runtime_override_json,
+                d.runtime_state_json,
+                d.subscription_bindings_json,
                 d.compatibility_snapshot_json,
                 d.deployment_validation_json,
                 d.created_at,
                 d.updated_at,
                 d.started_at,
-                d.stopped_at
+                d.stopped_at,
+                d.last_heartbeat_at
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
@@ -597,13 +858,18 @@ class StrategySpecRepository(BaseRepository):
                 v.version_label,
                 d.runtime_profile_key,
                 d.status,
+                d.run_id,
                 d.symbol_override,
+                d.runtime_override_json,
+                d.runtime_state_json,
+                d.subscription_bindings_json,
                 d.compatibility_snapshot_json,
                 d.deployment_validation_json,
                 d.created_at,
                 d.updated_at,
                 d.started_at,
-                d.stopped_at
+                d.stopped_at,
+                d.last_heartbeat_at
             FROM strategy_deployments d
             INNER JOIN strategy_packages p ON p.id = d.package_id
             INNER JOIN strategy_package_versions v ON v.id = d.version_id
@@ -612,6 +878,26 @@ class StrategySpecRepository(BaseRepository):
             (deployment_id,),
         )
         return None if row is None else self._hydrate_deployment_row(row)
+
+    async def delete_deployment(self, deployment_id: int) -> bool:
+        deployment = await self.get_deployment(deployment_id)
+        if deployment is None:
+            return False
+        await self.execute(
+            """
+            DELETE FROM spec_runtime_events
+            WHERE deployment_id = ?
+            """,
+            (deployment_id,),
+        )
+        await self.execute(
+            """
+            DELETE FROM strategy_deployments
+            WHERE id = ?
+            """,
+            (deployment_id,),
+        )
+        return True
 
     async def update_deployment_status(self, deployment_id: int, *, status: str) -> dict[str, Any] | None:
         if status == "running":
@@ -634,11 +920,92 @@ class StrategySpecRepository(BaseRepository):
             )
         return await self.get_deployment(deployment_id)
 
+    async def update_deployment(
+        self,
+        deployment_id: int,
+        *,
+        runtime_profile_key: str,
+        symbol_override: str | None,
+        runtime_override: dict[str, Any],
+        runtime_state: dict[str, Any],
+        subscription_bindings: list[dict[str, Any]],
+        compatibility_snapshot: dict[str, Any],
+        deployment_validation: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        await self.execute(
+            """
+            UPDATE strategy_deployments
+            SET runtime_profile_key = ?,
+                symbol_override = ?,
+                runtime_override_json = ?,
+                runtime_state_json = ?,
+                subscription_bindings_json = ?,
+                compatibility_snapshot_json = ?,
+                deployment_validation_json = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                runtime_profile_key,
+                symbol_override,
+                self._dump_json(runtime_override),
+                self._dump_json(runtime_state),
+                self._dump_json(subscription_bindings),
+                self._dump_json(compatibility_snapshot),
+                self._dump_json(deployment_validation),
+                deployment_id,
+            ),
+        )
+        return await self.get_deployment(deployment_id)
+
+    async def update_deployment_runtime(
+        self,
+        deployment_id: int,
+        *,
+        status: str | None = None,
+        run_id: str | None = None,
+        runtime_state: dict[str, Any] | None = None,
+        subscription_bindings: list[dict[str, Any]] | None = None,
+        heartbeat_at: datetime | None = None,
+    ) -> dict[str, Any] | None:
+        assignments: list[str] = ["updated_at = CURRENT_TIMESTAMP"]
+        params: list[Any] = []
+        if status is not None:
+            assignments.append("status = ?")
+            params.append(status)
+        if run_id is not None:
+            assignments.append("run_id = ?")
+            params.append(run_id)
+        if runtime_state is not None:
+            assignments.append("runtime_state_json = ?")
+            params.append(self._dump_json(runtime_state))
+        if subscription_bindings is not None:
+            assignments.append("subscription_bindings_json = ?")
+            params.append(self._dump_json(subscription_bindings))
+        if heartbeat_at is not None:
+            assignments.append("last_heartbeat_at = ?")
+            params.append(self._format_datetime(heartbeat_at))
+        if len(assignments) == 1:
+            return await self.get_deployment(deployment_id)
+        params.append(deployment_id)
+        await self.execute(
+            f"""
+            UPDATE strategy_deployments
+            SET {", ".join(assignments)}
+            WHERE id = ?
+            """,
+            tuple(params),
+        )
+        return await self.get_deployment(deployment_id)
+
     async def list_runtime_events(self, *, deployment_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
         if deployment_id is None:
             rows = await self.fetch_all(
                 """
-                SELECT id, package_id, version_id, deployment_id, event_scope, event_type, event_name, severity, payload_json, occurred_at
+                SELECT
+                    id, package_id, version_id, deployment_id, simulation_run_id, run_id,
+                    event_scope, event_type, event_name, trace_type, trace_id, node_id,
+                    order_id, position_group_id, correlation_id, severity, payload_json, occurred_at
                 FROM spec_runtime_events
                 ORDER BY occurred_at DESC, id DESC
                 LIMIT ?
@@ -648,7 +1015,10 @@ class StrategySpecRepository(BaseRepository):
         else:
             rows = await self.fetch_all(
                 """
-                SELECT id, package_id, version_id, deployment_id, event_scope, event_type, event_name, severity, payload_json, occurred_at
+                SELECT
+                    id, package_id, version_id, deployment_id, simulation_run_id, run_id,
+                    event_scope, event_type, event_name, trace_type, trace_id, node_id,
+                    order_id, position_group_id, correlation_id, severity, payload_json, occurred_at
                 FROM spec_runtime_events
                 WHERE deployment_id = ?
                 ORDER BY occurred_at DESC, id DESC
@@ -667,13 +1037,18 @@ class StrategySpecRepository(BaseRepository):
             "version_label": str(row["version_label"]),
             "runtime_profile_key": str(row["runtime_profile_key"]),
             "status": str(row["status"]),
+            "run_id": row.get("run_id"),
             "symbol_override": row.get("symbol_override"),
+            "runtime_override": self._load_json(row.get("runtime_override_json")),
+            "runtime_state": self._load_json(row.get("runtime_state_json")),
+            "subscription_bindings": self._load_json_list(row.get("subscription_bindings_json")),
             "compatibility_snapshot": self._load_json(row.get("compatibility_snapshot_json")),
             "deployment_validation": self._load_json(row.get("deployment_validation_json")),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
             "started_at": self._stringify_datetime(row.get("started_at")),
             "stopped_at": self._stringify_datetime(row.get("stopped_at")),
+            "last_heartbeat_at": self._stringify_datetime(row.get("last_heartbeat_at")),
         }
 
     def _hydrate_runtime_event_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -682,9 +1057,16 @@ class StrategySpecRepository(BaseRepository):
             "package_id": int(row["package_id"]) if row.get("package_id") is not None else None,
             "version_id": int(row["version_id"]) if row.get("version_id") is not None else None,
             "deployment_id": int(row["deployment_id"]) if row.get("deployment_id") is not None else None,
+            "run_id": row.get("run_id"),
             "event_scope": str(row["event_scope"]),
             "event_type": str(row["event_type"]),
             "event_name": str(row["event_name"]),
+            "trace_type": row.get("trace_type"),
+            "trace_id": row.get("trace_id"),
+            "node_id": row.get("node_id"),
+            "order_id": int(row["order_id"]) if row.get("order_id") is not None else None,
+            "position_group_id": int(row["position_group_id"]) if row.get("position_group_id") is not None else None,
+            "correlation_id": row.get("correlation_id"),
             "severity": str(row["severity"]),
             "payload": self._load_json(row.get("payload_json")),
             "occurred_at": self._stringify_datetime(row.get("occurred_at")),
@@ -713,6 +1095,198 @@ class StrategySpecRepository(BaseRepository):
             "installed_from_release_uri": row.get("installed_from_release_uri"),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
+        }
+
+    async def list_orders_for_spec(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        position_group_id: int | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        if not await self._table_exists("orders"):
+            return []
+        available = await self._list_columns("orders")
+        conditions: list[str] = []
+        params: list[Any] = []
+        if "is_deleted" in available:
+            conditions.append("(is_deleted = 0 OR is_deleted IS NULL)")
+        for column_name, json_key, value in (
+            ("package_id", "package_id", package_id),
+            ("package_version_id", "package_version_id", version_id),
+            ("deployment_id", "deployment_id", deployment_id),
+            ("position_group_id", "position_group_id", position_group_id),
+        ):
+            if value is None:
+                continue
+            matches: list[str] = []
+            local_params: list[Any] = []
+            if column_name in available:
+                matches.append(f"{column_name} = ?")
+                local_params.append(value)
+            if "raw_payload" in available:
+                matches.append(f"JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.{json_key}')) = ?")
+                local_params.append(str(value))
+            if matches:
+                conditions.append(f"({' OR '.join(matches)})")
+                params.extend(local_params)
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = await self.fetch_all(
+            f"""
+            SELECT *
+            FROM orders
+            {where_sql}
+            ORDER BY COALESCE(executed_at, updated_at, created_at) DESC, id DESC
+            LIMIT ?
+            """,
+            (*params, limit),
+        )
+        return [dict(row) for row in rows]
+
+    async def list_position_groups(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        if not await self._table_exists("position_groups"):
+            return []
+        conditions: list[str] = []
+        params: list[Any] = []
+        if package_id is not None:
+            conditions.append("package_id = ?")
+            params.append(package_id)
+        if version_id is not None:
+            conditions.append("version_id = ?")
+            params.append(version_id)
+        if deployment_id is not None:
+            conditions.append("deployment_id = ?")
+            params.append(deployment_id)
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        rows = await self.fetch_all(
+            f"""
+            SELECT *
+            FROM position_groups
+            {where_sql}
+            ORDER BY updated_at DESC, id DESC
+            LIMIT ?
+            """,
+            (*params, limit),
+        )
+        return [self._hydrate_position_group_row(row) for row in rows]
+
+    async def get_position_group_by_key(self, group_key: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            """
+            SELECT *
+            FROM position_groups
+            WHERE group_key = ?
+            LIMIT 1
+            """,
+            (group_key,),
+        )
+        return None if row is None else self._hydrate_position_group_row(row)
+
+    async def create_position_group(
+        self,
+        *,
+        group_key: str,
+        package_id: int,
+        version_id: int,
+        deployment_id: int,
+        symbol: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        result = await self.execute(
+            """
+            INSERT INTO position_groups (
+                group_key,
+                package_id,
+                version_id,
+                deployment_id,
+                underlying_symbol,
+                metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                group_key,
+                package_id,
+                version_id,
+                deployment_id,
+                symbol,
+                self._dump_json(metadata or {}),
+            ),
+        )
+        position_group_id = int(result.lastrowid or 0)
+        row = await self.fetch_one(
+            "SELECT * FROM position_groups WHERE id = ?",
+            (position_group_id,),
+        )
+        if row is None:
+            raise RuntimeError("position group disappeared after create")
+        return self._hydrate_position_group_row(row)
+
+    async def update_position_group_snapshot(
+        self,
+        position_group_id: int,
+        *,
+        status: str,
+        net_quantity: float | None,
+        realized_pnl: float | None,
+        unrealized_pnl: float | None,
+        entry_order_id: int | None = None,
+        exit_order_id: int | None = None,
+        metadata: dict[str, Any] | None = None,
+        close_group: bool = False,
+    ) -> dict[str, Any] | None:
+        await self.execute(
+            """
+            UPDATE position_groups
+            SET status = ?,
+                net_quantity = ?,
+                realized_pnl = ?,
+                unrealized_pnl = ?,
+                entry_order_id = COALESCE(?, entry_order_id),
+                exit_order_id = COALESCE(?, exit_order_id),
+                metadata_json = ?,
+                closed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE closed_at END,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                status,
+                net_quantity,
+                realized_pnl,
+                unrealized_pnl,
+                entry_order_id,
+                exit_order_id,
+                self._dump_json(metadata or {}),
+                1 if close_group else 0,
+                position_group_id,
+            ),
+        )
+        row = await self.fetch_one(
+            "SELECT * FROM position_groups WHERE id = ?",
+            (position_group_id,),
+        )
+        return None if row is None else self._hydrate_position_group_row(row)
+
+    def _hydrate_position_group_row(self, row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "position_group_id": int(row["id"]),
+            "group_key": row.get("group_key"),
+            "symbol": str(row.get("underlying_symbol") or ""),
+            "status": str(row.get("status") or "open"),
+            "net_quantity": self._coerce_float(row.get("net_quantity")),
+            "realized_pnl": self._coerce_float(row.get("realized_pnl")),
+            "unrealized_pnl": self._coerce_float(row.get("unrealized_pnl")),
+            "opened_at": self._stringify_datetime(row.get("opened_at")),
+            "closed_at": self._stringify_datetime(row.get("closed_at")),
+            "metadata": self._load_json(row.get("metadata_json")) or {},
         }
 
     @staticmethod
@@ -779,3 +1353,18 @@ class StrategySpecRepository(BaseRepository):
         if isinstance(value, datetime):
             return value.isoformat()
         return str(value)
+
+    @staticmethod
+    def _format_datetime(value: datetime) -> str:
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+
+    @staticmethod
+    def _coerce_float(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
