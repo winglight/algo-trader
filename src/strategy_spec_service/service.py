@@ -7,11 +7,13 @@ import re
 from urllib.parse import urlencode
 
 import httpx
+from pydantic import ValidationError
 
 from src.common.schemas import (
     StrategyPackageBundle,
     StrategyPackageManifest,
     StrategySpecCompatibilityReport,
+    StrategySpecDocument,
     StrategySpecReleaseMetadata,
     compute_strategy_spec_hash,
 )
@@ -21,6 +23,9 @@ from .schemas import (
     StrategySpecBundleResponse,
     StrategySpecBundleSaveRequest,
     StrategySpecBundleSaveResponse,
+    StrategySpecCloudWorkflowImportRequest,
+    StrategySpecCloudWorkflowListResponse,
+    StrategySpecCloudWorkflowSummary,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
@@ -54,9 +59,11 @@ class StrategySpecService:
         repository: StrategySpecRepository | None = None,
         *,
         request_timeout: float = 10.0,
+        cloud_base_url: str | None = None,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
+        self._cloud_base_url = (cloud_base_url or "").strip().rstrip("/") or None
 
     @property
     def repository(self) -> StrategySpecRepository:
@@ -256,7 +263,7 @@ class StrategySpecService:
                 local_version_label = package.get("latest_version_label")
                 remote = await self._fetch_remote_release_metadata(
                     client=client,
-                    cloud_base_url=request.cloud_base_url,
+                    cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                     package_key=package_key,
                     target_version_label=None,
                     channel=request.channel,
@@ -308,7 +315,7 @@ class StrategySpecService:
         async with httpx.AsyncClient(timeout=self._request_timeout) as client:
             remote = await self._fetch_remote_release_metadata(
                 client=client,
-                cloud_base_url=request.cloud_base_url,
+                cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
                 package_key=str(package["package_key"]),
                 target_version_label=request.target_version_label,
                 channel=request.channel,
@@ -466,6 +473,94 @@ class StrategySpecService:
             activeDeploymentCount=active_count,
         )
 
+    async def list_cloud_workflows(self) -> StrategySpecCloudWorkflowListResponse:
+        base_url = self._require_cloud_base_url()
+        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+            payload = await self._fetch_json(
+                client,
+                f"{base_url}/strategy-studio/workflows",
+                error_prefix="cloud workflow list request failed",
+            )
+        raw_items = payload.get("items")
+        if not isinstance(raw_items, list):
+            raise RuntimeError("cloud workflow list payload is invalid")
+        items: list[StrategySpecCloudWorkflowSummary] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                continue
+            try:
+                items.append(StrategySpecCloudWorkflowSummary.model_validate(raw_item))
+            except ValidationError:
+                continue
+        return StrategySpecCloudWorkflowListResponse(items=items)
+
+    async def import_cloud_workflow(
+        self,
+        request: StrategySpecCloudWorkflowImportRequest,
+    ) -> StrategySpecBundleSaveResponse:
+        base_url = self._require_cloud_base_url()
+        workflow_id = request.workflow_id.strip()
+        if not workflow_id:
+            raise ValueError("workflowId is required")
+        async with httpx.AsyncClient(timeout=self._request_timeout) as client:
+            detail_payload = await self._fetch_json(
+                client,
+                f"{base_url}/strategy-studio/workflows/{workflow_id}",
+                error_prefix="cloud workflow detail request failed",
+            )
+            workflow_payload = detail_payload.get("workflow")
+            if not isinstance(workflow_payload, dict):
+                raise RuntimeError("cloud workflow detail payload is invalid")
+            source_workspace_id = (
+                request.source_workspace_id
+                or str(detail_payload.get("sourceWorkspaceId") or "").strip()
+            )
+            if not source_workspace_id:
+                raise RuntimeError("cloud workflow source workspace is missing")
+            spec_payload = await self._fetch_json(
+                client,
+                f"{base_url}/strategy-studio/spec?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id})}",
+                error_prefix="cloud workflow spec request failed",
+            )
+            deployment_payload = await self._fetch_json(
+                client,
+                f"{base_url}/strategy-studio/spec/deployments?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id})}",
+                error_prefix="cloud workflow deployment request failed",
+            )
+
+        normalized_spec = StrategySpecDocument.model_validate(spec_payload)
+        remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
+            {
+                **workflow_payload,
+                "workflowId": workflow_id,
+                "sourceWorkspaceId": source_workspace_id,
+            }
+        )
+        deployments = deployment_payload.get("items")
+        remote_package_key = None
+        remote_version_label = None
+        release_notes = None
+        if isinstance(deployments, list) and deployments:
+            first_item = deployments[0]
+            if isinstance(first_item, dict):
+                remote_package_key = str(first_item.get("packageKey") or "").strip() or None
+                remote_version_label = str(first_item.get("versionLabel") or "").strip() or None
+                release_notes = str(first_item.get("changeNote") or "").strip() or None
+
+        response = await self.create_package_from_spec(
+            StrategySpecCreateFromSpecRequest(
+                packageKey=remote_package_key or f"{source_workspace_id}__{workflow_id}",
+                versionLabel=remote_version_label or "v1",
+                name=remote_workflow.name,
+                description=remote_workflow.description,
+                tags=remote_workflow.tags,
+                releaseNotes=release_notes,
+                normalizedSpec=normalized_spec,
+                overwriteExisting=request.overwrite_existing,
+            )
+        )
+        return response
+
     async def _build_bundle_save_response(
         self,
         *,
@@ -591,3 +686,34 @@ class StrategySpecService:
         if isinstance(payload, dict) and "bundle" in payload and isinstance(payload["bundle"], dict):
             payload = payload["bundle"]
         return StrategyPackageBundle.model_validate(payload)
+
+    def _require_cloud_base_url(self) -> str:
+        if not self._cloud_base_url:
+            raise RuntimeError("Strategy Spec cloud base URL is not configured")
+        return self._cloud_base_url
+
+    def _resolve_cloud_base_url(self, explicit_value: str | None) -> str:
+        candidate = (explicit_value or "").strip().rstrip("/")
+        if candidate:
+            return candidate
+        return self._require_cloud_base_url()
+
+    async def _fetch_json(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        error_prefix: str,
+    ) -> dict[str, object]:
+        try:
+            response = await client.get(url)
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"{error_prefix}: {exc}") from exc
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"{error_prefix}: invalid JSON payload") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
+        return payload

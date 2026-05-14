@@ -253,7 +253,10 @@ def create_app(
                 LOGGER.exception("Failed to start Strategy Spec service registrar")
                 registrar = None
 
-        app.state.strategy_spec_service = StrategySpecService(repository=repository)
+        app.state.strategy_spec_service = StrategySpecService(
+            repository=repository,
+            cloud_base_url=settings.cloud_base_url,
+        )
 
         yield
 

@@ -43,6 +43,7 @@ class StrategySpecServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
+    cloud_base_url: str | None = None
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -98,6 +99,7 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST": (
             defaults.service_registry_docker_host or ""
         ),
+        "STRATEGY_SPEC_CLOUD_BASE_URL": defaults.cloud_base_url or "",
     }
 
 
@@ -187,6 +189,10 @@ def load_strategy_spec_service_settings(
                 "STRATEGY_SPEC_SERVICE_REGISTRY_DOCKER_HOST",
                 defaults.service_registry_docker_host or "",
             )
+            or None
+        ),
+        cloud_base_url=(
+            env_map.get("STRATEGY_SPEC_CLOUD_BASE_URL", defaults.cloud_base_url or "")
             or None
         ),
     )

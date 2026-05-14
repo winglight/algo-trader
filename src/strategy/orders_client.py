@@ -1790,28 +1790,30 @@ class StrategyOrderExecutor:
 
         evaluator = self._risk_evaluator
 
+        if not exit_guard_blocked and not exit_intent and risk_manager is not None:
+            request = StrategyOrderRequest(
+                symbol=submission.symbol,
+                side=submission.side,
+                quantity=submission.quantity,
+                current_position=current_position,
+                realized_pnl=realized,
+                unrealized_pnl=unrealized,
+                floating_loss=floating_loss,
+                loss_duration=loss_duration,
+                position_source=position_source,
+            )
+            decision: StrategyRiskDecision = risk_manager.assess_order(
+                strategy_key, request
+            )
+            strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
+            if not decision.permitted:
+                permitted = False
+                reason = decision.reason
+
         if evaluator is None and not exit_guard_blocked:
             if exit_intent:
                 pass
-            elif risk_manager is not None:
-                request = StrategyOrderRequest(
-                    symbol=submission.symbol,
-                    side=submission.side,
-                    quantity=submission.quantity,
-                    current_position=current_position,
-                    realized_pnl=realized,
-                    unrealized_pnl=unrealized,
-                    floating_loss=floating_loss,
-                    loss_duration=loss_duration,
-                    position_source=position_source,
-                )
-                decision: StrategyRiskDecision = risk_manager.assess_order(
-                    strategy_key, request
-                )
-                permitted = decision.permitted
-                reason = decision.reason
-                strategy_risk_metadata = self._serialize_strategy_risk_decision(decision)
-            elif position_unavailable:
+            elif risk_manager is None and position_unavailable:
                 reason = (
                     ACCOUNT_POSITION_UNAVAILABLE_MESSAGE.format(symbol=submission.symbol)
                 )
@@ -1836,7 +1838,7 @@ class StrategyOrderExecutor:
                         }
                     ],
                 }
-            else:
+            elif risk_manager is None:
                 permitted = False
                 reason = "risk_evaluator_unavailable"
                 strategy_risk_metadata = {
@@ -1864,6 +1866,7 @@ class StrategyOrderExecutor:
             and not exit_guard_blocked
             and not exit_intent
             and permitted
+            and risk_manager is None
         ):
             permitted = False
             reason = "risk_evaluator_unavailable"

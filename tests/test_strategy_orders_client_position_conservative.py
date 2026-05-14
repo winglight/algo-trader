@@ -6,6 +6,7 @@ import pytest
 
 from src.common.orders import OrderSide
 from src.risk.strategy_manager import StrategyRiskDecision
+from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.strategy.base import BaseStrategy
 from src.strategy.orders_client import (
     AsyncOrdersClient,
@@ -116,3 +117,44 @@ def test_log_telemetry_event_falls_back_to_strategy_name_when_identifier_session
         for entry in snapshot["logs"]
         if isinstance(entry, dict)
     )
+
+
+@pytest.mark.asyncio
+async def test_local_strategy_position_limit_blocks_before_remote_evaluator() -> None:
+    strategy = BaseStrategy(name="Stock Swing Trend Breakout Research")
+    strategy.identifier = 20
+    risk_manager = StrategyRiskManager()
+    risk_manager.register_strategy(
+        StrategyRiskConfig(
+            strategy_id=20,
+            max_position=100.0,
+            max_trade_quantity=50.0,
+        )
+    )
+
+    evaluator_calls: list[tuple[str, str, float]] = []
+
+    async def _risk_evaluator(strategy_id: str, submission: OrderSubmissionRequest):
+        evaluator_calls.append((strategy_id, submission.symbol, submission.quantity))
+        return SimpleNamespace(permitted=True, reason=None, events=())
+
+    def _snapshot_lookup(_strategy_key, _symbol):
+        return 101.0
+
+    executor = StrategyOrderExecutor(
+        AsyncOrdersClient("http://127.0.0.1:8101"),
+        risk_manager=risk_manager,
+        risk_evaluator=_risk_evaluator,
+        position_snapshot_lookup=_snapshot_lookup,
+    )
+    submission = OrderSubmissionRequest(symbol="SPY", side=OrderSide.BUY, quantity=50.0)
+
+    permitted, reason = await executor._passes_risk(
+        strategy,
+        submission,
+        {"symbol": "SPY", "side": "BUY", "quantity": 50.0},
+    )
+
+    assert permitted is False
+    assert reason == "Projected position 151.0000 exceeds limit 100.0000"
+    assert evaluator_calls == []

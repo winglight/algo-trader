@@ -8,6 +8,8 @@ from .schemas import (
     StrategySpecBundleResponse,
     StrategySpecBundleSaveRequest,
     StrategySpecBundleSaveResponse,
+    StrategySpecCloudWorkflowImportRequest,
+    StrategySpecCloudWorkflowListResponse,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
@@ -65,6 +67,43 @@ async def service_info(request: Request) -> dict[str, object]:
             "performance": True,
         },
     }
+
+
+@router.get(
+    "/spec/cloud/workflows",
+    response_model=StrategySpecCloudWorkflowListResponse,
+)
+async def list_cloud_workflows(
+    request: Request,
+) -> StrategySpecCloudWorkflowListResponse:
+    try:
+        return await _get_service(request).list_cloud_workflows()
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+
+
+@router.post(
+    "/spec/cloud/workflows/import",
+    response_model=StrategySpecBundleSaveResponse,
+)
+async def import_cloud_workflow(
+    request: Request,
+    payload: StrategySpecCloudWorkflowImportRequest,
+) -> StrategySpecBundleSaveResponse:
+    try:
+        return await _get_service(request).import_cloud_workflow(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
 
 
 @router.post(
@@ -225,7 +264,7 @@ async def check_updates(
 async def get_updates_for_package(
     package_id: int,
     request: Request,
-    cloud_base_url: str,
+    cloud_base_url: str | None = None,
     channel: str | None = None,
 ) -> StrategySpecUpdateCheckResponse:
     payload = StrategySpecUpdateCheckRequest(
