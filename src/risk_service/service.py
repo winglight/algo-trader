@@ -4588,7 +4588,13 @@ class RiskService:
                 extra_kwargs["sec_type"] = sec_type_value
             exchange_value = (position.exchange or "").strip().upper()
             if exchange_value:
-                extra_kwargs["exchange"] = exchange_value
+                if sec_type_value == "STK" and exchange_value != "SMART":
+                    extra_kwargs["exchange"] = "SMART"
+                    extra_kwargs["primary_exchange"] = exchange_value
+                else:
+                    extra_kwargs["exchange"] = exchange_value
+            elif sec_type_value == "STK":
+                extra_kwargs["exchange"] = "SMART"
             currency_value = (position.currency or "").strip().upper()
             if currency_value:
                 extra_kwargs["currency"] = currency_value

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 from urllib.parse import urlencode
 
 import httpx
@@ -23,11 +25,19 @@ from src.common.schemas import (
     TradeSignal,
     compute_strategy_spec_hash,
 )
+from src.common.market_data.api import MarketDataServiceClient
 from src.server.orders import OrderServiceClient, OrderServiceError
-from src.strategy_service.stage_graph.runtime import (
-    StageGraphExecutionContext,
-    StageGraphRuntime,
+from src.server.risk import OrderEvaluationRequest, RiskServiceClient
+from src.strategy_service.stage_graph.runtime import StageGraphExecutionContext, StageGraphRuntime
+from src.strategy_studio_service.schemas import (
+    StrategyStudioSubscriptionTarget,
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowEdge,
+    StrategyStudioWorkflowExecutionProfile,
+    StrategyStudioWorkflowNode,
+    StrategyStudioWorkflowOutputContract,
 )
+from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 from .repository import StrategySpecRepository
 from .schemas import (
@@ -81,12 +91,19 @@ class StrategySpecService:
         request_timeout: float = 10.0,
         cloud_base_url: str | None = None,
         orders_client: OrderServiceClient | None = None,
+        risk_client: RiskServiceClient | None = None,
+        market_data_client: MarketDataServiceClient | None = None,
         runtime_heartbeat_interval_seconds: float = 15.0,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
         self._cloud_base_url = (cloud_base_url or "").strip().rstrip("/") or None
         self._orders_client = orders_client
+        self._risk_client = risk_client
+        self._market_data_client = market_data_client
+        self._workflow_engine = StrategyStudioWorkflowEngine(
+            market_data_client=market_data_client
+        )
         self._runtime_heartbeat_interval_seconds = max(
             5.0,
             float(runtime_heartbeat_interval_seconds),
@@ -116,7 +133,7 @@ class StrategySpecService:
         for deployment in await self.repository.list_deployments():
             if str(deployment.get("status") or "") != "running":
                 continue
-            await self._run_deployment_once(int(deployment["deployment_id"]))
+            await self._ensure_runtime_projection(deployment)
             await self._ensure_runtime_task(int(deployment["deployment_id"]))
 
     async def _get_version_bundle_or_raise(self, version_id: int) -> StrategyPackageBundle:
@@ -312,12 +329,111 @@ class StrategySpecService:
             return default
         return parsed if parsed > 0 else default
 
-    def _build_runtime_trade_candidate(
+    @staticmethod
+    def _normalize_signal_action(value: Any) -> str | None:
+        text = str(value or "").strip().upper()
+        if text in {"BUY", "SELL"}:
+            return text
+        return None
+
+    @staticmethod
+    def _extract_signal_list(output: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        if not isinstance(output, Mapping):
+            return []
+        raw = output.get("signals")
+        if not isinstance(raw, list):
+            return []
+        return [dict(item) for item in raw if isinstance(item, dict)]
+
+    def _resolve_runtime_quantity(
         self,
         deployment: dict[str, Any],
-        bundle: StrategyPackageBundle,
-    ) -> dict[str, Any]:
+        signal: Mapping[str, Any] | None = None,
+    ) -> float:
         runtime_override = dict(deployment.get("runtime_override") or {})
+        signal_payload = dict(signal or {})
+        return self._coerce_positive_float(
+            runtime_override.get("amount")
+            or runtime_override.get("quantity")
+            or runtime_override.get("orderQuantity")
+            or signal_payload.get("effectiveQuantity")
+            or signal_payload.get("quantity")
+            or signal_payload.get("targetQuantity"),
+            1.0,
+        )
+
+    def _build_workflow_definition(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: dict[str, Any],
+    ) -> StrategyStudioWorkflowDefinition:
+        resolved_symbol = self._resolve_deployment_symbol(bundle, deployment.get("symbol_override"))
+        targets = [
+            StrategyStudioSubscriptionTarget(
+                subscriptionId=item.subscription_id,
+                symbol=resolved_symbol or item.symbol,
+                stream=item.stream,
+                timeframe=item.timeframe,
+                historyLookback=item.history_lookback,
+                realtimeRequired=item.realtime_required,
+                metadata=dict(item.metadata or {}),
+            )
+            for item in bundle.normalized_spec.data_subscription_spec.subscriptions
+        ]
+        primary_bar = next((item for item in targets if item.stream == "bars"), None)
+        output_type = "trade_signal_batch"
+        if bundle.normalized_spec.stage_graph_spec.output_node_id:
+            output_node = next(
+                (
+                    node
+                    for node in bundle.normalized_spec.stage_graph_spec.nodes
+                    if node.node_id == bundle.normalized_spec.stage_graph_spec.output_node_id
+                ),
+                None,
+            )
+            if output_node is not None:
+                output_type = output_node.output_object_type or output_type
+        metadata = bundle.normalized_spec.metadata
+        return StrategyStudioWorkflowDefinition(
+            workflowId=metadata.workflow_id,
+            name=metadata.name,
+            description=f"StrategySpec runtime for {metadata.name}",
+            status="active",
+            executionProfile=StrategyStudioWorkflowExecutionProfile(
+                mode="live",
+                symbol=resolved_symbol or (primary_bar.symbol if primary_bar is not None else None),
+                timeframe=primary_bar.timeframe if primary_bar is not None else None,
+                duration=primary_bar.history_lookback if primary_bar is not None else None,
+                subscriptionTargets=targets,
+            ),
+            outputContract=StrategyStudioWorkflowOutputContract(
+                type=output_type,
+                publishable=True,
+            ),
+            nodes=[
+                StrategyStudioWorkflowNode(
+                    nodeId=node.node_id,
+                    type=node.type,
+                    title=node.title,
+                    enabled=node.enabled,
+                    config=dict(node.config or {}),
+                )
+                for node in bundle.normalized_spec.stage_graph_spec.nodes
+            ],
+            edges=[
+                StrategyStudioWorkflowEdge(
+                    fromNodeId=edge.from_node_id,
+                    toNodeId=edge.to_node_id,
+                    toInputKey=edge.to_input_key,
+                    fromPath=edge.from_path,
+                )
+                for edge in bundle.normalized_spec.stage_graph_spec.edges
+            ],
+            outputNodeId=bundle.normalized_spec.stage_graph_spec.output_node_id,
+            metadata={"specHash": bundle.normalized_spec.spec_hash or bundle.release_metadata.spec_hash},
+        )
+
+    def _resolve_signal_node_id(self, bundle: StrategyPackageBundle) -> str:
         stage_runtime = StageGraphRuntime(bundle.normalized_spec.stage_graph_spec)
         plans = stage_runtime.iter_dispatchable_nodes(StageGraphExecutionContext(mode="realtime"))
         signal_plan = next(
@@ -330,52 +446,7 @@ class StrategySpecService:
             ),
             plans[0] if plans else None,
         )
-        signal_node_id = signal_plan.node_id if signal_plan is not None else "spec-runtime"
-        node_config = {}
-        for node in bundle.normalized_spec.stage_graph_spec.nodes:
-            if node.node_id == signal_node_id:
-                node_config = dict(node.config or {})
-                break
-        symbol = self._resolve_deployment_symbol(bundle, deployment.get("symbol_override")) or ""
-        side = self._normalize_side(
-            runtime_override.get("side")
-            or runtime_override.get("signalSide")
-            or node_config.get("side")
-            or node_config.get("action")
-        )
-        quantity = self._coerce_positive_float(
-            runtime_override.get("quantity")
-            or runtime_override.get("orderQuantity")
-            or node_config.get("quantity")
-            or node_config.get("default_quantity"),
-            1.0,
-        )
-        order_type = self._normalize_order_type(
-            runtime_override.get("orderType")
-            or node_config.get("orderType")
-        )
-        return {
-            "symbol": symbol,
-            "side": side,
-            "quantity": quantity,
-            "orderType": order_type,
-            "signalNodeId": signal_node_id,
-            "timeframe": next(
-                (
-                    item.timeframe
-                    for item in bundle.normalized_spec.data_subscription_spec.subscriptions
-                    if item.stream == "bars"
-                ),
-                None,
-            ),
-            "riskRuleId": next(
-                (
-                    rule.rule_id
-                    for rule in bundle.normalized_spec.risk_management_spec.strategy_rules
-                ),
-                None,
-            ),
-        }
+        return signal_plan.node_id if signal_plan is not None else "spec-runtime"
 
     async def _ensure_position_group(
         self,
@@ -404,36 +475,120 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
     ) -> None:
         run_id = str(deployment.get("run_id") or "")
-        trade_candidate = self._build_runtime_trade_candidate(deployment, bundle)
-        if not trade_candidate["symbol"]:
-            return
-        position_group = await self._ensure_position_group(
-            deployment,
-            symbol=str(trade_candidate["symbol"]),
-            signal_node_id=str(trade_candidate["signalNodeId"]),
+        workflow = self._build_workflow_definition(bundle, deployment)
+        variables: dict[str, Any] = {}
+        if workflow.execution_profile.symbol:
+            variables["symbol"] = workflow.execution_profile.symbol
+        if workflow.execution_profile.timeframe:
+            variables["timeframe"] = workflow.execution_profile.timeframe
+        workflow_run = await self._workflow_engine.run(
+            workflow,
+            inputs={},
+            variables=variables,
         )
-        signal_id = f"signal-{deployment['deployment_id']}-{trade_candidate['signalNodeId']}"
-        intent_id = f"intent-{deployment['deployment_id']}-{trade_candidate['signalNodeId']}"
-        correlation_id = f"spec-corr-{deployment['deployment_id']}-{trade_candidate['signalNodeId']}"
-        if not await self.repository.runtime_event_exists(
-            trace_type="signal",
-            trace_id=signal_id,
-            event_name="signal.generated",
-        ):
+        evaluation_payload = {
+            "deploymentId": int(deployment["deployment_id"]),
+            "workflowId": workflow.workflow_id,
+            "status": workflow_run.status,
+            "signalCount": len(self._extract_signal_list(workflow_run.output if isinstance(workflow_run.output, Mapping) else None)),
+            "error": workflow_run.error,
+        }
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            run_id=run_id,
+            event_scope="runtime",
+            event_type="deployment",
+            event_name="workflow.evaluated",
+            trace_type="workflow",
+            trace_id=f"workflow:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
+            severity="info" if workflow_run.status == "completed" else "error",
+            payload=evaluation_payload,
+        )
+        if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
+            return
+        signals = self._extract_signal_list(workflow_run.output)
+        if not signals:
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="signal",
+                event_name="signal.not_generated",
+                trace_type="signal",
+                trace_id=f"signal:none:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
+                severity="info",
+                payload={"deploymentId": int(deployment["deployment_id"]), "workflowId": workflow.workflow_id},
+            )
+            return
+
+        signal_node_id = self._resolve_signal_node_id(bundle)
+        risk_rule_id = next(
+            (
+                rule.rule_id
+                for rule in bundle.normalized_spec.risk_management_spec.strategy_rules
+            ),
+            None,
+        )
+        for signal in signals:
+            side = self._normalize_signal_action(signal.get("action"))
+            symbol = str(
+                signal.get("symbol")
+                or self._resolve_deployment_symbol(bundle, deployment.get("symbol_override"))
+                or ""
+            ).strip().upper()
+            if not side or not symbol:
+                continue
+            quantity = self._resolve_runtime_quantity(deployment, signal)
+            order_type = self._normalize_order_type(
+                dict(deployment.get("runtime_override") or {}).get("orderType")
+                or signal.get("executionTarget")
+            )
+            position_group = await self._ensure_position_group(
+                deployment,
+                symbol=symbol,
+                signal_node_id=signal_node_id,
+            )
+            signal_stamp = hashlib.sha1(
+                json.dumps(
+                    {
+                        "symbol": symbol,
+                        "side": side,
+                        "timestamp": signal.get("timestamp"),
+                        "reason": signal.get("reason"),
+                        "price": signal.get("entryPrice") or signal.get("price"),
+                    },
+                    sort_keys=True,
+                    ensure_ascii=False,
+                    default=str,
+                ).encode("utf-8")
+            ).hexdigest()[:12]
+            signal_id = f"signal-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            intent_id = f"intent-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            correlation_id = f"spec-corr-{deployment['deployment_id']}-{signal_node_id}-{signal_stamp}"
+            if await self.repository.runtime_event_exists(
+                trace_type="signal",
+                trace_id=signal_id,
+                event_name="signal.generated",
+            ):
+                continue
             signal_payload = TradeSignal(
                 signalId=signal_id,
-                symbol=str(trade_candidate["symbol"]),
-                action=str(trade_candidate["side"]),
-                confidence=1.0,
-                timeframe=trade_candidate.get("timeframe"),
-                ts=datetime.now(timezone.utc).isoformat(),
-                reason="strategy_spec runtime bootstrap signal",
+                symbol=symbol,
+                action=side.lower(),
+                confidence=self._coerce_positive_float(signal.get("confidence"), 0.5),
+                timeframe=workflow.execution_profile.timeframe,
+                ts=str(signal.get("timestamp") or datetime.now(timezone.utc).isoformat()),
+                reason=str(signal.get("reason") or "strategy_spec_workflow_signal"),
                 features={"deploymentId": int(deployment["deployment_id"])},
                 trace={
                     "strategyId": str(deployment["package_key"]),
                     "correlationId": correlation_id,
                     "runId": run_id,
-                    "nodeId": str(trade_candidate["signalNodeId"]),
+                    "nodeId": signal_node_id,
                 },
                 metadata={"packageId": int(deployment["package_id"])},
             ).model_dump(by_alias=True, mode="json")
@@ -447,17 +602,79 @@ class StrategySpecService:
                 event_name="signal.generated",
                 trace_type="signal",
                 trace_id=signal_id,
-                node_id=str(trade_candidate["signalNodeId"]),
+                node_id=signal_node_id,
                 position_group_id=int(position_group["position_group_id"]),
                 correlation_id=correlation_id,
                 severity="info",
                 payload=signal_payload,
             )
-        if not await self.repository.runtime_event_exists(
-            trace_type="risk",
-            trace_id=intent_id,
-            event_name="risk.checked",
-        ):
+            package_name = str(
+                deployment.get("package_name")
+                or deployment.get("name")
+                or deployment.get("package_key")
+                or ""
+            ).strip() or None
+            risk_payload: dict[str, Any] = {
+                "deploymentId": int(deployment["deployment_id"]),
+                "symbol": symbol,
+                "side": side.lower(),
+                "quantity": quantity,
+                "ruleId": risk_rule_id,
+            }
+            if self._risk_client is None:
+                risk_payload.update(
+                    {
+                        "riskDecision": "ERROR",
+                        "reason": "risk client is not configured",
+                    }
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.checked",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload=risk_payload,
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={"reason": "risk client is not configured"},
+                )
+                continue
+            risk_decision = await self._risk_client.evaluate_order(
+                OrderEvaluationRequest(
+                    symbol=symbol,
+                    side=side.upper(),
+                    quantity=quantity,
+                )
+            )
+            risk_payload.update(
+                {
+                    "riskDecision": "ALLOW" if risk_decision.permitted else "BLOCK",
+                    "reason": risk_decision.reason,
+                    "events": [event.model_dump(mode="json") for event in risk_decision.events],
+                }
+            )
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
                 version_id=int(deployment["version_id"]),
@@ -468,118 +685,127 @@ class StrategySpecService:
                 event_name="risk.checked",
                 trace_type="risk",
                 trace_id=intent_id,
-                node_id=str(trade_candidate["signalNodeId"]),
+                node_id=signal_node_id,
+                position_group_id=int(position_group["position_group_id"]),
+                correlation_id=correlation_id,
+                severity="info" if risk_decision.permitted else "warning",
+                payload=risk_payload,
+            )
+            if not risk_decision.permitted:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_blocked",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload={
+                        "reason": risk_decision.reason,
+                        "events": risk_payload["events"],
+                    },
+                )
+                continue
+            intent_payload = OrderIntent(
+                intentId=intent_id,
+                symbol=symbol,
+                side=side.lower(),
+                quantity=quantity,
+                orderType=order_type,
+                ts=str(signal.get("timestamp") or datetime.now(timezone.utc).isoformat()),
+                source="studio",
+                trace={
+                    "strategyId": str(deployment["package_key"]),
+                    "correlationId": correlation_id,
+                    "runId": run_id,
+                    "nodeId": signal_node_id,
+                },
+                metadata={
+                    "packageId": int(deployment["package_id"]),
+                    "packageVersionId": int(deployment["version_id"]),
+                    "deploymentId": int(deployment["deployment_id"]),
+                    "positionGroupId": int(position_group["position_group_id"]),
+                    "signalNodeId": signal_node_id,
+                    "intentType": "ENTRY",
+                    "eeRuleId": risk_rule_id,
+                    "pricingPolicy": "DIRECT_MARKET",
+                    "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
+                    "strategyName": package_name,
+                },
+            ).model_dump(by_alias=True, mode="json")
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=int(deployment["deployment_id"]),
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="order",
+                event_name="order.intent.submitted",
+                trace_type="order_intent",
+                trace_id=intent_id,
+                node_id=signal_node_id,
                 position_group_id=int(position_group["position_group_id"]),
                 correlation_id=correlation_id,
                 severity="info",
-                payload={
-                    "deploymentId": int(deployment["deployment_id"]),
-                    "symbol": trade_candidate["symbol"],
-                    "side": trade_candidate["side"],
-                    "quantity": trade_candidate["quantity"],
-                    "ruleId": trade_candidate.get("riskRuleId"),
-                    "riskDecision": "ALLOW",
+                payload=intent_payload,
+            )
+            if self._orders_client is None:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload={"reason": "orders client is not configured"},
+                )
+                continue
+            try:
+                command = await self._orders_client.submit_order_intent(intent_payload)
+            except OrderServiceError as exc:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_failed",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={"reason": str(exc)},
+                )
+                continue
+            order = command.order
+            await self.repository.update_position_group_snapshot(
+                int(position_group["position_group_id"]),
+                status="open",
+                net_quantity=float(order.filled_quantity or order.quantity or quantity),
+                realized_pnl=float(order.realized_pnl or 0.0) if order.realized_pnl is not None else 0.0,
+                unrealized_pnl=float(order.unrealized_pnl or 0.0) if order.unrealized_pnl is not None else 0.0,
+                entry_order_id=int(order.id),
+                metadata={
+                    "signalNodeId": signal_node_id,
+                    "lastIntentId": intent_id,
                 },
             )
-        if await self.repository.runtime_event_exists(
-            trace_type="order_intent",
-            trace_id=intent_id,
-            event_name="order.intent.submitted",
-        ):
-            return
-        intent_payload = OrderIntent(
-            intentId=intent_id,
-            symbol=str(trade_candidate["symbol"]),
-            side=str(trade_candidate["side"]),
-            quantity=float(trade_candidate["quantity"]),
-            orderType=str(trade_candidate["orderType"]),
-            ts=datetime.now(timezone.utc).isoformat(),
-            source="studio",
-            trace={
-                "strategyId": str(deployment["package_key"]),
-                "correlationId": correlation_id,
-                "runId": run_id,
-                "nodeId": str(trade_candidate["signalNodeId"]),
-            },
-            metadata={
-                "packageId": int(deployment["package_id"]),
-                "packageVersionId": int(deployment["version_id"]),
-                "deploymentId": int(deployment["deployment_id"]),
-                "positionGroupId": int(position_group["position_group_id"]),
-                "signalNodeId": str(trade_candidate["signalNodeId"]),
-                "intentType": "ENTRY",
-                "eeRuleId": trade_candidate.get("riskRuleId"),
-                "pricingPolicy": "DIRECT_MARKET",
-                "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
-            },
-        ).model_dump(by_alias=True, mode="json")
-        await self.repository.record_event(
-            package_id=int(deployment["package_id"]),
-            version_id=int(deployment["version_id"]),
-            deployment_id=int(deployment["deployment_id"]),
-            run_id=run_id,
-            event_scope="runtime",
-            event_type="order",
-            event_name="order.intent.submitted",
-            trace_type="order_intent",
-            trace_id=intent_id,
-            node_id=str(trade_candidate["signalNodeId"]),
-            position_group_id=int(position_group["position_group_id"]),
-            correlation_id=correlation_id,
-            severity="info",
-            payload=intent_payload,
-        )
-        if self._orders_client is None:
-            await self.repository.record_event(
-                package_id=int(deployment["package_id"]),
-                version_id=int(deployment["version_id"]),
-                deployment_id=int(deployment["deployment_id"]),
-                run_id=run_id,
-                event_scope="order",
-                event_type="order",
-                event_name="order.submit_skipped",
-                trace_type="order_intent",
-                trace_id=intent_id,
-                node_id=str(trade_candidate["signalNodeId"]),
-                position_group_id=int(position_group["position_group_id"]),
-                correlation_id=correlation_id,
-                severity="warning",
-                payload={"reason": "orders client is not configured"},
-            )
-            return
-        try:
-            command = await self._orders_client.submit_order_intent(intent_payload)
-        except OrderServiceError as exc:
-            await self.repository.record_event(
-                package_id=int(deployment["package_id"]),
-                version_id=int(deployment["version_id"]),
-                deployment_id=int(deployment["deployment_id"]),
-                run_id=run_id,
-                event_scope="order",
-                event_type="order",
-                event_name="order.submit_failed",
-                trace_type="order_intent",
-                trace_id=intent_id,
-                node_id=str(trade_candidate["signalNodeId"]),
-                position_group_id=int(position_group["position_group_id"]),
-                correlation_id=correlation_id,
-                severity="error",
-                payload={"reason": str(exc)},
-            )
-            return
-        order = command.order
-        await self.repository.update_position_group_snapshot(
-            int(position_group["position_group_id"]),
-            status="open",
-            net_quantity=float(order.filled_quantity or order.quantity or trade_candidate["quantity"]),
-            realized_pnl=float(order.realized_pnl or 0.0) if order.realized_pnl is not None else 0.0,
-            unrealized_pnl=float(order.unrealized_pnl or 0.0) if order.unrealized_pnl is not None else 0.0,
-            entry_order_id=int(order.id),
-            metadata={
-                "signalNodeId": str(trade_candidate["signalNodeId"]),
-                "lastIntentId": intent_id,
-            },
-        )
 
     async def _ensure_runtime_projection(
         self,

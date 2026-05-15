@@ -15,6 +15,7 @@ from src.app_logging.environment import build_logging_config
 from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_middleware import install_audit_http_middleware
+from src.common.market_data.api import MarketDataServiceClient
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRestConfig,
@@ -29,8 +30,9 @@ from src.redis_client.service_registry import (
     ServiceRegistrationConfig,
 )
 from src.redis_client.settings import RedisSettings
-from src.server.discovery import RedisServiceDiscovery, build_service_url
+from src.server.discovery import ServiceDiscoveryError, RedisServiceDiscovery, build_service_url
 from src.server.orders import OrderServiceClient
+from src.server.risk import RiskServiceClient
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 from src.common.env_shared import parse_env_file
@@ -215,6 +217,7 @@ def create_app(
         app.state.service_registrar = None
         app.state.service_discovery = None
         app.state.orders_client = None
+        app.state.risk_client = None
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
 
@@ -304,10 +307,56 @@ def create_app(
             orders_client.set_base_url_resolver(_resolve_orders_base_url)
         app.state.orders_client = orders_client
 
+        risk_client: RiskServiceClient | None = None
+        risk_base_url = (settings.risk_service_url or "").strip() or None
+        if risk_base_url:
+            risk_client = RiskServiceClient(
+                risk_base_url,
+                timeout=settings.risk_request_timeout,
+            )
+        elif service_discovery is not None:
+            risk_client = RiskServiceClient(
+                "http://risk-service:8103",
+                timeout=settings.risk_request_timeout,
+            )
+
+            async def _resolve_risk_base_url() -> str | None:
+                instance = await service_discovery.get_service("risk")
+                resolved = build_service_url(instance)
+                return (resolved or "").strip().rstrip("/") or None
+
+            risk_client.set_base_url_resolver(_resolve_risk_base_url)
+        app.state.risk_client = risk_client
+
+        market_data_client: MarketDataServiceClient | None = None
+        if service_discovery is not None:
+            async def _resolve_market_data_base_url() -> str | None:
+                try:
+                    instance = await service_discovery.get_service("market-data")
+                except ServiceDiscoveryError:
+                    LOGGER.warning(
+                        "Failed to resolve market-data service via discovery",
+                        exc_info=True,
+                    )
+                    return None
+                return build_service_url(instance)
+
+            try:
+                market_data_client = MarketDataServiceClient(
+                    "",
+                    timeout=10.0,
+                    base_url_resolver=_resolve_market_data_base_url,
+                )
+            except Exception:
+                LOGGER.exception("Failed to initialize Strategy Spec market data client")
+        app.state.market_data_client = market_data_client
+
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,
             cloud_base_url=settings.cloud_base_url,
             orders_client=orders_client,
+            risk_client=risk_client,
+            market_data_client=market_data_client,
             runtime_heartbeat_interval_seconds=settings.runtime_heartbeat_interval_seconds,
         )
         if repository is not None:
@@ -327,6 +376,10 @@ def create_app(
             await service.shutdown()
         if orders_client is not None:
             await orders_client.aclose()
+        if risk_client is not None:
+            await risk_client.aclose()
+        if market_data_client is not None:
+            await market_data_client.aclose()
         if redis_manager is not None:
             await redis_manager.close()
         if database_engine is not None:

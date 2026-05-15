@@ -58,6 +58,7 @@ class StrategySpecPackageSummary(BaseModel):
     lifecycle_status: str = Field(alias="lifecycleStatus")
     source_type: str = Field(alias="sourceType")
     latest_version_id: int | None = Field(default=None, alias="latestVersionId")
+    latest_version_no: int | None = Field(default=None, alias="latestVersionNo")
     latest_version_label: str | None = Field(default=None, alias="latestVersionLabel")
     latest_spec_hash: str | None = Field(default=None, alias="latestSpecHash")
     created_at: str | None = Field(default=None, alias="createdAt")
@@ -264,6 +265,9 @@ class StrategySpecDeploymentSummary(BaseModel):
     package_id: int = Field(alias="packageId")
     version_id: int = Field(alias="versionId")
     package_key: str = Field(alias="packageKey")
+    package_name: str = Field(alias="packageName")
+    deployment_version: int = Field(alias="deploymentVersion")
+    version_no: int = Field(alias="versionNo")
     version_label: str = Field(alias="versionLabel")
     runtime_profile_key: str = Field(alias="runtimeProfileKey")
     status: str

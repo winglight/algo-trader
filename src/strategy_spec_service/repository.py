@@ -102,6 +102,7 @@ class StrategySpecRepository(BaseRepository):
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 package_id BIGINT UNSIGNED NOT NULL,
                 version_id BIGINT UNSIGNED NOT NULL,
+                deployment_version INT NOT NULL DEFAULT 1,
                 runtime_profile_key VARCHAR(128) NOT NULL,
                 status VARCHAR(32) NOT NULL DEFAULT 'draft',
                 run_id VARCHAR(64) NULL,
@@ -208,6 +209,7 @@ class StrategySpecRepository(BaseRepository):
         await self._ensure_table_columns(
             "strategy_deployments",
             {
+                "deployment_version": "INT NOT NULL DEFAULT 1",
                 "run_id": "VARCHAR(64) NULL",
                 "runtime_state_json": "LONGTEXT NULL",
                 "subscription_bindings_json": "LONGTEXT NULL",
@@ -426,6 +428,7 @@ class StrategySpecRepository(BaseRepository):
                 p.created_at,
                 p.updated_at,
                 v.id AS latest_version_id,
+                v.version_no AS latest_version_no,
                 v.version_label AS latest_version_label,
                 v.spec_hash AS latest_spec_hash
             FROM strategy_packages p
@@ -451,6 +454,7 @@ class StrategySpecRepository(BaseRepository):
                 p.created_at,
                 p.updated_at,
                 v.id AS latest_version_id,
+                v.version_no AS latest_version_no,
                 v.version_label AS latest_version_label,
                 v.spec_hash AS latest_spec_hash
             FROM strategy_packages p
@@ -477,6 +481,7 @@ class StrategySpecRepository(BaseRepository):
                 p.created_at,
                 p.updated_at,
                 v.id AS latest_version_id,
+                v.version_no AS latest_version_no,
                 v.version_label AS latest_version_label,
                 v.spec_hash AS latest_spec_hash
             FROM strategy_packages p
@@ -772,6 +777,7 @@ class StrategySpecRepository(BaseRepository):
             "lifecycle_status": str(row["lifecycle_status"]),
             "source_type": str(row["source_type"]),
             "latest_version_id": int(row["latest_version_id"]) if row.get("latest_version_id") is not None else None,
+            "latest_version_no": int(row["latest_version_no"]) if row.get("latest_version_no") is not None else None,
             "latest_version_label": row.get("latest_version_label"),
             "latest_spec_hash": row.get("latest_spec_hash"),
             "created_at": self._stringify_datetime(row.get("created_at")),
@@ -823,7 +829,10 @@ class StrategySpecRepository(BaseRepository):
                 d.id,
                 d.package_id,
                 d.version_id,
+                d.deployment_version,
                 p.package_key,
+                p.name AS package_name,
+                v.version_no,
                 v.version_label,
                 d.runtime_profile_key,
                 d.status,
@@ -854,7 +863,10 @@ class StrategySpecRepository(BaseRepository):
                 d.id,
                 d.package_id,
                 d.version_id,
+                d.deployment_version,
                 p.package_key,
+                p.name AS package_name,
+                v.version_no,
                 v.version_label,
                 d.runtime_profile_key,
                 d.status,
@@ -942,6 +954,7 @@ class StrategySpecRepository(BaseRepository):
                 subscription_bindings_json = ?,
                 compatibility_snapshot_json = ?,
                 deployment_validation_json = ?,
+                deployment_version = COALESCE(deployment_version, 1) + 1,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
@@ -1033,7 +1046,10 @@ class StrategySpecRepository(BaseRepository):
             "deployment_id": int(row["id"]),
             "package_id": int(row["package_id"]),
             "version_id": int(row["version_id"]),
+            "deployment_version": int(row["deployment_version"]) if row.get("deployment_version") is not None else 1,
             "package_key": str(row["package_key"]),
+            "package_name": str(row["package_name"]),
+            "version_no": int(row["version_no"]),
             "version_label": str(row["version_label"]),
             "runtime_profile_key": str(row["runtime_profile_key"]),
             "status": str(row["status"]),

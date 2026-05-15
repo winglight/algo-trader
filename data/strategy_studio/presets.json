@@ -1181,8 +1181,8 @@
       },
       "source": null,
       "createdBy": null,
-      "updatedAt": "2026-05-01T15:17:48.920632+00:00",
-      "installCount": 2
+      "updatedAt": "2026-05-14T14:04:59.675055+00:00",
+      "installCount": 3
     },
     {
       "presetId": "combined_rsi_pivot_reversal_mnq_5m",
@@ -1532,8 +1532,8 @@
       },
       "source": "agent",
       "createdBy": null,
-      "updatedAt": "2026-05-07T08:56:53.884987+00:00",
-      "installCount": 1
+      "updatedAt": "2026-05-14T11:59:23.737106+00:00",
+      "installCount": 2
     },
     {
       "presetId": "mnq_5m_buy_the_dip_mean_reversion",
@@ -1944,5 +1944,5 @@
       "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-14T09:03:30.594203+00:00"
+  "updatedAt": "2026-05-15T00:38:49.318460+00:00"
 }
