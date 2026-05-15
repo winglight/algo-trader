@@ -74,3 +74,9 @@ def test_stop_loss_trigger_is_not_misclassified_by_exit_config_take_profit_field
     payload = service._resolve_order_display_payload(order)
 
     assert payload["display_action_label"] == "退出-止损"
+
+
+def test_studio_runtime_orders_are_treated_as_strategy_orders() -> None:
+    service = _build_service()
+
+    assert service._normalise_runtime_order_source("studio") is OrderSource.STRATEGY

@@ -48,6 +48,8 @@ class StrategySpecServiceSettings:
     service_discovery_registry_key: str = "services:registry"
     orders_service_url: str | None = None
     orders_request_timeout: float = 10.0
+    risk_service_url: str | None = None
+    risk_request_timeout: float = 10.0
     runtime_heartbeat_interval_seconds: float = 15.0
 
 
@@ -111,6 +113,8 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
         "ORDERS_SERVICE_URL": defaults.orders_service_url or "",
         "ORDERS_SERVICE_TIMEOUT": str(defaults.orders_request_timeout),
+        "RISK_SERVICE_URL": defaults.risk_service_url or "",
+        "RISK_SERVICE_TIMEOUT": str(defaults.risk_request_timeout),
         "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": str(
             defaults.runtime_heartbeat_interval_seconds
         ),
@@ -225,6 +229,13 @@ def load_strategy_spec_service_settings(
             env_map.get(
                 "ORDERS_SERVICE_TIMEOUT",
                 str(defaults.orders_request_timeout),
+            )
+        ),
+        risk_service_url=(env_map.get("RISK_SERVICE_URL") or "").strip() or None,
+        risk_request_timeout=float(
+            env_map.get(
+                "RISK_SERVICE_TIMEOUT",
+                str(defaults.risk_request_timeout),
             )
         ),
         runtime_heartbeat_interval_seconds=float(

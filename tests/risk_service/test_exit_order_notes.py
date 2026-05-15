@@ -53,3 +53,40 @@ def test_strategy_exit_submission_includes_trigger_message_and_threshold_metadat
     assert metadata.get("stop_threshold") == 2627.2168571428574
     assert metadata.get("atr_value") == 2.5071428571428567
 
+
+def test_stock_exit_submission_routes_via_smart_and_preserves_primary_exchange() -> None:
+    service = RiskService(RiskServiceSettings())
+    action = RiskAction(
+        action=RiskActionType.CLOSE_POSITION,
+        symbol="SPY",
+        side=OrderSide.SELL,
+        quantity=10.0,
+        description="Exit position due to risk rule",
+    )
+    event = RiskEvent(
+        rule_id="spy-exit",
+        symbol="SPY",
+        message="Position 301.00 breaches net limit 50.00",
+        level=RiskEventLevel.CRITICAL,
+        created_at=datetime.now(timezone.utc),
+        metrics={"position": 301.0},
+        actions=(action,),
+    )
+
+    position = type(
+        "Position",
+        (),
+        {
+            "account": "DU123",
+            "sec_type": "STK",
+            "exchange": "ARCA",
+            "currency": "USD",
+            "avg_cost": 740.0,
+        },
+    )()
+
+    submission = service._build_order_submission(event, action, position=position)
+
+    assert submission is not None
+    assert submission.exchange == "SMART"
+    assert submission.primary_exchange == "ARCA"

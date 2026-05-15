@@ -1098,7 +1098,7 @@ class OrderExecutionService:
     def _normalise_runtime_order_source(self, source: str | None) -> OrderSource | None:
         text = str(source or "").strip().lower()
         if text == "studio":
-            return OrderSource.SYSTEM
+            return OrderSource.STRATEGY
         return self._normalise_order_source(text or None)
 
     @staticmethod
