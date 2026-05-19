@@ -611,8 +611,6 @@ class StrategyStudioWorkspaceStore:
         remaining = [item for item in workspace.workflow_definitions if item.workflow_id != workflow_id]
         if len(remaining) == len(workspace.workflow_definitions):
             return False
-        if not remaining:
-            return False
         workflow_runs = {
             run_id: run
             for run_id, run in workspace.workflow_runs.items()
@@ -621,7 +619,7 @@ class StrategyStudioWorkspaceStore:
         workspace.workflow_definitions = remaining
         workspace.workflow_runs = workflow_runs
         if workspace.selected_workflow_id == workflow_id:
-            workspace.selected_workflow_id = remaining[0].workflow_id
+            workspace.selected_workflow_id = remaining[0].workflow_id if remaining else None
         await self.save_workspace(workspace)
         return True
 

@@ -244,6 +244,7 @@ def _default_runtime_profiles() -> list[StrategySpecRuntimeProfile]:
                 "feature.indicator_pack",
                 "analysis.market_regime",
                 "analysis.news_sentiment",
+                "strategy.trend_tracker",
                 "signal.rule_engine",
                 "signal.trade_plan",
                 "execution.trade_signal_batch",
@@ -909,9 +910,13 @@ class StrategyStudioService:
         clone_from_workflow_id: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
         workspace = self._workspace_store.get_workspace()
-        base_workflow = workspace.workflow_definitions[0] if workspace.workflow_definitions else StrategyStudioWorkflowDefinition(
-            workflowId=f"workflow-{uuid4().hex[:10]}",
-            name=name.strip() if isinstance(name, str) and name.strip() else "Untitled Workflow",
+        base_workflow = (
+            workspace.workflow_definitions[0].model_copy(deep=True)
+            if workspace.workflow_definitions
+            else StrategyStudioWorkflowDefinition(
+                workflowId=f"workflow-{uuid4().hex[:10]}",
+                name=name.strip() if isinstance(name, str) and name.strip() else "Untitled Workflow",
+            )
         )
         if clone_from_workflow_id:
             _, cloned_workflow = self._find_workflow(clone_from_workflow_id)
