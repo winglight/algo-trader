@@ -253,6 +253,7 @@ class StrategySpecDeploymentCreateRequest(BaseModel):
 class StrategySpecDeploymentUpdateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
+    version_id: int | None = Field(default=None, alias="versionId")
     runtime_profile_key: str | None = Field(default=None, alias="runtimeProfileKey")
     symbol_override: str | None = Field(default=None, alias="symbolOverride")
     runtime_override: dict[str, object] | None = Field(default=None, alias="runtimeOverride")

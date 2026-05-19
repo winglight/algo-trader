@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.common.market_data.api import MarketDataServiceResponseError
 from src.server.risk import OrderEvaluationResponse
 from src.strategy_spec_service.service import StrategySpecService
 
@@ -285,3 +286,64 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     assert len(workflow_runs) == 2
     assert workflow_runs[1]["eventTimestamp"] == "2026-05-19T01:10:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> None:
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 8,
+        "version_id": 8,
+        "package_key": "pkg-key",
+        "package_name": "No Latest Bar Yet",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=SimpleNamespace(),
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    async def _fetch_latest_bar(*_args, **_kwargs):
+        raise MarketDataServiceResponseError(404, "No bar data available for symbol")
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(status="completed", error=None, output={"signals": []})
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._workflow_engine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._market_data_client.fetch_latest_bar = _fetch_latest_bar  # type: ignore[attr-defined]
+
+    await service._run_deployment_once(8)
+
+    assert workflow_runs == []
+    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None

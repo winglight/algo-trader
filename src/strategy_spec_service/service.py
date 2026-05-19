@@ -28,6 +28,7 @@ from src.common.schemas import (
     compute_strategy_spec_hash,
 )
 from src.common.market_data.api import MarketDataServiceClient
+from src.common.market_data.api import MarketDataServiceResponseError
 from src.server.orders import OrderServiceClient, OrderServiceError
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.strategy_service.stage_graph.runtime import StageGraphExecutionContext, StageGraphRuntime
@@ -353,6 +354,46 @@ class StrategySpecService:
             return default
         return parsed if parsed > 0 else default
 
+    @classmethod
+    def _normalize_runtime_override(cls, value: Mapping[str, Any] | None) -> dict[str, Any]:
+        raw = dict(value or {})
+        normalized: dict[str, Any] = {}
+        quantity_value = raw.get("quantity")
+        if quantity_value is None:
+            quantity_value = raw.get("amount")
+        if quantity_value is None:
+            quantity_value = raw.get("orderQuantity")
+        if quantity_value is None:
+            quantity_value = raw.get("defaultQuantity")
+        if quantity_value is not None:
+            normalized["quantity"] = cls._coerce_positive_float(quantity_value, 1.0)
+        cooldown_value = raw.get("cooldownSeconds")
+        if cooldown_value is None:
+            cooldown_value = raw.get("cooldown_seconds")
+        if cooldown_value is None:
+            cooldown_value = raw.get("entryCooldownSeconds")
+        if cooldown_value is None:
+            cooldown_value = raw.get("entry_cooldown_seconds")
+        if cooldown_value is not None:
+            normalized["cooldownSeconds"] = max(0.0, cls._coerce_positive_float(cooldown_value, _DEFAULT_ENTRY_COOLDOWN_SECONDS))
+        if "orderType" in raw:
+            normalized["orderType"] = cls._normalize_order_type(raw.get("orderType"))
+        for key, item in raw.items():
+            if key in {
+                "amount",
+                "quantity",
+                "orderQuantity",
+                "defaultQuantity",
+                "cooldownSeconds",
+                "cooldown_seconds",
+                "entryCooldownSeconds",
+                "entry_cooldown_seconds",
+                "orderType",
+            }:
+                continue
+            normalized[key] = item
+        return normalized
+
     @staticmethod
     def _normalize_signal_action(value: Any) -> str | None:
         text = str(value or "").strip().upper()
@@ -374,24 +415,19 @@ class StrategySpecService:
         deployment: dict[str, Any],
         signal: Mapping[str, Any] | None = None,
     ) -> float:
-        runtime_override = dict(deployment.get("runtime_override") or {})
+        runtime_override = self._normalize_runtime_override(deployment.get("runtime_override"))
         return self._coerce_positive_float(
-            runtime_override.get("amount")
-            or runtime_override.get("quantity")
-            or runtime_override.get("orderQuantity"),
+            runtime_override.get("quantity"),
             1.0,
         )
 
     @staticmethod
     def _resolve_entry_cooldown_seconds(deployment: dict[str, Any]) -> float:
-        runtime_override = dict(deployment.get("runtime_override") or {})
+        runtime_override = StrategySpecService._normalize_runtime_override(deployment.get("runtime_override"))
         return max(
             0.0,
             StrategySpecService._coerce_positive_float(
-                runtime_override.get("cooldownSeconds")
-                or runtime_override.get("cooldown_seconds")
-                or runtime_override.get("entryCooldownSeconds")
-                or runtime_override.get("entry_cooldown_seconds"),
+                runtime_override.get("cooldownSeconds"),
                 _DEFAULT_ENTRY_COOLDOWN_SECONDS,
             ),
         )
@@ -496,11 +532,25 @@ class StrategySpecService:
             symbol = str(binding.get("symbol") or "").strip().upper()
             if not subscription_id or not symbol:
                 continue
-            latest_bar = await self._market_data_client.fetch_latest_bar(
-                symbol,
-                subscription_id=subscription_id,
-                force_refresh=False,
-            )
+            try:
+                latest_bar = await self._market_data_client.fetch_latest_bar(
+                    symbol,
+                    subscription_id=subscription_id,
+                    force_refresh=False,
+                )
+            except MarketDataServiceResponseError as exc:
+                if exc.status_code == 404:
+                    LOGGER.info(
+                        "Skipping strategy spec trigger because no latest bar is available yet",
+                        extra={
+                            "deployment_id": deployment.get("deployment_id"),
+                            "subscription_id": subscription_id,
+                            "symbol": symbol,
+                            "timeframe": binding.get("timeframe"),
+                        },
+                    )
+                    continue
+                raise
             latest_at = latest_bar.timestamp
             if latest_at is None:
                 continue
@@ -1623,6 +1673,7 @@ class StrategySpecService:
         if version is None or int(version["package_id"]) != request.package_id:
             raise ValueError("version does not belong to package")
         bundle = await self._get_version_bundle_or_raise(request.version_id)
+        runtime_override = self._normalize_runtime_override(request.runtime_override)
         run_id = f"spec-deployment-{uuid.uuid4().hex[:12]}"
         subscription_bindings = self._build_subscription_bindings(
             bundle,
@@ -1645,7 +1696,7 @@ class StrategySpecService:
             runtime_profile_key=request.runtime_profile_key,
             run_id=run_id,
             symbol_override=request.symbol_override,
-            runtime_override=request.runtime_override,
+            runtime_override=runtime_override,
             runtime_state=runtime_state,
             subscription_bindings=subscription_bindings,
             compatibility_snapshot={
@@ -1656,7 +1707,7 @@ class StrategySpecService:
             deployment_validation={
                 "ok": True,
                 "symbolOverride": request.symbol_override,
-                "runtimeOverride": request.runtime_override,
+                "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
             },
         )
@@ -1716,17 +1767,21 @@ class StrategySpecService:
         )
         if not runtime_profile_key:
             raise ValueError("runtimeProfileKey is required")
+        version_id = request.version_id if request.version_id is not None else int(current["version_id"])
+        version = await self.repository.get_version(version_id)
+        if version is None or int(version["package_id"]) != int(current["package_id"]):
+            raise ValueError("version does not belong to package")
         symbol_override = (
             request.symbol_override.strip() or None
             if request.symbol_override is not None
             else current.get("symbol_override")
         )
         runtime_override = (
-            dict(request.runtime_override)
+            self._normalize_runtime_override(request.runtime_override)
             if request.runtime_override is not None
-            else dict(current.get("runtime_override") or {})
+            else self._normalize_runtime_override(current.get("runtime_override"))
         )
-        bundle = await self._get_version_bundle_or_raise(int(current["version_id"]))
+        bundle = await self._get_version_bundle_or_raise(version_id)
         subscription_bindings = self._build_subscription_bindings(
             bundle,
             current,
@@ -1746,6 +1801,7 @@ class StrategySpecService:
         )
         row = await self.repository.update_deployment(
             deployment_id,
+            version_id=version_id,
             runtime_profile_key=runtime_profile_key,
             symbol_override=symbol_override,
             runtime_override=runtime_override,
@@ -1758,6 +1814,7 @@ class StrategySpecService:
             },
             deployment_validation={
                 "ok": True,
+                "versionId": version_id,
                 "symbolOverride": symbol_override,
                 "runtimeOverride": runtime_override,
                 "subscriptionBindings": subscription_bindings,
@@ -1777,6 +1834,7 @@ class StrategySpecService:
             severity="info",
             payload={
                 "deploymentId": deployment_id,
+                "versionId": version_id,
                 "runtimeProfileKey": runtime_profile_key,
                 "symbolOverride": symbol_override,
             },
