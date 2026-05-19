@@ -6,6 +6,7 @@ import pytest
 
 from src.orders.models import OrderSource
 from src.common.orders import OrderSide
+from src.risk.engine import PositionRiskContext
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
@@ -593,6 +594,81 @@ async def test_exit_engine_summary_resolves_trail_atr_targets_from_inherited_tem
     assert runtime["atr_value"] == pytest.approx(26.0)
     assert runtime["atr_timeframe"] == "15m"
     assert runtime["stop_loss_price"] == pytest.approx(29527.5)
-    assert runtime["take_profit_price"] == pytest.approx(29592.0)
+    assert runtime["take_profit_price"] == pytest.approx(29605.5)
     assert service._rule_uses_atr(rule) is True
     assert service._rule_atr_timeframe(rule) == "15m"
+
+
+@pytest.mark.asyncio
+async def test_exit_engine_summary_trail_atr_uses_trailing_state_for_prices() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MES",
+                    "position": 1,
+                    "avg_cost": 7453.5,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    await state_store.update_price({"symbol": "MES", "last": 7460.25})
+    state_store._atr_values["MES"] = {"5m": 6.7}
+
+    service = RiskService(RiskServiceSettings(), state_store=state_store)
+    rule = RiskRule(
+        id="mes:strategy_exit:trail",
+        symbol="MES",
+        enabled=True,
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","atr_timeframe":"5m",'
+            '"stop_loss_mode":"atr","take_profit_mode":"atr",'
+            '"stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    service.engine.upsert_rule(rule)
+    service.engine.evaluate_position(
+        PositionRiskContext(
+            symbol="MES",
+            quantity=1.0,
+            avg_cost=7453.5,
+            market_price=7460.25,
+            atr_value=6.7,
+        )
+    )
+
+    summary = await service.exit_engine_summary(symbol="MES", limit=20)
+    runtime = summary["items"][0]["runtime"]
+
+    assert runtime["stop_loss_price"] == pytest.approx(7453.55)
+    assert runtime["take_profit_price"] == pytest.approx(7473.65)
+
+
+@pytest.mark.asyncio
+async def test_active_atr_timeframe_matches_contract_symbol_by_root() -> None:
+    service = RiskService(RiskServiceSettings())
+    rule = RiskRule(
+        id="mnq:strategy_exit:trail",
+        symbol="MNQ",
+        enabled=True,
+        rule_type="strategy_exit",
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","atr_timeframe":"5m",'
+            '"stop_loss_mode":"atr","take_profit_mode":"atr",'
+            '"stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true}'
+        ),
+    )
+    service.engine.upsert_rule(rule)
+
+    assert service.active_atr_timeframe_for_symbol("MNQM26") == "5m"
+    assert service.atr_targets_for_symbol_and_source("MNQM26", "1m") == ("5m",)

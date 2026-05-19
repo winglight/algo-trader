@@ -15,6 +15,7 @@ from src.common.pricing_defaults import (
     resolve_crypto_future_multiplier,
 )
 from src.market_data.pricing import PriceNormalizationContext, PriceNormalizer
+from src.risk.models import extract_root_symbol
 
 
 __all__ = [
@@ -442,10 +443,23 @@ class RiskStateStore:
             atr_value = _calculate_atr(candidate_bars, lookback)
             if atr_value is None:
                 return None
-            atr_bucket = dict(self._atr_values.get(normalized_symbol, {}))
-            atr_bucket[target_token] = atr_value
-            self._atr_values[normalized_symbol] = atr_bucket
+            symbol_aliases = {normalized_symbol}
+            root_symbol = extract_root_symbol(normalized_symbol)
+            if root_symbol:
+                symbol_aliases.add(root_symbol)
+            for alias in symbol_aliases:
+                atr_bucket = dict(self._atr_values.get(alias, {}))
+                atr_bucket[target_token] = atr_value
+                self._atr_values[alias] = atr_bucket
             if target_token == "1d":
+                for alias in symbol_aliases:
+                    for key in self._price_symbol_index.get(alias, set()):
+                        price = self._prices.get(key)
+                        if price is not None:
+                            price.daily_atr = atr_value
+                    position = self._positions.get(alias)
+                    if position is not None:
+                        position.daily_atr = atr_value
                 for key in self._price_symbol_index.get(normalized_symbol, set()):
                     price = self._prices.get(key)
                     if price is not None:
@@ -505,7 +519,13 @@ class RiskStateStore:
             return None
         async with self._lock:
             bucket = self._atr_values.get(normalized_symbol, {})
-            return bucket.get(target_token)
+            value = bucket.get(target_token)
+            if value is not None:
+                return value
+            root_symbol = extract_root_symbol(normalized_symbol)
+            if root_symbol and root_symbol != normalized_symbol:
+                return self._atr_values.get(root_symbol, {}).get(target_token)
+            return None
 
     async def clear(self) -> None:
         async with self._lock:

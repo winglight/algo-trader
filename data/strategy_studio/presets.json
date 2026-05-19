@@ -1940,8 +1940,8 @@
       },
       "source": "agent",
       "createdBy": null,
-      "updatedAt": "2026-05-07T09:16:28.651514+00:00",
-      "installCount": 2
+      "updatedAt": "2026-05-19T02:32:06.886913+00:00",
+      "installCount": 3
     },
     {
       "presetId": "trendtracker_2_pro_mnq_5m_research",
@@ -2227,5 +2227,5 @@
       "installCount": 1
     }
   ],
-  "updatedAt": "2026-05-19T01:20:47.112770+00:00"
+  "updatedAt": "2026-05-19T02:32:06.886974+00:00"
 }

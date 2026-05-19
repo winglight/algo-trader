@@ -522,13 +522,12 @@ class RiskService:
         symbol: str,
         source_timeframe: str,
     ) -> tuple[str, ...]:
-        normalized_symbol = self._normalize_symbol(symbol)
         normalized_source = self._normalize_atr_timeframe(source_timeframe)
-        if normalized_symbol is None:
+        if not symbol:
             return tuple()
         targets: set[str] = set()
         for rule in self.engine.list_rules():
-            if not rule.enabled or self._normalize_symbol(rule.symbol) != normalized_symbol:
+            if not rule.enabled or not rule.matches(symbol):
                 continue
             target_timeframe = self._rule_atr_timeframe(rule)
             if target_timeframe is None:
@@ -542,14 +541,13 @@ class RiskService:
         return tuple(sorted(targets))
 
     def active_atr_timeframe_for_symbol(self, symbol: str) -> str | None:
-        normalized_symbol = self._normalize_symbol(symbol)
-        if normalized_symbol is None:
+        if not symbol:
             return None
         candidates = [
             rule
             for rule in self.engine.list_rules()
             if rule.enabled
-            and self._normalize_symbol(rule.symbol) == normalized_symbol
+            and rule.matches(symbol)
             and self._rule_atr_timeframe(rule) is not None
         ]
         if not candidates:
@@ -1316,10 +1314,16 @@ class RiskService:
                     peak = self._to_float(state.get("peak_price")) or market_price
                     peak_candidate = max(peak, market_price)
                     stop_price = max(entry_price - threshold, peak_candidate - threshold)
+                    trailing_take = self._to_float(state.get("trailing_take_profit_price"))
+                    if take_distance is not None:
+                        take_price = trailing_take or (peak_candidate + atr_value * take_distance)
                 else:
                     trough = self._to_float(state.get("trough_price")) or market_price
                     trough_candidate = min(trough, market_price)
                     stop_price = min(entry_price + threshold, trough_candidate + threshold)
+                    trailing_take = self._to_float(state.get("trailing_take_profit_price"))
+                    if take_distance is not None:
+                        take_price = trailing_take or (trough_candidate - atr_value * take_distance)
 
         return stop_price, take_price
 

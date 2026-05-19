@@ -1571,6 +1571,10 @@ class RiskEngine:
         if quantity > 0:
             if take_profit_threshold is not None:
                 take_profit_price = context.avg_cost + take_profit_threshold
+                state.trailing_take_profit_price = max(
+                    state.trailing_take_profit_price or take_profit_price,
+                    take_profit_price,
+                )
                 take_profit_triggered = price >= take_profit_price - tolerance
                 logger.debug(
                     "ATR trailing take-profit check | rule=%s symbol=%s side=long price=%s threshold_price=%s comparator='>=', threshold=%s triggered=%s",
@@ -1615,6 +1619,14 @@ class RiskEngine:
             entry_stop_price = context.avg_cost - threshold
             stop_price = max(entry_stop_price, peak - threshold)
             state.trailing_stop_price = stop_price
+            if take_profit_threshold is not None:
+                candidate_take_profit = peak + take_profit_threshold
+                current_take_profit = state.trailing_take_profit_price
+                if (
+                    current_take_profit is None
+                    or candidate_take_profit > current_take_profit + tolerance
+                ):
+                    state.trailing_take_profit_price = candidate_take_profit
             triggered = price <= stop_price + tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s entry_stop_price=%s comparator='<=', threshold=%s triggered=%s",
@@ -1650,6 +1662,10 @@ class RiskEngine:
         else:
             if take_profit_threshold is not None:
                 take_profit_price = context.avg_cost - take_profit_threshold
+                state.trailing_take_profit_price = min(
+                    state.trailing_take_profit_price or take_profit_price,
+                    take_profit_price,
+                )
                 take_profit_triggered = price <= take_profit_price + tolerance
                 logger.debug(
                     "ATR trailing take-profit check | rule=%s symbol=%s side=short price=%s threshold_price=%s comparator='<=', threshold=%s triggered=%s",
@@ -1694,6 +1710,14 @@ class RiskEngine:
             entry_stop_price = context.avg_cost + threshold
             stop_price = min(entry_stop_price, trough + threshold)
             state.trailing_stop_price = stop_price
+            if take_profit_threshold is not None:
+                candidate_take_profit = trough - take_profit_threshold
+                current_take_profit = state.trailing_take_profit_price
+                if (
+                    current_take_profit is None
+                    or candidate_take_profit < current_take_profit - tolerance
+                ):
+                    state.trailing_take_profit_price = candidate_take_profit
             triggered = price >= stop_price - tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s entry_stop_price=%s comparator='>=', threshold=%s triggered=%s",
@@ -1879,13 +1903,7 @@ class RiskEngine:
             if (rule.rule_type or "").strip().lower() == "strategy_exit":
                 config = self._extract_strategy_exit_config(rule.notes)
                 if config:
-                    exit_mode = self._to_text(config.get("exit_mode"))
-                    if exit_mode in {"trail_atr", "trailing_atr"}:
-                        raw_value = config.get("trailing_offset")
-                        if raw_value is None:
-                            raw_value = config.get("stop_loss_offset")
-                    else:
-                        raw_value = config.get("trailing_offset")
+                    raw_value = config.get("stop_loss_offset")
                     if raw_value is not None:
                         try:
                             candidate = float(raw_value)
