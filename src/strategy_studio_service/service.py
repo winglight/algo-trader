@@ -1246,26 +1246,60 @@ class StrategyStudioService:
         spec_output_node = _coerce_non_empty_str(spec.stage_graph_spec.output_node_id)
         if expected_output_node != spec_output_node:
             return True
+        if not self._subscriptions_match_workflow_definition(workflow, spec):
+            return True
         if not spec.data_subscription_spec.subscriptions:
             return True
         return False
 
     @staticmethod
-    def _normalize_workflow_definition(
-        workflow: StrategyStudioWorkflowDefinition,
-    ) -> StrategyStudioWorkflowDefinition:
-        normalized = StrategyStudioWorkflowDefinition.model_validate(
-            workflow.model_dump(by_alias=True, mode="json")
-        )
-        for edge in normalized.edges:
-            edge.from_path = normalize_workflow_edge_from_path(edge.from_path)
-        return normalized
+    def _explicit_subscription_node_types() -> set[str]:
+        return {
+            "input.market_bars",
+            "source.market_bars",
+            "source.market_quote",
+            "content.news_fetch",
+        }
 
-    def _build_strategy_spec(
+    @classmethod
+    def _workflow_uses_explicit_subscription_nodes(
+        cls,
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> bool:
+        explicit_types = cls._explicit_subscription_node_types()
+        return any(node.enabled and node.type in explicit_types for node in workflow.nodes)
+
+    @staticmethod
+    def _subscription_identity(
+        subscription: DataSubscriptionTargetSpec,
+    ) -> tuple[str, str, str | None, str | None, bool]:
+        return (
+            _normalize_symbol(subscription.symbol) or "",
+            str(subscription.stream).strip().lower(),
+            _coerce_non_empty_str(subscription.timeframe),
+            _coerce_non_empty_str(subscription.history_lookback),
+            bool(subscription.realtime_required),
+        )
+
+    def _subscriptions_match_workflow_definition(
         self,
-        workspace: StrategyStudioWorkspace,
-    ) -> StrategySpecDocument:
-        workflow = self._normalize_workflow_definition(self._resolve_selected_workflow(workspace))
+        workflow: StrategyStudioWorkflowDefinition,
+        spec: StrategySpecDocument,
+    ) -> bool:
+        expected = {
+            self._subscription_identity(item)
+            for item in self._derive_workflow_subscriptions(workflow)
+        }
+        actual = {
+            self._subscription_identity(item)
+            for item in spec.data_subscription_spec.subscriptions
+        }
+        return expected == actual
+
+    def _derive_workflow_subscriptions(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> list[DataSubscriptionTargetSpec]:
         subscriptions: list[DataSubscriptionTargetSpec] = []
         seen_subscription_ids: set[str] = set()
 
@@ -1311,6 +1345,52 @@ class StrategyStudioService:
                 )
             )
 
+        strict_explicit_mode = self._workflow_uses_explicit_subscription_nodes(workflow)
+        if strict_explicit_mode:
+            for node in workflow.nodes:
+                if not node.enabled:
+                    continue
+                if node.type in {"input.market_bars", "source.market_bars"}:
+                    lookback_value = node.config.get("lookbackBars")
+                    lookback_hint: str | None = None
+                    if lookback_value is not None:
+                        try:
+                            lookback_hint = f"{int(lookback_value)} bars"
+                        except (TypeError, ValueError):
+                            lookback_hint = None
+                    append_subscription(
+                        symbol=node.config.get("symbol") or workflow.execution_profile.symbol,
+                        stream="bars",
+                        timeframe=node.config.get("timeframe") or workflow.execution_profile.timeframe,
+                        history_lookback=_coerce_non_empty_str(node.config.get("historyLookback"))
+                        or _coerce_non_empty_str(node.config.get("duration"))
+                        or lookback_hint
+                        or workflow.execution_profile.duration,
+                        realtime_required=bool(node.config.get("realtimeRequired", True)),
+                        source=node.node_id,
+                    )
+                elif node.type == "source.market_quote":
+                    append_subscription(
+                        symbol=node.config.get("symbol") or workflow.execution_profile.symbol,
+                        stream="ticker",
+                        timeframe=None,
+                        history_lookback=_coerce_non_empty_str(node.config.get("historyLookback"))
+                        or workflow.execution_profile.duration,
+                        realtime_required=bool(node.config.get("realtimeRequired", True)),
+                        source=node.node_id,
+                    )
+                elif node.type == "content.news_fetch":
+                    append_subscription(
+                        symbol=node.config.get("symbol") or workflow.execution_profile.symbol,
+                        stream="news",
+                        timeframe=None,
+                        history_lookback=_coerce_non_empty_str(node.config.get("historyLookback"))
+                        or workflow.execution_profile.duration,
+                        realtime_required=bool(node.config.get("realtimeRequired", True)),
+                        source=node.node_id,
+                    )
+            return subscriptions
+
         for target in workflow.execution_profile.subscription_targets:
             append_subscription(
                 symbol=target.symbol,
@@ -1345,6 +1425,25 @@ class StrategyStudioService:
             realtime_required=True,
             source="execution_profile",
         )
+        return subscriptions
+
+    @staticmethod
+    def _normalize_workflow_definition(
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> StrategyStudioWorkflowDefinition:
+        normalized = StrategyStudioWorkflowDefinition.model_validate(
+            workflow.model_dump(by_alias=True, mode="json")
+        )
+        for edge in normalized.edges:
+            edge.from_path = normalize_workflow_edge_from_path(edge.from_path)
+        return normalized
+
+    def _build_strategy_spec(
+        self,
+        workspace: StrategyStudioWorkspace,
+    ) -> StrategySpecDocument:
+        workflow = self._normalize_workflow_definition(self._resolve_selected_workflow(workspace))
+        subscriptions = self._derive_workflow_subscriptions(workflow)
         stage_nodes = [
             StageGraphNodeSpec(
                 nodeId=node.node_id,
