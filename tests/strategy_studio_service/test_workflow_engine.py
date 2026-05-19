@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from src.common.schemas import StrategySpecDocument
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
@@ -210,6 +211,155 @@ async def test_spec_deploy_keeps_only_explicit_workflow_bar_subscriptions(tmp_pa
     )
 
     assert timeframes == ["5m"]
+
+
+@pytest.mark.asyncio
+async def test_spec_deploy_ignores_legacy_subscription_targets_when_explicit_nodes_exist(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workspace = store.get_workspace().model_copy(deep=True)
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-explicit-nodes-only",
+            "name": "Explicit Nodes Only",
+            "executionProfile": {
+                "symbol": "MNQ",
+                "timeframe": "1h",
+                "duration": "30d",
+                "subscriptionTargets": [
+                    {
+                        "symbol": "MNQ",
+                        "stream": "bars",
+                        "timeframe": "1h",
+                        "historyLookback": "30d",
+                        "realtimeRequired": True,
+                        "metadata": {"source": "execution_profile"},
+                    },
+                    {
+                        "symbol": "MNQ",
+                        "stream": "ticker",
+                        "realtimeRequired": True,
+                        "metadata": {"source": "execution_profile"},
+                    },
+                ],
+            },
+            "nodes": [
+                {
+                    "nodeId": "bars-source",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 120},
+                }
+            ],
+            "edges": [],
+            "outputNodeId": "bars-source",
+        }
+    )
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+
+    response = await service.deploy_strategy_spec(
+        StrategyStudioStrategySpecDeployRequest(workspace=workspace, workflowId=workflow.workflow_id)
+    )
+
+    subscriptions = response.normalized_spec.data_subscription_spec.subscriptions
+    assert len(subscriptions) == 1
+    assert subscriptions[0].stream == "bars"
+    assert subscriptions[0].timeframe == "5m"
+
+
+@pytest.mark.asyncio
+async def test_prepare_workspace_refreshes_stale_subscription_spec_from_explicit_nodes(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workspace = store.get_workspace().model_copy(deep=True)
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-refresh-subscriptions",
+            "name": "Refresh Subscriptions",
+            "executionProfile": {
+                "symbol": "MNQ",
+                "timeframe": "1h",
+                "duration": "30d",
+                "subscriptionTargets": [
+                    {
+                        "symbol": "MNQ",
+                        "stream": "bars",
+                        "timeframe": "1h",
+                        "historyLookback": "30d",
+                        "realtimeRequired": True,
+                        "metadata": {"source": "execution_profile"},
+                    }
+                ],
+            },
+            "nodes": [
+                {
+                    "nodeId": "bars-source",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m", "historyLookback": "10d"},
+                }
+            ],
+            "edges": [],
+            "outputNodeId": "bars-source",
+        }
+    )
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    workspace.strategy_spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {
+                "workflowId": workflow.workflow_id,
+                "name": workflow.name,
+                "sourceWorkspaceId": workspace.workspace_id,
+            },
+            "dataSubscriptionSpec": {
+                "subscriptions": [
+                    {
+                        "subscriptionId": "bars:MNQ:1h",
+                        "symbol": "MNQ",
+                        "stream": "bars",
+                        "timeframe": "1h",
+                        "historyLookback": "30d",
+                        "realtimeRequired": True,
+                    }
+                ]
+            },
+            "stageGraphSpec": {
+                "nodes": [
+                    {
+                        "nodeId": "bars-source",
+                        "type": "source.market_bars",
+                        "title": "Market Bars",
+                        "enabled": True,
+                        "config": {"symbol": "MNQ", "timeframe": "5m", "historyLookback": "10d"},
+                    }
+                ],
+                "edges": [],
+                "outputNodeId": "bars-source",
+            },
+        }
+    )
+
+    prepared = service._prepare_workspace_for_strategy_spec(workspace=workspace, workflow_id=workflow.workflow_id)
+
+    subscriptions = prepared.strategy_spec.data_subscription_spec.subscriptions
+    assert len(subscriptions) == 1
+    assert subscriptions[0].stream == "bars"
+    assert subscriptions[0].timeframe == "5m"
+    assert subscriptions[0].history_lookback == "10d"
 
 
 @pytest.mark.asyncio
