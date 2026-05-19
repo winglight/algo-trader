@@ -75,10 +75,28 @@ class PriceState:
     def best_price(self) -> float | None:
         """Return the most suitable price for risk calculations."""
 
+        return self.best_ticker_price()
+
+    def best_ticker_price(self) -> float | None:
+        """Return the best price sourced from ticker updates only."""
+
         for value in (self.last, self.mid_price, self.bid, self.ask, self.close):
             if value is not None:
                 return value
         return None
+
+    def best_ticker_price_if_fresh(
+        self,
+        *,
+        now: datetime,
+        stale_seconds: float | None,
+    ) -> float | None:
+        ticker_price = self.best_ticker_price()
+        if ticker_price is None:
+            return None
+        if not _is_fresh_timestamp(self.timestamp, now, stale_seconds):
+            return None
+        return ticker_price
 
     def best_price_with_fallback(
         self,
@@ -87,7 +105,7 @@ class PriceState:
         ticker_stale_seconds: float | None,
         account_stale_seconds: float | None,
     ) -> float | None:
-        ticker_price = self.best_price()
+        ticker_price = self.best_ticker_price()
         ticker_ts = self.timestamp
         account_price = self.account_price
         account_ts = self.account_timestamp

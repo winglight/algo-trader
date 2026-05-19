@@ -373,7 +373,7 @@ async def test_persist_halt_snapshot_records_current_trigger_metrics() -> None:
     assert "回撤率 20.00% ≥ 阈值 5.00%" in spy_cache.halt_snapshot["active_reasons"]
 
 
-def test_next_trading_day_boundary_skips_weekend(
+def test_next_weekend_resume_tracks_cme_reopen(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runtime = GlobalRiskRuntime(
@@ -393,8 +393,8 @@ def test_next_trading_day_boundary_skips_weekend(
 
     monkeypatch.setattr("src.risk_service.global_state.datetime", _FrozenDateTime)
 
-    boundary = runtime._next_trading_day_boundary_utc()
+    boundary = runtime._next_weekend_resume_utc()
 
     boundary_local = boundary.astimezone(runtime._tz)
-    assert boundary_local.weekday() == 0
-    assert (boundary_local.hour, boundary_local.minute) == (0, 0)
+    assert boundary_local.weekday() == 6
+    assert (boundary_local.hour, boundary_local.minute) == (18, 0)

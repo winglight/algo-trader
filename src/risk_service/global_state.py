@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Mapping, Any, Callable, Awaitable, Sequence
 
+from src.common.market_hours import next_market_open
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient
@@ -303,17 +304,30 @@ class GlobalRiskRuntime:
         next_boundary = datetime(now.year, now.month, now.day, tzinfo=self._tz) + timedelta(days=1)
         return next_boundary.astimezone(timezone.utc)
 
-    def _next_trading_day_boundary_utc(self) -> datetime:
-        next_boundary = datetime.now(self._tz)
-        next_boundary = datetime(
-            next_boundary.year,
-            next_boundary.month,
-            next_boundary.day,
+    def _next_weekend_resume_utc(self) -> datetime:
+        anchor = datetime.now(self._tz)
+        if anchor.weekday() == 4 and anchor.time() < datetime(
+            anchor.year,
+            anchor.month,
+            anchor.day,
+            17,
+            0,
             tzinfo=self._tz,
-        ) + timedelta(days=1)
-        while next_boundary.weekday() >= 5:
-            next_boundary += timedelta(days=1)
-        return next_boundary.astimezone(timezone.utc)
+        ).time():
+            anchor = datetime(
+                anchor.year,
+                anchor.month,
+                anchor.day,
+                17,
+                0,
+                tzinfo=self._tz,
+            )
+        next_resume = next_market_open(
+            anchor,
+            exchange="CME",
+            sec_type="FUT",
+        )
+        return next_resume.astimezone(timezone.utc)
 
     async def start(self) -> None:
         if self._tasks:
@@ -598,8 +612,7 @@ class GlobalRiskRuntime:
                         last_token = await self._cache.get_weekend_force_close_token()
                         if last_token == token:
                             continue
-                        # Only trigger once per week? 
-                        # We set halt until Monday.
+                        # Only trigger once per weekend window.
                         
                         # Check if already halted
                         if await self._cache.is_daily_halt():
@@ -607,8 +620,9 @@ class GlobalRiskRuntime:
                              # But simpler to just ensure halt is set.
                              pass
                         
-                        # Weekend force-close pauses trading through the next trading-day boundary.
-                        until = self._next_trading_day_boundary_utc().isoformat()
+                        # Weekend force-close pauses trading only until the next
+                        # actual futures session reopen, not until midnight Monday.
+                        until = self._next_weekend_resume_utc().isoformat()
                         await self._cache.set_halt_until(until)
                         try:
                             until_dt = datetime.fromisoformat(str(until))
