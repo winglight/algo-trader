@@ -15,6 +15,7 @@ from src.strategy_studio_service.repository import (
 )
 from src.strategy_studio_service.schemas import (
     StrategyStudioBinding,
+    StrategyStudioCompatibilityCheckRequest,
     StrategyStudioNodeDebugRunRequest,
     StrategyStudioStrategySpecDeployRequest,
     StrategyStudioWorkflowDefinition,
@@ -158,6 +159,50 @@ async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
     assert runtime_secondary.latest_deployment is not None
     assert runtime_secondary.latest_deployment.workflow_id == secondary_workflow.workflow_id
     assert runtime_secondary.latest_deployment.deploy_version == 1
+
+
+@pytest.mark.asyncio
+async def test_default_runtime_profile_accepts_legacy_trend_tracker_node(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    response = service.check_runtime_compatibility(
+        StrategyStudioCompatibilityCheckRequest(
+            workspace=store.get_workspace(),
+            workflowId="trend-tracker-v1",
+        )
+    )
+
+    assert response.compatible is True
+    assert "strategy.trend_tracker" in response.runtime_profile.supported_node_types
+    assert not any("Unsupported node types" in issue for issue in response.issues)
+
+
+@pytest.mark.asyncio
+async def test_delete_last_workflow_removes_it_from_workspace(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workspace = store.get_workspace()
+    workflow_id = workspace.workflow_definitions[0].workflow_id
+
+    deleted = await service.delete_workflow(workflow_id)
+
+    assert deleted is True
+    refreshed = store.get_workspace()
+    assert refreshed.workflow_definitions == []
+    assert refreshed.selected_workflow_id is None
 
 
 @pytest.mark.asyncio
