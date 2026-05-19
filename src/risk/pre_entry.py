@@ -217,6 +217,7 @@ def evaluate_pre_entry_trend_risk(
     context_map = _extract_payload_data(context)
     primary = _feature_latest(features)
     trend = _feature_latest(trend_features)
+    context_latest = _feature_latest(context)
 
     direction = _resolve_action_from_decision(decision_map) or _normalize_side(signal_map.get("side")) or "none"
     intended_qty = _coerce_float(signal_map.get("intendedQty") or signal_map.get("quantity")) or 0.0
@@ -239,7 +240,7 @@ def evaluate_pre_entry_trend_risk(
     require_alignment = _coerce_bool(config_map.get("requireMtfAlignment"), default=True)
     block_on_misalignment = _coerce_bool(config_map.get("blockOnMtfMisalignment"), default=True)
     primary_bias = _resolve_bias(primary)
-    higher_bias = _resolve_bias(trend)
+    higher_bias = _resolve_bias(trend) or _resolve_bias(context_latest)
     alignment_score = 0.55
     alignment_state = "neutral"
     if require_alignment:
@@ -444,6 +445,7 @@ def evaluate_pre_entry_trend_risk(
         "direction": direction,
         "primaryBias": primary_bias,
         "higherTimeframeBias": higher_bias,
+        "contextBias": _resolve_bias(context_latest),
         "adx": adx,
         "price": price,
         "vwap": vwap,

@@ -4028,9 +4028,6 @@ class StrategyServiceResources:
     _risk_symbol_no_mapping_logged: set[str] = field(
         default_factory=set, init=False, repr=False
     )
-    _risk_symbol_ambiguous_logged: set[str] = field(
-        default_factory=set, init=False, repr=False
-    )
     _market_data_snapshot_lock: threading.Lock = field(init=False, repr=False)
     _latest_market_data_snapshot: dict[str, Any] | None = field(
         default=None, init=False, repr=False
@@ -4516,80 +4513,6 @@ class StrategyServiceResources:
         strategies = self._strategies_by_symbol.get(normalised)
         return set(strategies) if strategies else set()
 
-    def _position_owner_strategies(
-        self,
-        *,
-        normalized_symbol: str,
-        root_key: str,
-        position: float | None = None,
-    ) -> set[StrategyIdentifier]:
-        candidates = self._strategies_for_symbol(root_key)
-        if not candidates and normalized_symbol != root_key:
-            candidates = self._strategies_for_symbol(normalized_symbol)
-        if not candidates:
-            return set()
-
-        exact_matches: set[StrategyIdentifier] = set()
-        for strategy_id in candidates:
-            config = self.get_strategy_config(strategy_id)
-            configured_symbol = _normalise_symbol(self._resolve_strategy_symbol(config))
-            if configured_symbol == normalized_symbol:
-                exact_matches.add(strategy_id)
-        if len(exact_matches) == 1:
-            return set(exact_matches)
-        if exact_matches:
-            candidates = exact_matches
-        if len(candidates) == 1:
-            return set(candidates)
-
-        manager = self.risk_manager
-        active_holders: set[StrategyIdentifier] = set()
-        if manager is not None:
-            for strategy_id in candidates:
-                with contextlib.suppress(Exception):
-                    state = manager.current_state(strategy_id)
-                    if not isinstance(state, Mapping):
-                        continue
-                    net_position = _coerce_float(state.get("net_position"))
-                    if net_position is not None and abs(net_position) > 1e-9:
-                        active_holders.add(strategy_id)
-
-        if len(active_holders) == 1:
-            return set(active_holders)
-
-        if position is not None and active_holders:
-            matching_holders: set[StrategyIdentifier] = set()
-            for strategy_id in active_holders:
-                with contextlib.suppress(Exception):
-                    state = manager.current_state(strategy_id) if manager is not None else None
-                    if not isinstance(state, Mapping):
-                        continue
-                    net_position = _coerce_float(state.get("net_position"))
-                    if net_position is None:
-                        continue
-                    if abs(net_position - float(position)) <= 1e-9:
-                        matching_holders.add(strategy_id)
-            if len(matching_holders) == 1:
-                return set(matching_holders)
-
-        ambiguity_key = f"{normalized_symbol}:{root_key}"
-        if ambiguity_key not in self._risk_symbol_ambiguous_logged:
-            self._risk_symbol_ambiguous_logged.add(ambiguity_key)
-            LOGGER.warning(
-                "Ambiguous strategy position ownership; skipping account-position risk sync",
-                extra={
-                    "event": "strategy.risk.ambiguous_position_owner",
-                    "payload": {
-                        "symbol": normalized_symbol,
-                        "root": root_key,
-                        "position": position,
-                        "candidates": sorted(str(strategy_id) for strategy_id in candidates),
-                        "active_holders": sorted(str(strategy_id) for strategy_id in active_holders),
-                    },
-                },
-            )
-        return set()
-
     def _snapshot_alias_key(
         self, strategy_id: StrategyIdentifier | str | None, symbol_key: str
     ) -> str | None:
@@ -4627,11 +4550,7 @@ class StrategyServiceResources:
                 self._position_cache[symbol_key] = entry
             entry.position = quantity
             entry.observed_at = observed_at
-            for strategy_id in self._position_owner_strategies(
-                normalized_symbol=symbol_key,
-                root_key=symbol_key,
-                position=quantity,
-            ):
+            for strategy_id in self._strategies_for_symbol(symbol_key):
                 alias_key = self._snapshot_alias_key(strategy_id, symbol_key)
                 if alias_key is None:
                     continue
@@ -4959,11 +4878,7 @@ class StrategyServiceResources:
                 root_key: str,
                 entry: _CachedPositionEntry,
             ) -> None:
-                strategies = self._resources._position_owner_strategies(
-                    normalized_symbol=normalized_symbol,
-                    root_key=root_key,
-                    position=entry.position,
-                )
+                strategies = self._resources._strategies_for_symbol(root_key)
                 if not strategies:
                     fallback: set[StrategyIdentifier] = set()
                     try:
@@ -4994,7 +4909,7 @@ class StrategyServiceResources:
                                 fallback.add(identifier)
                     except Exception:
                         pass
-                    if len(fallback) == 1:
+                    if fallback:
                         exact: list[StrategyIdentifier] = []
                         for sid in fallback:
                             cfg_model = self._resources.get_strategy_config(sid)
@@ -5007,6 +4922,9 @@ class StrategyServiceResources:
                         else:
                             preferred = min(fallback, key=lambda s: str(s))
                         chosen = {preferred} if preferred is not None else set(fallback)
+                        mapped = self._resources._strategies_by_symbol.get(root_key, set())
+                        merged = set(mapped) | set(chosen)
+                        self._resources._strategies_by_symbol[root_key] = merged
                         strategies = set(chosen)
                     else:
                         try:
@@ -7695,17 +7613,6 @@ def _record_to_risk_config(
         else None
     )
     max_trade_quantity = max_position
-    max_unrealized_loss = (
-        float(record.loss_threshold)
-        if record.loss_threshold is not None
-        else None
-    )
-    stop_timeout = None
-    if record.loss_duration_minutes is not None:
-        try:
-            stop_timeout = float(record.loss_duration_minutes) * 60.0
-        except (TypeError, ValueError):  # pragma: no cover - defensive
-            stop_timeout = None
     identifier = normalize_strategy_identifier(record.strategy_ref_id)
     strategy_identifier = (
         str(identifier) if identifier is not None else str(record.strategy_ref_id)
@@ -7714,9 +7621,11 @@ def _record_to_risk_config(
         strategy_id=strategy_identifier,
         max_position=max_position,
         max_trade_quantity=max_trade_quantity,
-        max_unrealized_loss=max_unrealized_loss,
+        # Asset-level unrealized loss / loss-duration exit handling belongs to
+        # Risk Service Exit Engine, not the strategy-local risk manager.
+        max_unrealized_loss=None,
         allow_add_ons=not record.forbid_pyramiding,
-        stop_timeout=stop_timeout,
+        stop_timeout=None,
         stop_reason="strategy_risk_timeout",
     )
 @dataclass(slots=True, frozen=True)

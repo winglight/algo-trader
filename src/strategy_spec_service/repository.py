@@ -1011,34 +1011,37 @@ class StrategySpecRepository(BaseRepository):
         )
         return await self.get_deployment(deployment_id)
 
-    async def list_runtime_events(self, *, deployment_id: int | None = None, limit: int = 50) -> list[dict[str, Any]]:
-        if deployment_id is None:
-            rows = await self.fetch_all(
-                """
-                SELECT
-                    id, package_id, version_id, deployment_id, simulation_run_id, run_id,
-                    event_scope, event_type, event_name, trace_type, trace_id, node_id,
-                    order_id, position_group_id, correlation_id, severity, payload_json, occurred_at
-                FROM spec_runtime_events
-                ORDER BY occurred_at DESC, id DESC
-                LIMIT ?
-                """,
-                (limit,),
-            )
-        else:
-            rows = await self.fetch_all(
-                """
-                SELECT
-                    id, package_id, version_id, deployment_id, simulation_run_id, run_id,
-                    event_scope, event_type, event_name, trace_type, trace_id, node_id,
-                    order_id, position_group_id, correlation_id, severity, payload_json, occurred_at
-                FROM spec_runtime_events
-                WHERE deployment_id = ?
-                ORDER BY occurred_at DESC, id DESC
-                LIMIT ?
-                """,
-                (deployment_id, limit),
-            )
+    async def list_runtime_events(
+        self,
+        *,
+        deployment_id: int | None = None,
+        event_type: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        filters: list[str] = []
+        params: list[Any] = []
+        if deployment_id is not None:
+            filters.append("deployment_id = ?")
+            params.append(deployment_id)
+        normalized_event_type = str(event_type or "").strip().lower()
+        if normalized_event_type:
+            filters.append("event_type = ?")
+            params.append(normalized_event_type)
+        where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+        params.append(limit)
+        rows = await self.fetch_all(
+            f"""
+            SELECT
+                id, package_id, version_id, deployment_id, simulation_run_id, run_id,
+                event_scope, event_type, event_name, trace_type, trace_id, node_id,
+                order_id, position_group_id, correlation_id, severity, payload_json, occurred_at
+            FROM spec_runtime_events
+            {where_clause}
+            ORDER BY occurred_at DESC, id DESC
+            LIMIT ?
+            """,
+            tuple(params),
+        )
         return [self._hydrate_runtime_event_row(row) for row in rows]
 
     def _hydrate_deployment_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -1366,9 +1369,23 @@ class StrategySpecRepository(BaseRepository):
     def _stringify_datetime(value: Any) -> str | None:
         if value is None:
             return None
+        parsed: datetime | None = None
         if isinstance(value, datetime):
-            return value.isoformat()
-        return str(value)
+            parsed = value
+        else:
+            text = str(value).strip()
+            if not text:
+                return None
+            normalized = text.replace(" ", "T")
+            try:
+                parsed = datetime.fromisoformat(normalized)
+            except ValueError:
+                return text
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        else:
+            parsed = parsed.astimezone(timezone.utc)
+        return parsed.isoformat()
 
     @staticmethod
     def _format_datetime(value: datetime) -> str:

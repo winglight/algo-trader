@@ -158,6 +158,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
     _workflow_engine: StrategyStudioWorkflowEngine | None = field(default=None, init=False, repr=False)
     _trigger_intervals: set[str] = field(default_factory=set, init=False, repr=False)
     _last_signal_fingerprint: str | None = field(default=None, init=False, repr=False)
+    _last_run_end_by_interval: dict[str, str] = field(default_factory=dict, init=False, repr=False)
 
     parameter_definitions = {
         "workflow_id": {
@@ -258,6 +259,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             self._spec_document = None
             self._workflow_definition = None
             self._trigger_intervals = set()
+            self._last_run_end_by_interval = {}
             return
         if isinstance(payload, str):
             payload = json.loads(payload)
@@ -303,6 +305,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             normalize_interval_token(item.timeframe) or str(item.timeframe)
             for item in bar_subscriptions
         }
+        self._last_run_end_by_interval = {}
 
     def _build_workflow_definition(
         self,
@@ -380,7 +383,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             return {}
         inputs: dict[str, Any] = {}
         for node in workflow.nodes:
-            if node.type != "source.market_bars":
+            if node.type not in {"source.market_bars", "input.market_bars"}:
                 continue
             timeframe = normalize_interval_token(node.config.get("timeframe")) or self.interval
             lookback = max(int(node.config.get("lookbackBars") or self.history_limit), 1)
@@ -411,13 +414,26 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         interval = normalize_interval_token(candle.get("interval") or candle.get("timeframe"))
         if interval not in self._trigger_intervals:
             return
+        candle_end_iso = (
+            _coerce_non_empty_str(candle.get("end"))
+            or _coerce_non_empty_str(candle.get("timestamp"))
+            or _coerce_non_empty_str(candle.get("time"))
+        )
+        if candle_end_iso is not None:
+            previous_end = self._last_run_end_by_interval.get(interval)
+            if previous_end == candle_end_iso:
+                return
         runtime_inputs = self._build_runtime_inputs()
         if not runtime_inputs:
             return
         run = await workflow_engine.run(
             self._workflow_definition,
             inputs=runtime_inputs,
-            variables={"symbol": self.underlying_symbol or self.symbol, "timeframe": interval},
+            variables={
+                "symbol": self.underlying_symbol or self.symbol,
+                "timeframe": interval,
+                "eventTimestamp": candle_end_iso,
+            },
         )
         if run.status != "completed" or not isinstance(run.output, Mapping):
             self.logger.warning(
@@ -430,6 +446,8 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             )
             return
         await self._emit_trade_signals(run.output, candle=candle)
+        if candle_end_iso is not None:
+            self._last_run_end_by_interval[interval] = candle_end_iso
 
     async def _emit_trade_signals(
         self,
@@ -471,7 +489,6 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
                         "target_symbol": target_symbol,
                         "action": action,
                         "reason": signal.get("reason"),
-                        "timestamp": signal.get("timestamp"),
                         "candle_end": candle_end_iso,
                     },
                     sort_keys=True,

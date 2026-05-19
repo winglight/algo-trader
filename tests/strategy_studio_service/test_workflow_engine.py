@@ -162,6 +162,57 @@ async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_spec_deploy_keeps_only_explicit_workflow_bar_subscriptions(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workspace = store.get_workspace().model_copy(deep=True)
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-explicit-5m-only",
+            "name": "Explicit 5m Only",
+            "executionProfile": {
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "duration": "30d",
+            },
+            "nodes": [
+                {
+                    "nodeId": "bars-source",
+                    "type": "source.market_bars",
+                    "title": "Market Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 120},
+                }
+            ],
+            "edges": [],
+            "outputNodeId": "bars-source",
+        }
+    )
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+
+    response = await service.deploy_strategy_spec(
+        StrategyStudioStrategySpecDeployRequest(workspace=workspace, workflowId=workflow.workflow_id)
+    )
+
+    subscriptions = response.normalized_spec.data_subscription_spec.subscriptions
+    timeframes = sorted(
+        {
+            str(item.timeframe)
+            for item in subscriptions
+            if str(item.stream).strip().lower() == "bars"
+        }
+    )
+
+    assert timeframes == ["5m"]
+
+
+@pytest.mark.asyncio
 async def test_default_runtime_profile_accepts_legacy_trend_tracker_node(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     service = StrategyStudioService(
@@ -181,6 +232,30 @@ async def test_default_runtime_profile_accepts_legacy_trend_tracker_node(tmp_pat
 
     assert response.compatible is True
     assert "strategy.trend_tracker" in response.runtime_profile.supported_node_types
+    assert not any("Unsupported node types" in issue for issue in response.issues)
+
+
+@pytest.mark.asyncio
+async def test_default_runtime_profile_accepts_trend_guardrails_workflow(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    response = service.check_runtime_compatibility(
+        StrategyStudioCompatibilityCheckRequest(
+            workspace=store.get_workspace(),
+            workflowId="wf-bdfcce0fb3",
+        )
+    )
+
+    assert response.compatible is True
+    assert "decision.signal_rule_engine" in response.runtime_profile.supported_node_types
+    assert "risk.trend_guardrails" in response.runtime_profile.supported_node_types
     assert not any("Unsupported node types" in issue for issue in response.issues)
 
 
@@ -394,6 +469,42 @@ async def test_debug_run_trend_guardrails_returns_degraded_decision(tmp_path) ->
     assert debug_run.output["data"]["preEntryRisk"]["decision"] == "degrade"
     assert debug_run.output["data"]["executionTarget"] == "limit"
     assert debug_run.output["data"]["effectiveQuantity"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_signal_rule_engine_uses_bar_timestamp_in_decision_output(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    debug_run = await service.debug_run_node(
+        "decision.signal_rule_engine",
+        StrategyStudioNodeDebugRunRequest(
+            config={"strategyType": "stock_swing_trend_breakout_research", "direction": "long_only"},
+            resolvedInputs={
+                "features": {
+                    "data": {
+                        "latest": {
+                            "symbol": "SPY",
+                            "close": 105.0,
+                            "hma": 100.0,
+                            "rsi": 60.0,
+                            "adx": 20.0,
+                            "timestamp": "2026-03-11T14:40:00+00:00",
+                        }
+                    }
+                }
+            },
+        ),
+    )
+
+    assert debug_run.status == "completed"
+    assert debug_run.output["data"]["timestamp"] == "2026-03-11T14:40:00+00:00"
 
 
 @pytest.mark.asyncio

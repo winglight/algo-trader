@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import uuid
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 from urllib.parse import urlencode
 
@@ -80,6 +81,8 @@ from .schemas import (
 )
 
 _RUNTIME_HEARTBEAT_BUCKET_SECONDS = 30
+_DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
+LOGGER = logging.getLogger(__name__)
 
 
 class StrategySpecService:
@@ -219,12 +222,14 @@ class StrategySpecService:
         subscription_bindings: list[dict[str, Any]],
         started_at: str | None = None,
         last_heartbeat_at: str | None = None,
+        existing_state: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        state = dict(existing_state or {})
         nodes = bundle.normalized_spec.stage_graph_spec.nodes
         signal_nodes = [node.node_id for node in nodes if node.enabled]
         risk_rules = bundle.normalized_spec.risk_management_spec
         symbol = self._resolve_deployment_symbol(bundle, symbol_override)
-        return {
+        state.update({
             "deploymentId": deployment_id,
             "runId": run_id,
             "status": status,
@@ -241,7 +246,8 @@ class StrategySpecService:
             ),
             "startedAt": started_at,
             "lastHeartbeatAt": last_heartbeat_at,
-        }
+        })
+        return state
 
     async def _ensure_runtime_task(self, deployment_id: int) -> None:
         async with self._task_lock:
@@ -274,6 +280,7 @@ class StrategySpecService:
         except asyncio.CancelledError:
             raise
         except Exception:
+            LOGGER.exception("Strategy spec runtime loop failed for deployment %s", deployment_id)
             error_message = "strategy spec runtime loop failed"
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is not None:
@@ -306,7 +313,19 @@ class StrategySpecService:
             return
         deployment = await self._ensure_runtime_projection(deployment)
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
-        await self._emit_runtime_signal_flow(deployment=deployment, bundle=bundle)
+        pending_triggers = await self._resolve_pending_bar_triggers(
+            deployment=deployment,
+            bundle=bundle,
+        )
+        if pending_triggers is None:
+            await self._emit_runtime_signal_flow(deployment=deployment, bundle=bundle)
+            return
+        for trigger in pending_triggers:
+            deployment = await self._emit_runtime_signal_flow(
+                deployment=deployment,
+                bundle=bundle,
+                trigger=trigger,
+            )
 
     @staticmethod
     def _normalize_side(value: Any) -> str:
@@ -356,16 +375,80 @@ class StrategySpecService:
         signal: Mapping[str, Any] | None = None,
     ) -> float:
         runtime_override = dict(deployment.get("runtime_override") or {})
-        signal_payload = dict(signal or {})
         return self._coerce_positive_float(
             runtime_override.get("amount")
             or runtime_override.get("quantity")
-            or runtime_override.get("orderQuantity")
-            or signal_payload.get("effectiveQuantity")
-            or signal_payload.get("quantity")
-            or signal_payload.get("targetQuantity"),
+            or runtime_override.get("orderQuantity"),
             1.0,
         )
+
+    @staticmethod
+    def _resolve_entry_cooldown_seconds(deployment: dict[str, Any]) -> float:
+        runtime_override = dict(deployment.get("runtime_override") or {})
+        return max(
+            0.0,
+            StrategySpecService._coerce_positive_float(
+                runtime_override.get("cooldownSeconds")
+                or runtime_override.get("cooldown_seconds")
+                or runtime_override.get("entryCooldownSeconds")
+                or runtime_override.get("entry_cooldown_seconds"),
+                _DEFAULT_ENTRY_COOLDOWN_SECONDS,
+            ),
+        )
+
+    @staticmethod
+    def _parse_utc_datetime(value: Any) -> datetime | None:
+        text = str(value or "").strip()
+        if not text:
+            return None
+        normalized = text.replace("Z", "+00:00").replace(" ", "T")
+        try:
+            parsed = datetime.fromisoformat(normalized)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    def _resolve_entry_cooldown_block(
+        self,
+        deployment: dict[str, Any],
+        *,
+        symbol: str,
+        now: datetime,
+    ) -> tuple[datetime, float] | None:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        entry_cooldowns = dict(runtime_state.get("entryCooldowns") or {})
+        entry_state = dict(entry_cooldowns.get(symbol) or {})
+        until = self._parse_utc_datetime(entry_state.get("until"))
+        if until is None or until <= now:
+            return None
+        return until, max((until - now).total_seconds(), 0.0)
+
+    async def _record_entry_cooldown_state(
+        self,
+        deployment: dict[str, Any],
+        *,
+        symbol: str,
+        started_at: datetime,
+        cooldown_seconds: float,
+    ) -> dict[str, Any]:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        entry_cooldowns = dict(runtime_state.get("entryCooldowns") or {})
+        cooldown_until = started_at + timedelta(seconds=cooldown_seconds)
+        entry_cooldowns[symbol] = {
+            "startedAt": started_at.isoformat(),
+            "until": cooldown_until.isoformat(),
+            "seconds": cooldown_seconds,
+        }
+        runtime_state["entryCooldowns"] = entry_cooldowns
+        runtime_state["lastEntrySubmittedAt"] = started_at.isoformat()
+        runtime_state["lastEntrySymbol"] = symbol
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment["deployment_id"]),
+            runtime_state=runtime_state,
+        )
+        return updated or {**deployment, "runtime_state": runtime_state}
 
     @staticmethod
     def _resolve_signal_price(
@@ -382,6 +465,90 @@ class StrategySpecService:
             if parsed > 0:
                 return parsed
         return None
+
+    async def _resolve_pending_bar_triggers(
+        self,
+        *,
+        deployment: dict[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> list[dict[str, Any]] | None:
+        bindings = list(deployment.get("subscription_bindings") or [])
+        if not bindings:
+            bindings = self._build_subscription_bindings(bundle, deployment)
+        bar_bindings = [
+            dict(item)
+            for item in bindings
+            if str(item.get("stream") or "").strip().lower() == "bars"
+        ]
+        if not bar_bindings:
+            return None
+        if self._market_data_client is None:
+            LOGGER.warning(
+                "Skipping strategy spec runtime evaluation because market data client is unavailable",
+                extra={"deployment_id": deployment.get("deployment_id")},
+            )
+            return []
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        pending: list[dict[str, Any]] = []
+        for binding in bar_bindings:
+            subscription_id = str(binding.get("subscriptionId") or "").strip()
+            symbol = str(binding.get("symbol") or "").strip().upper()
+            if not subscription_id or not symbol:
+                continue
+            latest_bar = await self._market_data_client.fetch_latest_bar(
+                symbol,
+                subscription_id=subscription_id,
+                force_refresh=False,
+            )
+            latest_at = latest_bar.timestamp
+            if latest_at is None:
+                continue
+            latest_at = (
+                latest_at.replace(tzinfo=timezone.utc)
+                if latest_at.tzinfo is None
+                else latest_at.astimezone(timezone.utc)
+            )
+            processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
+            if processed_at is not None and latest_at <= processed_at:
+                continue
+            pending.append(
+                {
+                    "subscriptionId": subscription_id,
+                    "symbol": symbol,
+                    "timeframe": binding.get("timeframe"),
+                    "timestamp": latest_at.isoformat(),
+                }
+            )
+        pending.sort(
+            key=lambda item: (
+                self._parse_utc_datetime(item.get("timestamp")) or datetime.min.replace(tzinfo=timezone.utc),
+                str(item.get("subscriptionId") or ""),
+            )
+        )
+        return pending
+
+    async def _record_processed_bar_trigger(
+        self,
+        deployment: dict[str, Any],
+        trigger: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        subscription_id = str(trigger.get("subscriptionId") or "").strip()
+        timestamp = str(trigger.get("timestamp") or "").strip()
+        if not subscription_id or not timestamp:
+            return deployment
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        processed_timestamps[subscription_id] = timestamp
+        runtime_state["lastProcessedBarTimestamps"] = processed_timestamps
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment["deployment_id"]),
+            runtime_state=runtime_state,
+        )
+        if updated is not None:
+            return updated
+        deployment["runtime_state"] = runtime_state
+        return deployment
 
     def _build_workflow_definition(
         self,
@@ -501,14 +668,21 @@ class StrategySpecService:
         *,
         deployment: dict[str, Any],
         bundle: StrategyPackageBundle,
-    ) -> None:
+        trigger: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         run_id = str(deployment.get("run_id") or "")
         workflow = self._build_workflow_definition(bundle, deployment)
         variables: dict[str, Any] = {}
         if workflow.execution_profile.symbol:
             variables["symbol"] = workflow.execution_profile.symbol
-        if workflow.execution_profile.timeframe:
+        trigger_timeframe = str(trigger.get("timeframe") or "").strip() if trigger is not None else ""
+        if trigger_timeframe:
+            variables["timeframe"] = trigger_timeframe
+        elif workflow.execution_profile.timeframe:
             variables["timeframe"] = workflow.execution_profile.timeframe
+        trigger_timestamp = str(trigger.get("timestamp") or "").strip() if trigger is not None else ""
+        if trigger_timestamp:
+            variables["eventTimestamp"] = trigger_timestamp
         workflow_run = await self._workflow_engine.run(
             workflow,
             inputs={},
@@ -534,8 +708,10 @@ class StrategySpecService:
             severity="info" if workflow_run.status == "completed" else "error",
             payload=evaluation_payload,
         )
+        if workflow_run.status == "completed" and trigger is not None:
+            deployment = await self._record_processed_bar_trigger(deployment, trigger)
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
-            return
+            return deployment
         signals = self._extract_signal_list(workflow_run.output)
         if not signals:
             await self.repository.record_event(
@@ -551,7 +727,7 @@ class StrategySpecService:
                 severity="info",
                 payload={"deploymentId": int(deployment["deployment_id"]), "workflowId": workflow.workflow_id},
             )
-            return
+            return deployment
 
         signal_node_id = self._resolve_signal_node_id(bundle)
         risk_rule_id = next(
@@ -573,8 +749,8 @@ class StrategySpecService:
             quantity = self._resolve_runtime_quantity(deployment, signal)
             order_type = self._normalize_order_type(
                 dict(deployment.get("runtime_override") or {}).get("orderType")
-                or signal.get("executionTarget")
             )
+            cooldown_seconds = self._resolve_entry_cooldown_seconds(deployment)
             limit_price = self._resolve_signal_price(
                 signal,
                 "limitPrice",
@@ -592,6 +768,39 @@ class StrategySpecService:
                 symbol=symbol,
                 signal_node_id=signal_node_id,
             )
+            cooldown_block = (
+                self._resolve_entry_cooldown_block(
+                    deployment,
+                    symbol=symbol,
+                    now=datetime.now(timezone.utc),
+                )
+                if cooldown_seconds > 0
+                else None
+            )
+            if cooldown_block is not None:
+                cooldown_until, remaining_seconds = cooldown_block
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="cooldown",
+                    trace_id=f"cooldown:{deployment['deployment_id']}:{symbol}",
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    severity="info",
+                    payload={
+                        "reason": "cooldown_active",
+                        "symbol": symbol,
+                        "cooldownSeconds": cooldown_seconds,
+                        "cooldownUntil": cooldown_until.isoformat(),
+                        "remainingSeconds": remaining_seconds,
+                    },
+                )
+                continue
             signal_stamp = hashlib.sha1(
                 json.dumps(
                     {
@@ -654,6 +863,11 @@ class StrategySpecService:
                 or deployment.get("package_key")
                 or ""
             ).strip() or None
+            package_display_name = (
+                f"{package_name} v2"
+                if package_name and not package_name.endswith(" v2")
+                else package_name
+            )
             risk_payload: dict[str, Any] = {
                 "deploymentId": int(deployment["deployment_id"]),
                 "symbol": symbol,
@@ -701,13 +915,52 @@ class StrategySpecService:
                     payload={"reason": "risk client is not configured"},
                 )
                 continue
-            risk_decision = await self._risk_client.evaluate_order(
-                OrderEvaluationRequest(
-                    symbol=symbol,
-                    side=side.upper(),
-                    quantity=quantity,
+            try:
+                risk_decision = await self._risk_client.evaluate_order(
+                    OrderEvaluationRequest(
+                        symbol=symbol,
+                        side=side.upper(),
+                        quantity=quantity,
+                    )
                 )
-            )
+            except Exception as exc:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.check_failed",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={
+                        **risk_payload,
+                        "riskDecision": "ERROR",
+                        "reason": str(exc),
+                    },
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={"reason": f"risk evaluation failed: {exc}"},
+                )
+                continue
             risk_payload.update(
                 {
                     "riskDecision": "ALLOW" if risk_decision.permitted else "BLOCK",
@@ -778,7 +1031,7 @@ class StrategySpecService:
                     "eeRuleId": risk_rule_id,
                     "pricingPolicy": "DIRECT_MARKET",
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
-                    "strategyName": package_name,
+                    "strategyName": package_display_name,
                 },
             ).model_dump(by_alias=True, mode="json")
             await self.repository.record_event(
@@ -835,7 +1088,31 @@ class StrategySpecService:
                     payload={"reason": str(exc)},
                 )
                 continue
+            except Exception as exc:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_failed",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={"reason": str(exc)},
+                )
+                continue
             order = command.order
+            deployment = await self._record_entry_cooldown_state(
+                deployment,
+                symbol=symbol,
+                started_at=datetime.now(timezone.utc),
+                cooldown_seconds=cooldown_seconds,
+            )
             await self.repository.update_position_group_snapshot(
                 int(position_group["position_group_id"]),
                 status="open",
@@ -848,6 +1125,7 @@ class StrategySpecService:
                     "lastIntentId": intent_id,
                 },
             )
+        return deployment
 
     async def _ensure_runtime_projection(
         self,
@@ -868,6 +1146,7 @@ class StrategySpecService:
             subscription_bindings=bindings,
             started_at=deployment.get("started_at"),
             last_heartbeat_at=heartbeat_iso if str(deployment["status"]) == "running" else deployment.get("last_heartbeat_at"),
+            existing_state=deployment.get("runtime_state"),
         )
         deployment = (
             await self.repository.update_deployment_runtime(
@@ -1358,6 +1637,7 @@ class StrategySpecService:
             symbol_override=request.symbol_override,
             runtime_profile_key=request.runtime_profile_key,
             subscription_bindings=subscription_bindings,
+            existing_state=None,
         )
         row = await self.repository.create_deployment(
             package_id=request.package_id,
@@ -1462,6 +1742,7 @@ class StrategySpecService:
             subscription_bindings=subscription_bindings,
             started_at=current.get("started_at"),
             last_heartbeat_at=current.get("last_heartbeat_at"),
+            existing_state=current.get("runtime_state"),
         )
         row = await self.repository.update_deployment(
             deployment_id,
@@ -1550,6 +1831,7 @@ class StrategySpecService:
             subscription_bindings=list(row.get("subscription_bindings") or []),
             started_at=row.get("started_at"),
             last_heartbeat_at=row.get("last_heartbeat_at"),
+            existing_state=row.get("runtime_state"),
         )
         row = (
             await self.repository.update_deployment_runtime(
@@ -1578,13 +1860,18 @@ class StrategySpecService:
         self,
         *,
         deployment_id: int | None = None,
+        event_type: str | None = None,
         limit: int = 50,
     ) -> StrategySpecRuntimeEventListResponse:
         if deployment_id is not None:
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is not None and str(deployment["status"]) == "running":
                 await self._ensure_runtime_projection(deployment)
-        rows = await self.repository.list_runtime_events(deployment_id=deployment_id, limit=limit)
+        rows = await self.repository.list_runtime_events(
+            deployment_id=deployment_id,
+            event_type=event_type,
+            limit=limit,
+        )
         return StrategySpecRuntimeEventListResponse(
             items=[StrategySpecRuntimeEventSummary.model_validate(row) for row in rows]
         )
