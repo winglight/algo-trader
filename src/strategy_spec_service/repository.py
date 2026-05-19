@@ -936,6 +936,7 @@ class StrategySpecRepository(BaseRepository):
         self,
         deployment_id: int,
         *,
+        version_id: int,
         runtime_profile_key: str,
         symbol_override: str | None,
         runtime_override: dict[str, Any],
@@ -947,7 +948,8 @@ class StrategySpecRepository(BaseRepository):
         await self.execute(
             """
             UPDATE strategy_deployments
-            SET runtime_profile_key = ?,
+            SET version_id = ?,
+                runtime_profile_key = ?,
                 symbol_override = ?,
                 runtime_override_json = ?,
                 runtime_state_json = ?,
@@ -959,6 +961,7 @@ class StrategySpecRepository(BaseRepository):
             WHERE id = ?
             """,
             (
+                version_id,
                 runtime_profile_key,
                 symbol_override,
                 self._dump_json(runtime_override),

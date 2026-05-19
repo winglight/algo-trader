@@ -17,7 +17,6 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   buildReleaseBundleUrl,
-  checkRuntimeCompatibility,
   createWorkflow,
   createWorkflowFromPreset,
   deletePreset,
@@ -33,7 +32,6 @@ import {
   fetchReleaseBundle,
   fetchReleasePackages,
   fetchReleaseVersions,
-  fetchRuntimeProfiles,
   fetchRuntimeSummary,
   fetchSpecDeployments,
   fetchSpecSummary,
@@ -59,11 +57,9 @@ import {
   type StudioPresetImportResponse,
   type StudioPresetSummary,
   type StudioPresetValidateResponse,
-  type StudioCompatibilityCheckResponse,
   type StudioReleaseBundle,
   type StudioReleasePackageSummary,
   type StudioReleaseVersionSummary,
-  type StudioRuntimeProfile,
   type StudioRuntimeSummaryResponse,
   type StudioSpecDeploymentRecord,
   type StudioSpecSummaryResponse,
@@ -468,9 +464,6 @@ function StudioWorkbenchPage() {
 
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
   const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
-  const [runtimeProfiles, setRuntimeProfiles] = useState<StudioRuntimeProfile[]>([]);
-  const [selectedRuntimeProfileKey, setSelectedRuntimeProfileKey] = useState<string>('algo-trader-local-default');
-  const [compatibilityResult, setCompatibilityResult] = useState<StudioCompatibilityCheckResponse | null>(null);
   const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
@@ -506,7 +499,6 @@ function StudioWorkbenchPage() {
   const [creatingWorkflow, setCreatingWorkflow] = useState(false);
   const [savingWorkflow, setSavingWorkflow] = useState(false);
   const [deploying, setDeploying] = useState(false);
-  const [checkingCompatibility, setCheckingCompatibility] = useState(false);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const [debuggingNode, setDebuggingNode] = useState(false);
   const [installingPresetId, setInstallingPresetId] = useState<string | null>(null);
@@ -582,13 +574,12 @@ function StudioWorkbenchPage() {
   );
 
   const refreshBase = useCallback(async () => {
-    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
+    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse] = await Promise.all([
       fetchActiveWorkspace(),
       fetchWorkflows(),
       fetchPresets(),
       fetchReleasePackages(),
-      fetchNodeRegistry(),
-      fetchRuntimeProfiles()
+      fetchNodeRegistry()
     ]);
 
     const effectiveWorkspace = workspaceResponse.workspace;
@@ -615,12 +606,6 @@ function StudioWorkbenchPage() {
     setPresets(presetResponse.items);
     setReleasePackages(releaseResponse.items);
     setNodeRegistry(registryResponse.items);
-    setRuntimeProfiles(runtimeProfileResponse.items);
-    setSelectedRuntimeProfileKey((previous) =>
-      runtimeProfileResponse.items.some((item) => item.profileKey === previous)
-        ? previous
-        : runtimeProfileResponse.items[0]?.profileKey ?? 'algo-trader-local-default'
-    );
     nodeRegistryRef.current = registryResponse.items;
     setSpecSummary(specResponse);
     setDeployments(deploymentResponse.items);
@@ -1257,8 +1242,7 @@ function StudioWorkbenchPage() {
     try {
       await deploySpec({
         workflowId: selectedWorkflowId,
-        changeNote: deployNote.trim() || null,
-        runtimeProfileKey: selectedRuntimeProfileKey
+        changeNote: deployNote.trim() || null
       });
       setDeployNote('');
       await refreshBase();
@@ -1268,33 +1252,6 @@ function StudioWorkbenchPage() {
       setDeploying(false);
     }
   };
-
-  const handleCheckCompatibility = useCallback(async () => {
-    if (!selectedWorkflowId) {
-      return;
-    }
-    setCheckingCompatibility(true);
-    setError(null);
-    try {
-      const response = await checkRuntimeCompatibility({
-        workflowId: selectedWorkflowId,
-        runtimeProfileKey: selectedRuntimeProfileKey
-      });
-      setCompatibilityResult(response);
-    } catch (compatibilityError) {
-      setError(compatibilityError instanceof Error ? compatibilityError.message : 'Failed to check runtime compatibility');
-    } finally {
-      setCheckingCompatibility(false);
-    }
-  }, [selectedRuntimeProfileKey, selectedWorkflowId]);
-
-  useEffect(() => {
-    if (!selectedWorkflowId || !selectedRuntimeProfileKey) {
-      setCompatibilityResult(null);
-      return;
-    }
-    void handleCheckCompatibility();
-  }, [handleCheckCompatibility, selectedRuntimeProfileKey, selectedWorkflowId]);
 
   const handleStartStageJob = async (stageId: StageId, action: 'collect' | 'analyze') => {
     if (!workflowDraft) {
@@ -1496,7 +1453,7 @@ function StudioWorkbenchPage() {
             type="button"
             className={styles.primaryButton}
             onClick={handleDeploy}
-            disabled={deploying || (compatibilityResult !== null && !compatibilityResult.compatible)}
+            disabled={deploying}
           >
             {deploying ? 'Publishing...' : 'Publish SPEC'}
           </button>
@@ -1858,7 +1815,6 @@ function StudioWorkbenchPage() {
           <div className={styles.statusRow}>
             <span className={styles.badge}>{validationResult ? (validationResult.ok ? 'valid' : 'issues') : 'validation idle'}</span>
             <span className={styles.badge}>{bindingResolution ? 'bindings ready' : 'bindings idle'}</span>
-            <span className={styles.badge}>{compatibilityResult ? (compatibilityResult.compatible ? 'compatible' : 'blocked') : 'compatibility idle'}</span>
           </div>
         </div>
         <div className={styles.verificationToolbar}>
@@ -1868,26 +1824,7 @@ function StudioWorkbenchPage() {
           <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings} disabled={!workflowDraft}>
             Resolve Bindings
           </button>
-          <select
-            className={styles.formInput}
-            value={selectedRuntimeProfileKey}
-            onChange={(event) => setSelectedRuntimeProfileKey(event.target.value)}
-          >
-            {runtimeProfiles.map((profile) => (
-              <option key={profile.profileKey} value={profile.profileKey}>
-                {profile.profileKey} / {profile.runtimeFamily}
-              </option>
-            ))}
-          </select>
-          <button type="button" className={styles.secondaryButton} onClick={() => void handleCheckCompatibility()} disabled={checkingCompatibility}>
-            {checkingCompatibility ? 'Checking...' : 'Check Compatibility'}
-          </button>
         </div>
-        {compatibilityResult && !compatibilityResult.compatible ? (
-          <div className={styles.verificationWarning}>
-            Publish is blocked for runtime profile `{compatibilityResult.runtimeProfile.profileKey}` until compatibility issues are resolved.
-          </div>
-        ) : null}
       </section>
 
       {detailTab === 'designer' ? designerCanvas : null}
@@ -2014,40 +1951,6 @@ function StudioWorkbenchPage() {
               </div>
             ) : (
               <div className={styles.empty}>Resolve bindings to inspect the node input map.</div>
-            )}
-          </section>
-          <section className={styles.checkSection}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Compatibility</div>
-                <h3 className={styles.sectionTitle}>Runtime Profile Check</h3>
-              </div>
-              <span className={styles.badge}>{compatibilityResult ? (compatibilityResult.compatible ? 'compatible' : 'blocked') : 'idle'}</span>
-            </div>
-            {compatibilityResult ? (
-              <>
-                <div className={styles.timelineList}>
-                  {compatibilityResult.issues.map((issue, index) => (
-                    <div key={`issue-${index}`} className={styles.timelineItem}>
-                      <strong>issue</strong>
-                      <span>{compatibilityResult.runtimeProfile.profileKey}</span>
-                      <span>{issue}</span>
-                    </div>
-                  ))}
-                  {compatibilityResult.warnings.map((warning, index) => (
-                    <div key={`warning-${index}`} className={styles.timelineItem}>
-                      <strong>warning</strong>
-                      <span>{compatibilityResult.runtimeProfile.profileKey}</span>
-                      <span>{warning}</span>
-                    </div>
-                  ))}
-                  {!compatibilityResult.issues.length && !compatibilityResult.warnings.length ? (
-                    <div className={styles.empty}>No compatibility issues or warnings.</div>
-                  ) : null}
-                </div>
-              </>
-            ) : (
-              <div className={styles.empty}>Choose a runtime profile to inspect export compatibility.</div>
             )}
           </section>
         </div>
@@ -2632,42 +2535,24 @@ function StudioWorkbenchPage() {
           <div className={styles.card}>
             <div className={styles.sectionHeader}>
               <div>
-                <div className={styles.sectionEyebrow}>Profiles</div>
-                <h3 className={styles.sectionTitle}>Runtime Compatibility</h3>
+                <div className={styles.sectionEyebrow}>Deployment</div>
+                <h3 className={styles.sectionTitle}>Latest Published Snapshot</h3>
               </div>
-              <span className={styles.badge}>{compatibilityResult ? (compatibilityResult.compatible ? 'compatible' : 'blocked') : 'idle'}</span>
             </div>
-            <div className={styles.formGrid}>
-              <select
-                className={styles.formInput}
-                value={selectedRuntimeProfileKey}
-                onChange={(event) => setSelectedRuntimeProfileKey(event.target.value)}
-              >
-                {runtimeProfiles.map((profile) => (
-                  <option key={profile.profileKey} value={profile.profileKey}>
-                    {profile.profileKey} / {profile.runtimeVersion}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className={styles.cardActions}>
-              <button type="button" className={styles.secondaryButton} onClick={() => void handleCheckCompatibility()} disabled={checkingCompatibility}>
-                {checkingCompatibility ? 'Checking...' : 'Refresh Check'}
-              </button>
-            </div>
-            {compatibilityResult ? (
+            {runtimeSummary?.latestDeployment ? (
               <>
                 <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Profile</span><strong>{compatibilityResult.runtimeProfile.profileKey}</strong></div>
-                  <div className={styles.dataRow}><span>Family</span><strong>{compatibilityResult.runtimeProfile.runtimeFamily}</strong></div>
-                  <div className={styles.dataRow}><span>Version</span><strong>{compatibilityResult.runtimeProfile.runtimeVersion}</strong></div>
+                  <div className={styles.dataRow}><span>Deployment</span><strong>{runtimeSummary.latestDeployment.deploymentId}</strong></div>
+                  <div className={styles.dataRow}><span>Package</span><strong>{runtimeSummary.latestDeployment.packageKey}</strong></div>
+                  <div className={styles.dataRow}><span>Version</span><strong>{runtimeSummary.latestDeployment.versionLabel}</strong></div>
+                  <div className={styles.dataRow}><span>Spec Hash</span><strong>{runtimeSummary.latestDeployment.specHash}</strong></div>
                 </div>
                 <div className={styles.previewBlock}>
-                  <pre>{formatJson(compatibilityResult)}</pre>
+                  <pre>{formatJson(runtimeSummary.latestDeployment)}</pre>
                 </div>
               </>
             ) : (
-              <div className={styles.empty}>No compatibility report yet.</div>
+              <div className={styles.empty}>No published deployment snapshot yet.</div>
             )}
           </div>
           <div className={styles.card}>
