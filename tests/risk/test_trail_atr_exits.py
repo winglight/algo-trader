@@ -61,10 +61,10 @@ def test_trail_atr_triggers_initial_stop_loss_for_long_position() -> None:
     assert any("stop threshold" in event.message for event in events)
 
 
-def test_trail_atr_stop_uses_trailing_offset_before_falling_back_to_stop_loss_offset() -> None:
+def test_trail_atr_stop_uses_stop_loss_offset_as_atr_multiplier() -> None:
     engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
     rule = RiskRule(
-        id="mnq:trail-atr-offset-source",
+        id="mnq:trail-atr-stop-source",
         symbol="MNQ",
         rule_type="strategy_exit",
         stop_loss_offset=1.0,
@@ -90,7 +90,7 @@ def test_trail_atr_stop_uses_trailing_offset_before_falling_back_to_stop_loss_of
         any(action.action is RiskActionType.CLOSE_POSITION for action in event.actions)
         for event in events
     )
-    assert any("ATR trailing stop 90.00" in event.message for event in events)
+    assert any("ATR trailing stop 98.00" in event.message for event in events)
 
 
 def test_trail_atr_falls_back_to_static_stop_when_atr_is_missing() -> None:

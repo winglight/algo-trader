@@ -222,7 +222,8 @@ def _validate_exit_rule_payload(
             detail="TP 模式未配置或不合法",
         )
 
-    if trailing_enabled:
+    exit_mode = str(resolved.get("exit_mode") or "").strip().lower()
+    if trailing_enabled and exit_mode not in {"trail_atr", "trailing_atr"}:
         _require_numeric(trailing_offset, "Trailing Offset")
     if break_even_enabled:
         _require_numeric(break_even_trigger_r, "保本触发 R")
