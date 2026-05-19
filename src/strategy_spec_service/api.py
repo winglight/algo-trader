@@ -435,9 +435,14 @@ async def stop_deployment(
 async def list_runtime_events(
     request: Request,
     deployment_id: int | None = None,
+    event_type: str | None = None,
     limit: int = 50,
 ) -> StrategySpecRuntimeEventListResponse:
-    return await _get_service(request).list_runtime_events(deployment_id=deployment_id, limit=limit)
+    return await _get_service(request).list_runtime_events(
+        deployment_id=deployment_id,
+        event_type=event_type,
+        limit=limit,
+    )
 
 
 @router.get(

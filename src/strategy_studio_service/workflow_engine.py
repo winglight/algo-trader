@@ -1643,6 +1643,12 @@ class StrategyStudioWorkflowEngine:
             "high": highs[latest_index],
             "low": lows[latest_index],
             "volume": _coerce_float(rows[latest_index].get("volume")),
+            "timestamp": (
+                _timestamp_to_iso(rows[latest_index].get("time"))
+                or _timestamp_to_iso(rows[latest_index].get("timestamp"))
+                or _timestamp_to_iso(rows[latest_index].get("end"))
+            ),
+            "timeframe": rows[-1].get("timeframe") or rows[-1].get("interval"),
         }
         return {
             "type": "feature_set",
@@ -2058,7 +2064,22 @@ class StrategyStudioWorkflowEngine:
                     return merged
         return {}
 
-    def _decision_result(self, *, action: str, confidence: float, latest: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    def _decision_result(
+        self,
+        *,
+        action: str,
+        confidence: float,
+        latest: Mapping[str, Any],
+        reason: str,
+        timestamp: Any | None = None,
+    ) -> dict[str, Any]:
+        resolved_timestamp = (
+            _timestamp_to_iso(timestamp)
+            or _timestamp_to_iso(latest.get("timestamp"))
+            or _timestamp_to_iso(latest.get("time"))
+            or _timestamp_to_iso(latest.get("end"))
+            or datetime.now(UTC).isoformat()
+        )
         return {
             "type": "decision_result",
             "data": {
@@ -2067,7 +2088,7 @@ class StrategyStudioWorkflowEngine:
                 "confidence": confidence,
                 "price": latest.get("close"),
                 "entryPrice": latest.get("close"),
-                "timestamp": datetime.now(UTC).isoformat(),
+                "timestamp": resolved_timestamp,
                 "reason": reason,
             },
             "meta": {"engine": "rules"},

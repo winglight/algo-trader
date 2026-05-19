@@ -1,6 +1,7 @@
 import pytest
 from types import SimpleNamespace
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 from src.strategy.exit import ExitConfig, ExitMode
 from src.strategies.brr_strategy import BRRStrategy
@@ -174,6 +175,112 @@ async def test_stage_graph_spec_strategy_infers_futures_contract_metadata() -> N
     assert orders[0]["exchange"] == "CME"
     assert orders[0]["metadata"]["sec_type"] == "FUT"
     assert orders[0]["metadata"]["exchange"] == "CME"
+
+
+@pytest.mark.asyncio
+async def test_stage_graph_spec_strategy_dedupes_same_closed_bar_runs() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-trend-guardrails",
+                    "name": "Trend Guardrails Workflow",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "10d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [
+                        {
+                            "nodeId": "bars-source",
+                            "type": "source.market_bars",
+                            "title": "Market Bars",
+                            "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 20},
+                        },
+                        {
+                            "nodeId": "decision",
+                            "type": "decision.signal_rule_engine",
+                            "title": "Decision",
+                            "config": {"strategyType": "stock_swing_trend_breakout_research", "direction": "long_only"},
+                        },
+                        {
+                            "nodeId": "trade-signal-batch",
+                            "type": "execution.trade_signal_batch",
+                            "title": "Trade Signal Batch",
+                            "config": {},
+                        },
+                    ],
+                    "edges": [
+                        {
+                            "fromNodeId": "bars-source",
+                            "toNodeId": "decision",
+                            "toInputKey": "features",
+                            "fromPath": "$.data",
+                        },
+                        {
+                            "fromNodeId": "decision",
+                            "toNodeId": "trade-signal-batch",
+                            "toInputKey": "decision",
+                            "fromPath": "$.data",
+                        },
+                    ],
+                    "outputNodeId": "trade-signal-batch",
+                },
+            }
+        }
+    )
+    strategy._candles["5m"].append(
+        {
+            "symbol": "MNQ",
+            "interval": "5m",
+            "timeframe": "5m",
+            "close": 100.0,
+            "end": datetime(2024, 1, 4, 8, 55, tzinfo=timezone.utc),
+        }
+    )
+    engine = AsyncMock()
+    engine.run = AsyncMock(
+        return_value=SimpleNamespace(
+            status="completed",
+            output={
+                "signals": [
+                    {
+                        "symbol": "MNQ",
+                        "action": "BUY",
+                        "reason": "trend_breakout",
+                        "confidence": 0.81,
+                        "timestamp": "2024-01-04T08:55:00+00:00",
+                    }
+                ]
+            },
+            error=None,
+        )
+    )
+    strategy._ensure_workflow_engine = lambda: engine
+
+    candle = {
+        "is_closed": True,
+        "interval": "5m",
+        "timeframe": "5m",
+        "end": "2024-01-04T08:55:00+00:00",
+    }
+
+    await strategy.on_candle(candle)
+    await strategy.on_candle(candle)
+
+    assert engine.run.await_count == 1
 
 
 def test_five_minute_momentum_push_threshold_min_allows_zero() -> None:

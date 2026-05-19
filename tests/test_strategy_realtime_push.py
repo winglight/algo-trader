@@ -1,7 +1,10 @@
 import asyncio
+from datetime import datetime, timezone
 
 from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.strategy.orders_client import OrdersEventBridge
+from src.strategy.repository import StrategyRiskSettingsRecord
+from src.strategy.resources import _record_to_risk_config
 import src.risk.strategy_manager as strategy_manager_module
 
 
@@ -58,6 +61,28 @@ def test_loss_threshold_unset_warning_logged_once_per_position_cycle(monkeypatch
         and item["extra"].get("event") == "strategy.risk.loss_threshold_unset"
     ]
     assert len(events) == 2
+
+
+def test_strategy_risk_settings_no_longer_map_loss_controls_to_strategy_manager() -> None:
+    record = StrategyRiskSettingsRecord(
+        id=1,
+        strategy_ref_id=22,
+        max_position=3,
+        forbid_pyramiding=True,
+        loss_threshold=200.0,
+        loss_duration_minutes=15,
+        notify_on_breach=True,
+        created_at=datetime.now(timezone.utc),
+        updated_at=datetime.now(timezone.utc),
+    )
+
+    config = _record_to_risk_config(record)
+
+    assert config.max_position == 3.0
+    assert config.max_trade_quantity == 3.0
+    assert config.allow_add_ons is False
+    assert config.max_unrealized_loss is None
+    assert config.stop_timeout is None
 
 
 class _FakePubSub:

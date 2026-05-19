@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
+
+import pytest
 
 from src.server.risk import OrderEvaluationResponse
 from src.strategy_spec_service.service import StrategySpecService
@@ -9,6 +12,7 @@ from src.strategy_spec_service.service import StrategySpecService
 class _FakeRepository:
     def __init__(self) -> None:
         self.events: list[dict] = []
+        self.runtime_state: dict = {}
 
     async def get_position_group_by_key(self, _key: str):
         return {"position_group_id": 7}
@@ -20,6 +24,11 @@ class _FakeRepository:
         self.events.append(payload)
 
     async def update_position_group_snapshot(self, *_args, **_kwargs):
+        return None
+
+    async def update_deployment_runtime(self, _deployment_id: int, *, runtime_state=None, **_kwargs):
+        if runtime_state is not None:
+            self.runtime_state = runtime_state
         return None
 
 
@@ -50,6 +59,68 @@ class _FakeOrdersClient:
         return SimpleNamespace(order=order)
 
 
+class _RuntimeTriggerRepository(_FakeRepository):
+    def __init__(self, deployment: dict) -> None:
+        super().__init__()
+        self.deployment = deployment
+
+    async def get_deployment(self, deployment_id: int):
+        if int(self.deployment["deployment_id"]) != int(deployment_id):
+            return None
+        return self.deployment
+
+    async def update_deployment_runtime(
+        self,
+        deployment_id: int,
+        *,
+        status=None,
+        run_id=None,
+        runtime_state=None,
+        subscription_bindings=None,
+        heartbeat_at=None,
+    ):
+        if int(self.deployment["deployment_id"]) != int(deployment_id):
+            return None
+        if status is not None:
+            self.deployment["status"] = status
+        if run_id is not None:
+            self.deployment["run_id"] = run_id
+        if runtime_state is not None:
+            self.deployment["runtime_state"] = runtime_state
+        if subscription_bindings is not None:
+            self.deployment["subscription_bindings"] = subscription_bindings
+        if heartbeat_at is not None:
+            self.deployment["last_heartbeat_at"] = heartbeat_at.isoformat()
+        return self.deployment
+
+    async def list_orders_for_spec(self, **_kwargs):
+        return []
+
+
+class _FakeMarketDataClient:
+    def __init__(self, latest_by_subscription: dict[str, datetime | None]) -> None:
+        self.latest_by_subscription = latest_by_subscription
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def fetch_latest_bar(self, symbol: str, *, subscription_id: str | None = None, force_refresh: bool = False):
+        self.calls.append((symbol, subscription_id))
+        return SimpleNamespace(
+            timestamp=self.latest_by_subscription.get(str(subscription_id or "")),
+            symbol=symbol,
+            subscription_id=subscription_id,
+            force_refresh=force_refresh,
+        )
+
+
+def _bundle_stub() -> SimpleNamespace:
+    return SimpleNamespace(
+        normalized_spec=SimpleNamespace(
+            risk_management_spec=SimpleNamespace(strategy_rules=[]),
+        )
+    )
+
+
+@pytest.mark.asyncio
 async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(False, "Projected position 302.00 exceeds net limit 50.00")
@@ -87,13 +158,14 @@ async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
         "symbol_override": "SPY",
     }
 
-    await service._emit_runtime_signal_flow(deployment=deployment, bundle=SimpleNamespace())
+    await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
 
     assert len(risk_client.requests) == 1
     assert orders_client.intents == []
     assert any(event["event_name"] == "order.submit_blocked" for event in repository.events)
 
 
+@pytest.mark.asyncio
 async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
@@ -131,8 +203,85 @@ async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
         "symbol_override": "SPY",
     }
 
-    await service._emit_runtime_signal_flow(deployment=deployment, bundle=SimpleNamespace())
+    await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
 
     assert len(orders_client.intents) == 1
     metadata = orders_client.intents[0]["metadata"]
-    assert metadata["strategyName"] == "Stock Swing Trend Breakout Research"
+    assert metadata["strategyName"] == "Stock Swing Trend Breakout Research v2"
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
+    deployment = {
+        "deployment_id": 3,
+        "package_id": 3,
+        "version_id": 3,
+        "package_key": "pkg-key",
+        "package_name": "TrendTracker 2.0 Pro MNQ 5m Research Workflow",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _FakeMarketDataClient(
+        {"MNQ:bars:5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={"signals": []},
+        )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._workflow_engine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(3)
+    await service._run_deployment_once(3)
+
+    assert len(workflow_runs) == 1
+    assert workflow_runs[0]["timeframe"] == "5m"
+    assert workflow_runs[0]["eventTimestamp"] == "2026-05-19T01:05:00+00:00"
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ:bars:5m": "2026-05-19T01:05:00+00:00"
+    }
+
+    market_data_client.latest_by_subscription["MNQ:bars:5m"] = datetime(
+        2026, 5, 19, 1, 10, tzinfo=timezone.utc
+    )
+    await service._run_deployment_once(3)
+
+    assert len(workflow_runs) == 2
+    assert workflow_runs[1]["eventTimestamp"] == "2026-05-19T01:10:00+00:00"

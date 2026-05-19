@@ -61,16 +61,6 @@
       }
     },
     {
-      "workflowId": "wf-8cc432676c",
-      "binding": {
-        "strategyId": null,
-        "strategyName": null,
-        "templateId": "stage_graph_spec",
-        "online": false,
-        "lastSyncedAt": "2026-05-18T13:21:28.245Z"
-      }
-    },
-    {
       "workflowId": "wf-bdfcce0fb3",
       "binding": {
         "strategyId": "26",
@@ -81,5 +71,5 @@
       }
     }
   ],
-  "updatedAt": "2026-05-19T03:05:16.496378+00:00"
+  "updatedAt": "2026-05-19T09:54:15.012417+00:00"
 }

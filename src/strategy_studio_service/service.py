@@ -241,12 +241,18 @@ def _default_runtime_profiles() -> list[StrategySpecRuntimeProfile]:
             supportedNodeTypes=[
                 "input.market_bars",
                 "source.market_bars",
+                "source.market_quote",
+                "source.account_positions",
                 "feature.indicator_pack",
                 "analysis.market_regime",
                 "analysis.news_sentiment",
                 "strategy.trend_tracker",
+                "decision.signal_rule_engine",
+                "decision.coded_signal",
                 "signal.rule_engine",
                 "signal.trade_plan",
+                "risk.signal_guardrails",
+                "risk.trend_guardrails",
                 "execution.trade_signal_batch",
             ],
             supportedOrderModes=["paper", "live"],
@@ -1339,23 +1345,6 @@ class StrategyStudioService:
             realtime_required=True,
             source="execution_profile",
         )
-        append_subscription(
-            symbol=workflow.execution_profile.symbol,
-            stream="bars",
-            timeframe=workspace.technical.primary_interval,
-            history_lookback=workflow.execution_profile.duration,
-            realtime_required=True,
-            source="technical.primary_interval",
-        )
-        append_subscription(
-            symbol=workflow.execution_profile.symbol,
-            stream="bars",
-            timeframe=workspace.technical.execution_interval,
-            history_lookback=workflow.execution_profile.duration,
-            realtime_required=True,
-            source="technical.execution_interval",
-        )
-
         stage_nodes = [
             StageGraphNodeSpec(
                 nodeId=node.node_id,
