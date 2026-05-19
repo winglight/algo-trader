@@ -114,6 +114,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "bootstrap_retry_delay_seconds": 15.0,
     "service_self_restart_enabled": False,
     "service_self_restart_cooldown_seconds": 300.0,
+    "service_self_restart_url": None,
     "default_bar_size": "1 min",
     "default_bar_duration": "1 D",
     "default_bar_what_to_show": "TRADES",
@@ -184,6 +185,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD": "0",
         "MARKET_DATA_SERVICE_SELF_RESTART_ENABLED": "false",
         "MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS": "300.0",
+        "MARKET_DATA_SERVICE_SELF_RESTART_URL": "",
         "MARKET_DATA_DEFAULT_BAR_SIZE": "1 min",
         "MARKET_DATA_DEFAULT_BAR_DURATION": "1 D",
         "MARKET_DATA_DEFAULT_BAR_WHAT_TO_SHOW": "TRADES",
@@ -651,6 +653,14 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS"),
         default=float(defaults.get("service_self_restart_cooldown_seconds", 300.0)),
     )
+    service_self_restart_url = env.get(
+        "MARKET_DATA_SERVICE_SELF_RESTART_URL",
+        defaults.get("service_self_restart_url"),
+    )
+    if service_self_restart_url:
+        service_self_restart_url = service_self_restart_url.strip()
+    else:
+        service_self_restart_url = None
 
     default_bar_size = env.get(
         "MARKET_DATA_DEFAULT_BAR_SIZE", defaults["default_bar_size"]
@@ -800,6 +810,7 @@ def _resolve_market_data_service_settings(
         "bootstrap_retry_delay_seconds": bootstrap_retry_delay_seconds,
         "service_self_restart_enabled": service_self_restart_enabled,
         "service_self_restart_cooldown_seconds": service_self_restart_cooldown_seconds,
+        "service_self_restart_url": service_self_restart_url,
         "default_bar_size": default_bar_size,
         "default_bar_duration": default_bar_duration,
         "default_bar_what_to_show": default_bar_what_to_show,
@@ -1216,6 +1227,11 @@ class MarketDataServiceSettings:
     service_self_restart_cooldown_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults().get("service_self_restart_cooldown_seconds", 300.0)
+        )
+    )
+    service_self_restart_url: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "service_self_restart_url"
         )
     )
     default_bar_size: str = field(

@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import json
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 from types import SimpleNamespace
@@ -238,7 +239,7 @@ async def test_upsert_subscription_does_not_block_on_bar_bootstrap(monkeypatch) 
     async def _fake_resolve_contract(_config):
         return SimpleNamespace(conId=1)
 
-    async def _fake_start(self) -> None:
+    async def _fake_start(self, **_kwargs) -> None:
         self.started_at = monotonic()
 
     monkeypatch.setattr(service, "_bootstrap_subscription", _fake_bootstrap)
@@ -342,12 +343,10 @@ async def test_restart_bar_stream_requeues_bootstrap(monkeypatch) -> None:
         enable_ticker=False,
     )
     stop_bar = AsyncMock()
-    start_bar = Mock()
     ensure_bootstrap = Mock()
     handle = SimpleNamespace(
         config=config,
         stop_bar_stream=stop_bar,
-        ensure_bar_stream_started=start_bar,
     )
 
     monkeypatch.setattr(service, "_ensure_bootstrap_task", ensure_bootstrap)
@@ -356,7 +355,6 @@ async def test_restart_bar_stream_requeues_bootstrap(monkeypatch) -> None:
     await service._restart_stream(handle, "bars")
 
     stop_bar.assert_awaited_once()
-    start_bar.assert_called_once_with()
     ensure_bootstrap.assert_called_once_with(handle, reason="stream_restart")
 
 
@@ -403,3 +401,103 @@ def test_serialize_bar_update_marks_closed_bars_for_strategy_consumers() -> None
     )
     assert open_payload["is_closed"] is False
     assert open_payload["bar"]["is_closed"] is False
+
+
+@pytest.mark.asyncio
+async def test_competing_live_session_clear_is_scoped_to_matching_subscription_stream() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    first_owner = SubscriptionFeatureState()
+    second_owner = SubscriptionFeatureState()
+    service._subscription_owners["MES"] = {"owner": first_owner}
+    service._subscription_owners["MNQ"] = {"owner": second_owner}
+
+    await service._record_competing_live_session(
+        subscription_id="MES",
+        symbol="MES",
+        stream="ticker",
+        error_text="Error 10197: competing live session",
+    )
+    await service._record_competing_live_session(
+        subscription_id="MNQ",
+        symbol="MNQ",
+        stream="ticker",
+        error_text="Error 10197: competing live session",
+    )
+
+    await service._mark_stream_push("MES", "ticker")
+
+    snapshot = service._competing_live_session_snapshot()
+    assert snapshot is not None
+    assert snapshot["subscription_id"] == "MNQ"
+    assert snapshot["active_session_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_request_service_restart_uses_backend_restart_url_and_persists_attempt(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+
+    class _FakeResponse:
+        status_code = 202
+        text = '{"status":"accepted"}'
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json):
+            assert url == "http://backend:8000/services/market-data/restart"
+            assert json["reason"] == "stream_restart_exhausted"
+            return _FakeResponse()
+
+    monkeypatch.setattr("src.market_data.service.httpx.AsyncClient", lambda **_: _FakeClient())
+
+    restarted = await service._request_service_restart(
+        reason="stream_restart_exhausted",
+        details={"subscription_id": "MES", "stream": "ticker", "attempts": 6},
+    )
+
+    assert restarted is True
+    payload = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
+    assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
+    assert payload["last_service_restart_requested_at"]
+
+
+@pytest.mark.asyncio
+async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    service._ib_health_failures = 4
+    await service._record_service_restart_attempt(reason="ib_healthcheck_failure")
+
+    request_restart = AsyncMock(return_value=True)
+    invoke_ib_restart = AsyncMock()
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_invoke_ib_restart", invoke_ib_restart)
+
+    await service._handle_ib_health_alert(RuntimeError("competing live session persisted"))
+
+    request_restart.assert_not_awaited()
+    invoke_ib_restart.assert_awaited_once_with(
+        "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
+    )

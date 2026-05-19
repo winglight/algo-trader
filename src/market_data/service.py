@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import inspect
 from collections import deque
@@ -13,6 +14,7 @@ from contextlib import suppress, aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import math
+from pathlib import Path
 import random
 from time import monotonic
 import re
@@ -75,6 +77,24 @@ _INDEX_FUTURE_ROOTS: tuple[str, ...] = tuple(INDEX_FUTURE_ROOTS)
 _FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = dict(FUTURE_EXCHANGE_FALLBACKS)
 _FUTURE_SYMBOL_CODE_PATTERN = FUTURE_SYMBOL_CODE_PATTERN
 _DEFAULT_OWNER_ID = "__default__"
+_RECOVERY_STATE_PATH = Path("logs/market_data_service.recovery_state.json")
+
+
+@dataclass(slots=True)
+class _CompetingLiveSessionState:
+    subscription_id: str
+    symbol: str
+    stream: str
+    first_seen_at: datetime
+    last_seen_at: datetime
+    error_count: int = 0
+    last_error: str | None = None
+
+
+@dataclass(slots=True)
+class _RecoveryAttemptState:
+    last_service_restart_requested_at: datetime | None = None
+    last_service_restart_reason: str | None = None
 
 
 def _resolve_bar_interval_metadata(
@@ -1453,6 +1473,7 @@ class _SubscriptionHandle:
                     elif _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
                         await self.service._record_competing_live_session(
+                            subscription_id=self.config.subscription_id,
                             symbol=self.config.symbol,
                             stream="bars",
                             error_text=error_text,
@@ -1644,6 +1665,7 @@ class _SubscriptionHandle:
                     if _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
                         await self.service._record_competing_live_session(
+                            subscription_id=self.config.subscription_id,
                             symbol=self.config.symbol,
                             stream="dom",
                             error_text=error_text,
@@ -1771,6 +1793,7 @@ class _SubscriptionHandle:
                     if _is_competing_live_session_error(error_text):
                         competing_session_failures += 1
                         await self.service._record_competing_live_session(
+                            subscription_id=self.config.subscription_id,
                             symbol=self.config.symbol,
                             stream="ticker",
                             error_text=error_text,
@@ -1934,18 +1957,17 @@ class MarketDataService:
         self._bootstrap_tasks: dict[str, asyncio.Task[None]] = {}
         self._ib_health_failures: int = 0
         self._last_ib_alert_at: datetime | None = None
-        self._ib_competing_session_first_seen_at: datetime | None = None
-        self._ib_competing_session_last_seen_at: datetime | None = None
-        self._ib_competing_session_error_count: int = 0
-        self._ib_competing_session_last_error: str | None = None
-        self._ib_competing_session_last_symbol: str | None = None
-        self._ib_competing_session_last_stream: str | None = None
+        self._ib_competing_sessions: dict[
+            tuple[str, str], _CompetingLiveSessionState
+        ] = {}
         self._ib_competing_session_reconnect_lock = asyncio.Lock()
         self._last_ib_competing_session_reconnect_at: float | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
+        self._recovery_state_lock = asyncio.Lock()
+        self._recovery_state_path = _RECOVERY_STATE_PATH
         # Initialize DOM concurrency gate if configured (> 0). Older code paths
         # expect attribute absence to mean "no gating", so keep None when disabled.
         try:
@@ -4851,6 +4873,7 @@ class MarketDataService:
                 error_text = str(exc)
                 if _is_competing_live_session_error(error_text):
                     await self._record_competing_live_session(
+                        subscription_id=snapshot_config.subscription_id,
                         symbol=snapshot_config.symbol,
                         stream="ticker_snapshot",
                         error_text=error_text,
@@ -5500,22 +5523,27 @@ class MarketDataService:
                     self._stream_resubscribe_attempts.pop(subscription_id, None)
             for state in owners.values():
                 state.record_activity(stream, timestamp=timestamp)
-        self._clear_competing_live_session()
-
-    def _clear_competing_live_session(self) -> None:
-        if self._ib_competing_session_last_seen_at is None:
+        self._clear_competing_live_session(
+            subscription_id=subscription_id,
+            stream=stream,
+        )
+        if self._active_competing_live_sessions():
             return
-        self._ib_competing_session_first_seen_at = None
-        self._ib_competing_session_last_seen_at = None
-        self._ib_competing_session_error_count = 0
-        self._ib_competing_session_last_error = None
-        self._ib_competing_session_last_symbol = None
-        self._ib_competing_session_last_stream = None
+        await self._clear_recent_service_restart_attempt()
 
-    def _competing_live_session_snapshot(self) -> dict[str, Any] | None:
-        last_seen_at = self._ib_competing_session_last_seen_at
-        if last_seen_at is None:
-            return None
+    def _clear_competing_live_session(
+        self,
+        *,
+        subscription_id: str | None = None,
+        stream: str | None = None,
+    ) -> None:
+        if subscription_id is not None and stream is not None:
+            self._ib_competing_sessions.pop((subscription_id, stream), None)
+        elif subscription_id is None and stream is None:
+            self._ib_competing_sessions.clear()
+        self._prune_competing_live_sessions()
+
+    def _prune_competing_live_sessions(self) -> None:
         now = datetime.now(UTC)
         interval_seconds = max(
             30.0,
@@ -5524,39 +5552,141 @@ class MarketDataService:
             ),
         )
         active_window_seconds = max(interval_seconds * 2.0, 120.0)
-        age_seconds = max(0.0, (now - last_seen_at).total_seconds())
-        if age_seconds > active_window_seconds:
+        stale_keys = [
+            key
+            for key, state in self._ib_competing_sessions.items()
+            if max(0.0, (now - state.last_seen_at).total_seconds()) > active_window_seconds
+        ]
+        for key in stale_keys:
+            self._ib_competing_sessions.pop(key, None)
+
+    def _active_competing_live_sessions(self) -> list[_CompetingLiveSessionState]:
+        self._prune_competing_live_sessions()
+        return list(self._ib_competing_sessions.values())
+
+    def _competing_live_session_snapshot(self) -> dict[str, Any] | None:
+        active_sessions = self._active_competing_live_sessions()
+        if not active_sessions:
             return None
-        first_seen_at = self._ib_competing_session_first_seen_at or last_seen_at
+        session = max(
+            active_sessions,
+            key=lambda candidate: (
+                candidate.error_count,
+                candidate.last_seen_at.timestamp(),
+            ),
+        )
+        age_seconds = max(0.0, (datetime.now(UTC) - session.last_seen_at).total_seconds())
         return {
             "active": True,
-            "first_seen_at": first_seen_at,
-            "last_seen_at": last_seen_at,
-            "active_seconds": max(0.0, (now - first_seen_at).total_seconds()),
+            "subscription_id": session.subscription_id,
+            "first_seen_at": session.first_seen_at,
+            "last_seen_at": session.last_seen_at,
+            "active_seconds": max(
+                0.0, (datetime.now(UTC) - session.first_seen_at).total_seconds()
+            ),
             "age_seconds": age_seconds,
-            "error_count": self._ib_competing_session_error_count,
-            "last_error": self._ib_competing_session_last_error,
-            "symbol": self._ib_competing_session_last_symbol,
-            "stream": self._ib_competing_session_last_stream,
+            "error_count": session.error_count,
+            "last_error": session.last_error,
+            "symbol": session.symbol,
+            "stream": session.stream,
+            "active_session_count": len(active_sessions),
         }
 
     async def _record_competing_live_session(
         self,
         *,
+        subscription_id: str,
         symbol: str,
         stream: str,
         error_text: str,
     ) -> None:
         now = datetime.now(UTC)
-        if self._ib_competing_session_first_seen_at is None:
-            self._ib_competing_session_first_seen_at = now
-            self._ib_competing_session_error_count = 0
-        self._ib_competing_session_last_seen_at = now
-        self._ib_competing_session_error_count += 1
-        self._ib_competing_session_last_error = error_text
-        self._ib_competing_session_last_symbol = symbol
-        self._ib_competing_session_last_stream = stream
+        session_key = (subscription_id, stream)
+        session = self._ib_competing_sessions.get(session_key)
+        if session is None:
+            session = _CompetingLiveSessionState(
+                subscription_id=subscription_id,
+                symbol=symbol,
+                stream=stream,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+            self._ib_competing_sessions[session_key] = session
+        session.last_seen_at = now
+        session.error_count += 1
+        session.last_error = error_text
+        session.symbol = symbol
         await self._maybe_recover_from_competing_live_session()
+
+    def _read_recovery_attempt_state(self) -> _RecoveryAttemptState:
+        path = self._recovery_state_path
+        if not path.exists():
+            return _RecoveryAttemptState()
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return _RecoveryAttemptState()
+        if not isinstance(payload, Mapping):
+            return _RecoveryAttemptState()
+        last_requested_at = _parse_iso_timestamp(
+            payload.get("last_service_restart_requested_at")
+        )
+        reason = payload.get("last_service_restart_reason")
+        return _RecoveryAttemptState(
+            last_service_restart_requested_at=last_requested_at,
+            last_service_restart_reason=str(reason) if reason else None,
+        )
+
+    def _write_recovery_attempt_state(self, state: _RecoveryAttemptState) -> None:
+        path = self._recovery_state_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "last_service_restart_requested_at": _serialize_datetime(
+                state.last_service_restart_requested_at
+            ),
+            "last_service_restart_reason": state.last_service_restart_reason,
+        }
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    async def _load_recent_service_restart_attempt(self) -> _RecoveryAttemptState:
+        async with self._recovery_state_lock:
+            return self._read_recovery_attempt_state()
+
+    async def _record_service_restart_attempt(self, *, reason: str) -> None:
+        async with self._recovery_state_lock:
+            self._write_recovery_attempt_state(
+                _RecoveryAttemptState(
+                    last_service_restart_requested_at=datetime.now(UTC),
+                    last_service_restart_reason=reason,
+                )
+            )
+
+    async def _clear_recent_service_restart_attempt(self) -> None:
+        async with self._recovery_state_lock:
+            path = self._recovery_state_path
+            with suppress(FileNotFoundError):
+                path.unlink()
+
+    async def _has_recent_service_restart_attempt(self) -> bool:
+        state = await self._load_recent_service_restart_attempt()
+        last_requested_at = state.last_service_restart_requested_at
+        if last_requested_at is None:
+            return False
+        cooldown_seconds = max(
+            60.0,
+            float(
+                getattr(
+                    self.settings,
+                    "service_self_restart_cooldown_seconds",
+                    300.0,
+                )
+                or 300.0
+            ),
+        )
+        return (
+            max(0.0, (datetime.now(UTC) - last_requested_at).total_seconds())
+            <= cooldown_seconds
+        )
 
     async def _maybe_recover_from_competing_live_session(self) -> None:
         snapshot = self._competing_live_session_snapshot()
@@ -5833,17 +5963,30 @@ class MarketDataService:
             },
         )
 
-        restart_url = (self.settings.ib_restart_url or "").strip()
-        if restart_url:
-            await self._invoke_ib_restart(restart_url)
-        if self.settings.ib_connection_required:
-            await self._request_service_restart(
+        recent_service_restart = await self._has_recent_service_restart_attempt()
+        if recent_service_restart:
+            LOGGER.error(
+                "ib.healthcheck.escalating_to_ib_restart",
+                extra={
+                    "event": "ib.healthcheck.escalating_to_ib_restart",
+                    "failure_count": self._ib_health_failures,
+                    "error": str(exc),
+                },
+            )
+        else:
+            restart_requested = await self._request_service_restart(
                 reason="ib_healthcheck_failure",
                 details={
                     "failure_count": self._ib_health_failures,
                     "error": str(exc),
                 },
             )
+            if restart_requested:
+                return
+
+        restart_url = (self.settings.ib_restart_url or "").strip()
+        if restart_url:
+            await self._invoke_ib_restart(restart_url)
 
     async def _request_service_restart(
         self,
@@ -5891,41 +6034,75 @@ class MarketDataService:
                 LOGGER.error("market.service.restart_cooldown", extra=payload)
                 return False
 
-            restart_mode = _normalise_string(
-                getattr(self.settings, "service_registry_restart_mode", None)
+            service_restart_url = _normalise_string(
+                getattr(self.settings, "service_self_restart_url", None)
             )
-            container_id = _normalise_string(
-                getattr(self.settings, "service_registry_docker_container", None)
-            )
-            docker_host = _normalise_string(
-                getattr(self.settings, "service_registry_docker_host", None)
-            ) or ""
-            if restart_mode != "docker" or not container_id:
-                payload = {
-                    "event": "market.service.restart.unconfigured",
+            if service_restart_url:
+                payload: dict[str, Any] = {
                     "reason": reason,
-                    "restart_mode": restart_mode,
-                    "docker_container": container_id,
+                    "source": "market-data:auto-recovery",
                 }
-                if details:
-                    payload["details"] = dict(details)
-                LOGGER.error("market.service.restart_unconfigured", extra=payload)
-                return False
+                try:
+                    async with httpx.AsyncClient(timeout=10.0) as client:
+                        response = await client.post(service_restart_url, json=payload)
+                    result = {
+                        "succeeded": response.status_code < 400,
+                        "status_code": response.status_code,
+                        "detail": response.text.strip()
+                        or (
+                            "service restart requested"
+                            if response.status_code < 400
+                            else f"status={response.status_code}"
+                        ),
+                    }
+                except Exception as exc:
+                    payload = {
+                        "event": "market.service.restart.failed",
+                        "reason": reason,
+                        "service_restart_url": service_restart_url,
+                        "error": str(exc),
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.exception("market.service.restart_failed", extra=payload)
+                    return False
+            else:
+                restart_mode = _normalise_string(
+                    getattr(self.settings, "service_registry_restart_mode", None)
+                )
+                container_id = _normalise_string(
+                    getattr(self.settings, "service_registry_docker_container", None)
+                )
+                docker_host = _normalise_string(
+                    getattr(self.settings, "service_registry_docker_host", None)
+                ) or ""
+                if restart_mode != "docker" or not container_id:
+                    payload = {
+                        "event": "market.service.restart.unconfigured",
+                        "reason": reason,
+                        "restart_mode": restart_mode,
+                        "docker_container": container_id,
+                        "service_restart_url": service_restart_url,
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.error("market.service.restart_unconfigured", extra=payload)
+                    return False
 
-            controller = DockerRuntimeController(host=docker_host, timeout=10.0)
-            try:
-                result = await controller.container_action(container_id, "restart")
-            except Exception as exc:
-                payload = {
-                    "event": "market.service.restart.failed",
-                    "reason": reason,
-                    "docker_container": container_id,
-                    "error": str(exc),
-                }
-                if details:
-                    payload["details"] = dict(details)
-                LOGGER.exception("market.service.restart_failed", extra=payload)
-                return False
+                controller = DockerRuntimeController(host=docker_host, timeout=10.0)
+                try:
+                    result = await controller.container_action(container_id, "restart")
+                except Exception as exc:
+                    payload = {
+                        "event": "market.service.restart.failed",
+                        "reason": reason,
+                        "docker_container": container_id,
+                        "error": str(exc),
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.exception("market.service.restart_failed", extra=payload)
+                    return False
 
             succeeded = bool(result.get("succeeded"))
             payload = {
@@ -5935,14 +6112,18 @@ class MarketDataService:
                     else "market.service.restart.failed"
                 ),
                 "reason": reason,
-                "docker_container": container_id,
                 "status_code": result.get("status_code"),
                 "detail": result.get("detail"),
             }
+            if service_restart_url:
+                payload["service_restart_url"] = service_restart_url
+            else:
+                payload["docker_container"] = container_id
             if details:
                 payload["details"] = dict(details)
             if succeeded:
                 self._last_service_restart_at = now
+                await self._record_service_restart_attempt(reason=reason)
                 LOGGER.error("market.service.restart_triggered", extra=payload)
                 return True
 
