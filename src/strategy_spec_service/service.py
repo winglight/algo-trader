@@ -23,6 +23,7 @@ from src.common.schemas import (
     StrategySpecDocument,
     StrategySpecReleaseMetadata,
     TradeSignal,
+    build_subscription_item_id,
     compute_strategy_spec_hash,
 )
 from src.common.market_data.api import MarketDataServiceClient
@@ -189,7 +190,11 @@ class StrategySpecService:
                 cache_key = f"{wiring.market_data_cache_key_prefix}:{item.stream}:{resolved_symbol}"
             bindings.append(
                 {
-                    "subscriptionId": item.subscription_id,
+                    "subscriptionId": build_subscription_item_id(
+                        item.stream,
+                        resolved_symbol,
+                        item.timeframe,
+                    ),
                     "symbol": resolved_symbol,
                     "stream": item.stream,
                     "timeframe": item.timeframe,
@@ -265,7 +270,7 @@ class StrategySpecService:
                 deployment = await self.repository.get_deployment(deployment_id)
                 if deployment is None or str(deployment.get("status") or "") != "running":
                     return
-                await self._ensure_runtime_projection(deployment)
+                await self._run_deployment_once(deployment_id)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -362,6 +367,22 @@ class StrategySpecService:
             1.0,
         )
 
+    @staticmethod
+    def _resolve_signal_price(
+        signal: Mapping[str, Any] | None,
+        *keys: str,
+    ) -> float | None:
+        payload = dict(signal or {})
+        for key in keys:
+            value = payload.get(key)
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed > 0:
+                return parsed
+        return None
+
     def _build_workflow_definition(
         self,
         bundle: StrategyPackageBundle,
@@ -416,7 +437,14 @@ class StrategySpecService:
                     type=node.type,
                     title=node.title,
                     enabled=node.enabled,
-                    config=dict(node.config or {}),
+                    config={
+                        **dict(node.config or {}),
+                        **(
+                            {"symbol": resolved_symbol}
+                            if resolved_symbol and "symbol" in dict(node.config or {})
+                            else {}
+                        ),
+                    },
                 )
                 for node in bundle.normalized_spec.stage_graph_spec.nodes
             ],
@@ -546,6 +574,18 @@ class StrategySpecService:
             order_type = self._normalize_order_type(
                 dict(deployment.get("runtime_override") or {}).get("orderType")
                 or signal.get("executionTarget")
+            )
+            limit_price = self._resolve_signal_price(
+                signal,
+                "limitPrice",
+                "entryPrice",
+                "price",
+            )
+            stop_price = self._resolve_signal_price(
+                signal,
+                "stopPrice",
+                "price",
+                "entryPrice",
             )
             position_group = await self._ensure_position_group(
                 deployment,
@@ -720,6 +760,8 @@ class StrategySpecService:
                 orderType=order_type,
                 ts=str(signal.get("timestamp") or datetime.now(timezone.utc).isoformat()),
                 source="studio",
+                limitPrice=limit_price if order_type in {"limit", "stop_limit"} else None,
+                stopPrice=stop_price if order_type in {"stop", "stop_limit"} else None,
                 trace={
                     "strategyId": str(deployment["package_key"]),
                     "correlationId": correlation_id,

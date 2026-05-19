@@ -1,5 +1,9 @@
-from src.risk_service.state import PositionState, PriceState
-from src.risk_service.subscribers import _price_matches_position
+from datetime import datetime, timedelta, timezone
+
+from src.risk_service.config import RiskServiceSettings
+from src.risk_service.service import RiskService
+from src.risk_service.state import PositionState, PriceState, RiskStateStore
+from src.risk_service.subscribers import RiskDataMonitor, _price_matches_position
 
 
 def test_price_matches_position_by_contract_id():
@@ -26,3 +30,21 @@ def test_price_without_identifiers_does_not_match_identified_position():
     )
     unidentified = PriceState(symbol="MNQ")
     assert _price_matches_position(unidentified, position) is False
+
+
+def test_risk_monitor_uses_fresh_ticker_only_for_market_price():
+    settings = RiskServiceSettings(price_ticker_stale_seconds=3.0, price_account_stale_seconds=15.0)
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    now = datetime.now(timezone.utc)
+
+    price = PriceState(
+        symbol="MNQ",
+        last=29089.0,
+        timestamp=now - timedelta(seconds=8),
+        account_price=29187.75,
+        account_timestamp=now - timedelta(seconds=1),
+    )
+
+    assert monitor._resolve_market_price(price) is None

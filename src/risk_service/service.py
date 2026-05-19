@@ -3987,10 +3987,9 @@ class RiskService:
         if price is None:
             return None
         now = datetime.now(timezone.utc)
-        return price.best_price_with_fallback(
+        return price.best_ticker_price_if_fresh(
             now=now,
-            ticker_stale_seconds=self.settings.price_ticker_stale_seconds,
-            account_stale_seconds=self.settings.price_account_stale_seconds,
+            stale_seconds=self.settings.price_ticker_stale_seconds,
         )
 
     async def deactivate_rules_for_symbols(

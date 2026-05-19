@@ -8,7 +8,7 @@ import pytest
 from src.common.trade_attribution import FilledOrderSnapshot, build_close_order_attributions
 from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderRecord, OrderStatus
+from src.orders.models import OrderRecord, OrderSource, OrderStatus
 from src.orders.service import OrderExecutionService
 
 
@@ -391,3 +391,73 @@ def test_missing_trade_attribution_logs_audit_friendly_warning(caplog) -> None:
     )
     assert record.reason == "no_prior_filled_orders_before_close"
     assert record.order_id == 101
+
+
+@pytest.mark.asyncio
+async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill() -> None:
+    service = _service()
+
+    class _PreviewRepository:
+        async def list_filled_orders_for_attribution(self, **kwargs):
+            return [
+                OrderRecord(
+                    id=6476,
+                    symbol="MNQ",
+                    side=OrderSide.SELL,
+                    quantity=1.0,
+                    status=OrderStatus.FILLED,
+                    executed_at=_dt(2, 30),
+                    strategy="26",
+                    strategy_name="Trend Coded Signal",
+                    account="DU9956252",
+                ),
+                OrderRecord(
+                    id=6477,
+                    symbol="MNQ",
+                    side=OrderSide.SELL,
+                    quantity=1.0,
+                    status=OrderStatus.FILLED,
+                    executed_at=_dt(2, 35),
+                    strategy="26",
+                    strategy_name="Trend Coded Signal",
+                    account="DU9956252",
+                ),
+            ]
+
+    service._repository = _PreviewRepository()
+
+    order = OrderRecord(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        action="BUY",
+        quantity=2.0,
+        order_timestamp=_dt(2, 40),
+        order_source=OrderSource.RISK,
+        strategy="22",
+        strategy_name="Combined RSI Pivot Reversal MNQ 5m",
+        rule_id="intent:22:MNQ",
+        account="DU9956252",
+        raw_payload={
+            "metadata": {
+                "execution_kind": "exit",
+                "close_position": True,
+                "reduce_only": True,
+                "current_position": -2.0,
+                "position": -2.0,
+                "reason_code": "intent:22:MNQ",
+                "reason": "Strategy intent requested exit",
+            }
+        },
+    )
+
+    attribution = await service._preview_exit_trade_attribution(order)
+
+    assert attribution is not None
+    assert attribution.strategy_ids == ["26"]
+    assert attribution.strategy_names == ["Trend Coded Signal"]
+
+    order.entry_strategy_ids = attribution.strategy_ids
+    order.entry_strategy_names = attribution.strategy_names
+    payload = service._resolve_order_display_payload(order)
+
+    assert payload["display_source_label"] == "EE-Trend Coded Signal"

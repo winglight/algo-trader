@@ -32,6 +32,7 @@ from src.common.order_submission_validation import normalize_order_submission_pa
 from src.common.schemas import ExitSignal as RuntimeExitSignal
 from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.common.trade_attribution import (
+    CloseOrderAttribution,
     FilledOrderSnapshot,
     build_close_order_attributions,
 )
@@ -1127,11 +1128,22 @@ class OrderExecutionService:
             order.strategy
         )
 
+    def _resolve_order_entry_strategy_label(self, order: OrderRecord) -> str | None:
+        for value in order.entry_strategy_names or ():
+            text = self._normalise_identifier(value)
+            if text:
+                return text
+        for value in order.entry_strategy_ids or ():
+            text = self._normalise_identifier(value)
+            if text:
+                return text
+        return None
+
     def _order_is_strategy_intent_exit(self, order: OrderRecord) -> bool:
         if self._normalise_order_source(order.order_source) is not OrderSource.RISK:
             return False
         rule_id = (order.rule_id or "").strip().lower()
-        if rule_id.startswith("intent_"):
+        if rule_id.startswith("intent_") or rule_id.startswith("intent:"):
             return True
         notes = (order.notes or "").strip().lower()
         if "strategy intent requested exit" in notes:
@@ -1219,6 +1231,7 @@ class OrderExecutionService:
     def _resolve_order_display_payload(self, order: OrderRecord) -> dict[str, str | None]:
         source = self._normalise_order_source(order.order_source)
         strategy_label = self._resolve_order_strategy_label(order)
+        entry_strategy_label = self._resolve_order_entry_strategy_label(order)
         source_label: str | None = None
         action_label = "平仓" if self._order_is_exit_submission(order) else "开仓"
         exit_reason_label = self._resolve_order_exit_reason_label(order)
@@ -1226,8 +1239,9 @@ class OrderExecutionService:
             action_label = f"退出-{exit_reason_label}"
 
         if source is OrderSource.RISK:
-            if self._order_is_strategy_intent_exit(order) and strategy_label:
-                source_label = f"EE-{strategy_label}"
+            if self._order_is_strategy_intent_exit(order):
+                label = entry_strategy_label or strategy_label
+                source_label = f"EE-{label}" if label else "EE"
             else:
                 source_label = "EE"
         elif source is OrderSource.STRATEGY:
@@ -1635,6 +1649,8 @@ class OrderExecutionService:
             "exit_action": signal.action,
             "exit_scope": signal.scope,
             "reason_code": signal.reason_code,
+            "current_position": position_qty,
+            "position": position_qty,
             "close_position": signal.action == "close" or submit_quantity >= absolute_position,
             "reduce_only": True,
         }
@@ -2464,6 +2480,15 @@ class OrderExecutionService:
             else None,
             metrics_owner_id=metrics_owner_value,
         )
+        preview_attribution = await self._preview_exit_trade_attribution(record)
+        if preview_attribution is not None:
+            record.position_side = preview_attribution.position_side
+            record.position_opened_at = preview_attribution.opened_at
+            record.entry_order_links = [
+                link.as_dict() for link in preview_attribution.entry_links
+            ]
+            record.entry_strategy_ids = list(preview_attribution.strategy_ids)
+            record.entry_strategy_names = list(preview_attribution.strategy_names)
         display_payload = self._resolve_order_display_payload(record)
         record.display_source_label = display_payload.get("display_source_label")
         record.display_action_label = display_payload.get("display_action_label")
@@ -4214,6 +4239,48 @@ class OrderExecutionService:
         if attribution is None and self._order_is_exit_submission(order):
             self._log_missing_trade_attribution(order, records, executed_to=executed_to)
         await self._persist_trade_attribution(order, attribution)
+
+    async def _preview_exit_trade_attribution(
+        self, order: OrderRecord
+    ) -> CloseOrderAttribution | None:
+        if order.id is not None or not self._order_is_exit_submission(order):
+            return None
+        if self._repository is None:
+            return None
+        executed_to = self._ensure_aware_datetime(order.order_timestamp)
+        if executed_to is None:
+            executed_to = datetime.now(timezone.utc)
+        records = await self._repository.list_filled_orders_for_attribution(
+            symbol=order.symbol,
+            account=order.account,
+            executed_to=executed_to,
+            only_missing=False,
+        )
+        if not records:
+            return None
+        quantity = self._safe_float(order.quantity)
+        side_value = getattr(order.side, "value", order.side) or order.action
+        raw_payload = order.raw_payload if isinstance(order.raw_payload, Mapping) else {}
+        raw_metadata = raw_payload.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, Mapping) else {}
+        preview = FilledOrderSnapshot(
+            order_id="preview",
+            symbol=order.symbol,
+            account=order.account,
+            side=side_value,
+            quantity=quantity,
+            executed_at=executed_to,
+            realized_pnl=None,
+            strategy_id=self._normalise_identifier(order.metrics_owner_id)
+            or self._normalise_identifier(order.strategy),
+            strategy_name=self._normalise_identifier(order.strategy_name),
+            current_position=self._resolve_trade_attribution_position_hint(raw_payload, metadata),
+            close_only=self._resolve_trade_attribution_close_only(raw_payload, metadata),
+        )
+        attributions = build_close_order_attributions(
+            [self._to_filled_order_snapshot(record) for record in records] + [preview]
+        )
+        return attributions.get("preview")
 
     def _to_filled_order_snapshot(self, record: OrderRecord) -> FilledOrderSnapshot:
         executed_at = self._ensure_aware_datetime(record.executed_at)

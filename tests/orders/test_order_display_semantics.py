@@ -53,6 +53,33 @@ def test_strategy_intent_exit_uses_ee_with_strategy_name() -> None:
     assert payload["display_action_label"] == "平仓"
 
 
+def test_strategy_intent_exit_prefers_attributed_entry_strategy_for_display_label() -> None:
+    service = _build_service()
+    order = OrderRecord(
+        order_source=OrderSource.RISK,
+        strategy="22",
+        strategy_name="Combined RSI Pivot Reversal MNQ 5m",
+        entry_strategy_ids=["26"],
+        entry_strategy_names=["Trend Coded Signal"],
+        rule_id="intent:22:MNQ",
+        notes="Strategy intent requested exit",
+        raw_payload={
+            "exit_id": "exit-2",
+            "metadata": {
+                "execution_kind": "exit",
+                "close_position": True,
+                "reason_code": "intent:22:MNQ",
+                "reason": "Strategy intent requested exit",
+            },
+        },
+    )
+
+    payload = service._resolve_order_display_payload(order)
+
+    assert payload["display_source_label"] == "EE-Trend Coded Signal"
+    assert payload["display_action_label"] == "平仓"
+
+
 def test_stop_loss_trigger_is_not_misclassified_by_exit_config_take_profit_fields() -> None:
     service = _build_service()
     order = OrderRecord(
