@@ -1942,7 +1942,290 @@
       "createdBy": null,
       "updatedAt": "2026-05-07T09:16:28.651514+00:00",
       "installCount": 2
+    },
+    {
+      "presetId": "trendtracker_2_pro_mnq_5m_research",
+      "version": "1.0.0",
+      "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+      "category": "signal",
+      "description": "MNQ 5m 趋势跟随信号 preset，使用 HMA/ATR/RSI/ADX 与星级过滤生成研究模式交易信号。",
+      "lifecycle": {
+        "status": "draft",
+        "requires_review": true,
+        "source": "agent"
+      },
+      "tags": [
+        "mnq",
+        "futures",
+        "trend",
+        "trendtracker",
+        "research"
+      ],
+      "parameters": {
+        "fields": [
+          {
+            "name": "symbol",
+            "label": "Symbol",
+            "component": "text",
+            "default": "MNQ"
+          },
+          {
+            "name": "timeframe",
+            "label": "Timeframe",
+            "component": "select",
+            "default": "5m",
+            "options": [
+              "1m",
+              "5m",
+              "1h",
+              "1d"
+            ]
+          },
+          {
+            "name": "lookbackBars",
+            "label": "Lookback Bars",
+            "component": "number",
+            "default": 1200
+          },
+          {
+            "name": "maxSignalsPerDay",
+            "label": "Max Signals Per Day",
+            "component": "number",
+            "default": 3
+          },
+          {
+            "name": "minStars",
+            "label": "Minimum Signal Stars",
+            "component": "number",
+            "default": 4
+          },
+          {
+            "name": "adxThreshold",
+            "label": "ADX Threshold",
+            "component": "number",
+            "default": 15
+          },
+          {
+            "name": "cooldownBars",
+            "label": "Cooldown Bars",
+            "component": "number",
+            "default": 24
+          },
+          {
+            "name": "minBarsBetweenSignals",
+            "label": "Minimum Bars Between Signals",
+            "component": "number",
+            "default": 8
+          }
+        ]
+      },
+      "workflow": {
+        "workflowId": "trendtracker_2_pro_mnq_5m_research",
+        "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+        "category": "general",
+        "description": "基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。",
+        "tags": [],
+        "status": "draft",
+        "entryWorkflow": true,
+        "executionProfile": {
+          "mode": "research",
+          "symbol": "MNQ",
+          "timeframe": "5m",
+          "duration": "30d",
+          "timezone": null,
+          "maxConcurrency": 1,
+          "subscriptionTargets": [
+            {
+              "subscriptionId": null,
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "5m",
+              "historyLookback": "30d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "execution_profile"
+              }
+            }
+          ]
+        },
+        "outputContract": {
+          "type": "trade_signal_batch",
+          "publishable": true
+        },
+        "nodes": [
+          {
+            "nodeId": "mnq_5m_bars",
+            "type": "source.market_bars",
+            "title": "MNQ 5m Bars",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "symbol": "MNQ",
+              "instrument": "futures",
+              "timeframe": "5m",
+              "lookbackBars": 1200
+            }
+          },
+          {
+            "nodeId": "trend_features",
+            "type": "feature.indicator_pack",
+            "title": "Trend Indicator Features",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "hmaLen": 55,
+              "rsiLen": 14,
+              "atrLen": 14,
+              "adxLen": 14,
+              "adxSmooth": 14,
+              "volumeSmaLen": 20
+            }
+          },
+          {
+            "nodeId": "star_filtered_signal",
+            "type": "decision.signal_rule_engine",
+            "title": "Star Filtered Trend Signal",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "strategy": "trendtracker_2_pro",
+              "direction": "long_short",
+              "signalPolicy": {
+                "allowedSignals": [
+                  "BUY",
+                  "SELL"
+                ],
+                "minStars": 4,
+                "ignoreSignalsBelowStars": 4,
+                "reEntryEnabled": false
+              },
+              "entryRules": {
+                "long": {
+                  "trend": "positive",
+                  "priceVsHma": "close >= HMA",
+                  "hmaSlope": "hmaSlopePct > slopeThreshEff",
+                  "rsi": "RSI >= 50",
+                  "adx": "ADX >= 15",
+                  "confirmationBars": 1
+                },
+                "short": {
+                  "trend": "negative",
+                  "priceVsHma": "close <= HMA",
+                  "hmaSlope": "hmaSlopePct < -slopeThreshEff",
+                  "rsi": "RSI <= 50",
+                  "adx": "ADX >= 15",
+                  "confirmationBars": 1
+                }
+              },
+              "slopeFilter": {
+                "method": "atr_normalized_hma_slope",
+                "autoWindowBars": 600,
+                "percentile": 75,
+                "capFloor": 6,
+                "capMultiplier": 1.8
+              },
+              "signalSpacing": {
+                "useBasicFilter": true,
+                "minBarsBetweenSignals": 8,
+                "cooldownBars": 24,
+                "maxSignalsPerDay": 3
+              },
+              "reversalFilter": {
+                "enabled": true,
+                "slopeMultiplier": 1.2,
+                "minAdx": 18,
+                "percentile": 60
+              },
+              "exitTemplate": {
+                "stopAtrMultiple": 0.6,
+                "takeProfitAtrMultiples": [
+                  0.8,
+                  1.6,
+                  2.4
+                ],
+                "takeProfitFractions": [
+                  0.33,
+                  0.33,
+                  0.34
+                ]
+              }
+            }
+          },
+          {
+            "nodeId": "trend_guardrails",
+            "type": "risk.trend_guardrails",
+            "title": "Trend Guardrails",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "requireMtfAlignment": false,
+              "minAdx": 15,
+              "allowThreshold": 0.7,
+              "degradeThreshold": 0.55,
+              "degradePositionMultiplier": 0.5,
+              "degradeRequireLimitOrder": true,
+              "degradeTtlSeconds": 60
+            }
+          },
+          {
+            "nodeId": "trade_signal_batch",
+            "type": "execution.trade_signal_batch",
+            "title": "Trade Signal Batch",
+            "description": null,
+            "enabled": true,
+            "config": {
+              "publishMode": "research_only",
+              "defaultOrderIntent": "limit",
+              "requiresReview": true
+            }
+          }
+        ],
+        "edges": [
+          {
+            "fromNodeId": "mnq_5m_bars",
+            "toNodeId": "trend_features",
+            "toInputKey": "bars",
+            "fromPath": "$.data.bars"
+          },
+          {
+            "fromNodeId": "trend_features",
+            "toNodeId": "star_filtered_signal",
+            "toInputKey": "features",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "star_filtered_signal",
+            "toNodeId": "trend_guardrails",
+            "toInputKey": "decision",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "trend_features",
+            "toNodeId": "trend_guardrails",
+            "toInputKey": "features",
+            "fromPath": "$.data"
+          },
+          {
+            "fromNodeId": "trend_guardrails",
+            "toNodeId": "trade_signal_batch",
+            "toInputKey": "decision",
+            "fromPath": "$.data"
+          }
+        ],
+        "outputNodeId": "trade_signal_batch",
+        "layout": {},
+        "settings": {},
+        "metadata": {
+          "strategyStyle": "trend",
+          "instrument": "futures",
+          "reviewRequired": true
+        }
+      },
+      "source": "agent",
+      "createdBy": null,
+      "updatedAt": "2026-05-15T14:20:19.346573+00:00",
+      "installCount": 1
     }
   ],
-  "updatedAt": "2026-05-15T00:38:49.318460+00:00"
+  "updatedAt": "2026-05-19T01:20:47.112770+00:00"
 }

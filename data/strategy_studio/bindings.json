@@ -63,13 +63,23 @@
     {
       "workflowId": "wf-8cc432676c",
       "binding": {
-        "strategyId": "24",
+        "strategyId": null,
+        "strategyName": null,
+        "templateId": "stage_graph_spec",
+        "online": false,
+        "lastSyncedAt": "2026-05-18T13:21:28.245Z"
+      }
+    },
+    {
+      "workflowId": "wf-bdfcce0fb3",
+      "binding": {
+        "strategyId": "26",
         "strategyName": "Trend Coded Signal",
         "templateId": "stage_graph_spec",
-        "online": true,
-        "lastSyncedAt": "2026-05-13T12:02:54.733Z"
+        "online": false,
+        "lastSyncedAt": "2026-05-18T13:22:56.506Z"
       }
     }
   ],
-  "updatedAt": "2026-05-15T00:38:48.631568+00:00"
+  "updatedAt": "2026-05-19T01:20:46.291627+00:00"
 }

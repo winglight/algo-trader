@@ -11614,7 +11614,1095 @@
       ],
       "createdAt": "2026-05-07T09:24:59.845964+00:00",
       "updatedAt": "2026-05-07T09:26:55.354245+00:00"
+    },
+    {
+      "sessionId": "agent-session-eb199664c48a",
+      "agentId": "strategy_studio_agent",
+      "title": "Strategy Studio Preset",
+      "messages": [
+        {
+          "messageId": "msg-cb24ab142f",
+          "role": "assistant",
+          "content": "已创建 Agents 会话。你可以直接描述策略需求；Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。也可以使用 `/help`、`/examples`。",
+          "createdAt": "2026-05-15T14:05:58.989856+00:00",
+          "actions": [
+            {
+              "actionId": "help",
+              "label": "帮助",
+              "command": "/help",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "examples",
+              "label": "示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-9083c68e33",
+          "role": "user",
+          "content": "# TrendTracker 2.0 Pro 策略描述\n\n## 1. 策略定位\n\nTrendTracker 2.0 Pro 是一个**趋势跟随型交易信号策略**，核心用于识别短周期趋势启动、趋势延续和趋势反转。策略主要依赖：\n\n* HMA 判断价格趋势方向；\n* HMA 斜率判断趋势强度；\n* ATR 归一化斜率适配不同波动环境；\n* RSI 过滤方向动量；\n* ADX 过滤趋势强度；\n* 成交量放大提高信号等级；\n* 冷却机制和每日信号上限防止信号聚集；\n* 反向信号过滤避免频繁反手。\n\n该信号版本只负责产生 BUY、SELL、RE-BUY、RE-SELL 信号；完整交易版本中，入场后使用 ATR 止损和分批止盈。\n\n---\n\n# 2. 核心理论\n\n## 2.1 趋势判断逻辑\n\n策略认为，只有当价格、均线斜率、RSI 和 ADX 同时指向同一方向时，趋势才具备交易价值。\n\n多头趋势要求：\n\n```text\nHMA 斜率明显向上\n价格位于 HMA 上方\nRSI 位于多头区间\nADX 显示趋势强度足够\n```\n\n空头趋势要求：\n\n```text\nHMA 斜率明显向下\n价格位于 HMA 下方\nRSI 位于空头区间\nADX 显示趋势强度足够\n```\n\n---\n\n## 2.2 ATR 归一化斜率\n\n策略不是直接使用 HMA 的价格差，而是默认使用 ATR 归一化斜率：\n\n```text\nHMA Slope = (HMA 当前值 - HMA N 根前的值) / ATR × 100\n```\n\n这样可以避免不同波动环境下斜率阈值失真。\n\n例如：\n\n* 高波动市场中，同样的价格变化不一定代表强趋势；\n* 低波动市场中，较小的价格变化也可能代表有效趋势启动。\n\n---\n\n## 2.3 自适应斜率阈值\n\n策略使用过去 `autoLen = 600` 根 K 线的 HMA 斜率绝对值分布，默认取第 75 分位作为动态斜率阈值：\n\n```text\nslopeThreshEff = 最近 600 根 K 线 absSlope 的 75 分位\n```\n\n含义是：\n\n```text\n只有当前趋势斜率强于近期大部分行情时，才认为趋势有效。\n```\n\n同时，策略使用 cap 限制阈值过度膨胀：\n\n```text\ncapValue = max(capFloor, medAbsSlope × capMult)\nslopeThreshEff = min(autoThreshold, capValue)\n```\n\n默认：\n\n```text\ncapFloor = 6\ncapMult = 1.8\n```\n\n---\n\n# 3. 趋势状态定义\n\n策略内部将趋势状态分为 5 类：\n\n| trend 值 | 趋势状态        | 含义    |\n| ------: | ----------- | ----- |\n|     `2` | STRONG UP   | 强多头趋势 |\n|     `1` | WEAK UP     | 弱多头趋势 |\n|     `0` | NEUTRAL     | 无趋势   |\n|    `-1` | WEAK DOWN   | 弱空头趋势 |\n|    `-2` | STRONG DOWN | 强空头趋势 |\n\n强趋势判断条件为：\n\n```text\n趋势方向确认\n且 absSlope >= strongSlopePct\n且 ADX >= adxThresh\n```\n\n默认：\n\n```text\nstrongSlopePct = 10\nadxThresh = 15\n```\n\n---\n\n# 4. BUY 信号条件\n\nBUY 信号不是单纯价格上穿均线，而是需要趋势状态、信号冷却和反向过滤共同通过。\n\n## 4.1 多头趋势意图\n\n多头趋势意图 `wantUp` 成立条件：\n\n```text\nhmaSlopePct > slopeThreshEff\nclose >= hma\nrsi >= rsiMid\nADX 过滤通过\n```\n\n默认参数：\n\n```text\nrsiMid = 50\nadxThresh = 15\n```\n\n即：\n\n```text\nHMA 斜率向上并超过动态阈值\n价格在 HMA 上方\nRSI >= 50\nADX >= 15\n```\n\n---\n\n## 4.2 多头确认\n\n策略使用连续确认机制：\n\n```text\nupCount >= minBarsConfirm\n```\n\n默认：\n\n```text\nminBarsConfirm = 1\n```\n\n也就是默认 1 根 K 线满足多头趋势意图即可确认。\n\n---\n\n## 4.3 BUY 信号触发条件\n\n最终 BUY 信号触发条件：\n\n```text\ntrend > 0\narmed != 1\ncanSignal = true\ncooldownOK = true\ndayLimitOK = true\n```\n\n如果此前已经处于空头信号状态，则还需要：\n\n```text\nreverseOK = true\n```\n\n也就是说，BUY 信号适用于：\n\n```text\n空仓或未进入多头信号状态时，首次确认多头趋势；\n或者从空头状态切换到多头状态，但反转强度必须足够。\n```\n\n---\n\n# 5. SELL 信号条件\n\n## 5.1 空头趋势意图\n\n空头趋势意图 `wantDown` 成立条件：\n\n```text\nhmaSlopePct < -slopeThreshEff\nclose <= hma\nrsi <= rsiMid\nADX 过滤通过\n```\n\n默认即：\n\n```text\nHMA 斜率向下并超过动态阈值\n价格在 HMA 下方\nRSI <= 50\nADX >= 15\n```\n\n---\n\n## 5.2 空头确认\n\n策略使用连续确认机制：\n\n```text\ndnCount >= minBarsConfirm\n```\n\n默认：\n\n```text\nminBarsConfirm = 1\n```\n\n---\n\n## 5.3 SELL 信号触发条件\n\n最终 SELL 信号触发条件：\n\n```text\ntrend < 0\narmed != -1\ncanSignal = true\ncooldownOK = true\ndayLimitOK = true\n```\n\n如果此前已经处于多头信号状态，则通常需要：\n\n```text\nreverseOK = true\n```\n\n但策略对强空头有额外放行：\n\n```text\nforceSell = trend <= -2 and adx >= adxThresh\n```\n\n因此，强空头趋势出现时，即使反向过滤条件不完全满足，也允许产生 SELL 信号，防止错过快速下跌行情。\n\n---\n\n# 6. 信号星级评分\n\n信号版本中确实实现了星级评分，范围为：\n\n```text\n0 星到 5 星\n```\n\nBUY 和 SELL 分别计算：\n\n```text\nbuyStars = f_stars(true)\nsellStars = f_stars(false)\n```\n\n最终显示为：\n\n```text\nBUY + 星级\nSELL + 星级\n```\n\n---\n\n## 6.1 星级评分组成\n\n星级评分由四部分构成：\n\n| 因素        |   最高分 | 含义         |\n| --------- | ----: | ---------- |\n| HMA 斜率强度  |   2 分 | 趋势推动力      |\n| RSI 极值/方向 |   2 分 | 动量或过热/过冷状态 |\n| ADX 趋势强度  |   1 分 | 是否存在趋势     |\n| 成交量放大     | 0.5 分 | 信号确认增强     |\n\n最终分数会四舍五入，并限制在 0 到 5 星之间：\n\n```text\nstars = round(score)\nstars = clamp(stars, 0, 5)\n```\n\n---\n\n# 7. BUY 星级规则\n\nBUY 星级计算如下：\n\n## 7.1 斜率得分\n\n```text\nabsSlope >= strongSlopePct      +2 分\nabsSlope >= slopeThreshEff      +1 分\n否则                            +0 分\n```\n\n---\n\n## 7.2 RSI 得分\n\nBUY 星级中的 RSI 评分逻辑为：\n\n```text\nrsi <= strongRsiThresh          +2 分\nrsi <= rsiMid                   +1 分\n否则                            +0 分\n```\n\n默认：\n\n```text\nstrongRsiThresh = 30\nrsiMid = 50\n```\n\n也就是：\n\n```text\nRSI <= 30    +2 分\nRSI <= 50    +1 分\nRSI > 50     +0 分\n```\n\n注意：BUY 信号本身要求 `rsi >= 50`，所以在实际 BUY 信号中，RSI 通常不会贡献高分；BUY 星级主要来自斜率、ADX 和成交量。\n\n---\n\n## 7.3 ADX 得分\n\n```text\nadx >= adxThresh                +1 分\n否则                            +0 分\n```\n\n默认：\n\n```text\nadxThresh = 15\n```\n\n---\n\n## 7.4 成交量得分\n\n```text\nvolume >= SMA(volume, 20) × volSpikeMult     +0.5 分\n否则                                         +0 分\n```\n\n默认：\n\n```text\nvolSpikeMult = 1.5\n```\n\n---\n\n## 7.5 BUY 星级解释\n\n| BUY 星级 | 含义                                    |\n| -----: | ------------------------------------- |\n|    3 星 | 基础趋势信号，斜率和 ADX 基本达标，但确认力度一般           |\n|    4 星 | 高质量 BUY 信号，通常需要强斜率 + ADX + 成交量放大      |\n|    5 星 | 极强 BUY 信号，需要接近满分条件，通常出现在边界 RSI 条件也加分时 |\n\n---\n\n# 8. SELL 星级规则\n\nSELL 星级计算如下：\n\n## 8.1 斜率得分\n\n```text\nabsSlope >= strongSlopePct      +2 分\nabsSlope >= slopeThreshEff      +1 分\n否则                            +0 分\n```\n\n---\n\n## 8.2 RSI 得分\n\nSELL 星级中的 RSI 评分逻辑为：\n\n```text\nrsi >= 100 - strongRsiThresh    +2 分\nrsi >= rsiMid                   +1 分\n否则                            +0 分\n```\n\n默认：\n\n```text\nstrongRsiThresh = 30\nrsiMid = 50\n```\n\n所以：\n\n```text\nRSI >= 70    +2 分\nRSI >= 50    +1 分\nRSI < 50     +0 分\n```\n\n注意：SELL 信号本身要求 `rsi <= 50`，所以在实际 SELL 信号中，RSI 通常不会贡献高分；SELL 星级主要来自斜率、ADX 和成交量。\n\n---\n\n## 8.3 ADX 得分\n\n```text\nadx >= adxThresh                +1 分\n```\n\n---\n\n## 8.4 成交量得分\n\n```text\nvolSpike = true                 +0.5 分\n```\n\n---\n\n## 8.5 SELL 星级解释\n\n| SELL 星级 | 含义                                     |\n| ------: | -------------------------------------- |\n|     3 星 | 基础空头趋势信号，趋势有效但强度一般                     |\n|     4 星 | 高质量 SELL 信号，通常需要强斜率 + ADX + 成交量放大      |\n|     5 星 | 极强 SELL 信号，需要接近满分条件，通常出现在边界 RSI 条件也加分时 |\n\n---\n\n# 9. 只交易 4 星或 5 星信号\n\n根据你的要求，最终策略应只在 BUY 或 SELL 信号达到 4 星或 5 星时交易。\n\n因此交易过滤规则为：\n\n```text\n有效 BUY 交易信号 = buySignal and buyStars >= 4\n有效 SELL 交易信号 = sellSignal and sellStars >= 4\n```\n\n3 星信号只作为观察信号，不执行交易。\n\n---\n\n## 9.1 BUY 交易条件总结\n\n只有满足以下条件，才允许开多：\n\n```text\n1. trend > 0\n2. 多头趋势确认成立\n3. close >= HMA\n4. hmaSlopePct > slopeThreshEff\n5. RSI >= 50\n6. ADX >= 15\n7. 通过最小信号间隔过滤\n8. 通过冷却过滤\n9. 未超过每日信号数量上限\n10. 如果是空头转多头，需要 reverseOK\n11. buyStars >= 4\n```\n\n---\n\n## 9.2 SELL 交易条件总结\n\n只有满足以下条件，才允许开空：\n\n```text\n1. trend < 0\n2. 空头趋势确认成立\n3. close <= HMA\n4. hmaSlopePct < -slopeThreshEff\n5. RSI <= 50\n6. ADX >= 15\n7. 通过最小信号间隔过滤\n8. 通过冷却过滤\n9. 未超过每日信号数量上限\n10. 如果是多头转空头，需要 reverseOK，或强空头 forceSell\n11. sellStars >= 4\n```\n\n---\n\n# 10. Re-entry 信号\n\n策略支持可选重新入场信号，但默认关闭：\n\n```text\nuseReentry = false\n```\n\n如果开启，RE-BUY 条件为：\n\n```text\ntrend > 0\n价格上穿 HMA\nhmaSlopePct > slopeThreshEff × reSlopeMult\ncooldownOK = true\ndayLimitOK = true\nbarsSinceSigOk = true\n```\n\nRE-SELL 条件为：\n\n```text\ntrend < 0\n价格下穿 HMA\nhmaSlopePct < -slopeThreshEff × reSlopeMult\ncooldownOK = true\ndayLimitOK = true\nbarsSinceSigOk = true\n```\n\n默认：\n\n```text\nreSlopeMult = 1.5\n```\n\n建议同样套用星级过滤：\n\n```text\n有效 RE-BUY = reBuy and buyStars >= 4\n有效 RE-SELL = reSell and sellStars >= 4\n```\n\n---\n\n# 11. 防信号聚集规则\n\n## 11.1 最小信号间隔\n\n如果开启基础过滤：\n\n```text\nuseBasicFilter = true\n```\n\n则要求：\n\n```text\nbarsSinceSig >= minBarsBetweenSig\n```\n\n默认：\n\n```text\nminBarsBetweenSig = 8\n```\n\n在 5 分钟图上，相当于至少间隔约 40 分钟。\n\n---\n\n## 11.2 硬冷却时间\n\n任意 BUY / SELL / RE-BUY / RE-SELL 信号产生后，都进入冷却：\n\n```text\ncooldownBars = 24\n```\n\n在 5 分钟图上，约等于 2 小时。\n\n---\n\n## 11.3 每日最大信号数\n\n策略限制每日信号数量：\n\n```text\nmaxSignalsDay = 3\n```\n\n新交易日开始后，计数重置。\n\n---\n\n# 12. 反向信号过滤\n\n当策略从多头切换到空头，或从空头切换到多头时，需要更强的反向确认。\n\n反向确认条件：\n\n```text\nabsSlope >= revT × revSlopeMult\nadx >= revAdxMin\n```\n\n默认：\n\n```text\nrevSlopeMult = 1.2\nrevAdxMin = 18\nrevPct = 60\n```\n\n其中：\n\n```text\nrevT = 最近 600 根 K 线 absSlope 的 60 分位，并受 capValue 限制\n```\n\n含义是：\n\n```text\n反向信号不能只是普通趋势切换，必须具备更强斜率和更高 ADX。\n```\n\n---\n\n# 13. 风控与出场规则\n\n当前信号脚本只负责产生信号，不包含真实交易出场；如果结合完整策略版本，入场后使用 ATR 出场。\n\n## 13.1 多头止损\n\n```text\nlongStop = entryPrice - ATR × 0.6\n```\n\n## 13.2 空头止损\n\n```text\nshortStop = entryPrice + ATR × 0.6\n```\n\n## 13.3 多头分批止盈\n\n| 止盈位 | 价格                     | 平仓比例 |\n| --- | ---------------------- | ---: |\n| TP1 | entryPrice + ATR × 0.8 |  33% |\n| TP2 | entryPrice + ATR × 1.6 |  33% |\n| TP3 | entryPrice + ATR × 2.4 |  34% |\n\n## 13.4 空头分批止盈\n\n| 止盈位 | 价格                     | 平仓比例 |\n| --- | ---------------------- | ---: |\n| TP1 | entryPrice - ATR × 0.8 |  33% |\n| TP2 | entryPrice - ATR × 1.6 |  33% |\n| TP3 | entryPrice - ATR × 2.4 |  34% |\n\n---\n\n# 14. 最终策略规则\n\n## 14.1 开多规则\n\n```text\n当 BUY 信号出现，并且 buyStars >= 4：\n    如果当前空仓，开多；\n    如果当前持有空仓，先平空，再按下一根 K 线逻辑开多。\n```\n\n---\n\n## 14.2 开空规则\n\n```text\n当 SELL 信号出现，并且 sellStars >= 4：\n    如果当前空仓，开空；\n    如果当前持有多仓，先平多，再按下一根 K 线逻辑开空。\n```\n\n---\n\n## 14.3 不交易规则\n\n以下情况不交易：\n\n```text\nBUY / SELL 星级低于 4 星\n冷却时间未结束\n当日信号数量已达到上限\n两个信号之间间隔不足\n反向信号未通过 reverseOK\nADX 未达到趋势阈值\nHMA 斜率未超过动态阈值\n价格与 HMA 方向不一致\n```\n\n---\n\n# 15. 一句话总结\n\nTrendTracker 2.0 Pro 是一个基于 **HMA 趋势方向 + ATR 归一化斜率强度 + RSI 动量过滤 + ADX 趋势过滤 + 成交量星级增强** 的趋势跟随策略；实际交易时只执行 **4 星或 5 星 BUY / SELL 信号**，并通过冷却、每日信号上限、反向确认和 ATR 止盈止损来控制交易频率与风险。",
+          "createdAt": "2026-05-15T14:05:59.045217+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-726e588626",
+          "role": "assistant",
+          "content": "已收到你的需求，开始生成 `Strategy Intent`；若成功会继续生成 `Preset`。",
+          "createdAt": "2026-05-15T14:05:59.088658+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-27affbf860",
+          "role": "assistant",
+          "content": "`generate_strategy_intent` 执行失败：Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled\n你可以直接在对话框里发送符合预期结构的 JSON，系统会把它当作 `Strategy Intent` 结果继续往下执行。",
+          "createdAt": "2026-05-15T14:07:52.340349+00:00",
+          "actions": [
+            {
+              "actionId": "generate_strategy_intent",
+              "label": "重新生成 Strategy Intent",
+              "command": "/generate_strategy_intent",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "examples",
+              "label": "查看示例",
+              "command": "/examples",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-9e4036df1c",
+          "role": "user",
+          "content": "{\"summary\":\"TrendTracker 2.0 Pro 是一个用于 MNQ 5m 的趋势跟随型策略，基于 HMA 趋势方向、ATR 归一化 HMA 斜率、RSI 动量过滤、ADX 趋势强度过滤与成交量星级增强，只交易 4 星或 5 星 BUY/SELL 信号。\",\"market\":{\"symbols\":[\"MNQ\"],\"instrument\":\"futures\"},\"strategy\":{\"style\":\"trend\",\"direction\":\"long_short\",\"timeframe\":\"5m\"},\"rules\":{\"entry\":[\"开多条件：BUY 信号成立且 buyStars >= 4；trend > 0；close >= HMA；hmaSlopePct > slopeThreshEff；RSI >= 50；ADX >= 15；多头确认 upCount >= minBarsConfirm；通过最小信号间隔、冷却时间、每日信号上限过滤；若为空头转多头，需要 reverseOK。\",\"开空条件：SELL 信号成立且 sellStars >= 4；trend < 0；close <= HMA；hmaSlopePct < -slopeThreshEff；RSI <= 50；ADX >= 15；空头确认 dnCount >= minBarsConfirm；通过最小信号间隔、冷却时间、每日信号上限过滤；若为多头转空头，需要 reverseOK，强空头 forceSell 可额外放行。\",\"星级过滤：3 星及以下只作为观察信号，不执行交易；有效交易信号仅限 buyStars >= 4 或 sellStars >= 4。\",\"反手规则：若持有反向仓位，先平掉当前仓位，再按下一根 K 线逻辑处理新方向入场。\",\"可选 Re-entry 默认关闭；若开启，RE-BUY/RE-SELL 也必须满足对应方向趋势、HMA 穿越、斜率倍数过滤、冷却/间隔/日上限过滤，并建议同样要求星级 >= 4。\"],\"exit\":[\"多头止损：longStop = entryPrice - ATR × 0.6。\",\"空头止损：shortStop = entryPrice + ATR × 0.6。\",\"多头分批止盈：TP1 = entryPrice + ATR × 0.8 平 33%；TP2 = entryPrice + ATR × 1.6 平 33%；TP3 = entryPrice + ATR × 2.4 平 34%。\",\"空头分批止盈：TP1 = entryPrice - ATR × 0.8 平 33%；TP2 = entryPrice - ATR × 1.6 平 33%；TP3 = entryPrice - ATR × 2.4 平 34%。\"],\"risk\":[\"使用 ATR 归一化 HMA 斜率过滤趋势强度，避免不同波动环境下斜率阈值失真。\",\"使用最近 600 根 K 线 absSlope 的 75 分位作为动态斜率阈值 slopeThreshEff，并通过 capFloor=6、capMult=1.8 限制阈值过度膨胀。\",\"ADX 趋势过滤默认阈值 adxThresh=15，趋势强度不足时不交易。\",\"RSI 方向过滤：多头要求 RSI >= 50，空头要求 RSI <= 50。\",\"成交量放大用于提高信号星级：volume >= SMA(volume,20) × 1.5 时增加 0.5 分。\",\"防信号聚集：useBasicFilter=true 时，最小信号间隔 minBarsBetweenSig=8；硬冷却 cooldownBars=24；每日最大信号数 maxSignalsDay=3。\",\"反向信号过滤：反手需要 absSlope >= revT × revSlopeMult 且 ADX >= revAdxMin；默认 revSlopeMult=1.2、revAdxMin=18、revPct=60。\",\"不交易情况包括：星级低于 4、冷却未结束、当日信号数达到上限、信号间隔不足、反向确认失败、ADX 不达标、HMA 斜率未超过动态阈值、价格与 HMA 方向不一致。\"]},\"constraints\":{\"max_trades_per_day\":3,\"session\":null},\"notes\":[\"核心指标：HMA、ATR、RSI、ADX、成交量 SMA。\",\"默认 minBarsConfirm=1，表示 1 根 K 线满足趋势意图即可确认。\",\"强趋势条件：趋势方向确认、absSlope >= strongSlopePct、ADX >= adxThresh；默认 strongSlopePct=10、adxThresh=15。\",\"该策略本身支持 BUY、SELL、RE-BUY、RE-SELL 信号，但实际交易应只执行 4 星或 5 星信号。\",\"信号脚本主要负责生成信号；完整交易版本需要结合 ATR 止损与分批止盈执行出场。\"]}",
+          "createdAt": "2026-05-15T14:15:58.378159+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-3badd357fb",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Strategy Intent`，开始生成 `Preset`。",
+          "createdAt": "2026-05-15T14:15:58.436121+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-b8afda5dea",
+          "role": "assistant",
+          "content": "`generate_preset_yaml` 执行失败：preset response did not return JSON object\n你可以直接在对话框里发送完整的 Preset YAML，或发送顶层为对象的 Preset JSON；系统会先校验，通过后直接作为 `Preset` 结果使用。",
+          "createdAt": "2026-05-15T14:18:16.243302+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-78a5fc6418",
+          "role": "user",
+          "content": "{\n\"preset\": {\n\"id\": \"trendtracker_2_pro_mnq_5m_research\",\n\"version\": \"1.0.0\",\n\"name\": \"TrendTracker 2.0 Pro MNQ 5m Research\",\n\"category\": \"signal\",\n\"description\": \"MNQ 5m 趋势跟随信号 preset，使用 HMA/ATR/RSI/ADX 与星级过滤生成研究模式交易信号。\",\n\"lifecycle\": {\n\"status\": \"draft\",\n\"requires_review\": true,\n\"source\": \"agent\"\n},\n\"source\": \"agent\",\n\"tags\": [\n\"mnq\",\n\"futures\",\n\"trend\",\n\"trendtracker\",\n\"research\"\n],\n\"parameters\": {\n\"fields\": [\n{\n\"name\": \"symbol\",\n\"label\": \"Symbol\",\n\"component\": \"text\",\n\"default\": \"MNQ\"\n},\n{\n\"name\": \"timeframe\",\n\"label\": \"Timeframe\",\n\"component\": \"select\",\n\"default\": \"5m\",\n\"options\": [\n\"1m\",\n\"5m\",\n\"1h\",\n\"1d\"\n]\n},\n{\n\"name\": \"lookbackBars\",\n\"label\": \"Lookback Bars\",\n\"component\": \"number\",\n\"default\": 1200\n},\n{\n\"name\": \"maxSignalsPerDay\",\n\"label\": \"Max Signals Per Day\",\n\"component\": \"number\",\n\"default\": 3\n},\n{\n\"name\": \"minStars\",\n\"label\": \"Minimum Signal Stars\",\n\"component\": \"number\",\n\"default\": 4\n},\n{\n\"name\": \"adxThreshold\",\n\"label\": \"ADX Threshold\",\n\"component\": \"number\",\n\"default\": 15\n},\n{\n\"name\": \"cooldownBars\",\n\"label\": \"Cooldown Bars\",\n\"component\": \"number\",\n\"default\": 24\n},\n{\n\"name\": \"minBarsBetweenSignals\",\n\"label\": \"Minimum Bars Between Signals\",\n\"component\": \"number\",\n\"default\": 8\n}\n]\n},\n\"workflow\": {\n\"workflowId\": \"trendtracker_2_pro_mnq_5m_research\",\n\"name\": \"TrendTracker 2.0 Pro MNQ 5m Research\",\n\"description\": \"基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。\",\n\"metadata\": {\n\"strategyStyle\": \"trend\",\n\"instrument\": \"futures\",\n\"reviewRequired\": true\n},\n\"nodes\": [\n{\n\"nodeId\": \"mnq_5m_bars\",\n\"type\": \"source.market_bars\",\n\"config\": {\n\"symbol\": \"MNQ\",\n\"instrument\": \"futures\",\n\"timeframe\": \"5m\",\n\"lookbackBars\": 1200\n},\n\"position\": {\n\"x\": 0,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"trend_features\",\n\"type\": \"feature.indicator_pack\",\n\"config\": {\n\"hmaLen\": 55,\n\"rsiLen\": 14,\n\"atrLen\": 14,\n\"adxLen\": 14,\n\"adxSmooth\": 14,\n\"volumeSmaLen\": 20\n},\n\"position\": {\n\"x\": 260,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"star_filtered_signal\",\n\"type\": \"decision.signal_rule_engine\",\n\"config\": {\n\"strategy\": \"trendtracker_2_pro\",\n\"direction\": \"long_short\",\n\"signalPolicy\": {\n\"allowedSignals\": [\n\"BUY\",\n\"SELL\"\n],\n\"minStars\": 4,\n\"ignoreSignalsBelowStars\": 4,\n\"reEntryEnabled\": false\n},\n\"entryRules\": {\n\"long\": {\n\"trend\": \"positive\",\n\"priceVsHma\": \"close >= HMA\",\n\"hmaSlope\": \"hmaSlopePct > slopeThreshEff\",\n\"rsi\": \"RSI >= 50\",\n\"adx\": \"ADX >= 15\",\n\"confirmationBars\": 1\n},\n\"short\": {\n\"trend\": \"negative\",\n\"priceVsHma\": \"close <= HMA\",\n\"hmaSlope\": \"hmaSlopePct < -slopeThreshEff\",\n\"rsi\": \"RSI <= 50\",\n\"adx\": \"ADX >= 15\",\n\"confirmationBars\": 1\n}\n},\n\"slopeFilter\": {\n\"method\": \"atr_normalized_hma_slope\",\n\"autoWindowBars\": 600,\n\"percentile\": 75,\n\"capFloor\": 6,\n\"capMultiplier\": 1.8\n},\n\"signalSpacing\": {\n\"useBasicFilter\": true,\n\"minBarsBetweenSignals\": 8,\n\"cooldownBars\": 24,\n\"maxSignalsPerDay\": 3\n},\n\"reversalFilter\": {\n\"enabled\": true,\n\"slopeMultiplier\": 1.2,\n\"minAdx\": 18,\n\"percentile\": 60\n},\n\"exitTemplate\": {\n\"stopAtrMultiple\": 0.6,\n\"takeProfitAtrMultiples\": [\n0.8,\n1.6,\n2.4\n],\n\"takeProfitFractions\": [\n0.33,\n0.33,\n0.34\n]\n}\n},\n\"position\": {\n\"x\": 520,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"trend_guardrails\",\n\"type\": \"risk.trend_guardrails\",\n\"config\": {\n\"requireMtfAlignment\": false,\n\"minAdx\": 15,\n\"allowThreshold\": 0.7,\n\"degradeThreshold\": 0.55,\n\"degradePositionMultiplier\": 0.5,\n\"degradeRequireLimitOrder\": true,\n\"degradeTtlSeconds\": 60\n},\n\"position\": {\n\"x\": 780,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"trade_signal_batch\",\n\"type\": \"execution.trade_signal_batch\",\n\"config\": {\n\"publishMode\": \"research_only\",\n\"defaultOrderIntent\": \"limit\",\n\"requiresReview\": true\n},\n\"position\": {\n\"x\": 1040,\n\"y\": 120\n}\n}\n],\n\"edges\": [\n{\n\"fromNodeId\": \"mnq_5m_bars\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trend_features\",\n\"toInput\": \"bars\"\n},\n{\n\"fromNodeId\": \"trend_features\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"star_filtered_signal\",\n\"toInput\": \"features\"\n},\n{\n\"fromNodeId\": \"star_filtered_signal\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trend_guardrails\",\n\"toInput\": \"decision\"\n},\n{\n\"fromNodeId\": \"trend_features\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trend_guardrails\",\n\"toInput\": \"features\"\n},\n{\n\"fromNodeId\": \"trend_guardrails\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trade_signal_batch\",\n\"toInput\": \"decision\"\n}\n],\n\"executionProfile\": {\n\"mode\": \"research\",\n\"symbol\": \"MNQ\",\n\"instrument\": \"futures\",\n\"timeframe\": \"5m\",\n\"duration\": \"30d\",\n\"subscriptionTargets\": [\n{\n\"nodeId\": \"mnq_5m_bars\",\n\"symbol\": \"MNQ\",\n\"instrument\": \"futures\",\n\"stream\": \"bars\",\n\"timeframe\": \"5m\",\n\"dataMode\": \"historical\"\n}\n]\n},\n\"outputContract\": {\n\"type\": \"trade_signal_batch\",\n\"publishable\": false\n}\n}\n},\n\"summary\": \"已生成 MNQ 5m TrendTracker 2.0 Pro 的 research 模式 draft Preset，仅输出需复核的 4 星及以上趋势交易信号。\"\n}",
+          "createdAt": "2026-05-15T14:19:02.874216+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-9f5a140989",
+          "role": "assistant",
+          "content": "手工 `Preset` 校验失败：[{'severity': 'error', 'path': 'preset', 'message': \"10 validation errors for StrategyStudioPreset\\nworkflow.nodes.0.title\\n  Field required [type=missing, input_value={'nodeId': 'mnq_5m_bars',...on': {'x': 0, 'y': 120}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.1.title\\n  Field required [type=missing, input_value={'nodeId': 'trend_feature...': {'x': 260, 'y': 120}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.2.title\\n  Field required [type=missing, input_value={'nodeId': 'star_filtered...': {'x': 520, 'y': 120}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.3.title\\n  Field required [type=missing, input_value={'nodeId': 'trend_guardra...': {'x': 780, 'y': 120}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.nodes.4.title\\n  Field required [type=missing, input_value={'nodeId': 'trade_signal_...: {'x': 1040, 'y': 120}}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.0.toInputKey\\n  Field required [type=missing, input_value={'fromNodeId': 'mnq_5m_ba...res', 'toInput': 'bars'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.1.toInputKey\\n  Field required [type=missing, input_value={'fromNodeId': 'trend_fea..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.2.toInputKey\\n  Field required [type=missing, input_value={'fromNodeId': 'star_filt..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.3.toInputKey\\n  Field required [type=missing, input_value={'fromNodeId': 'trend_fea..., 'toInput': 'features'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\\nworkflow.edges.4.toInputKey\\n  Field required [type=missing, input_value={'fromNodeId': 'trend_gua..., 'toInput': 'decision'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.12/v/missing\"}]。请修正后重新发送。",
+          "createdAt": "2026-05-15T14:19:02.909743+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            },
+            {
+              "actionId": "generate_preset_yaml",
+              "label": "重新生成 Preset",
+              "command": "/generate_preset_yaml",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-6d4c372826",
+          "role": "user",
+          "content": "{\n\"preset\": {\n\"id\": \"trendtracker_2_pro_mnq_5m_research\",\n\"version\": \"1.0.0\",\n\"name\": \"TrendTracker 2.0 Pro MNQ 5m Research\",\n\"category\": \"signal\",\n\"description\": \"MNQ 5m 趋势跟随信号 preset，使用 HMA/ATR/RSI/ADX 与星级过滤生成研究模式交易信号。\",\n\"lifecycle\": {\n\"status\": \"draft\",\n\"requires_review\": true,\n\"source\": \"agent\"\n},\n\"source\": \"agent\",\n\"tags\": [\n\"mnq\",\n\"futures\",\n\"trend\",\n\"trendtracker\",\n\"research\"\n],\n\"parameters\": {\n\"fields\": [\n{\n\"name\": \"symbol\",\n\"label\": \"Symbol\",\n\"component\": \"text\",\n\"default\": \"MNQ\"\n},\n{\n\"name\": \"timeframe\",\n\"label\": \"Timeframe\",\n\"component\": \"select\",\n\"default\": \"5m\",\n\"options\": [\n\"1m\",\n\"5m\",\n\"1h\",\n\"1d\"\n]\n},\n{\n\"name\": \"lookbackBars\",\n\"label\": \"Lookback Bars\",\n\"component\": \"number\",\n\"default\": 1200\n},\n{\n\"name\": \"maxSignalsPerDay\",\n\"label\": \"Max Signals Per Day\",\n\"component\": \"number\",\n\"default\": 3\n},\n{\n\"name\": \"minStars\",\n\"label\": \"Minimum Signal Stars\",\n\"component\": \"number\",\n\"default\": 4\n},\n{\n\"name\": \"adxThreshold\",\n\"label\": \"ADX Threshold\",\n\"component\": \"number\",\n\"default\": 15\n},\n{\n\"name\": \"cooldownBars\",\n\"label\": \"Cooldown Bars\",\n\"component\": \"number\",\n\"default\": 24\n},\n{\n\"name\": \"minBarsBetweenSignals\",\n\"label\": \"Minimum Bars Between Signals\",\n\"component\": \"number\",\n\"default\": 8\n}\n]\n},\n\"workflow\": {\n\"workflowId\": \"trendtracker_2_pro_mnq_5m_research\",\n\"name\": \"TrendTracker 2.0 Pro MNQ 5m Research\",\n\"description\": \"基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。\",\n\"metadata\": {\n\"strategyStyle\": \"trend\",\n\"instrument\": \"futures\",\n\"reviewRequired\": true\n},\n\"nodes\": [\n{\n\"nodeId\": \"mnq_5m_bars\",\n\"title\": \"MNQ 5m Bars\",\n\"type\": \"source.market_bars\",\n\"config\": {\n\"symbol\": \"MNQ\",\n\"instrument\": \"futures\",\n\"timeframe\": \"5m\",\n\"lookbackBars\": 1200\n},\n\"position\": {\n\"x\": 0,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"trend_features\",\n\"title\": \"Trend Indicator Features\",\n\"type\": \"feature.indicator_pack\",\n\"config\": {\n\"hmaLen\": 55,\n\"rsiLen\": 14,\n\"atrLen\": 14,\n\"adxLen\": 14,\n\"adxSmooth\": 14,\n\"volumeSmaLen\": 20\n},\n\"position\": {\n\"x\": 260,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"star_filtered_signal\",\n\"title\": \"Star Filtered Trend Signal\",\n\"type\": \"decision.signal_rule_engine\",\n\"config\": {\n\"strategy\": \"trendtracker_2_pro\",\n\"direction\": \"long_short\",\n\"signalPolicy\": {\n\"allowedSignals\": [\n\"BUY\",\n\"SELL\"\n],\n\"minStars\": 4,\n\"ignoreSignalsBelowStars\": 4,\n\"reEntryEnabled\": false\n},\n\"entryRules\": {\n\"long\": {\n\"trend\": \"positive\",\n\"priceVsHma\": \"close >= HMA\",\n\"hmaSlope\": \"hmaSlopePct > slopeThreshEff\",\n\"rsi\": \"RSI >= 50\",\n\"adx\": \"ADX >= 15\",\n\"confirmationBars\": 1\n},\n\"short\": {\n\"trend\": \"negative\",\n\"priceVsHma\": \"close <= HMA\",\n\"hmaSlope\": \"hmaSlopePct < -slopeThreshEff\",\n\"rsi\": \"RSI <= 50\",\n\"adx\": \"ADX >= 15\",\n\"confirmationBars\": 1\n}\n},\n\"slopeFilter\": {\n\"method\": \"atr_normalized_hma_slope\",\n\"autoWindowBars\": 600,\n\"percentile\": 75,\n\"capFloor\": 6,\n\"capMultiplier\": 1.8\n},\n\"signalSpacing\": {\n\"useBasicFilter\": true,\n\"minBarsBetweenSignals\": 8,\n\"cooldownBars\": 24,\n\"maxSignalsPerDay\": 3\n},\n\"reversalFilter\": {\n\"enabled\": true,\n\"slopeMultiplier\": 1.2,\n\"minAdx\": 18,\n\"percentile\": 60\n},\n\"exitTemplate\": {\n\"stopAtrMultiple\": 0.6,\n\"takeProfitAtrMultiples\": [\n0.8,\n1.6,\n2.4\n],\n\"takeProfitFractions\": [\n0.33,\n0.33,\n0.34\n]\n}\n},\n\"position\": {\n\"x\": 520,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"trend_guardrails\",\n\"title\": \"Trend Guardrails\",\n\"type\": \"risk.trend_guardrails\",\n\"config\": {\n\"requireMtfAlignment\": false,\n\"minAdx\": 15,\n\"allowThreshold\": 0.7,\n\"degradeThreshold\": 0.55,\n\"degradePositionMultiplier\": 0.5,\n\"degradeRequireLimitOrder\": true,\n\"degradeTtlSeconds\": 60\n},\n\"position\": {\n\"x\": 780,\n\"y\": 120\n}\n},\n{\n\"nodeId\": \"trade_signal_batch\",\n\"title\": \"Trade Signal Batch\",\n\"type\": \"execution.trade_signal_batch\",\n\"config\": {\n\"publishMode\": \"research_only\",\n\"defaultOrderIntent\": \"limit\",\n\"requiresReview\": true\n},\n\"position\": {\n\"x\": 1040,\n\"y\": 120\n}\n}\n],\n\"edges\": [\n{\n\"fromNodeId\": \"mnq_5m_bars\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trend_features\",\n\"toInputKey\": \"bars\"\n},\n{\n\"fromNodeId\": \"trend_features\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"star_filtered_signal\",\n\"toInputKey\": \"features\"\n},\n{\n\"fromNodeId\": \"star_filtered_signal\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trend_guardrails\",\n\"toInputKey\": \"decision\"\n},\n{\n\"fromNodeId\": \"trend_features\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trend_guardrails\",\n\"toInputKey\": \"features\"\n},\n{\n\"fromNodeId\": \"trend_guardrails\",\n\"fromPath\": \"data\",\n\"toNodeId\": \"trade_signal_batch\",\n\"toInputKey\": \"decision\"\n}\n],\n\"executionProfile\": {\n\"mode\": \"research\",\n\"symbol\": \"MNQ\",\n\"instrument\": \"futures\",\n\"timeframe\": \"5m\",\n\"duration\": \"30d\",\n\"subscriptionTargets\": [\n{\n\"nodeId\": \"mnq_5m_bars\",\n\"symbol\": \"MNQ\",\n\"instrument\": \"futures\",\n\"stream\": \"bars\",\n\"timeframe\": \"5m\",\n\"dataMode\": \"historical\"\n}\n]\n},\n\"outputContract\": {\n\"type\": \"trade_signal_batch\",\n\"publishable\": false\n}\n}\n},\n\"summary\": \"已修正节点 title 与边 toInputKey 字段，生成 MNQ 5m TrendTracker 2.0 Pro 的 research 模式 draft Preset。\"\n}",
+          "createdAt": "2026-05-15T14:20:16.447509+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-dabb6b1bef",
+          "role": "assistant",
+          "content": "已采纳你手工输入的 `Preset`，并通过校验。若要写入 Strategy Studio 并创建 Workflow，请先确认。",
+          "createdAt": "2026-05-15T14:20:16.534658+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 YAML",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-385bbbac0b",
+          "role": "user",
+          "content": "/create_workflow_from_preset",
+          "createdAt": "2026-05-15T14:20:19.200737+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-ee844b1ce5",
+          "role": "assistant",
+          "content": "已开始把当前 Preset 导入 Strategy Studio 并创建 Workflow。",
+          "createdAt": "2026-05-15T14:20:19.229827+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-34f223c6ab",
+          "role": "assistant",
+          "content": "已在 Strategy Studio 中创建 Workflow：TrendTracker 2.0 Pro MNQ 5m Research Workflow。",
+          "createdAt": "2026-05-15T14:20:19.379452+00:00",
+          "actions": [
+            {
+              "actionId": "artifacts",
+              "label": "查看结果",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        },
+        {
+          "messageId": "msg-c7be4d9cfa",
+          "role": "user",
+          "content": "/artifacts",
+          "createdAt": "2026-05-15T14:20:21.813171+00:00",
+          "actions": []
+        },
+        {
+          "messageId": "msg-3722dd7e07",
+          "role": "assistant",
+          "content": "strategy_intent: Strategy Intent\npreset_yaml: Preset JSON\npreset_validation: Preset Validation\nworkflow_summary: Workflow Summary",
+          "createdAt": "2026-05-15T14:20:21.840424+00:00",
+          "actions": [
+            {
+              "actionId": "create_workflow_from_preset",
+              "label": "创建 Workflow",
+              "command": "/create_workflow_from_preset",
+              "requiresConfirmation": false,
+              "variant": "primary"
+            },
+            {
+              "actionId": "artifacts",
+              "label": "查看 Artifacts",
+              "command": "/artifacts",
+              "requiresConfirmation": false,
+              "variant": "secondary"
+            }
+          ]
+        }
+      ],
+      "state": "workflow_ready",
+      "artifacts": [
+        {
+          "artifactId": "artifact-3f6effeff2",
+          "type": "strategy_intent",
+          "title": "Strategy Intent",
+          "content": {
+            "summary": "TrendTracker 2.0 Pro 是一个用于 MNQ 5m 的趋势跟随型策略，基于 HMA 趋势方向、ATR 归一化 HMA 斜率、RSI 动量过滤、ADX 趋势强度过滤与成交量星级增强，只交易 4 星或 5 星 BUY/SELL 信号。",
+            "market": {
+              "symbols": [
+                "MNQ"
+              ],
+              "instrument": "futures"
+            },
+            "strategy": {
+              "style": "trend",
+              "direction": "long_short",
+              "timeframe": "5m"
+            },
+            "rules": {
+              "entry": [
+                "开多条件：BUY 信号成立且 buyStars >= 4；trend > 0；close >= HMA；hmaSlopePct > slopeThreshEff；RSI >= 50；ADX >= 15；多头确认 upCount >= minBarsConfirm；通过最小信号间隔、冷却时间、每日信号上限过滤；若为空头转多头，需要 reverseOK。",
+                "开空条件：SELL 信号成立且 sellStars >= 4；trend < 0；close <= HMA；hmaSlopePct < -slopeThreshEff；RSI <= 50；ADX >= 15；空头确认 dnCount >= minBarsConfirm；通过最小信号间隔、冷却时间、每日信号上限过滤；若为多头转空头，需要 reverseOK，强空头 forceSell 可额外放行。",
+                "星级过滤：3 星及以下只作为观察信号，不执行交易；有效交易信号仅限 buyStars >= 4 或 sellStars >= 4。",
+                "反手规则：若持有反向仓位，先平掉当前仓位，再按下一根 K 线逻辑处理新方向入场。",
+                "可选 Re-entry 默认关闭；若开启，RE-BUY/RE-SELL 也必须满足对应方向趋势、HMA 穿越、斜率倍数过滤、冷却/间隔/日上限过滤，并建议同样要求星级 >= 4。"
+              ],
+              "exit": [
+                "多头止损：longStop = entryPrice - ATR × 0.6。",
+                "空头止损：shortStop = entryPrice + ATR × 0.6。",
+                "多头分批止盈：TP1 = entryPrice + ATR × 0.8 平 33%；TP2 = entryPrice + ATR × 1.6 平 33%；TP3 = entryPrice + ATR × 2.4 平 34%。",
+                "空头分批止盈：TP1 = entryPrice - ATR × 0.8 平 33%；TP2 = entryPrice - ATR × 1.6 平 33%；TP3 = entryPrice - ATR × 2.4 平 34%。"
+              ],
+              "risk": [
+                "使用 ATR 归一化 HMA 斜率过滤趋势强度，避免不同波动环境下斜率阈值失真。",
+                "使用最近 600 根 K 线 absSlope 的 75 分位作为动态斜率阈值 slopeThreshEff，并通过 capFloor=6、capMult=1.8 限制阈值过度膨胀。",
+                "ADX 趋势过滤默认阈值 adxThresh=15，趋势强度不足时不交易。",
+                "RSI 方向过滤：多头要求 RSI >= 50，空头要求 RSI <= 50。",
+                "成交量放大用于提高信号星级：volume >= SMA(volume,20) × 1.5 时增加 0.5 分。",
+                "防信号聚集：useBasicFilter=true 时，最小信号间隔 minBarsBetweenSig=8；硬冷却 cooldownBars=24；每日最大信号数 maxSignalsDay=3。",
+                "反向信号过滤：反手需要 absSlope >= revT × revSlopeMult 且 ADX >= revAdxMin；默认 revSlopeMult=1.2、revAdxMin=18、revPct=60。",
+                "不交易情况包括：星级低于 4、冷却未结束、当日信号数达到上限、信号间隔不足、反向确认失败、ADX 不达标、HMA 斜率未超过动态阈值、价格与 HMA 方向不一致。"
+              ]
+            },
+            "constraints": {
+              "max_trades_per_day": 3,
+              "session": null
+            },
+            "notes": [
+              "核心指标：HMA、ATR、RSI、ADX、成交量 SMA。",
+              "默认 minBarsConfirm=1，表示 1 根 K 线满足趋势意图即可确认。",
+              "强趋势条件：趋势方向确认、absSlope >= strongSlopePct、ADX >= adxThresh；默认 strongSlopePct=10、adxThresh=15。",
+              "该策略本身支持 BUY、SELL、RE-BUY、RE-SELL 信号，但实际交易应只执行 4 星或 5 星信号。",
+              "信号脚本主要负责生成信号；完整交易版本需要结合 ATR 止损与分批止盈执行出场。"
+            ]
+          },
+          "metadata": {
+            "source": "manual_user_input"
+          },
+          "createdAt": "2026-05-15T14:15:58.413785+00:00"
+        },
+        {
+          "artifactId": "artifact-c9212ee42e",
+          "type": "preset_yaml",
+          "title": "Preset JSON",
+          "content": {
+            "preset": {
+              "id": "trendtracker_2_pro_mnq_5m_research",
+              "version": "1.0.0",
+              "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+              "category": "signal",
+              "description": "MNQ 5m 趋势跟随信号 preset，使用 HMA/ATR/RSI/ADX 与星级过滤生成研究模式交易信号。",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "source": "agent",
+              "tags": [
+                "mnq",
+                "futures",
+                "trend",
+                "trendtracker",
+                "research"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 1200
+                  },
+                  {
+                    "name": "maxSignalsPerDay",
+                    "label": "Max Signals Per Day",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "minStars",
+                    "label": "Minimum Signal Stars",
+                    "component": "number",
+                    "default": 4
+                  },
+                  {
+                    "name": "adxThreshold",
+                    "label": "ADX Threshold",
+                    "component": "number",
+                    "default": 15
+                  },
+                  {
+                    "name": "cooldownBars",
+                    "label": "Cooldown Bars",
+                    "component": "number",
+                    "default": 24
+                  },
+                  {
+                    "name": "minBarsBetweenSignals",
+                    "label": "Minimum Bars Between Signals",
+                    "component": "number",
+                    "default": 8
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "trendtracker_2_pro_mnq_5m_research",
+                "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+                "description": "基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。",
+                "metadata": {
+                  "strategyStyle": "trend",
+                  "instrument": "futures",
+                  "reviewRequired": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "mnq_5m_bars",
+                    "title": "MNQ 5m Bars",
+                    "type": "source.market_bars",
+                    "config": {
+                      "symbol": "MNQ",
+                      "instrument": "futures",
+                      "timeframe": "5m",
+                      "lookbackBars": 1200
+                    },
+                    "position": {
+                      "x": 0,
+                      "y": 120
+                    }
+                  },
+                  {
+                    "nodeId": "trend_features",
+                    "title": "Trend Indicator Features",
+                    "type": "feature.indicator_pack",
+                    "config": {
+                      "hmaLen": 55,
+                      "rsiLen": 14,
+                      "atrLen": 14,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "volumeSmaLen": 20
+                    },
+                    "position": {
+                      "x": 260,
+                      "y": 120
+                    }
+                  },
+                  {
+                    "nodeId": "star_filtered_signal",
+                    "title": "Star Filtered Trend Signal",
+                    "type": "decision.signal_rule_engine",
+                    "config": {
+                      "strategy": "trendtracker_2_pro",
+                      "direction": "long_short",
+                      "signalPolicy": {
+                        "allowedSignals": [
+                          "BUY",
+                          "SELL"
+                        ],
+                        "minStars": 4,
+                        "ignoreSignalsBelowStars": 4,
+                        "reEntryEnabled": false
+                      },
+                      "entryRules": {
+                        "long": {
+                          "trend": "positive",
+                          "priceVsHma": "close >= HMA",
+                          "hmaSlope": "hmaSlopePct > slopeThreshEff",
+                          "rsi": "RSI >= 50",
+                          "adx": "ADX >= 15",
+                          "confirmationBars": 1
+                        },
+                        "short": {
+                          "trend": "negative",
+                          "priceVsHma": "close <= HMA",
+                          "hmaSlope": "hmaSlopePct < -slopeThreshEff",
+                          "rsi": "RSI <= 50",
+                          "adx": "ADX >= 15",
+                          "confirmationBars": 1
+                        }
+                      },
+                      "slopeFilter": {
+                        "method": "atr_normalized_hma_slope",
+                        "autoWindowBars": 600,
+                        "percentile": 75,
+                        "capFloor": 6,
+                        "capMultiplier": 1.8
+                      },
+                      "signalSpacing": {
+                        "useBasicFilter": true,
+                        "minBarsBetweenSignals": 8,
+                        "cooldownBars": 24,
+                        "maxSignalsPerDay": 3
+                      },
+                      "reversalFilter": {
+                        "enabled": true,
+                        "slopeMultiplier": 1.2,
+                        "minAdx": 18,
+                        "percentile": 60
+                      },
+                      "exitTemplate": {
+                        "stopAtrMultiple": 0.6,
+                        "takeProfitAtrMultiples": [
+                          0.8,
+                          1.6,
+                          2.4
+                        ],
+                        "takeProfitFractions": [
+                          0.33,
+                          0.33,
+                          0.34
+                        ]
+                      }
+                    },
+                    "position": {
+                      "x": 520,
+                      "y": 120
+                    }
+                  },
+                  {
+                    "nodeId": "trend_guardrails",
+                    "title": "Trend Guardrails",
+                    "type": "risk.trend_guardrails",
+                    "config": {
+                      "requireMtfAlignment": false,
+                      "minAdx": 15,
+                      "allowThreshold": 0.7,
+                      "degradeThreshold": 0.55,
+                      "degradePositionMultiplier": 0.5,
+                      "degradeRequireLimitOrder": true,
+                      "degradeTtlSeconds": 60
+                    },
+                    "position": {
+                      "x": 780,
+                      "y": 120
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "type": "execution.trade_signal_batch",
+                    "config": {
+                      "publishMode": "research_only",
+                      "defaultOrderIntent": "limit",
+                      "requiresReview": true
+                    },
+                    "position": {
+                      "x": 1040,
+                      "y": 120
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "mnq_5m_bars",
+                    "fromPath": "data",
+                    "toNodeId": "trend_features",
+                    "toInputKey": "bars"
+                  },
+                  {
+                    "fromNodeId": "trend_features",
+                    "fromPath": "data",
+                    "toNodeId": "star_filtered_signal",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "fromNodeId": "star_filtered_signal",
+                    "fromPath": "data",
+                    "toNodeId": "trend_guardrails",
+                    "toInputKey": "decision"
+                  },
+                  {
+                    "fromNodeId": "trend_features",
+                    "fromPath": "data",
+                    "toNodeId": "trend_guardrails",
+                    "toInputKey": "features"
+                  },
+                  {
+                    "fromNodeId": "trend_guardrails",
+                    "fromPath": "data",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision"
+                  }
+                ],
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "MNQ",
+                  "instrument": "futures",
+                  "timeframe": "5m",
+                  "duration": "30d",
+                  "subscriptionTargets": [
+                    {
+                      "nodeId": "mnq_5m_bars",
+                      "symbol": "MNQ",
+                      "instrument": "futures",
+                      "stream": "bars",
+                      "timeframe": "5m",
+                      "dataMode": "historical"
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": false
+                }
+              }
+            },
+            "summary": "已修正节点 title 与边 toInputKey 字段，生成 MNQ 5m TrendTracker 2.0 Pro 的 research 模式 draft Preset。"
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-15T14:20:16.499229+00:00"
+        },
+        {
+          "artifactId": "artifact-7f9490b446",
+          "type": "preset_validation",
+          "title": "Preset Validation",
+          "content": {
+            "ok": true,
+            "presetId": "trendtracker_2_pro_mnq_5m_research",
+            "issues": [],
+            "normalizedPreset": {
+              "presetId": "trendtracker_2_pro_mnq_5m_research",
+              "version": "1.0.0",
+              "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+              "category": "signal",
+              "description": "MNQ 5m 趋势跟随信号 preset，使用 HMA/ATR/RSI/ADX 与星级过滤生成研究模式交易信号。",
+              "lifecycle": {
+                "status": "draft",
+                "requires_review": true,
+                "source": "agent"
+              },
+              "tags": [
+                "mnq",
+                "futures",
+                "trend",
+                "trendtracker",
+                "research"
+              ],
+              "parameters": {
+                "fields": [
+                  {
+                    "name": "symbol",
+                    "label": "Symbol",
+                    "component": "text",
+                    "default": "MNQ"
+                  },
+                  {
+                    "name": "timeframe",
+                    "label": "Timeframe",
+                    "component": "select",
+                    "default": "5m",
+                    "options": [
+                      "1m",
+                      "5m",
+                      "1h",
+                      "1d"
+                    ]
+                  },
+                  {
+                    "name": "lookbackBars",
+                    "label": "Lookback Bars",
+                    "component": "number",
+                    "default": 1200
+                  },
+                  {
+                    "name": "maxSignalsPerDay",
+                    "label": "Max Signals Per Day",
+                    "component": "number",
+                    "default": 3
+                  },
+                  {
+                    "name": "minStars",
+                    "label": "Minimum Signal Stars",
+                    "component": "number",
+                    "default": 4
+                  },
+                  {
+                    "name": "adxThreshold",
+                    "label": "ADX Threshold",
+                    "component": "number",
+                    "default": 15
+                  },
+                  {
+                    "name": "cooldownBars",
+                    "label": "Cooldown Bars",
+                    "component": "number",
+                    "default": 24
+                  },
+                  {
+                    "name": "minBarsBetweenSignals",
+                    "label": "Minimum Bars Between Signals",
+                    "component": "number",
+                    "default": 8
+                  }
+                ]
+              },
+              "workflow": {
+                "workflowId": "trendtracker_2_pro_mnq_5m_research",
+                "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+                "category": "general",
+                "description": "基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。",
+                "tags": [],
+                "status": "draft",
+                "entryWorkflow": true,
+                "executionProfile": {
+                  "mode": "research",
+                  "symbol": "MNQ",
+                  "timeframe": "5m",
+                  "duration": "30d",
+                  "timezone": null,
+                  "maxConcurrency": 1,
+                  "subscriptionTargets": [
+                    {
+                      "subscriptionId": null,
+                      "symbol": "MNQ",
+                      "stream": "bars",
+                      "timeframe": "5m",
+                      "historyLookback": "30d",
+                      "realtimeRequired": true,
+                      "metadata": {
+                        "source": "execution_profile"
+                      }
+                    }
+                  ]
+                },
+                "outputContract": {
+                  "type": "trade_signal_batch",
+                  "publishable": true
+                },
+                "nodes": [
+                  {
+                    "nodeId": "mnq_5m_bars",
+                    "type": "source.market_bars",
+                    "title": "MNQ 5m Bars",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "symbol": "MNQ",
+                      "instrument": "futures",
+                      "timeframe": "5m",
+                      "lookbackBars": 1200
+                    }
+                  },
+                  {
+                    "nodeId": "trend_features",
+                    "type": "feature.indicator_pack",
+                    "title": "Trend Indicator Features",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "hmaLen": 55,
+                      "rsiLen": 14,
+                      "atrLen": 14,
+                      "adxLen": 14,
+                      "adxSmooth": 14,
+                      "volumeSmaLen": 20
+                    }
+                  },
+                  {
+                    "nodeId": "star_filtered_signal",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Star Filtered Trend Signal",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "strategy": "trendtracker_2_pro",
+                      "direction": "long_short",
+                      "signalPolicy": {
+                        "allowedSignals": [
+                          "BUY",
+                          "SELL"
+                        ],
+                        "minStars": 4,
+                        "ignoreSignalsBelowStars": 4,
+                        "reEntryEnabled": false
+                      },
+                      "entryRules": {
+                        "long": {
+                          "trend": "positive",
+                          "priceVsHma": "close >= HMA",
+                          "hmaSlope": "hmaSlopePct > slopeThreshEff",
+                          "rsi": "RSI >= 50",
+                          "adx": "ADX >= 15",
+                          "confirmationBars": 1
+                        },
+                        "short": {
+                          "trend": "negative",
+                          "priceVsHma": "close <= HMA",
+                          "hmaSlope": "hmaSlopePct < -slopeThreshEff",
+                          "rsi": "RSI <= 50",
+                          "adx": "ADX >= 15",
+                          "confirmationBars": 1
+                        }
+                      },
+                      "slopeFilter": {
+                        "method": "atr_normalized_hma_slope",
+                        "autoWindowBars": 600,
+                        "percentile": 75,
+                        "capFloor": 6,
+                        "capMultiplier": 1.8
+                      },
+                      "signalSpacing": {
+                        "useBasicFilter": true,
+                        "minBarsBetweenSignals": 8,
+                        "cooldownBars": 24,
+                        "maxSignalsPerDay": 3
+                      },
+                      "reversalFilter": {
+                        "enabled": true,
+                        "slopeMultiplier": 1.2,
+                        "minAdx": 18,
+                        "percentile": 60
+                      },
+                      "exitTemplate": {
+                        "stopAtrMultiple": 0.6,
+                        "takeProfitAtrMultiples": [
+                          0.8,
+                          1.6,
+                          2.4
+                        ],
+                        "takeProfitFractions": [
+                          0.33,
+                          0.33,
+                          0.34
+                        ]
+                      }
+                    }
+                  },
+                  {
+                    "nodeId": "trend_guardrails",
+                    "type": "risk.trend_guardrails",
+                    "title": "Trend Guardrails",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "requireMtfAlignment": false,
+                      "minAdx": 15,
+                      "allowThreshold": 0.7,
+                      "degradeThreshold": 0.55,
+                      "degradePositionMultiplier": 0.5,
+                      "degradeRequireLimitOrder": true,
+                      "degradeTtlSeconds": 60
+                    }
+                  },
+                  {
+                    "nodeId": "trade_signal_batch",
+                    "type": "execution.trade_signal_batch",
+                    "title": "Trade Signal Batch",
+                    "description": null,
+                    "enabled": true,
+                    "config": {
+                      "publishMode": "research_only",
+                      "defaultOrderIntent": "limit",
+                      "requiresReview": true
+                    }
+                  }
+                ],
+                "edges": [
+                  {
+                    "fromNodeId": "mnq_5m_bars",
+                    "toNodeId": "trend_features",
+                    "toInputKey": "bars",
+                    "fromPath": "$.data.bars"
+                  },
+                  {
+                    "fromNodeId": "trend_features",
+                    "toNodeId": "star_filtered_signal",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "star_filtered_signal",
+                    "toNodeId": "trend_guardrails",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "trend_features",
+                    "toNodeId": "trend_guardrails",
+                    "toInputKey": "features",
+                    "fromPath": "$.data"
+                  },
+                  {
+                    "fromNodeId": "trend_guardrails",
+                    "toNodeId": "trade_signal_batch",
+                    "toInputKey": "decision",
+                    "fromPath": "$.data"
+                  }
+                ],
+                "outputNodeId": "trade_signal_batch",
+                "layout": {},
+                "settings": {},
+                "metadata": {
+                  "strategyStyle": "trend",
+                  "instrument": "futures",
+                  "reviewRequired": true
+                }
+              },
+              "source": "agent",
+              "createdBy": null,
+              "updatedAt": null,
+              "installCount": 0
+            }
+          },
+          "metadata": {
+            "source": "manual_user_input",
+            "contentType": "json"
+          },
+          "createdAt": "2026-05-15T14:20:16.499257+00:00"
+        },
+        {
+          "artifactId": "artifact-69f1479d94",
+          "type": "workflow_summary",
+          "title": "Workflow Summary",
+          "content": {
+            "presetId": "trendtracker_2_pro_mnq_5m_research",
+            "workflow": {
+              "workflowId": "wf-bdfcce0fb3",
+              "name": "TrendTracker 2.0 Pro MNQ 5m Research Workflow",
+              "category": "general",
+              "description": "基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。",
+              "tags": [],
+              "status": "draft",
+              "entryWorkflow": true,
+              "executionProfile": {
+                "mode": "research",
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "duration": "30d",
+                "timezone": null,
+                "maxConcurrency": 1,
+                "subscriptionTargets": [
+                  {
+                    "subscriptionId": "MNQ:bars:5m",
+                    "symbol": "MNQ",
+                    "stream": "bars",
+                    "timeframe": "5m",
+                    "historyLookback": "30d",
+                    "realtimeRequired": true,
+                    "metadata": {
+                      "source": "execution_profile"
+                    }
+                  }
+                ]
+              },
+              "outputContract": {
+                "type": "trade_signal_batch",
+                "publishable": true
+              },
+              "nodes": [
+                {
+                  "nodeId": "mnq_5m_bars",
+                  "type": "source.market_bars",
+                  "title": "MNQ 5m Bars",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "symbol": "MNQ",
+                    "instrument": "futures",
+                    "timeframe": "5m",
+                    "lookbackBars": 1200
+                  }
+                },
+                {
+                  "nodeId": "trend_features",
+                  "type": "feature.indicator_pack",
+                  "title": "Trend Indicator Features",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "hmaLen": 55,
+                    "rsiLen": 14,
+                    "atrLen": 14,
+                    "adxLen": 14,
+                    "adxSmooth": 14,
+                    "volumeSmaLen": 20
+                  }
+                },
+                {
+                  "nodeId": "star_filtered_signal",
+                  "type": "decision.signal_rule_engine",
+                  "title": "Star Filtered Trend Signal",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "strategy": "trendtracker_2_pro",
+                    "direction": "long_short",
+                    "signalPolicy": {
+                      "allowedSignals": [
+                        "BUY",
+                        "SELL"
+                      ],
+                      "minStars": 4,
+                      "ignoreSignalsBelowStars": 4,
+                      "reEntryEnabled": false
+                    },
+                    "entryRules": {
+                      "long": {
+                        "trend": "positive",
+                        "priceVsHma": "close >= HMA",
+                        "hmaSlope": "hmaSlopePct > slopeThreshEff",
+                        "rsi": "RSI >= 50",
+                        "adx": "ADX >= 15",
+                        "confirmationBars": 1
+                      },
+                      "short": {
+                        "trend": "negative",
+                        "priceVsHma": "close <= HMA",
+                        "hmaSlope": "hmaSlopePct < -slopeThreshEff",
+                        "rsi": "RSI <= 50",
+                        "adx": "ADX >= 15",
+                        "confirmationBars": 1
+                      }
+                    },
+                    "slopeFilter": {
+                      "method": "atr_normalized_hma_slope",
+                      "autoWindowBars": 600,
+                      "percentile": 75,
+                      "capFloor": 6,
+                      "capMultiplier": 1.8
+                    },
+                    "signalSpacing": {
+                      "useBasicFilter": true,
+                      "minBarsBetweenSignals": 8,
+                      "cooldownBars": 24,
+                      "maxSignalsPerDay": 3
+                    },
+                    "reversalFilter": {
+                      "enabled": true,
+                      "slopeMultiplier": 1.2,
+                      "minAdx": 18,
+                      "percentile": 60
+                    },
+                    "exitTemplate": {
+                      "stopAtrMultiple": 0.6,
+                      "takeProfitAtrMultiples": [
+                        0.8,
+                        1.6,
+                        2.4
+                      ],
+                      "takeProfitFractions": [
+                        0.33,
+                        0.33,
+                        0.34
+                      ]
+                    }
+                  }
+                },
+                {
+                  "nodeId": "trend_guardrails",
+                  "type": "risk.trend_guardrails",
+                  "title": "Trend Guardrails",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "requireMtfAlignment": false,
+                    "minAdx": 15,
+                    "allowThreshold": 0.7,
+                    "degradeThreshold": 0.55,
+                    "degradePositionMultiplier": 0.5,
+                    "degradeRequireLimitOrder": true,
+                    "degradeTtlSeconds": 60
+                  }
+                },
+                {
+                  "nodeId": "trade_signal_batch",
+                  "type": "execution.trade_signal_batch",
+                  "title": "Trade Signal Batch",
+                  "description": null,
+                  "enabled": true,
+                  "config": {
+                    "publishMode": "research_only",
+                    "defaultOrderIntent": "limit",
+                    "requiresReview": true
+                  }
+                }
+              ],
+              "edges": [
+                {
+                  "fromNodeId": "mnq_5m_bars",
+                  "toNodeId": "trend_features",
+                  "toInputKey": "bars",
+                  "fromPath": "$.data.bars"
+                },
+                {
+                  "fromNodeId": "trend_features",
+                  "toNodeId": "star_filtered_signal",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "star_filtered_signal",
+                  "toNodeId": "trend_guardrails",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "trend_features",
+                  "toNodeId": "trend_guardrails",
+                  "toInputKey": "features",
+                  "fromPath": "$.data"
+                },
+                {
+                  "fromNodeId": "trend_guardrails",
+                  "toNodeId": "trade_signal_batch",
+                  "toInputKey": "decision",
+                  "fromPath": "$.data"
+                }
+              ],
+              "outputNodeId": "trade_signal_batch",
+              "layout": {},
+              "settings": {},
+              "metadata": {
+                "strategyStyle": "trend",
+                "instrument": "futures",
+                "reviewRequired": true
+              }
+            },
+            "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
+            "updatedAt": "2026-05-15T14:20:19.305367+00:00"
+          },
+          "metadata": {
+            "runId": "agent-run-1fb9fb63263b",
+            "presetId": "trendtracker_2_pro_mnq_5m_research"
+          },
+          "createdAt": "2026-05-15T14:20:19.350670+00:00"
+        }
+      ],
+      "createdAt": "2026-05-15T14:05:58.960948+00:00",
+      "updatedAt": "2026-05-15T14:20:21.840424+00:00"
     }
   ],
-  "updatedAt": "2026-05-07T09:26:55.354455+00:00"
+  "updatedAt": "2026-05-15T14:20:21.840916+00:00"
 }
