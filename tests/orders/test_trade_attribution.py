@@ -335,6 +335,49 @@ def test_position_hint_supports_recreated_chain_for_reported_orders() -> None:
     assert result["5719"].strategy_names == ["Trend Coded Signal"]
 
 
+def test_partial_close_uses_remaining_close_quantity_when_position_hint_is_present() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=1,
+            symbol="MNQ",
+            account="DU1",
+            side="BUY",
+            quantity=3.0,
+            executed_at=_dt(9, 30),
+            strategy_id="A",
+            strategy_name="First",
+        ),
+        FilledOrderSnapshot(
+            order_id=2,
+            symbol="MNQ",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(9, 31),
+            strategy_id="B",
+            strategy_name="Second",
+        ),
+        FilledOrderSnapshot(
+            order_id=3,
+            symbol="MNQ",
+            account="DU1",
+            side="SELL",
+            quantity=4.0,
+            executed_at=_dt(9, 32),
+            current_position=2.0,
+            close_only=False,
+            strategy_id="C",
+            strategy_name="Reverse",
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    reverse = result["3"]
+    assert [link.order_id for link in reverse.entry_links] == ["1", "2"]
+    assert [link.quantity for link in reverse.entry_links] == [1.0, 1.0]
+
+
 class _DummyRepository:
     pass
 
@@ -461,3 +504,57 @@ async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill(
     payload = service._resolve_order_display_payload(order)
 
     assert payload["display_source_label"] == "EE-Trend Coded Signal"
+
+
+@pytest.mark.asyncio
+async def test_submit_order_intent_attaches_position_hint_to_payload(monkeypatch) -> None:
+    service = _service()
+
+    class _Position:
+        position = 1.0
+
+    async def fake_load_open_position(*, symbol: str, account: str | None = None):
+        assert symbol == "MNQ"
+        assert account == "DU1"
+        return _Position()
+
+    captured_submission: dict[str, object] = {}
+
+    async def fake_submit_order(submission):
+        captured_submission["submission"] = submission
+        return OrderRecord(symbol=submission.symbol, quantity=submission.quantity)
+
+    monkeypatch.setattr(service, "_load_open_position", fake_load_open_position)
+    monkeypatch.setattr(service, "submit_order", fake_submit_order)
+
+    from src.common.schemas import OrderIntent
+
+    intent = OrderIntent.model_validate(
+        {
+            "intentId": "intent-1",
+            "symbol": "MNQ",
+            "side": "buy",
+            "quantity": 1,
+            "orderType": "market",
+            "ts": "2026-05-20T00:53:27Z",
+            "source": "studio",
+            "trace": {
+                "strategyId": "spec-deployment:6",
+                "correlationId": "corr-1",
+            },
+            "metadata": {
+                "account": "DU1",
+                "metricsOwnerId": "spec-deployment:6",
+                "strategyName": "TrendTracker",
+            },
+        }
+    )
+
+    await service.submit_order_intent(intent)
+
+    submission = captured_submission["submission"]
+    raw_payload = submission.raw_payload
+    assert raw_payload["current_position"] == 1.0
+    assert raw_payload["position"] == 1.0
+    assert raw_payload["metadata"]["current_position"] == 1.0
+    assert raw_payload["metadata"]["position"] == 1.0
