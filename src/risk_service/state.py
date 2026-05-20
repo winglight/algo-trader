@@ -458,7 +458,11 @@ class RiskStateStore:
                 )
                 candidate_bars = list(aggregated.closed)
 
-            atr_value = _calculate_atr(candidate_bars, lookback)
+            atr_value = _calculate_atr(
+                candidate_bars,
+                lookback,
+                interval_seconds=target_seconds,
+            )
             if atr_value is None:
                 return None
             symbol_aliases = {normalized_symbol}
@@ -772,9 +776,12 @@ def _coerce_bool(value: object) -> bool | None:
 def _calculate_atr(
     bars: Iterable[Mapping[str, float | datetime | None]],
     lookback: int,
+    *,
+    interval_seconds: int | None = None,
 ) -> float | None:
-    clean: list[tuple[float, float, float]] = []
+    clean: list[tuple[datetime | None, float, float, float]] = []
     for item in bars:
+        timestamp = item.get("timestamp")
         high = item.get("high")
         low = item.get("low")
         close = item.get("close")
@@ -786,14 +793,32 @@ def _calculate_atr(
             continue
         if not (math.isfinite(high) and math.isfinite(low) and math.isfinite(close)):
             continue
-        clean.append((float(high), float(low), float(close)))
+        clean.append((timestamp if isinstance(timestamp, datetime) else None, float(high), float(low), float(close)))
     if len(clean) < 2:
         return None
     window = max(1, min(int(lookback), len(clean) - 1))
     true_ranges: list[float] = []
     for index in range(1, len(clean)):
-        high, low, _close = clean[index]
-        previous_close = clean[index - 1][2]
+        timestamp, high, low, _close = clean[index]
+        previous_timestamp, _previous_high, _previous_low, previous_close = clean[index - 1]
+        gap_exceeds_interval = False
+        if (
+            interval_seconds is not None
+            and interval_seconds > 0
+            and interval_seconds < 86400
+            and isinstance(timestamp, datetime)
+            and isinstance(previous_timestamp, datetime)
+        ):
+            current_ts = timestamp if timestamp.tzinfo is not None else timestamp.replace(tzinfo=timezone.utc)
+            previous_ts = (
+                previous_timestamp
+                if previous_timestamp.tzinfo is not None
+                else previous_timestamp.replace(tzinfo=timezone.utc)
+            )
+            gap_exceeds_interval = (current_ts - previous_ts).total_seconds() > (interval_seconds * 2)
+        if gap_exceeds_interval:
+            true_ranges.append(high - low)
+            continue
         true_ranges.append(
             max(
                 high - low,

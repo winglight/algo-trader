@@ -114,6 +114,77 @@ async def test_bar_1d_payload_updates_daily_atr() -> None:
 
 
 @pytest.mark.asyncio
+async def test_intraday_atr_ignores_prev_close_gap_across_large_time_break() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    start = datetime(2026, 2, 1, 14, 0, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    close = 28900.0
+    for index in range(14):
+        close += 1.0
+        bars.append(
+            {
+                "timestamp": (start + timedelta(minutes=5 * index)).isoformat(),
+                "high": close + 5.0,
+                "low": close - 5.0,
+                "close": close,
+            }
+        )
+    bars.append(
+        {
+            "timestamp": (start + timedelta(hours=10)).isoformat(),
+            "high": 29105.0,
+            "low": 29095.0,
+            "close": 29100.0,
+        }
+    )
+
+    atr = await store.update_atr_from_bars(
+        "MNQ",
+        bars,
+        source_timeframe="5m",
+        target_timeframe="5m",
+    )
+
+    assert atr == pytest.approx(10.0)
+
+
+@pytest.mark.asyncio
+async def test_daily_atr_keeps_gap_component_between_sessions() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    close = 28900.0
+    for index in range(14):
+        close += 1.0
+        bars.append(
+            {
+                "timestamp": (start + timedelta(days=index)).isoformat(),
+                "high": close + 5.0,
+                "low": close - 5.0,
+                "close": close,
+            }
+        )
+    bars.append(
+        {
+            "timestamp": (start + timedelta(days=14)).isoformat(),
+            "high": 29105.0,
+            "low": 29095.0,
+            "close": 29100.0,
+        }
+    )
+
+    atr = await store.update_atr_from_bars(
+        "MNQ",
+        bars,
+        source_timeframe="1d",
+        target_timeframe="1d",
+    )
+
+    expected = ((13 * 10.0) + (29105.0 - bars[-2]["close"])) / 14.0
+    assert atr == pytest.approx(expected)
+
+
+@pytest.mark.asyncio
 async def test_monitor_skips_stale_position_snapshot_evaluation() -> None:
     store = RiskStateStore(position_epsilon=1e-6)
     updated_at = datetime.now(timezone.utc) - timedelta(seconds=45)
