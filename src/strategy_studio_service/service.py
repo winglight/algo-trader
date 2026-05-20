@@ -87,6 +87,7 @@ from .schemas import (
     StrategyStudioCompatibilityCheckResponse,
     StrategyStudioReleasePackageListResponse,
     StrategyStudioReleasePackageSummary,
+    StrategyStudioReleaseCompareResponse,
     StrategyStudioReleaseVersionListResponse,
     StrategyStudioReleaseVersionSummary,
     StrategyStudioRuntimeProfileListResponse,
@@ -105,6 +106,8 @@ from .schemas import (
     StrategyStudioPresetValidateResponse,
     StrategyStudioWorkflowFromPresetRequest,
     StrategyStudioWorkflowFromPresetResponse,
+    StrategyStudioWorkflowSyncPresetRequest,
+    StrategyStudioWorkflowSyncPresetResponse,
     StrategyStudioWorkflowNodeRunListResponse,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
@@ -319,6 +322,30 @@ def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -
     if isinstance(value, Mapping):
         return {str(key): _deep_apply_template_parameters(item, parameters) for key, item in value.items()}
     return value
+
+
+def _collect_changed_paths(left: Any, right: Any, *, prefix: str = "") -> list[str]:
+    if type(left) is not type(right):
+        return [prefix or "$"]
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        paths: list[str] = []
+        keys = sorted({str(key) for key in left.keys()} | {str(key) for key in right.keys()})
+        for key in keys:
+            next_prefix = f"{prefix}.{key}" if prefix else key
+            if key not in left or key not in right:
+                paths.append(next_prefix)
+                continue
+            paths.extend(_collect_changed_paths(left[key], right[key], prefix=next_prefix))
+        return paths
+    if isinstance(left, Sequence) and isinstance(right, Sequence) and not isinstance(left, (str, bytes, bytearray)):
+        if len(left) != len(right):
+            return [prefix or "$"]
+        paths: list[str] = []
+        for index, (left_item, right_item) in enumerate(zip(left, right, strict=False)):
+            next_prefix = f"{prefix}[{index}]" if prefix else f"[{index}]"
+            paths.extend(_collect_changed_paths(left_item, right_item, prefix=next_prefix))
+        return paths
+    return [] if left == right else [prefix or "$"]
 
 
 def _merge_preset_default_parameters(
@@ -854,6 +881,81 @@ class StrategyStudioService:
             workflow=saved.workflow,
             sourceWorkspaceId=saved.source_workspace_id,
             updatedAt=saved.updated_at,
+        )
+
+    async def sync_workflow_to_preset(
+        self,
+        workflow_id: str,
+        request: StrategyStudioWorkflowSyncPresetRequest,
+    ) -> StrategyStudioWorkflowSyncPresetResponse:
+        if self._preset_store is None:
+            raise RuntimeError("preset store unavailable")
+        workflow_detail = self.get_workflow(workflow_id)
+        workflow = workflow_detail.workflow
+        preset_id = request.preset_id or workflow.origin.preset_id
+        if not preset_id:
+            raise ValueError("workflow is not linked to a preset")
+        try:
+            preset = self._preset_store.get_preset(preset_id)
+        except KeyError as exc:
+            raise KeyError(preset_id) from exc
+        updated_preset = preset.model_copy(deep=True)
+        updated_workflow = updated_preset.workflow.model_copy(deep=True)
+
+        updated_workflow.nodes = [item.model_copy(deep=True) for item in workflow.nodes]
+        updated_workflow.edges = [item.model_copy(deep=True) for item in workflow.edges]
+        updated_workflow.output_node_id = workflow.output_node_id
+        updated_workflow.settings = dict(workflow.settings)
+
+        synced_sections = ["nodes", "edges", "outputNodeId", "settings"]
+        skipped_sections = ["metadata", "workflowConfig", "universeSpec", "name", "description", "tags", "category"]
+
+        if request.sync_layout:
+            updated_workflow.layout = dict(workflow.layout)
+            updated_workflow.ui_layout = dict(workflow.ui_layout)
+            synced_sections.extend(["layout", "uiLayout"])
+        else:
+            skipped_sections.extend(["layout", "uiLayout"])
+
+        if request.sync_data_subscriptions:
+            updated_workflow.data_subscription_spec = workflow.data_subscription_spec.model_copy(deep=True)
+            updated_workflow.execution_profile.subscription_targets = [
+                item.model_copy(deep=True) for item in workflow.execution_profile.subscription_targets
+            ]
+            synced_sections.append("dataSubscriptionSpec")
+        else:
+            skipped_sections.append("dataSubscriptionSpec")
+
+        if request.sync_runtime_specs:
+            updated_workflow.runtime_specs = workflow.runtime_specs.model_copy(deep=True)
+            synced_sections.append("runtimeSpecs")
+        else:
+            skipped_sections.append("runtimeSpecs")
+
+        if request.sync_simulation_spec:
+            updated_workflow.simulation_spec = dict(workflow.simulation_spec)
+            synced_sections.append("simulationSpec")
+        else:
+            skipped_sections.append("simulationSpec")
+
+        updated_workflow.origin.preset_id = preset_id
+        updated_workflow.origin.preset_version = preset.version
+        updated_workflow.origin.preset_name = preset.name
+        updated_preset.workflow = self._normalize_workflow_definition(updated_workflow)
+        updated_preset.updated_at = datetime.now(UTC).isoformat()
+        updated_at = await self._preset_store.save_preset(updated_preset)
+        self._emit_audit_event(
+            "strategy_studio.workflow.synced_to_preset",
+            strategy_id=workflow_id,
+            params={"workflow_id": workflow_id, "preset_id": preset_id, "synced_sections": synced_sections},
+        )
+        return StrategyStudioWorkflowSyncPresetResponse(
+            workflowId=workflow_id,
+            presetId=preset_id,
+            syncedSections=synced_sections,
+            skippedSections=skipped_sections,
+            preset=updated_preset,
+            updatedAt=updated_at,
         )
 
     def _parse_preset_request(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPreset:
@@ -2332,6 +2434,38 @@ class StrategyStudioService:
         if not isinstance(deployment.bundle_payload, Mapping):
             raise ValueError("release bundle payload unavailable")
         return StrategyPackageBundle.model_validate(deployment.bundle_payload)
+
+    def compare_release_versions(
+        self,
+        package_key: str,
+        left_version_label: str,
+        right_version_label: str,
+    ) -> StrategyStudioReleaseCompareResponse:
+        left_bundle = self.get_release_bundle(package_key, left_version_label)
+        right_bundle = self.get_release_bundle(package_key, right_version_label)
+        left_bundle_payload = left_bundle.model_dump(by_alias=True, mode="json")
+        right_bundle_payload = right_bundle.model_dump(by_alias=True, mode="json")
+        manifest_changed_paths = _collect_changed_paths(
+            left_bundle_payload.get("manifest"),
+            right_bundle_payload.get("manifest"),
+            prefix="manifest",
+        )
+        normalized_spec_changed_paths = _collect_changed_paths(
+            left_bundle_payload.get("normalizedSpec"),
+            right_bundle_payload.get("normalizedSpec"),
+            prefix="normalizedSpec",
+        )
+        changed_paths = _collect_changed_paths(left_bundle_payload, right_bundle_payload)
+        return StrategyStudioReleaseCompareResponse(
+            packageKey=package_key,
+            leftVersionLabel=left_version_label,
+            rightVersionLabel=right_version_label,
+            changedPaths=changed_paths,
+            manifestChangedPaths=manifest_changed_paths,
+            normalizedSpecChangedPaths=normalized_spec_changed_paths,
+            leftBundle=left_bundle_payload,
+            rightBundle=right_bundle_payload,
+        )
 
     async def deploy_strategy_spec(
         self,

@@ -33,6 +33,7 @@ from .schemas import (
     StrategyStudioStrategySpecDeployResponse,
     StrategyStudioSpecDeploymentListResponse,
     StrategyStudioReleasePackageListResponse,
+    StrategyStudioReleaseCompareResponse,
     StrategyStudioReleaseVersionListResponse,
     StrategyStudioReleaseVersionSummary,
     StrategyStudioSpecSummaryResponse,
@@ -62,6 +63,8 @@ from .schemas import (
     StrategyStudioPresetValidateResponse,
     StrategyStudioWorkflowFromPresetRequest,
     StrategyStudioWorkflowFromPresetResponse,
+    StrategyStudioWorkflowSyncPresetRequest,
+    StrategyStudioWorkflowSyncPresetResponse,
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
 )
@@ -401,6 +404,28 @@ async def download_release_bundle(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return {"bundle": bundle.model_dump(by_alias=True, mode="json")}
+
+
+@router.get(
+    "/studio/releases/packages/{package_key}/compare",
+    response_model=StrategyStudioReleaseCompareResponse,
+)
+async def compare_release_versions(
+    package_key: str,
+    left_version_label: str,
+    right_version_label: str,
+    request: Request,
+) -> StrategyStudioReleaseCompareResponse:
+    try:
+        return _get_service(request).compare_release_versions(
+            package_key,
+            left_version_label,
+            right_version_label,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get(
@@ -861,6 +886,23 @@ async def create_workflow_from_preset(
         return await _get_service(request).create_workflow_from_preset(payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/sync-to-preset",
+    response_model=StrategyStudioWorkflowSyncPresetResponse,
+)
+async def sync_workflow_to_preset(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowSyncPresetRequest,
+) -> StrategyStudioWorkflowSyncPresetResponse:
+    try:
+        return await _get_service(request).sync_workflow_to_preset(workflow_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get(

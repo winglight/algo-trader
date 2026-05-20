@@ -6,6 +6,7 @@ from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
@@ -472,6 +473,7 @@ async def test_request_service_restart_uses_backend_restart_url_and_persists_att
     payload = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
     assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
     assert payload["last_service_restart_requested_at"]
+    assert payload["service_restart_pending_escalation"] is True
 
 
 @pytest.mark.asyncio
@@ -501,6 +503,43 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
     invoke_ib_restart.assert_awaited_once_with(
         "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
     )
+
+
+@pytest.mark.asyncio
+async def test_request_service_restart_timeout_still_persists_pending_escalation(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json):
+            raise httpx.ReadTimeout("timed out")
+
+    monkeypatch.setattr("src.market_data.service.httpx.AsyncClient", lambda **_: _FakeClient())
+
+    restarted = await service._request_service_restart(
+        reason="stream_restart_exhausted",
+        details={"subscription_id": "MNQ", "stream": "ticker", "attempts": 6},
+    )
+
+    assert restarted is False
+    payload = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
+    assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
+    assert payload["service_restart_pending_escalation"] is True
+    assert await service._has_recent_service_restart_attempt() is True
 
 
 @pytest.mark.asyncio
@@ -586,3 +625,32 @@ async def test_restart_stream_escalates_to_ib_restart_after_recent_service_resta
     handle_ib_health_alert.assert_awaited_once()
     stop_dom.assert_not_awaited()
     start_dom.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_invoke_ib_restart_clears_pending_service_restart_escalation(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+
+    async def _fake_invoke_runtime_action(url, timeout):
+        assert url == "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
+        return {"succeeded": True, "status_code": 202, "detail": "accepted"}
+
+    monkeypatch.setattr("src.market_data.service.invoke_runtime_action", _fake_invoke_runtime_action)
+
+    await service._invoke_ib_restart(
+        "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
+    )
+
+    payload = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
+    assert payload["service_restart_pending_escalation"] is False
+    assert payload["last_ib_restart_reason"] == "ib_market_data_recovery"
+    assert payload["last_ib_restart_requested_at"]

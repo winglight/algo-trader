@@ -82,6 +82,61 @@
           "type": "trade_signal_batch",
           "publishable": true
         },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "{{timeframe}}"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "demo"
+              }
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
+        },
         "nodes": [
           {
             "nodeId": "bars-source",
@@ -288,6 +343,61 @@
           "type": "trade_signal_batch",
           "publishable": true
         },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "{{timeframe}}"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "demo"
+              }
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
+        },
         "nodes": [
           {
             "nodeId": "bars-source",
@@ -487,6 +597,62 @@
         "outputContract": {
           "type": "trade_signal_batch",
           "publishable": true
+        },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "paper",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "{{timeframe}}"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "options_key_level_retest",
+                "includeExtendedHours": true
+              }
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
         },
         "nodes": [
           {
@@ -777,6 +943,61 @@
           "type": "trade_signal_batch",
           "publishable": true
         },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "{{timeframe}}"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{duration}}",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "demo"
+              }
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
+        },
         "nodes": [
           {
             "nodeId": "bars-source-primary",
@@ -966,7 +1187,7 @@
           "symbol": "{{SYMBOL}}",
           "timeframe": "1d",
           "duration": "260 D",
-          "timezone": null,
+          "timezone": "America/New_York",
           "maxConcurrency": 1,
           "subscriptionTargets": [
             {
@@ -1003,6 +1224,79 @@
         "outputContract": {
           "type": "trade_signal_batch",
           "publishable": true
+        },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "1d"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "1d",
+              "historyLookback": "260 D",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "execution_profile"
+              }
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
         },
         "nodes": [
           {
@@ -1299,7 +1593,7 @@
           "symbol": "{{SYMBOL}}",
           "timeframe": "{{timeframe}}",
           "duration": "{{lookbackBars}} bars",
-          "timezone": null,
+          "timezone": "America/New_York",
           "maxConcurrency": 1,
           "subscriptionTargets": [
             {
@@ -1336,6 +1630,79 @@
         "outputContract": {
           "type": "trade_signal_batch",
           "publishable": true
+        },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "{{timeframe}}"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{lookbackBars}} bars",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "execution_profile"
+              }
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            },
+            {
+              "subscriptionId": null,
+              "symbol": "{{symbol}}",
+              "stream": "bars",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": true,
+              "metadata": {}
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
         },
         "nodes": [
           {
@@ -1730,6 +2097,89 @@
           "type": "trade_signal_batch",
           "publishable": true
         },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "{{SYMBOL}}"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "{{timeframe}}"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": "mnq_5m_bars_subscription",
+              "symbol": "{{SYMBOL}}",
+              "stream": "bars",
+              "timeframe": "{{timeframe}}",
+              "historyLookback": "{{lookbackBars}} bars",
+              "realtimeRequired": false,
+              "metadata": {
+                "instrument": "futures",
+                "sourceNodeId": "mnq_5m_bars",
+                "source": "execution_profile"
+              }
+            },
+            {
+              "subscriptionId": "mnq_ticker_snapshot_subscription",
+              "symbol": "{{symbol}}",
+              "stream": "ticker",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": false,
+              "metadata": {
+                "instrument": "futures",
+                "sourceNodeId": "mnq_quote_snapshot",
+                "snapshotKind": "quote"
+              }
+            },
+            {
+              "subscriptionId": "account_positions_snapshot_subscription",
+              "symbol": "{{symbol}}",
+              "stream": "custom",
+              "timeframe": null,
+              "historyLookback": null,
+              "realtimeRequired": false,
+              "metadata": {
+                "instrument": "futures",
+                "sourceNodeId": "account_positions_snapshot",
+                "snapshotKind": "account_positions"
+              }
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
+        },
         "nodes": [
           {
             "nodeId": "mnq_5m_bars",
@@ -2032,7 +2482,7 @@
           "symbol": "MNQ",
           "timeframe": "5m",
           "duration": "30d",
-          "timezone": null,
+          "timezone": "America/New_York",
           "maxConcurrency": 1,
           "subscriptionTargets": [
             {
@@ -2051,6 +2501,61 @@
         "outputContract": {
           "type": "trade_signal_batch",
           "publishable": true
+        },
+        "workflowConfig": {
+          "assetFamily": "NON_OPTION",
+          "runtimeMode": "research",
+          "timezone": "America/New_York",
+          "stateful": true,
+          "positionScope": "STRATEGY_DEPLOYMENT",
+          "previewSupported": true,
+          "simulationSupported": true,
+          "liveTradingEnabled": false
+        },
+        "universeSpec": {
+          "symbols": [
+            "MNQ"
+          ],
+          "instrumentType": null,
+          "exchange": null,
+          "currency": "USD",
+          "primaryTimeframe": "5m"
+        },
+        "dataSubscriptionSpec": {
+          "subscriptions": [
+            {
+              "subscriptionId": null,
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "5m",
+              "historyLookback": "30d",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "execution_profile"
+              }
+            }
+          ]
+        },
+        "runtimeSpecs": {
+          "riskSpec": {},
+          "eeSpec": {},
+          "orderSpec": {}
+        },
+        "simulationSpec": {},
+        "metricsSpec": {},
+        "tradePlan": {},
+        "runtimeBindings": {},
+        "uiLayout": {},
+        "origin": {
+          "sourceType": "manual",
+          "presetId": null,
+          "presetVersion": null,
+          "presetName": null,
+          "agentId": null
+        },
+        "packageBinding": {
+          "packageKey": null,
+          "versionLabel": null
         },
         "nodes": [
           {
@@ -2227,5 +2732,5 @@
       "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-19T14:55:59.037998+00:00"
+  "updatedAt": "2026-05-20T01:25:36.931370+00:00"
 }

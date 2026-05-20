@@ -96,6 +96,9 @@ class _CompetingLiveSessionState:
 class _RecoveryAttemptState:
     last_service_restart_requested_at: datetime | None = None
     last_service_restart_reason: str | None = None
+    service_restart_pending_escalation: bool = False
+    last_ib_restart_requested_at: datetime | None = None
+    last_ib_restart_reason: str | None = None
 
 
 @dataclass(slots=True, frozen=True)
@@ -143,6 +146,13 @@ def _normalise_owner_id(owner_id: str | None) -> str:
         if token:
             return token
     return _DEFAULT_OWNER_ID
+
+
+def _restart_reason_family(reason: str | None) -> str | None:
+    token = _normalise_string(reason)
+    if token in {"stream_restart_exhausted", "ib_healthcheck_failure"}:
+        return "ib_market_data_recovery"
+    return None
 
 
 def _metadata_equal(left: Mapping[str, Any] | None, right: Mapping[str, Any] | None) -> bool:
@@ -5721,9 +5731,17 @@ class MarketDataService:
             payload.get("last_service_restart_requested_at")
         )
         reason = payload.get("last_service_restart_reason")
+        pending_escalation = bool(payload.get("service_restart_pending_escalation"))
+        last_ib_requested_at = _parse_iso_timestamp(
+            payload.get("last_ib_restart_requested_at")
+        )
+        last_ib_reason = payload.get("last_ib_restart_reason")
         return _RecoveryAttemptState(
             last_service_restart_requested_at=last_requested_at,
             last_service_restart_reason=str(reason) if reason else None,
+            service_restart_pending_escalation=pending_escalation,
+            last_ib_restart_requested_at=last_ib_requested_at,
+            last_ib_restart_reason=str(last_ib_reason) if last_ib_reason else None,
         )
 
     def _write_recovery_attempt_state(self, state: _RecoveryAttemptState) -> None:
@@ -5734,6 +5752,13 @@ class MarketDataService:
                 state.last_service_restart_requested_at
             ),
             "last_service_restart_reason": state.last_service_restart_reason,
+            "service_restart_pending_escalation": bool(
+                state.service_restart_pending_escalation
+            ),
+            "last_ib_restart_requested_at": _serialize_datetime(
+                state.last_ib_restart_requested_at
+            ),
+            "last_ib_restart_reason": state.last_ib_restart_reason,
         }
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
@@ -5743,21 +5768,55 @@ class MarketDataService:
 
     async def _record_service_restart_attempt(self, *, reason: str) -> None:
         async with self._recovery_state_lock:
+            existing = self._read_recovery_attempt_state()
             self._write_recovery_attempt_state(
                 _RecoveryAttemptState(
                     last_service_restart_requested_at=datetime.now(UTC),
                     last_service_restart_reason=reason,
+                    service_restart_pending_escalation=bool(
+                        _restart_reason_family(reason)
+                    ),
+                    last_ib_restart_requested_at=existing.last_ib_restart_requested_at,
+                    last_ib_restart_reason=existing.last_ib_restart_reason,
                 )
             )
 
     async def _clear_recent_service_restart_attempt(self) -> None:
         async with self._recovery_state_lock:
             path = self._recovery_state_path
+            state = self._read_recovery_attempt_state()
+            if state.service_restart_pending_escalation:
+                return
             with suppress(FileNotFoundError):
                 path.unlink()
 
+    async def _clear_service_restart_pending_escalation(self) -> None:
+        async with self._recovery_state_lock:
+            state = self._read_recovery_attempt_state()
+            if (
+                state.last_service_restart_requested_at is None
+                and state.last_ib_restart_requested_at is None
+            ):
+                with suppress(FileNotFoundError):
+                    self._recovery_state_path.unlink()
+                return
+            state.service_restart_pending_escalation = False
+            self._write_recovery_attempt_state(state)
+
+    async def _record_ib_restart_attempt(self, *, reason: str) -> None:
+        async with self._recovery_state_lock:
+            state = self._read_recovery_attempt_state()
+            state.last_ib_restart_requested_at = datetime.now(UTC)
+            state.last_ib_restart_reason = reason
+            state.service_restart_pending_escalation = False
+            self._write_recovery_attempt_state(state)
+
     async def _has_recent_service_restart_attempt(self) -> bool:
         state = await self._load_recent_service_restart_attempt()
+        if state.service_restart_pending_escalation and _restart_reason_family(
+            state.last_service_restart_reason
+        ):
+            return True
         last_requested_at = state.last_service_restart_requested_at
         if last_requested_at is None:
             return False
@@ -6186,6 +6245,7 @@ class MarketDataService:
                     "source": "market-data:auto-recovery",
                 }
                 try:
+                    await self._record_service_restart_attempt(reason=reason)
                     async with httpx.AsyncClient(timeout=10.0) as client:
                         response = await client.post(service_restart_url, json=payload)
                     result = {
@@ -6234,6 +6294,7 @@ class MarketDataService:
 
                 controller = DockerRuntimeController(host=docker_host, timeout=10.0)
                 try:
+                    await self._record_service_restart_attempt(reason=reason)
                     result = await controller.container_action(container_id, "restart")
                 except Exception as exc:
                     payload = {
@@ -6266,7 +6327,6 @@ class MarketDataService:
                 payload["details"] = dict(details)
             if succeeded:
                 self._last_service_restart_at = now
-                await self._record_service_restart_attempt(reason=reason)
                 LOGGER.error("market.service.restart_triggered", extra=payload)
                 return True
 
@@ -6287,6 +6347,7 @@ class MarketDataService:
                 extra={"event": "ib.healthcheck.restart_failed", "error": str(exc)},
             )
         else:
+            await self._record_ib_restart_attempt(reason="ib_market_data_recovery")
             LOGGER.info(
                 "ib.healthcheck.restart_triggered",
                 extra={"event": "ib.healthcheck.restart_triggered", "url": restart_url},

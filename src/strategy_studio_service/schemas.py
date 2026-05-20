@@ -649,6 +649,40 @@ class StrategyStudioWorkflowFromPresetResponse(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class StrategyStudioWorkflowSyncPresetRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    preset_id: str | None = Field(default=None, alias="presetId")
+    sync_runtime_specs: bool = Field(default=True, alias="syncRuntimeSpecs")
+    sync_simulation_spec: bool = Field(default=True, alias="syncSimulationSpec")
+    sync_data_subscriptions: bool = Field(default=True, alias="syncDataSubscriptions")
+    sync_layout: bool = Field(default=True, alias="syncLayout")
+
+
+class StrategyStudioWorkflowSyncPresetResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    preset_id: str = Field(alias="presetId")
+    synced_sections: list[str] = Field(default_factory=list, alias="syncedSections")
+    skipped_sections: list[str] = Field(default_factory=list, alias="skippedSections")
+    preset: StrategyStudioPreset
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioReleaseCompareResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    package_key: str = Field(alias="packageKey")
+    left_version_label: str = Field(alias="leftVersionLabel")
+    right_version_label: str = Field(alias="rightVersionLabel")
+    changed_paths: list[str] = Field(default_factory=list, alias="changedPaths")
+    manifest_changed_paths: list[str] = Field(default_factory=list, alias="manifestChangedPaths")
+    normalized_spec_changed_paths: list[str] = Field(default_factory=list, alias="normalizedSpecChangedPaths")
+    left_bundle: dict[str, Any] = Field(default_factory=dict, alias="leftBundle")
+    right_bundle: dict[str, Any] = Field(default_factory=dict, alias="rightBundle")
+
+
 class StrategyStudioWorkflowCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

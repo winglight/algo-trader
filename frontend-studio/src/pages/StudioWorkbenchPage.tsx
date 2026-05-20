@@ -16,7 +16,15 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import {
+  appendAgentSessionMessage,
+  createStrategyStudioAgentSession,
+  fetchAgentSession,
+  triggerAgentSessionAction,
+  type StudioAgentSession
+} from '@services/agentsApi';
+import {
   buildReleaseBundleUrl,
+  compareReleaseVersions,
   createWorkflow,
   createWorkflowFromPreset,
   deletePreset,
@@ -45,6 +53,7 @@ import {
   resolveWorkflowBindings,
   runWorkflowAsync,
   saveWorkflow,
+  syncWorkflowToPreset,
   startStageJob,
   updatePreset,
   validatePreset,
@@ -57,6 +66,7 @@ import {
   type StudioPresetImportResponse,
   type StudioPresetSummary,
   type StudioPresetValidateResponse,
+  type StudioReleaseCompareResponse,
   type StudioReleaseBundle,
   type StudioReleasePackageSummary,
   type StudioReleaseVersionSummary,
@@ -477,6 +487,9 @@ function StudioWorkbenchPage() {
   const [releaseVersions, setReleaseVersions] = useState<StudioReleaseVersionSummary[]>([]);
   const [selectedVersionLabel, setSelectedVersionLabel] = useState<string | null>(null);
   const [releaseBundle, setReleaseBundle] = useState<StudioReleaseBundle | null>(null);
+  const [compareLeftVersionLabel, setCompareLeftVersionLabel] = useState<string | null>(null);
+  const [compareRightVersionLabel, setCompareRightVersionLabel] = useState<string | null>(null);
+  const [releaseCompareResult, setReleaseCompareResult] = useState<StudioReleaseCompareResponse | null>(null);
 
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
   const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
@@ -502,6 +515,8 @@ function StudioWorkbenchPage() {
   const [eeSpecText, setEeSpecText] = useState('{}');
   const [orderSpecText, setOrderSpecText] = useState('{}');
   const [simulationSpecText, setSimulationSpecText] = useState('{}');
+  const [agentPrompt, setAgentPrompt] = useState('');
+  const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
   const [deployNote, setDeployNote] = useState('');
@@ -527,6 +542,9 @@ function StudioWorkbenchPage() {
   const [savingPreset, setSavingPreset] = useState(false);
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
+  const [syncingPreset, setSyncingPreset] = useState(false);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [loadingAgentSession, setLoadingAgentSession] = useState(false);
 
   const nodeRegistryRef = useRef<StudioNodeRegistryResponse['items']>([]);
   const [nodeRegistry, setNodeRegistry] = useState<StudioNodeRegistryResponse['items']>([]);
@@ -755,6 +773,43 @@ function StudioWorkbenchPage() {
   }, [defaultPackageKey, selectedPackageKey, selectedReleaseVersion?.versionLabel]);
 
   useEffect(() => {
+    if (!releaseVersions.length) {
+      setCompareLeftVersionLabel(null);
+      setCompareRightVersionLabel(null);
+      setReleaseCompareResult(null);
+      return;
+    }
+    setCompareLeftVersionLabel((previous) => previous ?? releaseVersions[0]?.versionLabel ?? null);
+    setCompareRightVersionLabel((previous) => previous ?? releaseVersions[1]?.versionLabel ?? releaseVersions[0]?.versionLabel ?? null);
+  }, [releaseVersions]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadCompare = async () => {
+      const packageKey = selectedPackageKey ?? defaultPackageKey;
+      if (!packageKey || !compareLeftVersionLabel || !compareRightVersionLabel) {
+        setReleaseCompareResult(null);
+        return;
+      }
+      try {
+        const response = await compareReleaseVersions(packageKey, compareLeftVersionLabel, compareRightVersionLabel);
+        if (!cancelled) {
+          setReleaseCompareResult(response);
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setReleaseCompareResult(null);
+          setError(loadError instanceof Error ? loadError.message : 'Failed to compare release versions');
+        }
+      }
+    };
+    void loadCompare();
+    return () => {
+      cancelled = true;
+    };
+  }, [compareLeftVersionLabel, compareRightVersionLabel, defaultPackageKey, selectedPackageKey]);
+
+  useEffect(() => {
     let cancelled = false;
     const loadPresetDetail = async () => {
       if (!selectedPresetId) {
@@ -806,6 +861,36 @@ function StudioWorkbenchPage() {
     setOrderSpecText(formatJson(workflowDraft.runtimeSpecs?.orderSpec ?? {}));
     setSimulationSpecText(formatJson(workflowDraft.simulationSpec ?? {}));
   }, [workflowDraft?.workflowId]);
+
+  useEffect(() => {
+    if (!agentSession?.sessionId) {
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      setLoadingAgentSession(true);
+      try {
+        const refreshed = await fetchAgentSession(agentSession.sessionId);
+        if (!cancelled) {
+          setAgentSession(refreshed);
+        }
+      } catch {
+        // Keep the current session state if polling fails.
+      } finally {
+        if (!cancelled) {
+          setLoadingAgentSession(false);
+        }
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [agentSession?.sessionId]);
 
   useEffect(() => {
     if (!workflowDraft) {
@@ -1446,6 +1531,90 @@ function StudioWorkbenchPage() {
     }
   };
 
+  const handleSyncWorkflowToPreset = async () => {
+    if (!selectedWorkflowId) {
+      return;
+    }
+    setSyncingPreset(true);
+    setError(null);
+    try {
+      const response = await syncWorkflowToPreset(selectedWorkflowId, {});
+      await refreshBase();
+      setSelectedPresetId(response.presetId);
+      setPresetDetail({
+        preset: response.preset,
+        presetYaml: formatJson(response.preset),
+        updatedAt: response.updatedAt
+      });
+    } catch (syncError) {
+      setError(syncError instanceof Error ? syncError.message : 'Failed to sync workflow to preset');
+    } finally {
+      setSyncingPreset(false);
+    }
+  };
+
+  const handleRunAgent = async (mode: 'generate' | 'modify-preset' | 'modify-workflow') => {
+    const prompt = agentPrompt.trim();
+    if (!prompt) {
+      setError('Agent prompt is empty');
+      return;
+    }
+    setAgentBusy(true);
+    setError(null);
+    try {
+      const contextBlock =
+        mode === 'modify-preset' && selectedPreset
+          ? `\nCurrent preset context:\n${formatJson(presetDetail?.preset ?? selectedPreset)}`
+          : mode === 'modify-workflow' && workflowDraft
+            ? `\nCurrent workflow context:\n${formatJson(workflowDraft)}`
+            : '';
+      const session = await createStrategyStudioAgentSession(
+        `${prompt}\n\nMode: ${mode}.${contextBlock}`,
+        mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision'
+      );
+      setAgentSession(session);
+    } catch (agentError) {
+      setError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleSendAgentFollowup = async () => {
+    if (!agentSession || !agentPrompt.trim()) {
+      return;
+    }
+    setAgentBusy(true);
+    setError(null);
+    try {
+      const session = await appendAgentSessionMessage(agentSession.sessionId, agentPrompt.trim());
+      setAgentSession(session);
+      setAgentPrompt('');
+    } catch (agentError) {
+      setError(agentError instanceof Error ? agentError.message : 'Failed to send agent message');
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
+  const handleRunAgentAction = async (actionId: string) => {
+    if (!agentSession) {
+      return;
+    }
+    setAgentBusy(true);
+    setError(null);
+    try {
+      await triggerAgentSessionAction(agentSession.sessionId, actionId);
+      const refreshed = await fetchAgentSession(agentSession.sessionId);
+      setAgentSession(refreshed);
+      await refreshBase();
+    } catch (agentError) {
+      setError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
   const handleAddEdge = () => {
     if (!edgeDraft.fromNodeId || !edgeDraft.toNodeId || !edgeDraft.toInputKey.trim()) {
       return;
@@ -1929,6 +2098,14 @@ function StudioWorkbenchPage() {
             onClick={() => setIsWorkflowMetaEditing((current) => !current)}
           >
             {isWorkflowMetaEditing ? 'Done' : 'Edit'}
+          </button>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => void handleSyncWorkflowToPreset()}
+            disabled={syncingPreset || !workflowDraft?.origin?.presetId}
+          >
+            {syncingPreset ? 'Syncing...' : 'Sync To Preset'}
           </button>
           <button type="button" className={styles.secondaryButton} onClick={handleSaveWorkflow} disabled={savingWorkflow || !workflowDraft}>
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
@@ -2547,6 +2724,66 @@ function StudioWorkbenchPage() {
             <div className={styles.card}>
               <div className={styles.sectionHeader}>
                 <div>
+                  <div className={styles.sectionEyebrow}>Agent</div>
+                  <h3 className={styles.sectionTitle}>V2 Preset Assistant</h3>
+                </div>
+                <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
+              </div>
+              <textarea
+                className={styles.configEditor}
+                value={agentPrompt}
+                onChange={(event) => setAgentPrompt(event.target.value)}
+                placeholder="Describe a new V2 preset, or describe how to modify the selected preset/workflow."
+                spellCheck={false}
+              />
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('generate')} disabled={agentBusy}>
+                  Generate Preset
+                </button>
+                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-preset')} disabled={agentBusy || !selectedPreset}>
+                  Modify Preset
+                </button>
+                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-workflow')} disabled={agentBusy || !workflowDraft}>
+                  Modify Workflow
+                </button>
+                <button type="button" className={styles.secondaryButton} onClick={() => void handleSendAgentFollowup()} disabled={agentBusy || !agentSession}>
+                  Send Follow-up
+                </button>
+              </div>
+              {agentSession ? (
+                <>
+                  <div className={styles.dataList}>
+                    <div className={styles.dataRow}><span>Session</span><strong>{agentSession.sessionId}</strong></div>
+                    <div className={styles.dataRow}><span>State</span><strong>{agentSession.state}</strong></div>
+                    <div className={styles.dataRow}><span>Artifacts</span><strong>{agentSession.artifacts.length}</strong></div>
+                    <div className={styles.dataRow}><span>Polling</span><strong>{loadingAgentSession ? 'refreshing' : 'idle'}</strong></div>
+                  </div>
+                  <div className={styles.timelineList}>
+                    {agentSession.messages.slice(-4).map((message) => (
+                      <div key={message.messageId} className={styles.timelineItem}>
+                        <strong>{message.role}</strong>
+                        <span>{message.content}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className={styles.cardActions}>
+                    {agentSession.messages.flatMap((message) => message.actions).map((action) => (
+                      <button key={`${action.actionId}-${action.command}`} type="button" className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton} onClick={() => void handleRunAgentAction(action.actionId)} disabled={agentBusy}>
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className={styles.previewBlock}>
+                    <pre>{formatJson(agentSession.artifacts.slice(-3))}</pre>
+                  </div>
+                </>
+              ) : (
+                <div className={styles.empty}>Start a Strategy Studio V2 agent session from this page.</div>
+              )}
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
                   <div className={styles.sectionEyebrow}>Preset YAML</div>
                   <h3 className={styles.sectionTitle}>Import / Update / Validate</h3>
                 </div>
@@ -2797,6 +3034,44 @@ function StudioWorkbenchPage() {
               </div>
             ) : (
               <div className={styles.empty}>Compile diagnostics are unavailable.</div>
+            )}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Version Compare</div>
+                <h3 className={styles.sectionTitle}>Bundle Diff</h3>
+              </div>
+            </div>
+            <div className={styles.formGrid}>
+              <select className={styles.formInput} value={compareLeftVersionLabel ?? ''} onChange={(event) => setCompareLeftVersionLabel(event.target.value)}>
+                {releaseVersions.map((item) => (
+                  <option key={`left-${item.versionLabel}`} value={item.versionLabel}>
+                    {item.versionLabel}
+                  </option>
+                ))}
+              </select>
+              <select className={styles.formInput} value={compareRightVersionLabel ?? ''} onChange={(event) => setCompareRightVersionLabel(event.target.value)}>
+                {releaseVersions.map((item) => (
+                  <option key={`right-${item.versionLabel}`} value={item.versionLabel}>
+                    {item.versionLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {releaseCompareResult ? (
+              <>
+                <div className={styles.dataList}>
+                  <div className={styles.dataRow}><span>Changed Paths</span><strong>{Array.isArray(releaseCompareResult.changedPaths) ? releaseCompareResult.changedPaths.length : 0}</strong></div>
+                  <div className={styles.dataRow}><span>Manifest Diff</span><strong>{Array.isArray(releaseCompareResult.manifestChangedPaths) ? releaseCompareResult.manifestChangedPaths.length : 0}</strong></div>
+                  <div className={styles.dataRow}><span>Normalized SPEC Diff</span><strong>{Array.isArray(releaseCompareResult.normalizedSpecChangedPaths) ? releaseCompareResult.normalizedSpecChangedPaths.length : 0}</strong></div>
+                </div>
+                <div className={styles.previewBlock}>
+                  <pre>{formatJson(releaseCompareResult)}</pre>
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>Select two versions to compare bundle changes.</div>
             )}
           </div>
           <div className={styles.card}>

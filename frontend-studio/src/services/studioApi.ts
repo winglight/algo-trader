@@ -559,6 +559,26 @@ export interface StudioWorkflowFromPresetResponse {
   updatedAt?: string | null;
 }
 
+export interface StudioWorkflowSyncPresetResponse {
+  workflowId: string;
+  presetId: string;
+  syncedSections: string[];
+  skippedSections: string[];
+  preset: StudioPresetDefinition;
+  updatedAt?: string | null;
+}
+
+export interface StudioReleaseCompareResponse {
+  packageKey: string;
+  leftVersionLabel: string;
+  rightVersionLabel: string;
+  changedPaths: string[];
+  manifestChangedPaths: string[];
+  normalizedSpecChangedPaths: string[];
+  leftBundle: Record<string, unknown>;
+  rightBundle: Record<string, unknown>;
+}
+
 class StudioApiError extends Error {
   constructor(message: string, public readonly status?: number) {
     super(message);
@@ -818,6 +838,31 @@ export function createWorkflowFromPreset(payload: {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+export function syncWorkflowToPreset(
+  workflowId: string,
+  payload: {
+    presetId?: string | null;
+    syncRuntimeSpecs?: boolean;
+    syncSimulationSpec?: boolean;
+    syncDataSubscriptions?: boolean;
+    syncLayout?: boolean;
+  } = {}
+) {
+  return requestJson<StudioWorkflowSyncPresetResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/sync-to-preset`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
+export function compareReleaseVersions(packageKey: string, leftVersionLabel: string, rightVersionLabel: string) {
+  return requestJson<StudioReleaseCompareResponse>(
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}/compare?left_version_label=${encodeURIComponent(leftVersionLabel)}&right_version_label=${encodeURIComponent(rightVersionLabel)}`
+  );
 }
 
 export function buildReleaseBundleUrl(packageKey: string, versionLabel: string): string {
