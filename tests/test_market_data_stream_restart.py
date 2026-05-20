@@ -501,3 +501,88 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
     invoke_ib_restart.assert_awaited_once_with(
         "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
     )
+
+
+@pytest.mark.asyncio
+async def test_fetch_ticker_snapshot_skips_ib_when_market_is_closed(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="SPY",
+        sec_type="STK",
+        exchange="SMART",
+        enable_ticker=True,
+        enable_dom=False,
+        enable_bars=False,
+    )
+
+    ensure_ib_client = AsyncMock(side_effect=AssertionError("IB should not be called"))
+    store_passive = AsyncMock()
+
+    monkeypatch.setattr(service, "_ensure_ib_client", ensure_ib_client)
+    monkeypatch.setattr(service, "_store_passive_config", store_passive)
+    monkeypatch.setattr(
+        service,
+        "_live_market_data_paused",
+        lambda **_: (True, 3600.0),
+    )
+
+    payload = await service._fetch_ticker_snapshot(
+        config=config,
+        is_active=False,
+        symbol="SPY",
+        sec_type="STK",
+        exchange="SMART",
+        currency="USD",
+        local_symbol=None,
+        snapshot=True,
+    )
+
+    assert payload is not None
+    assert payload["reason"] == "market_closed"
+    ensure_ib_client.assert_not_awaited()
+    store_passive.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_restart_stream_escalates_to_ib_restart_after_recent_service_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_restart_threshold=1,
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=True,
+        enable_bars=False,
+        enable_ticker=False,
+    )
+    stop_dom = AsyncMock()
+    start_dom = Mock()
+    handle = SimpleNamespace(
+        config=config,
+        stop_dom_stream=stop_dom,
+        ensure_dom_stream_started=start_dom,
+    )
+
+    request_restart = AsyncMock(return_value=False)
+    handle_ib_health_alert = AsyncMock()
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_handle_ib_health_alert", handle_ib_health_alert)
+
+    await service._restart_stream(handle, "dom")
+
+    request_restart.assert_awaited_once()
+    handle_ib_health_alert.assert_awaited_once()
+    stop_dom.assert_not_awaited()
+    start_dom.assert_not_called()

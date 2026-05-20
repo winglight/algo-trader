@@ -29,6 +29,9 @@ from src.common.schemas import (
 )
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataServiceResponseError
+from src.common.market_data.api import MarketDataSubscriptionStartRequest
+from src.common.market_data.api import MarketDataSubscriptionStopRequest
+from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
 from src.strategy_service.stage_graph.runtime import StageGraphExecutionContext, StageGraphRuntime
@@ -73,6 +76,7 @@ from .schemas import (
     StrategySpecPackageSummary,
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
+    StrategySpecRuntimeLogGroupsResponse,
     StrategySpecRuntimeEventSummary,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecUpdateCheckItem,
@@ -83,7 +87,10 @@ from .schemas import (
 
 _RUNTIME_HEARTBEAT_BUCKET_SECONDS = 30
 _DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
+_RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
+_RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 LOGGER = logging.getLogger(__name__)
+_MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 
 
 class StrategySpecService:
@@ -98,6 +105,7 @@ class StrategySpecService:
         orders_client: OrderServiceClient | None = None,
         risk_client: RiskServiceClient | None = None,
         market_data_client: MarketDataServiceClient | None = None,
+        event_publisher: PubSubChannel | None = None,
         runtime_heartbeat_interval_seconds: float = 15.0,
     ) -> None:
         self._repository = repository
@@ -106,6 +114,7 @@ class StrategySpecService:
         self._orders_client = orders_client
         self._risk_client = risk_client
         self._market_data_client = market_data_client
+        self._event_publisher = event_publisher
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client
         )
@@ -138,7 +147,8 @@ class StrategySpecService:
         for deployment in await self.repository.list_deployments():
             if str(deployment.get("status") or "") != "running":
                 continue
-            await self._ensure_runtime_projection(deployment)
+            deployment = await self._ensure_runtime_projection(deployment)
+            await self._ensure_market_data_subscriptions(deployment)
             await self._ensure_runtime_task(int(deployment["deployment_id"]))
 
     async def _get_version_bundle_or_raise(self, version_id: int) -> StrategyPackageBundle:
@@ -270,6 +280,34 @@ class StrategySpecService:
         except asyncio.CancelledError:
             return
 
+    async def _publish_runtime_update(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        reason: str,
+    ) -> None:
+        if self._event_publisher is None:
+            return
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return
+        payload = {
+            "deploymentId": deployment_id,
+            "packageId": int(deployment.get("package_id") or 0),
+            "versionId": int(deployment.get("version_id") or 0),
+            "runId": deployment.get("run_id"),
+            "status": deployment.get("status"),
+            "reason": reason,
+            "publishedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            await self._event_publisher.publish(_RUNTIME_UPDATE_CHANNEL, payload)
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish strategy spec runtime update for deployment %s",
+                deployment_id,
+            )
+
     async def _run_deployment_loop(self, deployment_id: int) -> None:
         try:
             while True:
@@ -302,6 +340,12 @@ class StrategySpecService:
                     deployment_id,
                     status="error",
                 )
+                failed = await self.repository.get_deployment(deployment_id)
+                if failed is not None:
+                    await self._publish_runtime_update(
+                        failed,
+                        reason="runtime_failed",
+                    )
         finally:
             async with self._task_lock:
                 current = self._deployment_tasks.get(deployment_id)
@@ -313,13 +357,16 @@ class StrategySpecService:
         if deployment is None:
             return
         deployment = await self._ensure_runtime_projection(deployment)
+        deployment = await self._ensure_market_data_subscriptions(deployment)
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         pending_triggers = await self._resolve_pending_bar_triggers(
             deployment=deployment,
             bundle=bundle,
         )
         if pending_triggers is None:
-            await self._emit_runtime_signal_flow(deployment=deployment, bundle=bundle)
+            deployment = await self._emit_runtime_signal_flow(deployment=deployment, bundle=bundle)
+            await self._record_bootstrap_evaluated(deployment)
+            await self._publish_runtime_update(deployment, reason="bootstrap_evaluated")
             return
         for trigger in pending_triggers:
             deployment = await self._emit_runtime_signal_flow(
@@ -327,6 +374,7 @@ class StrategySpecService:
                 bundle=bundle,
                 trigger=trigger,
             )
+        await self._publish_runtime_update(deployment, reason="workflow_evaluated")
 
     @staticmethod
     def _normalize_side(value: Any) -> str:
@@ -526,7 +574,9 @@ class StrategySpecService:
             return []
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        bootstrap_evaluated_at = self._parse_utc_datetime(runtime_state.get("bootstrapEvaluatedAt"))
         pending: list[dict[str, Any]] = []
+        resolved_latest_bar = False
         for binding in bar_bindings:
             subscription_id = str(binding.get("subscriptionId") or "").strip()
             symbol = str(binding.get("symbol") or "").strip().upper()
@@ -554,6 +604,7 @@ class StrategySpecService:
             latest_at = latest_bar.timestamp
             if latest_at is None:
                 continue
+            resolved_latest_bar = True
             latest_at = (
                 latest_at.replace(tzinfo=timezone.utc)
                 if latest_at.tzinfo is None
@@ -576,6 +627,8 @@ class StrategySpecService:
                 str(item.get("subscriptionId") or ""),
             )
         )
+        if not pending and not resolved_latest_bar and not processed_timestamps and bootstrap_evaluated_at is None:
+            return None
         return pending
 
     async def _record_processed_bar_trigger(
@@ -599,6 +652,240 @@ class StrategySpecService:
             return updated
         deployment["runtime_state"] = runtime_state
         return deployment
+
+    async def _record_bootstrap_evaluated(
+        self,
+        deployment: dict[str, Any],
+    ) -> dict[str, Any]:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        runtime_state["bootstrapEvaluatedAt"] = datetime.now(timezone.utc).isoformat()
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment["deployment_id"]),
+            runtime_state=runtime_state,
+        )
+        return updated or {**deployment, "runtime_state": runtime_state}
+
+    @staticmethod
+    def _deployment_owner_id(deployment_id: int) -> str:
+        return f"spec-deployment:{deployment_id}"
+
+    async def _start_market_data_subscriptions(
+        self,
+        *,
+        deployment: dict[str, Any],
+        subscription_bindings: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        if self._market_data_client is None:
+            return deployment
+        deployment_id = int(deployment["deployment_id"])
+        package_id = int(deployment["package_id"])
+        version_id = int(deployment["version_id"])
+        run_id = str(deployment.get("run_id") or "")
+        owner_id = self._deployment_owner_id(deployment_id)
+        started_any = False
+        for binding in subscription_bindings:
+            stream = str(binding.get("stream") or "").strip().lower()
+            symbol = str(binding.get("symbol") or "").strip().upper()
+            subscription_id = str(binding.get("subscriptionId") or "").strip()
+            if not stream or not symbol or not subscription_id:
+                continue
+            try:
+                request = MarketDataSubscriptionStartRequest(
+                    subscription_id=subscription_id,
+                    owner_id=owner_id,
+                    source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
+                    symbol=symbol,
+                    enable_dom=stream == "dom",
+                    enable_ticker=stream == "ticker",
+                    enable_bars=stream == "bars",
+                    bar_size=str(binding.get("timeframe") or "").strip() or None,
+                    bar_timeframe=str(binding.get("timeframe") or "").strip() or None,
+                    bar_duration=str(binding.get("historyLookback") or "").strip() or None,
+                    metadata={
+                        "deploymentId": deployment_id,
+                        "packageId": package_id,
+                        "versionId": version_id,
+                        "stream": stream,
+                        "timeframe": binding.get("timeframe"),
+                    },
+                )
+                response = await self._market_data_client.start_subscription(request)
+                started_any = True
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="subscription",
+                    event_name="subscription.started",
+                    trace_type="subscription_start",
+                    trace_id=f"{deployment_id}:{subscription_id}:{run_id or 'runtime'}",
+                    severity="info",
+                    payload={
+                        "subscriptionId": subscription_id,
+                        "symbol": symbol,
+                        "stream": stream,
+                        "timeframe": binding.get("timeframe"),
+                        "status": response.status,
+                        "subscribers": [item.model_dump(mode="json") for item in response.subscribers],
+                        "barSubscribers": [item.model_dump(mode="json") for item in response.bar_subscribers],
+                        "tickerSubscribers": [item.model_dump(mode="json") for item in response.ticker_subscribers],
+                        "domSubscribers": [item.model_dump(mode="json") for item in response.dom_subscribers],
+                    },
+                )
+            except Exception as exc:
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="subscription",
+                    event_name="subscription.start_failed",
+                    trace_type="subscription_start",
+                    trace_id=f"{deployment_id}:{subscription_id}:{run_id or 'runtime'}:failed",
+                    severity="error",
+                    payload={
+                        "subscriptionId": subscription_id,
+                        "symbol": symbol,
+                        "stream": stream,
+                        "timeframe": binding.get("timeframe"),
+                        "message": str(exc),
+                    },
+                )
+        if started_any:
+            runtime_state = dict(deployment.get("runtime_state") or {})
+            runtime_state["subscriptionsStartedAt"] = datetime.now(timezone.utc).isoformat()
+            runtime_state["subscriptionOwnerId"] = owner_id
+            runtime_state["subscriptionSource"] = _MARKET_DATA_SUBSCRIPTION_SOURCE
+            updated = await self.repository.update_deployment_runtime(
+                deployment_id,
+                runtime_state=runtime_state,
+            )
+            return updated or {**deployment, "runtime_state": runtime_state}
+        return deployment
+
+    async def _ensure_market_data_subscriptions(
+        self,
+        deployment: dict[str, Any],
+    ) -> dict[str, Any]:
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        subscription_bindings = list(deployment.get("subscription_bindings") or [])
+        if not subscription_bindings:
+            subscription_bindings = self._build_subscription_bindings(bundle, deployment)
+        return await self._start_market_data_subscriptions(
+            deployment=deployment,
+            subscription_bindings=subscription_bindings,
+        )
+
+    async def _stop_market_data_subscriptions(
+        self,
+        *,
+        deployment: dict[str, Any],
+        subscription_bindings: list[dict[str, Any]],
+    ) -> None:
+        if self._market_data_client is None:
+            return
+        deployment_id = int(deployment["deployment_id"])
+        package_id = int(deployment["package_id"])
+        version_id = int(deployment["version_id"])
+        run_id = str(deployment.get("run_id") or "")
+        owner_id = self._deployment_owner_id(deployment_id)
+        for binding in subscription_bindings:
+            stream = str(binding.get("stream") or "").strip().lower()
+            symbol = str(binding.get("symbol") or "").strip().upper()
+            subscription_id = str(binding.get("subscriptionId") or "").strip()
+            if not stream or not symbol or not subscription_id:
+                continue
+            request = MarketDataSubscriptionStopRequest(
+                subscription_id=subscription_id,
+                owner_id=owner_id,
+                source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
+                symbol=symbol,
+                enable_dom=False if stream == "dom" else None,
+                enable_ticker=False if stream == "ticker" else None,
+                enable_bars=False if stream == "bars" else None,
+            )
+            await self._market_data_client.stop_subscription(request)
+            await self.repository.record_event(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=deployment_id,
+                run_id=run_id,
+                event_scope="runtime",
+                event_type="subscription",
+                event_name="subscription.stopped",
+                trace_type="subscription_stop",
+                trace_id=f"{deployment_id}:{subscription_id}:{run_id or 'runtime'}",
+                severity="info",
+                payload={
+                    "subscriptionId": subscription_id,
+                    "symbol": symbol,
+                    "stream": stream,
+                    "timeframe": binding.get("timeframe"),
+                },
+            )
+
+    async def _record_workflow_runtime_events(
+        self,
+        *,
+        deployment: dict[str, Any],
+        workflow_events: list[dict[str, Any]],
+        run_id: str,
+    ) -> None:
+        package_id = int(deployment["package_id"])
+        version_id = int(deployment["version_id"])
+        deployment_id = int(deployment["deployment_id"])
+        for index, event in enumerate(workflow_events):
+            kind = str(event.get("kind") or "").strip().lower()
+            node_type = str(event.get("nodeType") or "").strip().lower()
+            node_id = str(event.get("nodeId") or "").strip() or None
+            timestamp = str(event.get("timestamp") or "").strip() or None
+            if node_type in {"source.market_bars", "input.market_bars"} and kind == "node_completed":
+                metrics = dict(event.get("metrics") or {})
+                explain = dict(metrics.get("explain") or {})
+                summary = dict(explain.get("summary") or {})
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    node_id=node_id,
+                    event_scope="runtime",
+                    event_type="subscription",
+                    event_name="historical.bars.loaded",
+                    trace_type="workflow_node",
+                    trace_id=f"{run_id}:{node_id or 'market_bars'}:{index}",
+                    severity="info",
+                    payload={
+                        "nodeId": node_id,
+                        "nodeType": node_type,
+                        "timestamp": timestamp,
+                        "metrics": metrics,
+                        "summary": summary,
+                    },
+                )
+            elif kind == "node_failed" and node_type in {"source.market_bars", "input.market_bars", "source.realtime_subscription"}:
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    node_id=node_id,
+                    event_scope="runtime",
+                    event_type="runtime",
+                    event_name="workflow.node_failed",
+                    trace_type="workflow_node",
+                    trace_id=f"{run_id}:{node_id or 'node'}:{index}:failed",
+                    severity="error",
+                    payload={
+                        "nodeId": node_id,
+                        "nodeType": node_type,
+                        "timestamp": timestamp,
+                        "error": event.get("error"),
+                    },
+                )
 
     def _build_workflow_definition(
         self,
@@ -722,6 +1009,11 @@ class StrategySpecService:
     ) -> dict[str, Any]:
         run_id = str(deployment.get("run_id") or "")
         workflow = self._build_workflow_definition(bundle, deployment)
+        workflow_events: list[dict[str, Any]] = []
+        workflow_engine = StrategyStudioWorkflowEngine(
+            market_data_client=self._market_data_client,
+            event_emitter=lambda event: workflow_events.append(dict(event)),
+        )
         variables: dict[str, Any] = {}
         if workflow.execution_profile.symbol:
             variables["symbol"] = workflow.execution_profile.symbol
@@ -733,10 +1025,15 @@ class StrategySpecService:
         trigger_timestamp = str(trigger.get("timestamp") or "").strip() if trigger is not None else ""
         if trigger_timestamp:
             variables["eventTimestamp"] = trigger_timestamp
-        workflow_run = await self._workflow_engine.run(
+        workflow_run = await workflow_engine.run(
             workflow,
             inputs={},
             variables=variables,
+        )
+        await self._record_workflow_runtime_events(
+            deployment=deployment,
+            workflow_events=workflow_events,
+            run_id=run_id,
         )
         evaluation_payload = {
             "deploymentId": int(deployment["deployment_id"]),
@@ -1839,6 +2136,7 @@ class StrategySpecService:
                 "symbolOverride": symbol_override,
             },
         )
+        await self._publish_runtime_update(row, reason="deployment_updated")
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
@@ -1866,11 +2164,36 @@ class StrategySpecService:
                 "runId": row.get("run_id"),
             },
         )
-        await self._run_deployment_once(deployment_id)
+        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        subscription_bindings = self._build_subscription_bindings(bundle, row)
+        await self._start_market_data_subscriptions(
+            deployment=row,
+            subscription_bindings=subscription_bindings,
+        )
+        try:
+            await self._run_deployment_once(deployment_id)
+        except (MarketDataServiceResponseError, RuntimeError) as exc:
+            await self.repository.record_event(
+                package_id=int(row["package_id"]),
+                version_id=int(row["version_id"]),
+                deployment_id=deployment_id,
+                run_id=row.get("run_id"),
+                event_scope="runtime",
+                event_type="runtime",
+                event_name="runtime.start_deferred",
+                trace_type="deployment",
+                trace_id=f"deployment:{deployment_id}:start-deferred",
+                severity="warning",
+                payload={
+                    "deploymentId": deployment_id,
+                    "message": str(exc),
+                },
+            )
         await self._ensure_runtime_task(deployment_id)
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
+        await self._publish_runtime_update(row, reason="deployment_started")
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
@@ -1899,6 +2222,10 @@ class StrategySpecService:
             )
             or row
         )
+        await self._stop_market_data_subscriptions(
+            deployment=row,
+            subscription_bindings=list(row.get("subscription_bindings") or []),
+        )
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
@@ -1912,6 +2239,7 @@ class StrategySpecService:
             severity="info",
             payload={"deploymentId": deployment_id, "status": "stopped"},
         )
+        await self._publish_runtime_update(row, reason="deployment_stopped")
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def list_runtime_events(
@@ -1932,6 +2260,106 @@ class StrategySpecService:
         )
         return StrategySpecRuntimeEventListResponse(
             items=[StrategySpecRuntimeEventSummary.model_validate(row) for row in rows]
+        )
+
+    @staticmethod
+    def _is_runtime_heartbeat_event(event: Mapping[str, Any]) -> bool:
+        event_name = str(event.get("event_name") or "").strip().lower()
+        event_type = str(event.get("event_type") or "").strip().lower()
+        return event_name == "deployment.heartbeat" or (
+            event_type == "deployment" and "heartbeat" in event_name
+        )
+
+    @staticmethod
+    def _sort_runtime_events_desc(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        def sort_key(item: Mapping[str, Any]) -> tuple[float, int]:
+            occurred_at = item.get("occurred_at")
+            parsed = datetime.min.replace(tzinfo=timezone.utc)
+            if isinstance(occurred_at, str) and occurred_at.strip():
+                maybe_parsed = StrategySpecService._parse_datetime(occurred_at)
+                if maybe_parsed is not None:
+                    parsed = maybe_parsed
+            return (parsed.timestamp(), int(item.get("id") or 0))
+
+        return sorted(events, key=sort_key, reverse=True)
+
+    async def get_runtime_log_groups(
+        self,
+        deployment_id: int,
+        *,
+        limit: int = 4,
+    ) -> StrategySpecRuntimeLogGroupsResponse:
+        normalized_limit = max(1, min(int(limit), 20))
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError(deployment_id)
+        if str(deployment["status"]) == "running":
+            deployment = await self._ensure_runtime_projection(deployment)
+
+        group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
+        subscription_rows, deployment_rows, runtime_rows, signal_rows, risk_rows, order_rows = (
+            await asyncio.gather(
+                self.repository.list_runtime_events(
+                    deployment_id=deployment_id,
+                    event_type="subscription",
+                    limit=group_fetch_limit,
+                ),
+                self.repository.list_runtime_events(
+                    deployment_id=deployment_id,
+                    event_type="deployment",
+                    limit=group_fetch_limit,
+                ),
+                self.repository.list_runtime_events(
+                    deployment_id=deployment_id,
+                    event_type="runtime",
+                    limit=group_fetch_limit,
+                ),
+                self.repository.list_runtime_events(
+                    deployment_id=deployment_id,
+                    event_type="signal",
+                    limit=normalized_limit,
+                ),
+                self.repository.list_runtime_events(
+                    deployment_id=deployment_id,
+                    event_type="risk",
+                    limit=normalized_limit,
+                ),
+                self.repository.list_runtime_events(
+                    deployment_id=deployment_id,
+                    event_type="order",
+                    limit=normalized_limit,
+                ),
+            )
+        )
+
+        processing_rows = self._sort_runtime_events_desc(
+            [
+                *[row for row in deployment_rows if not self._is_runtime_heartbeat_event(row)],
+                *runtime_rows,
+            ]
+        )[:normalized_limit]
+
+        return StrategySpecRuntimeLogGroupsResponse(
+            subscription=[
+                StrategySpecRuntimeEventSummary.model_validate(row)
+                for row in subscription_rows[:normalized_limit]
+            ],
+            processing=[
+                StrategySpecRuntimeEventSummary.model_validate(row)
+                for row in processing_rows
+            ],
+            signal=[
+                StrategySpecRuntimeEventSummary.model_validate(row)
+                for row in signal_rows[:normalized_limit]
+            ],
+            risk=[
+                StrategySpecRuntimeEventSummary.model_validate(row)
+                for row in risk_rows[:normalized_limit]
+            ],
+            order=[
+                StrategySpecRuntimeEventSummary.model_validate(row)
+                for row in order_rows[:normalized_limit]
+            ],
         )
 
     async def get_runtime_summary(self) -> StrategySpecRuntimeSummaryResponse:

@@ -25,6 +25,7 @@ from .schemas import (
     StrategySpecPerformanceDetailResponse,
     StrategySpecPerformanceSummaryResponse,
     StrategySpecRuntimeEventListResponse,
+    StrategySpecRuntimeLogGroupsResponse,
     StrategySpecRuntimeSummaryResponse,
     StrategySpecUpdateCheckRequest,
     StrategySpecUpdateCheckResponse,
@@ -443,6 +444,24 @@ async def list_runtime_events(
         event_type=event_type,
         limit=limit,
     )
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/runtime-log-groups",
+    response_model=StrategySpecRuntimeLogGroupsResponse,
+)
+async def get_runtime_log_groups(
+    deployment_id: int,
+    request: Request,
+    limit: int = 4,
+) -> StrategySpecRuntimeLogGroupsResponse:
+    try:
+        return await _get_service(request).get_runtime_log_groups(
+            deployment_id,
+            limit=limit,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
 
 
 @router.get(

@@ -60,6 +60,7 @@ from src.common.market_data.aggregation import (
     normalize_interval_token,
     resolve_interval_spec,
 )
+from src.common.market_hours import is_market_open, next_market_open
 from .persistence import ParquetPersistenceWorker
 from src.common.market_data.history_chunks import (
     DEFAULT_HISTORY_MAX_SPAN,
@@ -95,6 +96,13 @@ class _CompetingLiveSessionState:
 class _RecoveryAttemptState:
     last_service_restart_requested_at: datetime | None = None
     last_service_restart_reason: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class _LiveRequestKey:
+    stream: str
+    symbol: str
+    timeframe: str | None = None
 
 
 def _resolve_bar_interval_metadata(
@@ -1404,6 +1412,19 @@ class _SubscriptionHandle:
             while True:
                 self.bar_request_id = None
                 try:
+                    paused, pause_seconds = self.service._live_market_data_paused(
+                        symbol=self.config.symbol,
+                        exchange=self.config.exchange,
+                        sec_type=self.config.sec_type,
+                    )
+                    if paused:
+                        LOGGER.info(
+                            "Bar stream paused outside market hours for %s (retry_in=%.1fs)",
+                            self.config.subscription_id,
+                            pause_seconds,
+                        )
+                        await asyncio.sleep(pause_seconds)
+                        continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
                         if self.service.settings.allow_degraded_mode:
@@ -1557,6 +1578,19 @@ class _SubscriptionHandle:
             while True:
                 self.dom_request_id = None
                 try:
+                    paused, pause_seconds = self.service._live_market_data_paused(
+                        symbol=self.config.symbol,
+                        exchange=self.config.exchange,
+                        sec_type=self.config.sec_type,
+                    )
+                    if paused:
+                        LOGGER.info(
+                            "Depth stream paused outside market hours for %s (retry_in=%.1fs)",
+                            self.config.subscription_id,
+                            pause_seconds,
+                        )
+                        await asyncio.sleep(pause_seconds)
+                        continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
                         if self.service.settings.allow_degraded_mode:
@@ -1745,6 +1779,19 @@ class _SubscriptionHandle:
             while True:
                 self.ticker_request_id = None
                 try:
+                    paused, pause_seconds = self.service._live_market_data_paused(
+                        symbol=self.config.symbol,
+                        exchange=self.config.exchange,
+                        sec_type=self.config.sec_type,
+                    )
+                    if paused:
+                        LOGGER.info(
+                            "Price stream paused outside market hours for %s (retry_in=%.1fs)",
+                            self.config.subscription_id,
+                            pause_seconds,
+                        )
+                        await asyncio.sleep(pause_seconds)
+                        continue
                     client = await self.service._ensure_ib_client()
                     if client is None:
                         if self.service.settings.allow_degraded_mode:
@@ -1966,6 +2013,7 @@ class MarketDataService:
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
+        self._live_request_locks: dict[_LiveRequestKey, asyncio.Lock] = {}
         self._recovery_state_lock = asyncio.Lock()
         self._recovery_state_path = _RECOVERY_STATE_PATH
         # Initialize DOM concurrency gate if configured (> 0). Older code paths
@@ -4671,6 +4719,22 @@ class MarketDataService:
         )
         if depth_rows is not None and snapshot_config.depth_rows != depth_rows:
             snapshot_config.depth_rows = depth_rows
+        paused, _ = self._live_market_data_paused(
+            symbol=snapshot_config.symbol,
+            exchange=snapshot_config.exchange,
+            sec_type=snapshot_config.sec_type,
+        )
+        if paused:
+            placeholder = self._build_placeholder_snapshot(
+                snapshot_config,
+                kind="dom",
+                reason="market_closed",
+            )
+            async with self._state_lock:
+                self._latest_dom[snapshot_config.subscription_id] = dict(placeholder)
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return placeholder
         contract = await self._resolve_contract(snapshot_config)
         client = await self._ensure_ib_client()
         
@@ -4697,19 +4761,23 @@ class MarketDataService:
                 )
         
         try:
-            async with aclosing(
-                await _resolve_async_iterator(
-                    client.stream_market_depth(
-                        contract,
-                        depth=snapshot_config.depth_rows
-                        or self.settings.default_depth_rows,
+            async with self._live_request_lock(
+                stream="dom_snapshot",
+                symbol=snapshot_config.symbol,
+            ):
+                async with aclosing(
+                    await _resolve_async_iterator(
+                        client.stream_market_depth(
+                            contract,
+                            depth=snapshot_config.depth_rows
+                            or self.settings.default_depth_rows,
+                        )
                     )
-                )
-            ) as stream:
-                try:
-                    snapshot = await stream.__anext__()
-                except StopAsyncIteration:
-                    snapshot = None
+                ) as stream:
+                    try:
+                        snapshot = await stream.__anext__()
+                    except StopAsyncIteration:
+                        snapshot = None
         except IBMarketDataError as exc:
             unsupported_detail = _detect_dom_unsupported(exc)
             if unsupported_detail:
@@ -4797,6 +4865,22 @@ class MarketDataService:
         )
         if snapshot is not None:
             snapshot_config.ticker_snapshot = snapshot
+        paused, _ = self._live_market_data_paused(
+            symbol=snapshot_config.symbol,
+            exchange=snapshot_config.exchange,
+            sec_type=snapshot_config.sec_type,
+        )
+        if paused:
+            placeholder = self._build_placeholder_snapshot(
+                snapshot_config,
+                kind="ticker",
+                reason="market_closed",
+            )
+            async with self._state_lock:
+                self._latest_price[snapshot_config.subscription_id] = dict(placeholder)
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return placeholder
         contract = await self._resolve_contract(snapshot_config)
         contract_snapshot = _contract_debug_snapshot(contract)
         log_extra = {
@@ -4853,59 +4937,64 @@ class MarketDataService:
                     reason="ib_unavailable",
                 )
         
-        async with aclosing(
-            await _resolve_async_iterator(
-                client.stream_real_time_price(
-                    contract,
-                    snapshot=snapshot_config.ticker_snapshot,
-                )
-            )
-        ) as stream:
-            try:
-                tick = await stream.__anext__()
-            except StopAsyncIteration:
-                LOGGER.warning(
-                    "IB returned no ticker data for snapshot request",
-                    extra=log_extra,
-                )
-                tick = None
-            except IBMarketDataError as exc:
-                error_text = str(exc)
-                if _is_competing_live_session_error(error_text):
-                    await self._record_competing_live_session(
-                        subscription_id=snapshot_config.subscription_id,
-                        symbol=snapshot_config.symbol,
-                        stream="ticker_snapshot",
-                        error_text=error_text,
+        async with self._live_request_lock(
+            stream="ticker_snapshot",
+            symbol=snapshot_config.symbol,
+            timeframe=None,
+        ):
+            async with aclosing(
+                await _resolve_async_iterator(
+                    client.stream_real_time_price(
+                        contract,
+                        snapshot=snapshot_config.ticker_snapshot,
                     )
+                )
+            ) as stream:
+                try:
+                    tick = await stream.__anext__()
+                except StopAsyncIteration:
                     LOGGER.warning(
-                        "IB rejected ticker snapshot due to competing live session",
-                        extra=log_extra | {"ib_error": error_text},
+                        "IB returned no ticker data for snapshot request",
+                        extra=log_extra,
+                    )
+                    tick = None
+                except IBMarketDataError as exc:
+                    error_text = str(exc)
+                    if _is_competing_live_session_error(error_text):
+                        await self._record_competing_live_session(
+                            subscription_id=snapshot_config.subscription_id,
+                            symbol=snapshot_config.symbol,
+                            stream="ticker_snapshot",
+                            error_text=error_text,
+                        )
+                        LOGGER.warning(
+                            "IB rejected ticker snapshot due to competing live session",
+                            extra=log_extra | {"ib_error": error_text},
+                        )
+                        raise RealTimeDataUnavailableError(
+                            (
+                                "IB rejected ticker snapshot for "
+                                f"{snapshot_config.symbol} due to competing live session"
+                            ),
+                            reason="ib_competing_live_session",
+                        ) from exc
+                    LOGGER.exception(
+                        "Failed to fetch ticker snapshot for symbol",
+                        extra=log_extra,
                     )
                     raise RealTimeDataUnavailableError(
-                        (
-                            "IB rejected ticker snapshot for "
-                            f"{snapshot_config.symbol} due to competing live session"
-                        ),
-                        reason="ib_competing_live_session",
+                        f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
+                        reason="ib_request_failed",
                     ) from exc
-                LOGGER.exception(
-                    "Failed to fetch ticker snapshot for symbol",
-                    extra=log_extra,
-                )
-                raise RealTimeDataUnavailableError(
-                    f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
-                    reason="ib_request_failed",
-                ) from exc
-            except Exception as exc:
-                LOGGER.exception(
-                    "Failed to fetch ticker snapshot for symbol",
-                    extra=log_extra,
-                )
-                raise RealTimeDataUnavailableError(
-                    f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
-                    reason="ib_request_failed",
-                ) from exc
+                except Exception as exc:
+                    LOGGER.exception(
+                        "Failed to fetch ticker snapshot for symbol",
+                        extra=log_extra,
+                    )
+                    raise RealTimeDataUnavailableError(
+                        f"Failed to fetch ticker snapshot from IB for {snapshot_config.symbol}",
+                        reason="ib_request_failed",
+                    ) from exc
 
         if tick is None:
             LOGGER.warning(
@@ -5688,6 +5777,60 @@ class MarketDataService:
             <= cooldown_seconds
         )
 
+    def _live_request_key(
+        self,
+        *,
+        stream: str,
+        symbol: str,
+        timeframe: str | None = None,
+    ) -> _LiveRequestKey:
+        symbol_key = symbol.strip().upper()
+        timeframe_key = (
+            _coerce_supported_bar_timeframe(timeframe) if isinstance(timeframe, str) else None
+        )
+        return _LiveRequestKey(stream=stream.strip().lower(), symbol=symbol_key, timeframe=timeframe_key)
+
+    def _live_request_lock(
+        self,
+        *,
+        stream: str,
+        symbol: str,
+        timeframe: str | None = None,
+    ) -> asyncio.Lock:
+        key = self._live_request_key(stream=stream, symbol=symbol, timeframe=timeframe)
+        lock = self._live_request_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._live_request_locks[key] = lock
+        return lock
+
+    def _live_market_data_paused(
+        self,
+        *,
+        symbol: str | None,
+        exchange: str | None,
+        sec_type: str | None,
+    ) -> tuple[bool, float]:
+        now = datetime.now(UTC)
+        if is_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type):
+            return False, 0.0
+        sec_type_token = (sec_type or "").strip().upper()
+        exchange_token = (exchange or "").strip().upper()
+        symbol_token = (symbol or "").strip().upper()
+        is_us_equity = sec_type_token == "STK" or exchange_token in {
+            "SMART",
+            "NYSE",
+            "NASDAQ",
+            "ARCA",
+            "BATS",
+            "IEX",
+        } or bool(re.fullmatch(r"[A-Z]{1,5}", symbol_token))
+        if not is_us_equity:
+            return False, 0.0
+        next_open = next_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type)
+        pause_seconds = max(5.0, (next_open - now).total_seconds())
+        return True, pause_seconds
+
     async def _maybe_recover_from_competing_live_session(self) -> None:
         snapshot = self._competing_live_session_snapshot()
         client = self._ib_client
@@ -6176,6 +6319,15 @@ class MarketDataService:
                 },
             )
             if invoked:
+                return
+            recent_service_restart = await self._has_recent_service_restart_attempt()
+            if recent_service_restart:
+                await self._handle_ib_health_alert(
+                    RuntimeError(
+                        "stale stream persisted after recent market-data service restart "
+                        f"(subscription_id={subscription_id}, stream={stream}, attempts={attempt_number})"
+                    )
+                )
                 return
         try:
             if stream == "bars":

@@ -25,6 +25,7 @@ from src.common.service_config import (
 from src.database.engine import AsyncEngine, create_async_engine
 from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager, RedisDependencyError
+from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.service_registry import (
     ServiceRegistrar,
     ServiceRegistrationConfig,
@@ -218,6 +219,7 @@ def create_app(
         app.state.service_discovery = None
         app.state.orders_client = None
         app.state.risk_client = None
+        app.state.redis_publisher = None
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
 
@@ -237,6 +239,7 @@ def create_app(
                 app.state.strategy_spec_repository = repository
 
         redis_manager: RedisClientManager | None = None
+        redis_publisher: PubSubChannel | None = None
         registrar: ServiceRegistrar | None = None
         if _should_auto_configure_redis(env_map):
             redis_url = (env_map.get("REDIS_URL") or "").strip()
@@ -244,8 +247,10 @@ def create_app(
                 try:
                     redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
                     await redis_manager.init_pool()
+                    redis_publisher = PubSubChannel(redis_manager)
                     app.state.redis_manager = redis_manager
                     app.state.redis_client = await redis_manager.get_client()
+                    app.state.redis_publisher = redis_publisher
                 except RedisDependencyError:
                     LOGGER.exception(
                         "Redis dependency is unavailable for Strategy Spec service"
@@ -357,6 +362,7 @@ def create_app(
             orders_client=orders_client,
             risk_client=risk_client,
             market_data_client=market_data_client,
+            event_publisher=redis_publisher,
             runtime_heartbeat_interval_seconds=settings.runtime_heartbeat_interval_seconds,
         )
         if repository is not None:

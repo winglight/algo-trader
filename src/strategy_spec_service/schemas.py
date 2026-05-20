@@ -323,6 +323,16 @@ class StrategySpecRuntimeEventListResponse(BaseModel):
     items: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
 
 
+class StrategySpecRuntimeLogGroupsResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    subscription: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
+    processing: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
+    signal: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
+    risk: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
+    order: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list)
+
+
 class StrategySpecRuntimeSummaryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

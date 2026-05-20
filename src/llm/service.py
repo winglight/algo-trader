@@ -1074,13 +1074,14 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
-            id="agents-strategy-intent-default",
-            module="agents_strategy_intent",
+            id="agents-strategy-studio-v2-intent-default",
+            module="agents_strategy_studio_v2_intent",
             group="agents",
-            name="Agents Strategy Intent",
-            description="从 Agents 对话中提取结构化策略意图 JSON",
+            name="Agents Strategy Studio V2 Intent",
+            description="从 Agents 对话中提取面向 SPEC V2 / Preset V2 的结构化策略意图 JSON",
             template=(
-                "你是 Strategy Studio Agent 的意图分析器。请严格输出 JSON，不要输出额外解释。\n"
+                "你是 Strategy Studio SPEC V2 Agent 的意图分析器。请严格输出 JSON，不要输出额外解释。\n"
+                "只为 Strategy Studio Upgrade3 / SPEC V2 工作，不兼容 V1 workflow 语义。\n"
                 "最近一轮用户需求摘要: {{latest_user_request}}\n"
                 "需求上下文说明: {{request_context_hint}}\n"
                 "历史用户输入（仅包含 user 消息）: {{conversation}}\n"
@@ -1096,13 +1097,14 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
-            id="agents-preset-yaml-default",
-            module="agents_preset_yaml",
+            id="agents-strategy-studio-v2-preset-default",
+            module="agents_strategy_studio_v2_preset",
             group="agents",
-            name="Agents Preset JSON",
-            description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio Preset JSON",
+            name="Agents Strategy Studio V2 Preset JSON",
+            description="根据 Agents 对话和策略意图生成可校验的 Strategy Studio SPEC V2 Preset JSON",
             template=(
-                "你是 Strategy Studio Preset 生成器。\n"
+                "你是 Strategy Studio SPEC V2 Preset 生成器。\n"
+                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
                 "不要返回 YAML，也不要输出 Markdown。\n"
                 "你必须严格输出一个 JSON 对象，格式如下："
                 "{\"preset\": {\"id\":\"\",\"version\":\"1.0.0\",\"name\":\"\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"workflow\":{}},\"summary\":\"<一句话说明>\"}\n"
@@ -1118,9 +1120,11 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "5. workflow 需要可通过 Strategy Studio validate\n"
                 "6. 不允许 live 默认值，优先 research 或 paper\n"
                 "7. 必须显式设置 edges[].fromPath\n"
-                "8. executionProfile.subscriptionTargets 要与 source 节点匹配\n"
-                "9. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
-                "10. `preset` 字段必须是完整、可解析的 JSON 对象\n"
+                "8. workflow 必须优先输出 V2 字段：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec\n"
+                "9. executionProfile.subscriptionTargets 要与 source 节点匹配，并与 dataSubscriptionSpec 保持一致\n"
+                "10. runtimeSpecs.orderSpec 与 runtimeSpecs.riskSpec 不能缺失为高风险默认 live 配置\n"
+                "11. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
+                "12. `preset` 字段必须是完整、可解析的 JSON 对象\n"
             ),
             output_schema_hint='{"preset":{"id":"","version":"1.0.0","name":"","workflow":{}},"summary":"<string>"}',
             enabled=True,
