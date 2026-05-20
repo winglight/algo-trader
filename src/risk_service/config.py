@@ -94,7 +94,7 @@ class RiskServiceSettings:
     alert_dedup_seconds: float = 180.0
     price_ticker_stale_seconds: float | None = 3.0
     price_account_stale_seconds: float | None = 15.0
-    position_snapshot_stale_seconds: float | None = 15.0
+    position_snapshot_stale_seconds: float | None = 120.0
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )

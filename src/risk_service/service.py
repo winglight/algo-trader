@@ -413,7 +413,7 @@ class RiskService:
         if factory is None:
             return {}
         try:
-            payload = factory(symbol, timeframe, frozenset(streams))
+            payload = factory(symbol, timeframe, frozenset(rule_ids))
         except Exception:
             LOGGER.exception(
                 "Market data metadata factory raised an exception",
@@ -3504,6 +3504,8 @@ class RiskService:
             symbol = self._normalize_symbol(rule.symbol)
             if not symbol:
                 continue
+            ticker_bucket = targets.setdefault((symbol, None), set())
+            ticker_bucket.add(rule.id)
             timeframe = None
             target_timeframe = self._rule_atr_timeframe(rule)
             if target_timeframe is not None:
@@ -3512,6 +3514,8 @@ class RiskService:
                     _resolved_target, source_timeframe = spec
                     timeframe = source_timeframe
             timeframe = self._normalize_timeframe(timeframe)
+            if timeframe is None:
+                continue
             key = (symbol, timeframe)
             bucket = targets.setdefault(key, set())
             bucket.add(rule.id)
@@ -3620,8 +3624,9 @@ class RiskService:
             if not stream_keys:
                 stream_keys = {"ticker"}
             if timeframe is not None:
-                stream_keys.add("bar")
-                stream_keys.add("ticker")
+                stream_keys = {"bar"}
+            else:
+                stream_keys = {"ticker"} | {stream for stream in stream_keys if stream == "ticker"}
             rule_ids = desired[(symbol, timeframe)]
             key = (symbol, timeframe)
             source_token = None
