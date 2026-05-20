@@ -1131,6 +1131,65 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="agents-strategy-studio-v2-preset-revision-default",
+            module="agents_strategy_studio_v2_preset_revision",
+            group="agents",
+            name="Agents Strategy Studio V2 Preset Revision",
+            description="根据用户修改要求和当前 preset 上下文生成完整修订后的 SPEC V2 preset JSON",
+            template=(
+                "你是 Strategy Studio SPEC V2 Preset 修订器。\n"
+                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
+                "不要返回 YAML，也不要输出 Markdown。\n"
+                "目标 preset: {{target_preset_id}}\n"
+                "最近一轮用户修改需求: {{latest_user_request}}\n"
+                "上下文说明: {{request_context_hint}}\n"
+                "补充要求: {{revision_generation_hint}}\n"
+                "请只依据附件 `current_preset.json`、`node_registry.json`、`preset_schema.md`、`preset_authoring_guide.md`、`strategy_studio_upgrade3.md` 和需求描述工作。\n"
+                "输出必须是一个 JSON 对象，格式如下："
+                "{\"preset\": { ...完整修订后的 preset 对象... },\"summary\":\"<一句话说明修改内容>\",\"changeSummary\":[\"<变更1>\",\"<变更2>\"]}\n"
+                "要求:\n"
+                "1. 返回完整 preset 对象，不是 patch。\n"
+                "2. 保留未被用户明确要求修改的字段与结构。\n"
+                "3. workflow 只能使用 node_registry 中存在的 nodeType。\n"
+                "4. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
+                "5. 默认不要引入 live 高风险配置。\n"
+                "6. 必须保持结果可通过 Strategy Studio preset validate。\n"
+            ),
+            output_schema_hint='{"preset":{...},"summary":"<string>","changeSummary":["<string>"]}',
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="agents-strategy-studio-v2-workflow-revision-default",
+            module="agents_strategy_studio_v2_workflow_revision",
+            group="agents",
+            name="Agents Strategy Studio V2 Workflow Revision",
+            description="根据用户修改要求和当前 workflow 上下文生成完整修订后的 SPEC V2 workflow JSON",
+            template=(
+                "你是 Strategy Studio SPEC V2 Workflow 修订器。\n"
+                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
+                "不要输出 Markdown。\n"
+                "目标 workflow: {{target_workflow_id}}\n"
+                "最近一轮用户修改需求: {{latest_user_request}}\n"
+                "上下文说明: {{request_context_hint}}\n"
+                "补充要求: {{revision_generation_hint}}\n"
+                "请只依据附件 `current_workflow.json`、`node_registry.json`、`strategy_studio_upgrade3.md` 和需求描述工作。\n"
+                "输出必须是一个 JSON 对象，格式如下："
+                "{\"workflow\": { ...完整修订后的 workflow 对象... },\"summary\":\"<一句话说明修改内容>\",\"changeSummary\":[\"<变更1>\",\"<变更2>\"]}\n"
+                "要求:\n"
+                "1. 返回完整 workflow 对象，不是 patch。\n"
+                "2. 保留未被用户明确要求修改的字段、节点、边与元数据。\n"
+                "3. workflowId 必须保持与目标 workflow 一致。\n"
+                "4. workflow 只能使用 node_registry 中存在的 nodeType。\n"
+                "5. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
+                "6. 默认不要引入 live 高风险配置。\n"
+                "7. 必须保持结果可通过 Strategy Studio workflow validate。\n"
+            ),
+            output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"]}',
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="strategy-studio-screener-default",
             module="strategy_studio_screener",
             group="screener",

@@ -141,7 +141,6 @@ const CANVAS_NODE_HEIGHT = 110;
 const DEFAULT_EDGE_PATH = '$';
 const DEFAULT_WORKSPACE_ID = 'guest-default-workspace';
 const DEFAULT_USER_LABEL = 'guest';
-const AGENT_MODIFY_FEATURE_READY = false;
 
 const formatTime = (value?: string | null): string => {
   if (!value) {
@@ -1720,10 +1719,6 @@ function StudioWorkbenchPage() {
   };
 
   const handleRunAgent = async (mode: 'generate' | 'modify-preset' | 'modify-workflow') => {
-    if (mode !== 'generate' && !AGENT_MODIFY_FEATURE_READY) {
-      setError('Strategy Studio V2 agent currently supports preset generation and workflow creation only; modify-preset/workflow is not implemented yet.');
-      return;
-    }
     const prompt = agentPrompt.trim();
     if (!prompt) {
       setError('Agent prompt is empty');
@@ -1736,13 +1731,21 @@ function StudioWorkbenchPage() {
         mode === 'modify-preset' && selectedPreset
           ? `\nCurrent preset context:\n${formatJson(presetDetail?.preset ?? selectedPreset)}`
           : mode === 'modify-workflow' && workflowDraft
-            ? `\nCurrent workflow context:\n${formatJson(workflowDraft)}`
+            ? `\nCurrent workflow context:\n${formatJson({ ...workflowDraft, sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? null })}`
             : '';
       const session = await createStrategyStudioAgentSession(
         `${prompt}\n\nMode: ${mode}.${contextBlock}`,
         mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision'
       );
-      setAgentSession(session);
+      const actionId =
+        mode === 'generate'
+          ? 'generate_strategy_intent'
+          : mode === 'modify-preset'
+            ? 'modify_preset'
+            : 'modify_workflow';
+      await triggerAgentSessionAction(session.sessionId, actionId);
+      const refreshed = await fetchAgentSession(session.sessionId);
+      setAgentSession(refreshed);
     } catch (agentError) {
       setError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
     } finally {
@@ -3534,16 +3537,16 @@ function StudioWorkbenchPage() {
                 spellCheck={false}
               />
               <div className={styles.verificationWarning}>
-                Current verified backend scope: `generate_strategy_intent` {'->'} `generate_preset_yaml` {'->'} `create_workflow_from_preset`. Natural-language modify preset/workflow using dedicated V2 revision prompts is not implemented yet.
+                Agent revision now uses V2-specific modify flows. Generate starts with `Strategy Intent`, while preset/workflow changes are generated as full reviewed revisions and only write back after explicit apply.
               </div>
               <div className={styles.cardActions}>
                 <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('generate')} disabled={agentBusy}>
                   Generate Preset
                 </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-preset')} disabled>
+                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-preset')} disabled={agentBusy || !selectedPreset}>
                   Modify Preset
                 </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-workflow')} disabled>
+                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-workflow')} disabled={agentBusy || !workflowDraft}>
                   Modify Workflow
                 </button>
                 <button type="button" className={styles.secondaryButton} onClick={() => void handleSendAgentFollowup()} disabled={agentBusy || !agentSession}>
