@@ -36,6 +36,9 @@ from .schemas import (
 
 LOGGER = logging.getLogger(__name__)
 
+_STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
+_STRATEGY_STUDIO_V2_PRESET_MODULE = "agents_strategy_studio_v2_preset"
+
 
 def _now() -> str:
     return datetime.now(UTC).isoformat()
@@ -357,7 +360,7 @@ class AgentsService:
         )
         llm_variables = self._build_llm_variables(session)
         prompt_result = await self._llm_service.run(
-            module="agents_strategy_intent",
+            module=_STRATEGY_STUDIO_V2_INTENT_MODULE,
             variables={
                 **llm_variables,
                 "examples": self._registry_store.get_agent(session.agent_id).examples,
@@ -472,7 +475,7 @@ class AgentsService:
         llm_variables: Mapping[str, Any],
     ) -> tuple[LlmRunResult, Mapping[str, Any], dict[str, Any]]:
         prompt_result = await self._llm_service.run(
-            module="agents_preset_yaml",
+            module=_STRATEGY_STUDIO_V2_PRESET_MODULE,
             variables=dict(llm_variables),
             request_id=f"{run.run_id}-preset-yaml",
             max_attempts=1,
@@ -498,7 +501,7 @@ class AgentsService:
             validation=validation,
         )
         repaired_result = await self._llm_service.run(
-            module="agents_preset_yaml",
+            module=_STRATEGY_STUDIO_V2_PRESET_MODULE,
             variables=repair_variables,
             request_id=f"{run.run_id}-preset-yaml-repair",
             max_attempts=1,
@@ -900,7 +903,8 @@ class AgentsService:
         variables: dict[str, Any] = {
             "preset_generation_hint": (
                 "请依据附件 `strategy_intent.json`、`preset_schema.md`、"
-                "`preset_authoring_guide.md` 和 `node_registry.json` 生成 Preset；"
+                "`preset_authoring_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
+                "不要沿用任何 V1 workflow / V1 strategy 语义；"
                 "不要复述历史对话，也不要把原始策略描述再次展开到正文中。"
             ),
             "files": [],

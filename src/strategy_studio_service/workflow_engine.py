@@ -785,6 +785,47 @@ class StrategyStudioWorkflowEngine:
         incoming: dict[str, list[str]] = defaultdict(list)
         outgoing: dict[str, list[str]] = defaultdict(list)
 
+        if not workflow.universe_spec.symbols:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="universeSpec.symbols",
+                    message="Universe symbols are empty. Configure at least one primary symbol for a stable SPEC V2 package.",
+                )
+            )
+        if not workflow.universe_spec.primary_timeframe:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="universeSpec.primaryTimeframe",
+                    message="Primary timeframe is empty. Configure `universeSpec.primaryTimeframe` or `executionProfile.timeframe`.",
+                )
+            )
+        if not workflow.data_subscription_spec.subscriptions:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="dataSubscriptionSpec.subscriptions",
+                    message="No explicit data subscriptions are configured. The package will fall back to execution profile derived subscriptions.",
+                )
+            )
+        if not workflow.runtime_specs.risk_spec:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="runtimeSpecs.riskSpec",
+                    message="Risk spec is empty. SPEC V2 packages should provide explicit riskSpec configuration.",
+                )
+            )
+        if not workflow.runtime_specs.order_spec:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="runtimeSpecs.orderSpec",
+                    message="Order spec is empty. SPEC V2 packages should provide explicit orderSpec configuration.",
+                )
+            )
+
         for index, node in enumerate(workflow.nodes):
             if node.node_id in nodes_by_id:
                 issues.append(

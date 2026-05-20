@@ -60,6 +60,7 @@ import {
   type StudioReleaseBundle,
   type StudioReleasePackageSummary,
   type StudioReleaseVersionSummary,
+  type StudioSubscriptionTargetDefinition,
   type StudioRuntimeSummaryResponse,
   type StudioSpecDeploymentRecord,
   type StudioSpecSummaryResponse,
@@ -166,6 +167,21 @@ const summarizeValue = (value: unknown): string => {
 };
 
 const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+const parseJsonObject = (value: string, label: string): Record<string, unknown> => {
+  const parsed = JSON.parse(value) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${label} must be a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
+};
+
+const parseJsonArray = (value: string, label: string): Array<Record<string, unknown>> => {
+  const parsed = JSON.parse(value) as unknown;
+  if (!Array.isArray(parsed)) {
+    throw new Error(`${label} must be a JSON array`);
+  }
+  return parsed.filter((item) => !!item && typeof item === 'object') as Array<Record<string, unknown>>;
+};
 
 const parseChartNumber = (value: unknown): number | null => {
   const next = typeof value === 'number' ? value : Number(value);
@@ -481,6 +497,11 @@ function StudioWorkbenchPage() {
   const [detailTab, setDetailTab] = useState<WorkflowDetailTab>('designer');
   const [selectedStageId, setSelectedStageId] = useState<StageId>('screener');
   const [nodeConfigText, setNodeConfigText] = useState('{}');
+  const [subscriptionSpecText, setSubscriptionSpecText] = useState('[]');
+  const [riskSpecText, setRiskSpecText] = useState('{}');
+  const [eeSpecText, setEeSpecText] = useState('{}');
+  const [orderSpecText, setOrderSpecText] = useState('{}');
+  const [simulationSpecText, setSimulationSpecText] = useState('{}');
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
   const [deployNote, setDeployNote] = useState('');
@@ -769,6 +790,22 @@ function StudioWorkbenchPage() {
     }
     setNodeConfigText(JSON.stringify(selectedEditorNode.config ?? {}, null, 2));
   }, [selectedEditorNode]);
+
+  useEffect(() => {
+    if (!workflowDraft) {
+      setSubscriptionSpecText('[]');
+      setRiskSpecText('{}');
+      setEeSpecText('{}');
+      setOrderSpecText('{}');
+      setSimulationSpecText('{}');
+      return;
+    }
+    setSubscriptionSpecText(formatJson(workflowDraft.dataSubscriptionSpec?.subscriptions ?? []));
+    setRiskSpecText(formatJson(workflowDraft.runtimeSpecs?.riskSpec ?? {}));
+    setEeSpecText(formatJson(workflowDraft.runtimeSpecs?.eeSpec ?? {}));
+    setOrderSpecText(formatJson(workflowDraft.runtimeSpecs?.orderSpec ?? {}));
+    setSimulationSpecText(formatJson(workflowDraft.simulationSpec ?? {}));
+  }, [workflowDraft?.workflowId]);
 
   useEffect(() => {
     if (!workflowDraft) {
@@ -1142,6 +1179,31 @@ function StudioWorkbenchPage() {
       setError(null);
     } catch (parseError) {
       setError(parseError instanceof Error ? parseError.message : 'Invalid node config JSON');
+    }
+  };
+
+  const handleApplyStructuredSpecs = () => {
+    try {
+      const subscriptions = parseJsonArray(subscriptionSpecText, 'Data subscriptions');
+      const riskSpec = parseJsonObject(riskSpecText, 'Risk spec');
+      const eeSpec = parseJsonObject(eeSpecText, 'EE spec');
+      const orderSpec = parseJsonObject(orderSpecText, 'Order spec');
+      const simulationSpec = parseJsonObject(simulationSpecText, 'Simulation spec');
+      updateWorkflowDraft((current) => ({
+        ...current,
+        dataSubscriptionSpec: {
+          subscriptions: subscriptions as unknown as StudioSubscriptionTargetDefinition[]
+        },
+        runtimeSpecs: {
+          riskSpec,
+          eeSpec,
+          orderSpec
+        },
+        simulationSpec
+      }));
+      setError(null);
+    } catch (parseError) {
+      setError(parseError instanceof Error ? parseError.message : 'Invalid structured spec JSON');
     }
   };
 
@@ -1723,6 +1785,17 @@ function StudioWorkbenchPage() {
               <span className={styles.compactMetaLabel}>Description</span>
               <strong className={styles.compactMetaValue}>{workflowDraft?.description ?? '—'}</strong>
             </div>
+            <div className={styles.compactMetaLine}>
+              <span className={styles.compactMetaLabel}>Origin</span>
+              <strong className={styles.compactMetaValue}>
+                {workflowDraft?.origin?.sourceType ?? 'manual'}
+                {workflowDraft?.origin?.presetId ? ` / ${workflowDraft.origin.presetId}` : ''}
+              </strong>
+            </div>
+            <div className={styles.compactMetaLine}>
+              <span className={styles.compactMetaLabel}>Package</span>
+              <strong className={styles.compactMetaValue}>{workflowDraft?.packageBinding?.packageKey ?? '—'}</strong>
+            </div>
           </div>
         ) : (
           <div className={styles.formGrid}>
@@ -1750,6 +1823,31 @@ function StudioWorkbenchPage() {
             />
             <input
               className={styles.formInput}
+              value={workflowDraft?.category ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  category: event.target.value
+                }))
+              }
+              placeholder="Category"
+            />
+            <input
+              className={styles.formInput}
+              value={(workflowDraft?.tags ?? []).join(', ')}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  tags: event.target.value
+                    .split(',')
+                    .map((item) => item.trim())
+                    .filter(Boolean)
+                }))
+              }
+              placeholder="Tags"
+            />
+            <input
+              className={styles.formInput}
               value={workflowDraft?.executionProfile.symbol ?? ''}
               onChange={(event) =>
                 updateWorkflowDraft((current) => ({
@@ -1757,6 +1855,10 @@ function StudioWorkbenchPage() {
                   executionProfile: {
                     ...current.executionProfile,
                     symbol: event.target.value
+                  },
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    symbols: event.target.value.trim() ? [event.target.value.trim().toUpperCase()] : []
                   }
                 }))
               }
@@ -1771,6 +1873,10 @@ function StudioWorkbenchPage() {
                   executionProfile: {
                     ...current.executionProfile,
                     timeframe: event.target.value
+                  },
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    primaryTimeframe: event.target.value
                   }
                 }))
               }
@@ -1790,6 +1896,30 @@ function StudioWorkbenchPage() {
               }
               placeholder="Duration"
             />
+            <select
+              className={styles.formInput}
+              value={workflowDraft?.workflowConfig?.runtimeMode ?? workflowDraft?.executionProfile.mode ?? 'research'}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  executionProfile: {
+                    ...current.executionProfile,
+                    mode: event.target.value as StudioWorkflowDefinition['executionProfile']['mode']
+                  },
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    runtimeMode: event.target.value as StudioWorkflowDefinition['executionProfile']['mode'],
+                    liveTradingEnabled: event.target.value === 'live'
+                  }
+                }))
+              }
+            >
+              {['research', 'backtest', 'paper', 'live', 'replay'].map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+            </select>
           </div>
         )}
         <div className={styles.cardActions}>
@@ -1804,6 +1934,204 @@ function StudioWorkbenchPage() {
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
           </button>
         </div>
+      </div>
+
+      <div className={styles.detailGrid}>
+        <section className={styles.card}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Base Settings</div>
+              <h3 className={styles.sectionTitle}>Workflow Config And Universe</h3>
+            </div>
+          </div>
+          <div className={styles.formGrid}>
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.workflowConfig?.assetFamily ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    assetFamily: event.target.value
+                  }
+                }))
+              }
+              placeholder="Asset family"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.workflowConfig?.timezone ?? workflowDraft?.executionProfile.timezone ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  executionProfile: {
+                    ...current.executionProfile,
+                    timezone: event.target.value
+                  },
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    timezone: event.target.value
+                  }
+                }))
+              }
+              placeholder="Timezone"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.workflowConfig?.positionScope ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    positionScope: event.target.value
+                  }
+                }))
+              }
+              placeholder="Position scope"
+            />
+            <input
+              className={styles.formInput}
+              value={(workflowDraft?.universeSpec?.symbols ?? []).join(', ')}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    symbols: event.target.value
+                      .split(',')
+                      .map((item) => item.trim().toUpperCase())
+                      .filter(Boolean)
+                  }
+                }))
+              }
+              placeholder="Universe symbols"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.universeSpec?.instrumentType ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    instrumentType: event.target.value
+                  }
+                }))
+              }
+              placeholder="Instrument type"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.universeSpec?.exchange ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    exchange: event.target.value
+                  }
+                }))
+              }
+              placeholder="Exchange"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowDraft?.universeSpec?.currency ?? ''}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    currency: event.target.value
+                  }
+                }))
+              }
+              placeholder="Currency"
+            />
+            <input
+              className={styles.formInput}
+              value={String(workflowDraft?.metadata?.notes ?? '')}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  metadata: {
+                    ...(current.metadata ?? {}),
+                    notes: event.target.value
+                  }
+                }))
+              }
+              placeholder="Notes"
+            />
+            <select
+              className={styles.formInput}
+              value={String(workflowDraft?.workflowConfig?.previewSupported ?? true)}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    previewSupported: event.target.value === 'true'
+                  }
+                }))
+              }
+            >
+              <option value="true">Preview enabled</option>
+              <option value="false">Preview disabled</option>
+            </select>
+            <select
+              className={styles.formInput}
+              value={String(workflowDraft?.workflowConfig?.simulationSupported ?? true)}
+              onChange={(event) =>
+                updateWorkflowDraft((current) => ({
+                  ...current,
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    simulationSupported: event.target.value === 'true'
+                  }
+                }))
+              }
+            >
+              <option value="true">Simulation enabled</option>
+              <option value="false">Simulation disabled</option>
+            </select>
+          </div>
+        </section>
+
+        <section className={styles.card}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Runtime Specs</div>
+              <h3 className={styles.sectionTitle}>Risk / EE / Order Specs</h3>
+            </div>
+          </div>
+          <div className={styles.formGrid}>
+            <textarea className={styles.configEditor} value={riskSpecText} onChange={(event) => setRiskSpecText(event.target.value)} spellCheck={false} />
+            <textarea className={styles.configEditor} value={eeSpecText} onChange={(event) => setEeSpecText(event.target.value)} spellCheck={false} />
+            <textarea className={styles.configEditor} value={orderSpecText} onChange={(event) => setOrderSpecText(event.target.value)} spellCheck={false} />
+          </div>
+          <div className={styles.cardText}>Left to right: `riskSpec`, `eeSpec`, `orderSpec`.</div>
+        </section>
+
+        <section className={styles.card}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Package Inputs</div>
+              <h3 className={styles.sectionTitle}>Subscriptions And Simulation</h3>
+            </div>
+          </div>
+          <div className={styles.formGrid}>
+            <textarea className={styles.configEditor} value={subscriptionSpecText} onChange={(event) => setSubscriptionSpecText(event.target.value)} spellCheck={false} />
+            <textarea className={styles.configEditor} value={simulationSpecText} onChange={(event) => setSimulationSpecText(event.target.value)} spellCheck={false} />
+          </div>
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryButton} onClick={handleApplyStructuredSpecs}>
+              Apply Spec JSON
+            </button>
+          </div>
+          <div className={styles.cardText}>Left: `dataSubscriptionSpec.subscriptions`. Right: `simulationSpec`.</div>
+        </section>
       </div>
 
       <section className={styles.verificationPanel}>

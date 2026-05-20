@@ -91,6 +91,7 @@ class _RuleState:
     exit_cooldown_until: datetime | None = None
     last_position_timestamp: datetime | None = None
     last_position_quantity: float = 0.0
+    last_avg_cost: float | None = None
     missing_loss_limit_warned: bool = False
     trailing_stop_price: float | None = None
     trailing_take_profit_price: float | None = None
@@ -108,6 +109,7 @@ class _RuleState:
         self.exit_cooldown_until = None
         self.last_position_timestamp = None
         self.last_position_quantity = 0.0
+        self.last_avg_cost = None
         self.missing_loss_limit_warned = False
         self.trailing_stop_price = None
         self.trailing_take_profit_price = None
@@ -510,12 +512,25 @@ class RiskEngine:
         else:
             if state.last_position_timestamp is None:
                 state.last_position_timestamp = now
+            previous_avg_cost = state.last_avg_cost
+            if (
+                previous_avg_cost is not None
+                and not math.isclose(
+                    context.avg_cost,
+                    previous_avg_cost,
+                    abs_tol=max(self._position_epsilon, 1e-9),
+                )
+            ):
+                state.reset()
+                state.last_position_sign = sign
+                state.last_position_timestamp = now
 
         if not math.isclose(
             quantity, state.last_position_quantity, abs_tol=self._position_epsilon
         ):
             state.last_position_timestamp = now
         state.last_position_quantity = quantity
+        state.last_avg_cost = context.avg_cost
 
         indicator_events = self._check_indicator_thresholds(
             rule,
@@ -1570,12 +1585,11 @@ class RiskEngine:
 
         if quantity > 0:
             if take_profit_threshold is not None:
-                take_profit_price = context.avg_cost + take_profit_threshold
-                state.trailing_take_profit_price = max(
-                    state.trailing_take_profit_price or take_profit_price,
-                    take_profit_price,
+                take_profit_price = state.trailing_take_profit_price
+                take_profit_triggered = (
+                    take_profit_price is not None
+                    and price >= take_profit_price - tolerance
                 )
-                take_profit_triggered = price >= take_profit_price - tolerance
                 logger.debug(
                     "ATR trailing take-profit check | rule=%s symbol=%s side=long price=%s threshold_price=%s comparator='>=', threshold=%s triggered=%s",
                     rule.id,
@@ -1605,8 +1619,6 @@ class RiskEngine:
                     )
                     if event is not None:
                         events.append(event)
-                    state.peak_price = None
-                    state.trough_price = None
                     if events:
                         if self.settings.trailing_cooldown_seconds > 0:
                             state.cooldown_until = now + timedelta(
@@ -1620,13 +1632,7 @@ class RiskEngine:
             stop_price = max(entry_stop_price, peak - threshold)
             state.trailing_stop_price = stop_price
             if take_profit_threshold is not None:
-                candidate_take_profit = peak + take_profit_threshold
-                current_take_profit = state.trailing_take_profit_price
-                if (
-                    current_take_profit is None
-                    or candidate_take_profit > current_take_profit + tolerance
-                ):
-                    state.trailing_take_profit_price = candidate_take_profit
+                state.trailing_take_profit_price = price + take_profit_threshold
             triggered = price <= stop_price + tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=long price=%s threshold_price=%s entry_stop_price=%s comparator='<=', threshold=%s triggered=%s",
@@ -1657,16 +1663,13 @@ class RiskEngine:
                 )
                 if event is not None:
                     events.append(event)
-                state.peak_price = None
-                state.trough_price = None
         else:
             if take_profit_threshold is not None:
-                take_profit_price = context.avg_cost - take_profit_threshold
-                state.trailing_take_profit_price = min(
-                    state.trailing_take_profit_price or take_profit_price,
-                    take_profit_price,
+                take_profit_price = state.trailing_take_profit_price
+                take_profit_triggered = (
+                    take_profit_price is not None
+                    and price <= take_profit_price + tolerance
                 )
-                take_profit_triggered = price <= take_profit_price + tolerance
                 logger.debug(
                     "ATR trailing take-profit check | rule=%s symbol=%s side=short price=%s threshold_price=%s comparator='<=', threshold=%s triggered=%s",
                     rule.id,
@@ -1696,8 +1699,6 @@ class RiskEngine:
                     )
                     if event is not None:
                         events.append(event)
-                    state.peak_price = None
-                    state.trough_price = None
                     if events:
                         if self.settings.trailing_cooldown_seconds > 0:
                             state.cooldown_until = now + timedelta(
@@ -1711,13 +1712,7 @@ class RiskEngine:
             stop_price = min(entry_stop_price, trough + threshold)
             state.trailing_stop_price = stop_price
             if take_profit_threshold is not None:
-                candidate_take_profit = trough - take_profit_threshold
-                current_take_profit = state.trailing_take_profit_price
-                if (
-                    current_take_profit is None
-                    or candidate_take_profit < current_take_profit - tolerance
-                ):
-                    state.trailing_take_profit_price = candidate_take_profit
+                state.trailing_take_profit_price = price - take_profit_threshold
             triggered = price >= stop_price - tolerance
             logger.debug(
                 "ATR trailing stop check | rule=%s symbol=%s side=short price=%s threshold_price=%s entry_stop_price=%s comparator='>=', threshold=%s triggered=%s",
@@ -1748,8 +1743,6 @@ class RiskEngine:
                 )
                 if event is not None:
                     events.append(event)
-                state.peak_price = None
-                state.trough_price = None
 
         if events and self.settings.trailing_cooldown_seconds > 0:
             state.cooldown_until = now + timedelta(

@@ -832,6 +832,10 @@ class StrategyStudioService:
         workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
         workflow.workflow_id = f"wf-{uuid4().hex[:10]}"
         workflow.name = request.name.strip() if isinstance(request.name, str) and request.name.strip() else f"{preset.name} Workflow"
+        workflow.origin.source_type = "preset"
+        workflow.origin.preset_id = preset.preset_id
+        workflow.origin.preset_version = preset.version
+        workflow.origin.preset_name = preset.name
         self._sync_execution_profile_from_preset_parameters(workflow, resolved_parameters)
         workspace_id = request.workspace_id or self._workspace_store.selected_workspace_id
         if workspace_id is None:
@@ -883,8 +887,28 @@ class StrategyStudioService:
             workflow.execution_profile.timeframe = str(parameters["timeframe"]).strip() or None
         if isinstance(parameters.get("duration"), str):
             workflow.execution_profile.duration = str(parameters["duration"]).strip() or None
+        if workflow.execution_profile.symbol:
+            workflow.universe_spec.symbols = [workflow.execution_profile.symbol]
+        if workflow.execution_profile.timeframe:
+            workflow.universe_spec.primary_timeframe = workflow.execution_profile.timeframe
+        workflow.workflow_config.runtime_mode = workflow.execution_profile.mode
+        workflow.workflow_config.timezone = workflow.execution_profile.timezone or workflow.workflow_config.timezone
         if workflow.execution_profile.symbol and workflow.execution_profile.timeframe:
-            workflow.execution_profile.subscription_targets = [
+            subscription_target = StrategyStudioSubscriptionTarget(
+                subscriptionId=build_subscription_item_id(
+                    "bars",
+                    workflow.execution_profile.symbol,
+                    workflow.execution_profile.timeframe,
+                ),
+                symbol=workflow.execution_profile.symbol,
+                stream="bars",
+                timeframe=workflow.execution_profile.timeframe,
+                historyLookback=workflow.execution_profile.duration,
+                realtimeRequired=True,
+                metadata={"source": "execution_profile"},
+            )
+            workflow.execution_profile.subscription_targets = [subscription_target]
+            workflow.data_subscription_spec.subscriptions = [
                 StrategyStudioSubscriptionTarget(
                     subscriptionId=build_subscription_item_id(
                         "bars",
@@ -935,6 +959,11 @@ class StrategyStudioService:
             base_workflow.output_node_id = None
             base_workflow.layout = {}
             base_workflow.settings = {}
+            base_workflow.ui_layout = {}
+            base_workflow.origin.source_type = "manual"
+            base_workflow.origin.preset_id = None
+            base_workflow.origin.preset_version = None
+            base_workflow.origin.preset_name = None
         if isinstance(name, str) and name.strip():
             base_workflow.name = name.strip()
         if description is not None:
@@ -1468,8 +1497,17 @@ class StrategyStudioService:
             for edge in workflow.edges
         ]
         risk_management_settings = (
-            dict(workflow.settings.get("riskManagement"))
-            if isinstance(workflow.settings.get("riskManagement"), Mapping)
+            dict(workflow.runtime_specs.risk_spec)
+            if workflow.runtime_specs.risk_spec
+            else (
+                dict(workflow.settings.get("riskManagement"))
+                if isinstance(workflow.settings.get("riskManagement"), Mapping)
+                else {}
+            )
+        )
+        execution_wiring_settings = (
+            dict(workflow.runtime_bindings)
+            if workflow.runtime_bindings
             else {}
         )
         strategy_spec = StrategySpecDocument(
@@ -1525,17 +1563,23 @@ class StrategyStudioService:
                 ),
             ),
             executionWiringSpec=ExecutionWiringSpec(
-                specDeployTopic=SPEC_CHANNEL_DEFAULTS["spec_deploy"],
-                riskScoreTopic=SPEC_CHANNEL_DEFAULTS["risk_score"],
-                exitSignalTopic=SPEC_CHANNEL_DEFAULTS["exit_signal"],
-                marketDataTopicPrefix="md",
-                marketDataCacheKeyPrefix="md",
-                barsTopicTemplate="md.bar.{symbol}.{timeframe}",
-                tickerTopicTemplate="md.ticker.{symbol}",
-                domTopicTemplate="md.dom.{symbol}",
-                barsCacheKeyTemplate="md:bars:{symbol}:{timeframe}",
-                tickerCacheKeyTemplate="md:ticker:{symbol}",
-                domCacheKeyTemplate="md:dom:{symbol}",
+                **(
+                    execution_wiring_settings
+                    if execution_wiring_settings
+                    else {
+                        "specDeployTopic": SPEC_CHANNEL_DEFAULTS["spec_deploy"],
+                        "riskScoreTopic": SPEC_CHANNEL_DEFAULTS["risk_score"],
+                        "exitSignalTopic": SPEC_CHANNEL_DEFAULTS["exit_signal"],
+                        "marketDataTopicPrefix": "md",
+                        "marketDataCacheKeyPrefix": "md",
+                        "barsTopicTemplate": "md.bar.{symbol}.{timeframe}",
+                        "tickerTopicTemplate": "md.ticker.{symbol}",
+                        "domTopicTemplate": "md.dom.{symbol}",
+                        "barsCacheKeyTemplate": "md:bars:{symbol}:{timeframe}",
+                        "tickerCacheKeyTemplate": "md:ticker:{symbol}",
+                        "domCacheKeyTemplate": "md:dom:{symbol}",
+                    }
+                )
             ),
         )
         strategy_spec.spec_hash = compute_strategy_spec_hash(strategy_spec)
@@ -1785,25 +1829,36 @@ class StrategyStudioService:
             "workflowId": workflow.workflow_id,
             "workflowName": workflow.name,
             "tags": workflow.tags,
+            "category": workflow.category,
+            "origin": workflow.origin.model_dump(by_alias=True, mode="json"),
         }
         return StrategyPackageBundle(
             manifest=StrategyPackageManifest(
                 metadata=manifest_metadata,
-                workflowConfig=workflow.model_dump(by_alias=True, mode="json"),
-                dataSubscriptionSpec=spec.data_subscription_spec.model_dump(by_alias=True, mode="json"),
+                workflowConfig=workflow.workflow_config.model_dump(by_alias=True, mode="json"),
+                universeSpec=workflow.universe_spec.model_dump(by_alias=True, mode="json"),
+                dataSubscriptionSpec=workflow.data_subscription_spec.model_dump(by_alias=True, mode="json"),
                 signalGraph=spec.stage_graph_spec.model_dump(by_alias=True, mode="json"),
-                runtimeSpecs={"profiles": [item.model_dump(by_alias=True, mode="json") for item in runtime_profiles]},
-                tradePlan={},
-                runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
-                uiLayout=workflow.layout,
+                runtimeSpecs=workflow.runtime_specs.model_dump(by_alias=True, mode="json"),
+                simulationSpec=dict(workflow.simulation_spec),
+                metricsSpec=dict(workflow.metrics_spec),
+                tradePlan=dict(workflow.trade_plan),
+                runtimeBindings=(
+                    dict(workflow.runtime_bindings)
+                    if workflow.runtime_bindings
+                    else spec.execution_wiring_spec.model_dump(by_alias=True, mode="json")
+                ),
+                uiLayout=(dict(workflow.ui_layout) if workflow.ui_layout else dict(workflow.layout)),
             ),
             normalizedSpec=spec,
             compiledSpec={
                 "workspaceId": workspace.workspace_id,
                 "workflowId": workflow.workflow_id,
                 "specHash": spec.spec_hash,
+                "packageKey": package_key,
+                "runtimeProfiles": [item.model_dump(by_alias=True, mode="json") for item in runtime_profiles],
             },
-            uiLayout=workflow.layout,
+            uiLayout=(dict(workflow.ui_layout) if workflow.ui_layout else dict(workflow.layout)),
             compileDiagnostics={"issues": []},
             simulationSummary={},
             releaseMetadata=StrategySpecReleaseMetadata(
@@ -2314,6 +2369,8 @@ class StrategyStudioService:
         deployed_at = datetime.now(UTC).isoformat()
         package_key = _release_package_key(workspace.workspace_id, workflow.workflow_id)
         version_label = _release_version_label(deploy_version)
+        workflow.package_binding.package_key = package_key
+        workflow.package_binding.version_label = version_label
         bundle = self._build_release_bundle_payload(
             workspace=workspace,
             workflow=workflow,

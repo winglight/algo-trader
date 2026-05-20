@@ -116,6 +116,66 @@ class StrategyStudioWorkflowOutputContract(BaseModel):
     publishable: bool = False
 
 
+class StrategyStudioWorkflowConfigSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    asset_family: str | None = Field(default=None, alias="assetFamily")
+    runtime_mode: Literal["research", "backtest", "paper", "live", "replay"] | None = Field(
+        default=None,
+        alias="runtimeMode",
+    )
+    timezone: str | None = None
+    stateful: bool | None = None
+    position_scope: str | None = Field(default=None, alias="positionScope")
+    preview_supported: bool | None = Field(default=None, alias="previewSupported")
+    simulation_supported: bool | None = Field(default=None, alias="simulationSupported")
+    live_trading_enabled: bool | None = Field(default=None, alias="liveTradingEnabled")
+
+
+class StrategyStudioUniverseSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    symbols: list[str] = Field(default_factory=list)
+    instrument_type: str | None = Field(default=None, alias="instrumentType")
+    exchange: str | None = None
+    currency: str | None = None
+    primary_timeframe: str | None = Field(default=None, alias="primaryTimeframe")
+
+
+class StrategyStudioDataSubscriptionSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    subscriptions: list[StrategyStudioSubscriptionTarget] = Field(default_factory=list)
+
+
+class StrategyStudioRuntimeSpecs(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    risk_spec: dict[str, Any] = Field(default_factory=dict, alias="riskSpec")
+    ee_spec: dict[str, Any] = Field(default_factory=dict, alias="eeSpec")
+    order_spec: dict[str, Any] = Field(default_factory=dict, alias="orderSpec")
+
+
+class StrategyStudioWorkflowOrigin(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_type: Literal["manual", "preset", "agent_generated", "imported"] = Field(
+        default="manual",
+        alias="sourceType",
+    )
+    preset_id: str | None = Field(default=None, alias="presetId")
+    preset_version: str | None = Field(default=None, alias="presetVersion")
+    preset_name: str | None = Field(default=None, alias="presetName")
+    agent_id: str | None = Field(default=None, alias="agentId")
+
+
+class StrategyStudioPackageBinding(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    package_key: str | None = Field(default=None, alias="packageKey")
+    version_label: str | None = Field(default=None, alias="versionLabel")
+
+
 class StrategyStudioWorkflowEdge(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -159,6 +219,32 @@ class StrategyStudioWorkflowDefinition(BaseModel):
         default_factory=StrategyStudioWorkflowOutputContract,
         alias="outputContract",
     )
+    workflow_config: StrategyStudioWorkflowConfigSpec = Field(
+        default_factory=StrategyStudioWorkflowConfigSpec,
+        alias="workflowConfig",
+    )
+    universe_spec: StrategyStudioUniverseSpec = Field(
+        default_factory=StrategyStudioUniverseSpec,
+        alias="universeSpec",
+    )
+    data_subscription_spec: StrategyStudioDataSubscriptionSpec = Field(
+        default_factory=StrategyStudioDataSubscriptionSpec,
+        alias="dataSubscriptionSpec",
+    )
+    runtime_specs: StrategyStudioRuntimeSpecs = Field(
+        default_factory=StrategyStudioRuntimeSpecs,
+        alias="runtimeSpecs",
+    )
+    simulation_spec: dict[str, Any] = Field(default_factory=dict, alias="simulationSpec")
+    metrics_spec: dict[str, Any] = Field(default_factory=dict, alias="metricsSpec")
+    trade_plan: dict[str, Any] = Field(default_factory=dict, alias="tradePlan")
+    runtime_bindings: dict[str, Any] = Field(default_factory=dict, alias="runtimeBindings")
+    ui_layout: dict[str, Any] = Field(default_factory=dict, alias="uiLayout")
+    origin: StrategyStudioWorkflowOrigin = Field(default_factory=StrategyStudioWorkflowOrigin)
+    package_binding: StrategyStudioPackageBinding = Field(
+        default_factory=StrategyStudioPackageBinding,
+        alias="packageBinding",
+    )
     nodes: list[StrategyStudioWorkflowNode] = Field(default_factory=list)
     edges: list[StrategyStudioWorkflowEdge] = Field(default_factory=list)
     output_node_id: str | None = Field(default=None, alias="outputNodeId")
@@ -168,6 +254,129 @@ class StrategyStudioWorkflowDefinition(BaseModel):
 
     @model_validator(mode="after")
     def _normalize_market_bars_bindings(self) -> "StrategyStudioWorkflowDefinition":
+        if self.ui_layout and not self.layout:
+            self.layout = dict(self.ui_layout)
+        elif self.layout and not self.ui_layout:
+            self.ui_layout = dict(self.layout)
+
+        workflow_mode = self.workflow_config.runtime_mode or self.execution_profile.mode or "research"
+        self.execution_profile.mode = workflow_mode
+        self.workflow_config.runtime_mode = workflow_mode
+
+        if self.workflow_config.timezone and not self.execution_profile.timezone:
+            self.execution_profile.timezone = self.workflow_config.timezone
+        elif self.execution_profile.timezone and not self.workflow_config.timezone:
+            self.workflow_config.timezone = self.execution_profile.timezone
+        self.workflow_config.timezone = self.workflow_config.timezone or self.execution_profile.timezone or "America/New_York"
+        self.execution_profile.timezone = self.workflow_config.timezone
+
+        if self.workflow_config.stateful is None:
+            self.workflow_config.stateful = True
+        if self.workflow_config.preview_supported is None:
+            self.workflow_config.preview_supported = True
+        if self.workflow_config.simulation_supported is None:
+            self.workflow_config.simulation_supported = True
+        if self.workflow_config.position_scope is None:
+            self.workflow_config.position_scope = "STRATEGY_DEPLOYMENT"
+        if self.workflow_config.asset_family is None:
+            self.workflow_config.asset_family = "NON_OPTION"
+        if self.workflow_config.live_trading_enabled is None:
+            self.workflow_config.live_trading_enabled = workflow_mode == "live"
+
+        subscriptions = list(self.data_subscription_spec.subscriptions)
+        if subscriptions:
+            self.execution_profile.subscription_targets = [
+                StrategyStudioSubscriptionTarget.model_validate(item.model_dump(by_alias=True, mode="json"))
+                for item in subscriptions
+            ]
+        else:
+            subscriptions = [
+                StrategyStudioSubscriptionTarget.model_validate(item.model_dump(by_alias=True, mode="json"))
+                for item in self.execution_profile.subscription_targets
+            ]
+            self.data_subscription_spec.subscriptions = subscriptions
+
+        primary_bars = next((item for item in subscriptions if item.stream == "bars"), None)
+        primary_symbol = None
+        if self.universe_spec.symbols:
+            primary_symbol = next((str(item).strip().upper() for item in self.universe_spec.symbols if str(item).strip()), None)
+        primary_symbol = primary_symbol or (self.execution_profile.symbol.strip().upper() if isinstance(self.execution_profile.symbol, str) and self.execution_profile.symbol.strip() else None)
+        primary_symbol = primary_symbol or (primary_bars.symbol.strip().upper() if primary_bars and isinstance(primary_bars.symbol, str) and primary_bars.symbol.strip() else None)
+        primary_timeframe = (
+            self.universe_spec.primary_timeframe
+            or self.execution_profile.timeframe
+            or (primary_bars.timeframe if primary_bars is not None else None)
+        )
+        history_lookback = (
+            self.execution_profile.duration
+            or (primary_bars.history_lookback if primary_bars is not None else None)
+        )
+
+        if primary_symbol:
+            self.execution_profile.symbol = primary_symbol
+            if not self.universe_spec.symbols:
+                self.universe_spec.symbols = [primary_symbol]
+        else:
+            self.universe_spec.symbols = [str(item).strip().upper() for item in self.universe_spec.symbols if str(item).strip()]
+
+        if primary_timeframe:
+            self.execution_profile.timeframe = primary_timeframe
+            self.universe_spec.primary_timeframe = primary_timeframe
+        if history_lookback:
+            self.execution_profile.duration = history_lookback
+
+        if self.universe_spec.currency is None:
+            self.universe_spec.currency = "USD"
+
+        if not self.data_subscription_spec.subscriptions and primary_symbol and primary_timeframe:
+            self.data_subscription_spec.subscriptions = [
+                StrategyStudioSubscriptionTarget(
+                    subscriptionId=f"{primary_symbol}:bars:{primary_timeframe}",
+                    symbol=primary_symbol,
+                    stream="bars",
+                    timeframe=primary_timeframe,
+                    historyLookback=history_lookback,
+                    realtimeRequired=True,
+                    metadata={"source": "execution_profile"},
+                )
+            ]
+            self.execution_profile.subscription_targets = [
+                StrategyStudioSubscriptionTarget.model_validate(
+                    self.data_subscription_spec.subscriptions[0].model_dump(by_alias=True, mode="json")
+                )
+            ]
+
+        signal_settings = self.settings.get("signal") if isinstance(self.settings, Mapping) else None
+        if isinstance(signal_settings, Mapping):
+            order_spec = dict(self.runtime_specs.order_spec)
+            raw_order_mode = signal_settings.get("orderMode") or signal_settings.get("order_mode")
+            raw_order_modes = signal_settings.get("orderModes") or signal_settings.get("order_modes")
+            if raw_order_mode and "orderMode" not in order_spec:
+                order_spec["orderMode"] = raw_order_mode
+            if raw_order_modes and "orderModes" not in order_spec:
+                order_spec["orderModes"] = raw_order_modes
+            if signal_settings.get("defaultQuantity") is not None and "defaultQuantity" not in order_spec:
+                order_spec["defaultQuantity"] = signal_settings.get("defaultQuantity")
+            if signal_settings.get("channel") is not None and "channel" not in order_spec:
+                order_spec["channel"] = signal_settings.get("channel")
+            if signal_settings.get("requireManualReview") is not None and "requireManualReview" not in order_spec:
+                order_spec["requireManualReview"] = signal_settings.get("requireManualReview")
+            self.runtime_specs.order_spec = order_spec
+        elif self.runtime_specs.order_spec:
+            next_settings = dict(self.settings)
+            normalized_signal_settings = dict(next_settings.get("signal") or {})
+            for source_key, target_key in (
+                ("orderMode", "orderMode"),
+                ("orderModes", "orderModes"),
+                ("defaultQuantity", "defaultQuantity"),
+                ("channel", "channel"),
+                ("requireManualReview", "requireManualReview"),
+            ):
+                if self.runtime_specs.order_spec.get(source_key) is not None:
+                    normalized_signal_settings[target_key] = self.runtime_specs.order_spec.get(source_key)
+            next_settings["signal"] = normalized_signal_settings
+            self.settings = next_settings
+
         nodes_by_id = {node.node_id: node for node in self.nodes}
         bars_source_node_ids = {
             node.node_id

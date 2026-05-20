@@ -51,6 +51,54 @@ export interface StudioWorkflowEdgeDefinition {
   fromPath?: string;
 }
 
+export interface StudioWorkflowConfigDefinition {
+  assetFamily?: string | null;
+  runtimeMode?: 'research' | 'backtest' | 'paper' | 'live' | 'replay' | null;
+  timezone?: string | null;
+  stateful?: boolean | null;
+  positionScope?: string | null;
+  previewSupported?: boolean | null;
+  simulationSupported?: boolean | null;
+  liveTradingEnabled?: boolean | null;
+}
+
+export interface StudioUniverseSpecDefinition {
+  symbols: string[];
+  instrumentType?: string | null;
+  exchange?: string | null;
+  currency?: string | null;
+  primaryTimeframe?: string | null;
+}
+
+export interface StudioSubscriptionTargetDefinition {
+  subscriptionId?: string | null;
+  symbol: string;
+  stream: 'bars' | 'ticker' | 'dom' | 'news' | 'calendar' | 'custom';
+  timeframe?: string | null;
+  historyLookback?: string | null;
+  realtimeRequired?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface StudioRuntimeSpecsDefinition {
+  riskSpec?: Record<string, unknown>;
+  eeSpec?: Record<string, unknown>;
+  orderSpec?: Record<string, unknown>;
+}
+
+export interface StudioWorkflowOriginDefinition {
+  sourceType?: 'manual' | 'preset' | 'agent_generated' | 'imported';
+  presetId?: string | null;
+  presetVersion?: string | null;
+  presetName?: string | null;
+  agentId?: string | null;
+}
+
+export interface StudioPackageBindingDefinition {
+  packageKey?: string | null;
+  versionLabel?: string | null;
+}
+
 export interface StudioWorkflowDefinition {
   workflowId: string;
   name: string;
@@ -66,6 +114,19 @@ export interface StudioWorkflowDefinition {
     timezone?: string | null;
     maxConcurrency?: number | null;
   };
+  workflowConfig?: StudioWorkflowConfigDefinition;
+  universeSpec?: StudioUniverseSpecDefinition;
+  dataSubscriptionSpec?: {
+    subscriptions: StudioSubscriptionTargetDefinition[];
+  };
+  runtimeSpecs?: StudioRuntimeSpecsDefinition;
+  simulationSpec?: Record<string, unknown>;
+  metricsSpec?: Record<string, unknown>;
+  tradePlan?: Record<string, unknown>;
+  runtimeBindings?: Record<string, unknown>;
+  uiLayout?: Record<string, unknown>;
+  origin?: StudioWorkflowOriginDefinition;
+  packageBinding?: StudioPackageBindingDefinition;
   nodes: StudioWorkflowNodeDefinition[];
   edges: StudioWorkflowEdgeDefinition[];
   outputNodeId?: string | null;
