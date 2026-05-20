@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
@@ -377,34 +376,6 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             metadata={"specHash": spec.spec_hash},
         )
 
-    def _build_runtime_inputs(self) -> dict[str, Any]:
-        workflow = self._workflow_definition
-        if workflow is None:
-            return {}
-        inputs: dict[str, Any] = {}
-        for node in workflow.nodes:
-            if node.type not in {"source.market_bars", "input.market_bars"}:
-                continue
-            timeframe = normalize_interval_token(node.config.get("timeframe")) or self.interval
-            lookback = max(int(node.config.get("lookbackBars") or self.history_limit), 1)
-            with self._candles_lock:
-                rows = list(self.get_candles(timeframe))[-lookback:]
-            inputs[node.node_id] = [self._serialise_bar(row, timeframe=timeframe) for row in rows]
-        return inputs
-
-    def _serialise_bar(self, row: Mapping[str, Any], *, timeframe: str) -> dict[str, Any]:
-        payload = dict(row)
-        payload.setdefault("symbol", self.symbol)
-        payload.setdefault("timeframe", timeframe)
-        payload.setdefault("interval", timeframe)
-        for field_name in ("start", "end", "timestamp", "open_time", "close_time"):
-            value = payload.get(field_name)
-            if isinstance(value, datetime):
-                payload[field_name] = value.astimezone(UTC).isoformat()
-        if "timestamp" not in payload and isinstance(row.get("end"), datetime):
-            payload["timestamp"] = row["end"].astimezone(UTC).isoformat()
-        return payload
-
     async def on_candle(self, candle: Mapping[str, Any]) -> None:
         if self._workflow_definition is None:
             return
@@ -423,12 +394,9 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
             previous_end = self._last_run_end_by_interval.get(interval)
             if previous_end == candle_end_iso:
                 return
-        runtime_inputs = self._build_runtime_inputs()
-        if not runtime_inputs:
-            return
         run = await workflow_engine.run(
             self._workflow_definition,
-            inputs=runtime_inputs,
+            inputs={},
             variables={
                 "symbol": self.underlying_symbol or self.symbol,
                 "timeframe": interval,

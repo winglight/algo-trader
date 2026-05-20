@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
+import math
 from pathlib import Path
 import re
 from typing import Any, Mapping
@@ -1547,7 +1548,17 @@ class MarketDataSubscription:
         return settings.default_bar_size
 
     def resolved_bar_duration(self, settings: MarketDataServiceSettings) -> str:
-        return self.bar_duration or settings.default_bar_duration
+        raw_duration = self.bar_duration or settings.default_bar_duration
+        timeframe_hint: str | None = self.bar_timeframe
+        if not timeframe_hint:
+            metadata = self.metadata or {}
+            raw_metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
+            if isinstance(raw_metadata_timeframe, str):
+                timeframe_hint = raw_metadata_timeframe
+        return (
+            _coerce_bar_lookback_duration(raw_duration, timeframe_hint)
+            or settings.default_bar_duration
+        )
 
     def resolved_bar_what_to_show(self, settings: MarketDataServiceSettings) -> str:
         # Prefer explicit value if provided
@@ -1588,6 +1599,7 @@ class MarketDataSubscription:
 
 _TIMEFRAME_ALIAS_PATTERN = re.compile(r"^\s*(?:bar_)?(?P<value>\d+)\s*(?P<unit>[a-zA-Z]+)\s*$")
 _NORMALISED_TIMEFRAME_PATTERN = re.compile(r"^bar_(?P<value>\d+)(?P<unit>s|m|h|d|w|mo|y)$", re.IGNORECASE)
+_BAR_LOOKBACK_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
 
 
 def _coerce_supported_bar_timeframe(value: str | None) -> str | None:
@@ -1635,6 +1647,54 @@ def _bar_size_from_timeframe(timeframe: str) -> str:
     singular, plural = suffix_tuple
     suffix = singular if magnitude == 1 else plural
     return f"{magnitude} {suffix}"
+
+
+def _timeframe_seconds(timeframe: str) -> int:
+    match = _NORMALISED_TIMEFRAME_PATTERN.match(timeframe)
+    if not match:
+        raise ValueError(f"Unsupported timeframe token: {timeframe}")
+    magnitude = int(match.group("value"))
+    unit = match.group("unit").lower()
+    factor = {
+        "s": 1,
+        "m": 60,
+        "h": 3600,
+        "d": 86400,
+        "w": 604800,
+        "mo": 30 * 86400,
+        "y": 365 * 86400,
+    }.get(unit)
+    if factor is None:
+        raise ValueError(f"Unsupported timeframe unit: {unit}")
+    return magnitude * factor
+
+
+def _coerce_bar_lookback_duration(raw: str | None, timeframe: str | None) -> str | None:
+    if not isinstance(raw, str):
+        return raw
+    match = _BAR_LOOKBACK_PATTERN.match(raw)
+    if not match:
+        return raw
+    if not timeframe:
+        return raw
+    try:
+        normalized_timeframe = _normalise_bar_timeframe(timeframe)
+        interval_seconds = _timeframe_seconds(normalized_timeframe)
+    except ValueError:
+        return raw
+    lookback_bars = max(1, int(match.group("value")))
+    total_seconds = max(1, lookback_bars * interval_seconds)
+    total_days = math.ceil(total_seconds / 86400)
+    if total_days <= 365:
+        return f"{total_days} D"
+    total_weeks = math.ceil(total_days / 7)
+    if total_weeks <= 104:
+        return f"{total_weeks} W"
+    total_months = math.ceil(total_days / 30)
+    if total_months <= 120:
+        return f"{total_months} M"
+    total_years = math.ceil(total_days / 365)
+    return f"{max(1, total_years)} Y"
 
 
 def _normalise_bar_timeframe(value: str | None) -> str:

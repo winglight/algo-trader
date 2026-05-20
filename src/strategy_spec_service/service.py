@@ -91,6 +91,7 @@ _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
+_HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
 
 
 class StrategySpecService:
@@ -582,10 +583,13 @@ class StrategySpecService:
             symbol = str(binding.get("symbol") or "").strip().upper()
             if not subscription_id or not symbol:
                 continue
+            market_data_subscription_id = (
+                self._canonical_market_data_subscription_id(binding) or subscription_id
+            )
             try:
                 latest_bar = await self._market_data_client.fetch_latest_bar(
                     symbol,
-                    subscription_id=subscription_id,
+                    subscription_id=market_data_subscription_id,
                     force_refresh=False,
                 )
             except MarketDataServiceResponseError as exc:
@@ -595,6 +599,7 @@ class StrategySpecService:
                         extra={
                             "deployment_id": deployment.get("deployment_id"),
                             "subscription_id": subscription_id,
+                            "market_data_subscription_id": market_data_subscription_id,
                             "symbol": symbol,
                             "timeframe": binding.get("timeframe"),
                         },
@@ -669,6 +674,131 @@ class StrategySpecService:
     def _deployment_owner_id(deployment_id: int) -> str:
         return f"spec-deployment:{deployment_id}"
 
+    @staticmethod
+    def _history_lookback_bar_count(binding: Mapping[str, Any]) -> int | None:
+        raw = str(binding.get("historyLookback") or "").strip()
+        if not raw:
+            return None
+        match = _HISTORY_LOOKBACK_BARS_PATTERN.match(raw)
+        if not match:
+            return None
+        return max(1, int(match.group("value")))
+
+    @staticmethod
+    def _timeframe_interval_delta(timeframe: str | None) -> timedelta | None:
+        token = str(timeframe or "").strip().lower()
+        if not token:
+            return None
+        match = re.match(r"^(?P<value>\d+)(?P<unit>s|m|h|d|w)$", token)
+        if not match:
+            return None
+        value = int(match.group("value"))
+        factor = {
+            "s": 1,
+            "m": 60,
+            "h": 3600,
+            "d": 86400,
+            "w": 604800,
+        }.get(match.group("unit"))
+        if factor is None:
+            return None
+        return timedelta(seconds=value * factor)
+
+    async def _load_cached_history_snapshot(
+        self,
+        binding: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        if self._market_data_client is None:
+            return None
+        symbol = str(binding.get("symbol") or "").strip().upper()
+        timeframe = str(binding.get("timeframe") or "").strip()
+        if not symbol or not timeframe:
+            return None
+        fetch_kwargs: dict[str, Any] = {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "source": "cache",
+        }
+        lookback_bars = self._history_lookback_bar_count(binding)
+        interval = self._timeframe_interval_delta(timeframe)
+        if lookback_bars is not None and interval is not None:
+            window_bars = max(lookback_bars + 8, lookback_bars * 2)
+            fetch_kwargs["start"] = datetime.now(timezone.utc) - (interval * window_bars)
+        try:
+            response = await self._market_data_client.fetch_historical(**fetch_kwargs)
+        except Exception:
+            LOGGER.exception(
+                "Failed to load cached historical bars for %s %s",
+                symbol,
+                timeframe,
+            )
+            return None
+        items = list(response.items or [])
+        if lookback_bars is not None and len(items) > lookback_bars:
+            items = items[-lookback_bars:]
+        if not items:
+            return {"count": 0, "firstBarAt": None, "lastBarAt": None}
+        return {
+            "count": len(items),
+            "firstBarAt": items[0].timestamp.isoformat() if items[0].timestamp else None,
+            "lastBarAt": items[-1].timestamp.isoformat() if items[-1].timestamp else None,
+        }
+
+    @staticmethod
+    def _canonical_market_data_subscription_id(binding: Mapping[str, Any]) -> str | None:
+        subscription_id = str(binding.get("subscriptionId") or "").strip()
+        if "|" in subscription_id:
+            return subscription_id
+        stream = str(binding.get("stream") or "").strip().lower()
+        symbol = str(binding.get("symbol") or "").strip().upper()
+        if not symbol:
+            return subscription_id or None
+        if stream != "bars":
+            return subscription_id or symbol
+        timeframe = str(binding.get("timeframe") or "").strip().lower()
+        if not timeframe or timeframe == "1m":
+            return symbol
+        return f"{symbol}|bar_{timeframe}"
+
+    async def _persist_subscription_binding_updates(
+        self,
+        deployment: dict[str, Any],
+        subscription_bindings: list[dict[str, Any]],
+        *,
+        id_aliases: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        runtime_state["subscriptionBindingCount"] = len(subscription_bindings)
+        runtime_state["subscriptionIds"] = [
+            str(item.get("subscriptionId") or "").strip()
+            for item in subscription_bindings
+            if str(item.get("subscriptionId") or "").strip()
+        ]
+        processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
+        normalized_aliases = {
+            str(source or "").strip(): str(target or "").strip()
+            for source, target in dict(id_aliases or {}).items()
+            if str(source or "").strip() and str(target or "").strip()
+        }
+        if processed_timestamps and normalized_aliases:
+            remapped_timestamps: dict[str, Any] = {}
+            for key, value in processed_timestamps.items():
+                source_key = str(key or "").strip()
+                if not source_key:
+                    continue
+                remapped_timestamps[normalized_aliases.get(source_key, source_key)] = value
+            runtime_state["lastProcessedBarTimestamps"] = remapped_timestamps
+        updated = await self.repository.update_deployment_runtime(
+            int(deployment["deployment_id"]),
+            runtime_state=runtime_state,
+            subscription_bindings=subscription_bindings,
+        )
+        return updated or {
+            **deployment,
+            "runtime_state": runtime_state,
+            "subscription_bindings": subscription_bindings,
+        }
+
     async def _start_market_data_subscriptions(
         self,
         *,
@@ -683,15 +813,17 @@ class StrategySpecService:
         run_id = str(deployment.get("run_id") or "")
         owner_id = self._deployment_owner_id(deployment_id)
         started_any = False
-        for binding in subscription_bindings:
+        normalized_bindings = [dict(item) for item in subscription_bindings]
+        updated_ids: dict[str, str] = {}
+        for binding in normalized_bindings:
             stream = str(binding.get("stream") or "").strip().lower()
             symbol = str(binding.get("symbol") or "").strip().upper()
-            subscription_id = str(binding.get("subscriptionId") or "").strip()
-            if not stream or not symbol or not subscription_id:
+            requested_subscription_id = str(binding.get("subscriptionId") or "").strip()
+            if not stream or not symbol or not requested_subscription_id:
                 continue
             try:
                 request = MarketDataSubscriptionStartRequest(
-                    subscription_id=subscription_id,
+                    subscription_id=requested_subscription_id,
                     owner_id=owner_id,
                     source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
                     symbol=symbol,
@@ -711,6 +843,13 @@ class StrategySpecService:
                 )
                 response = await self._market_data_client.start_subscription(request)
                 started_any = True
+                resolved_subscription_id = (
+                    str(response.subscription_id or "").strip() or requested_subscription_id
+                )
+                if resolved_subscription_id != requested_subscription_id:
+                    binding["requestedSubscriptionId"] = requested_subscription_id
+                    binding["subscriptionId"] = resolved_subscription_id
+                    updated_ids[requested_subscription_id] = resolved_subscription_id
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -720,10 +859,11 @@ class StrategySpecService:
                     event_type="subscription",
                     event_name="subscription.started",
                     trace_type="subscription_start",
-                    trace_id=f"{deployment_id}:{subscription_id}:{run_id or 'runtime'}",
+                    trace_id=f"{deployment_id}:{resolved_subscription_id}:{run_id or 'runtime'}",
                     severity="info",
                     payload={
-                        "subscriptionId": subscription_id,
+                        "subscriptionId": resolved_subscription_id,
+                        "requestedSubscriptionId": requested_subscription_id,
                         "symbol": symbol,
                         "stream": stream,
                         "timeframe": binding.get("timeframe"),
@@ -734,6 +874,49 @@ class StrategySpecService:
                         "domSubscribers": [item.model_dump(mode="json") for item in response.dom_subscribers],
                     },
                 )
+                if stream == "bars":
+                    historical_bars = list(response.historical_bars or [])
+                    requested_lookback = str(binding.get("historyLookback") or "").strip() or None
+                    first_bar_at = None
+                    last_bar_at = None
+                    if historical_bars:
+                        first_bar_at = historical_bars[0].get("timestamp")
+                        last_bar_at = historical_bars[-1].get("timestamp")
+                    else:
+                        cached_history = await self._load_cached_history_snapshot(binding)
+                        if cached_history is not None and int(cached_history.get("count") or 0) > 0:
+                            historical_bars = [{}] * int(cached_history.get("count") or 0)
+                            first_bar_at = cached_history.get("firstBarAt")
+                            last_bar_at = cached_history.get("lastBarAt")
+                    await self.repository.record_event(
+                        package_id=package_id,
+                        version_id=version_id,
+                        deployment_id=deployment_id,
+                        run_id=run_id,
+                        event_scope="runtime",
+                        event_type="subscription",
+                        event_name=(
+                            "historical.bars.loaded"
+                            if historical_bars
+                            else "historical.bars.unavailable"
+                        ),
+                        trace_type="subscription_history",
+                        trace_id=(
+                            f"{deployment_id}:{resolved_subscription_id}:{run_id or 'runtime'}:history"
+                        ),
+                        severity="info" if historical_bars else "warning",
+                        payload={
+                            "subscriptionId": resolved_subscription_id,
+                            "requestedSubscriptionId": requested_subscription_id,
+                            "symbol": symbol,
+                            "stream": stream,
+                            "timeframe": binding.get("timeframe"),
+                            "historyLookback": requested_lookback,
+                            "historicalBarCount": len(historical_bars),
+                            "firstBarAt": first_bar_at,
+                            "lastBarAt": last_bar_at,
+                        },
+                    )
             except Exception as exc:
                 await self.repository.record_event(
                     package_id=package_id,
@@ -744,26 +927,33 @@ class StrategySpecService:
                     event_type="subscription",
                     event_name="subscription.start_failed",
                     trace_type="subscription_start",
-                    trace_id=f"{deployment_id}:{subscription_id}:{run_id or 'runtime'}:failed",
+                    trace_id=(
+                        f"{deployment_id}:{requested_subscription_id}:{run_id or 'runtime'}:failed"
+                    ),
                     severity="error",
                     payload={
-                        "subscriptionId": subscription_id,
+                        "subscriptionId": requested_subscription_id,
                         "symbol": symbol,
                         "stream": stream,
                         "timeframe": binding.get("timeframe"),
                         "message": str(exc),
                     },
                 )
-        if started_any:
+        if started_any or updated_ids:
             runtime_state = dict(deployment.get("runtime_state") or {})
             runtime_state["subscriptionsStartedAt"] = datetime.now(timezone.utc).isoformat()
             runtime_state["subscriptionOwnerId"] = owner_id
             runtime_state["subscriptionSource"] = _MARKET_DATA_SUBSCRIPTION_SOURCE
-            updated = await self.repository.update_deployment_runtime(
-                deployment_id,
-                runtime_state=runtime_state,
+            deployment = {
+                **deployment,
+                "runtime_state": runtime_state,
+                "subscription_bindings": normalized_bindings,
+            }
+            return await self._persist_subscription_binding_updates(
+                deployment,
+                normalized_bindings,
+                id_aliases=updated_ids,
             )
-            return updated or {**deployment, "runtime_state": runtime_state}
         return deployment
 
     async def _ensure_market_data_subscriptions(
@@ -795,9 +985,12 @@ class StrategySpecService:
         for binding in subscription_bindings:
             stream = str(binding.get("stream") or "").strip().lower()
             symbol = str(binding.get("symbol") or "").strip().upper()
-            subscription_id = str(binding.get("subscriptionId") or "").strip()
-            if not stream or not symbol or not subscription_id:
+            requested_subscription_id = str(binding.get("subscriptionId") or "").strip()
+            if not stream or not symbol or not requested_subscription_id:
                 continue
+            subscription_id = (
+                self._canonical_market_data_subscription_id(binding) or requested_subscription_id
+            )
             request = MarketDataSubscriptionStopRequest(
                 subscription_id=subscription_id,
                 owner_id=owner_id,
@@ -821,6 +1014,7 @@ class StrategySpecService:
                 severity="info",
                 payload={
                     "subscriptionId": subscription_id,
+                    "requestedSubscriptionId": requested_subscription_id,
                     "symbol": symbol,
                     "stream": stream,
                     "timeframe": binding.get("timeframe"),
@@ -2302,6 +2496,238 @@ class StrategySpecService:
             return parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc)
 
+    @staticmethod
+    def _build_running_processing_summary(deployment: Mapping[str, Any]) -> dict[str, Any] | None:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return None
+        last_heartbeat_at = deployment.get("last_heartbeat_at")
+        occurred_at = str(last_heartbeat_at or "").strip() or None
+        return {
+            "id": deployment_id * 1_000_000_000,
+            "package_id": int(deployment.get("package_id") or 0) or None,
+            "version_id": int(deployment.get("version_id") or 0) or None,
+            "deployment_id": deployment_id,
+            "run_id": deployment.get("run_id"),
+            "event_scope": "runtime",
+            "event_type": "deployment",
+            "event_name": "deployment.running",
+            "trace_type": "deployment_state",
+            "trace_id": f"deployment:{deployment_id}:running",
+            "node_id": None,
+            "order_id": None,
+            "position_group_id": None,
+            "correlation_id": None,
+            "severity": "info",
+            "payload": {
+                "deploymentId": deployment_id,
+                "status": deployment.get("status"),
+                "runId": deployment.get("run_id"),
+                "lastHeartbeatAt": occurred_at,
+            },
+            "occurred_at": occurred_at,
+        }
+
+    async def _load_market_data_subscription_snapshots(self) -> dict[str, dict[str, Any]]:
+        if self._market_data_client is None:
+            return {}
+        try:
+            subscriptions = await self._market_data_client.list_subscriptions()
+        except Exception:
+            LOGGER.exception("Failed to load market-data subscription snapshots")
+            return {}
+        snapshots: dict[str, dict[str, Any]] = {}
+        for item in subscriptions:
+            payload = item.model_dump(mode="python", exclude_none=True)
+            subscription_id = str(
+                payload.get("subscription_id")
+                or payload.get("subscriptionId")
+                or ""
+            ).strip()
+            if subscription_id:
+                snapshots[subscription_id] = payload
+        return snapshots
+
+    @staticmethod
+    def _extract_market_data_subscriber(
+        snapshot: Mapping[str, Any] | None,
+        *,
+        stream: str,
+        owner_id: str,
+    ) -> Mapping[str, Any] | None:
+        if not isinstance(snapshot, Mapping):
+            return None
+        subscriber_key = {
+            "bars": "bar_subscribers",
+            "ticker": "ticker_subscribers",
+            "dom": "dom_subscribers",
+        }.get(stream, "subscribers")
+        subscribers = snapshot.get(subscriber_key)
+        if not isinstance(subscribers, list):
+            return None
+        for item in subscribers:
+            if not isinstance(item, Mapping):
+                continue
+            if str(item.get("owner_id") or "").strip() == owner_id:
+                return item
+        return None
+
+    @staticmethod
+    def _describe_subscription_health_reason(
+        *,
+        binding: Mapping[str, Any],
+        snapshot: Mapping[str, Any] | None,
+        historical_count: int,
+        has_live_push: bool,
+        sibling_push_detected: bool,
+    ) -> str | None:
+        stream = str(binding.get("stream") or "").strip().lower()
+        timeframe = str(binding.get("timeframe") or "").strip() or "unknown"
+        subscription_id = str(binding.get("subscriptionId") or "").strip() or "unknown"
+        if snapshot is None:
+            return (
+                f"market-data 中未找到当前订阅 {subscription_id}。可先重启该 deployment；"
+                "若仍缺失，再检查 market-data 服务是否已丢失该订阅。"
+            )
+        if stream != "bars":
+            return None
+        if historical_count <= 0 and not has_live_push:
+            reason = (
+                f"{timeframe} 未加载到历史 bars，且尚未收到实时 bar push。"
+                f"请检查 market-data 对 {subscription_id} 的历史 bootstrap / bar stream。"
+            )
+            if sibling_push_detected:
+                reason += " 同 symbol 的其他周期已有实时 push，因此问题集中在当前周期本身。"
+            return reason
+        if historical_count <= 0 and has_live_push:
+            return (
+                f"{timeframe} 已有实时 bar push，但启动阶段没有拉到历史 bars。"
+                "如果策略需要启动回放，请重启 deployment 或检查 market-data 历史请求窗口。"
+            )
+        if historical_count > 0 and not has_live_push:
+            return (
+                f"{timeframe} 已加载历史 bars，但还没有新的实时 push。"
+                "如果长时间保持这样，请检查 market-data bar stream 是否卡住。"
+            )
+        return None
+
+    def _build_live_subscription_summaries(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return []
+        owner_id = self._deployment_owner_id(deployment_id)
+        last_heartbeat_at = self._parse_datetime(deployment.get("last_heartbeat_at"))
+        now_utc = datetime.now(timezone.utc)
+        bindings = list(deployment.get("subscription_bindings") or [])
+        summaries: list[dict[str, Any]] = []
+        sibling_push_by_symbol: dict[str, bool] = defaultdict(bool)
+
+        for binding in bindings:
+            stream = str(binding.get("stream") or "").strip().lower()
+            if stream != "bars":
+                continue
+            canonical_id = self._canonical_market_data_subscription_id(binding)
+            if not canonical_id:
+                continue
+            snapshot = snapshots.get(canonical_id)
+            if not isinstance(snapshot, Mapping):
+                continue
+            symbol = str(binding.get("symbol") or "").strip().upper()
+            subscriber = self._extract_market_data_subscriber(
+                snapshot,
+                stream="bars",
+                owner_id=owner_id,
+            )
+            pushed_at = self._parse_datetime(
+                subscriber.get("pushed_at") if isinstance(subscriber, Mapping) else None
+            )
+            if pushed_at is not None and symbol:
+                sibling_push_by_symbol[symbol] = True
+
+        for index, binding in enumerate(bindings):
+            stream = str(binding.get("stream") or "").strip().lower()
+            symbol = str(binding.get("symbol") or "").strip().upper()
+            timeframe = str(binding.get("timeframe") or "").strip() or None
+            requested_subscription_id = str(
+                binding.get("requestedSubscriptionId") or binding.get("subscriptionId") or ""
+            ).strip() or None
+            canonical_id = self._canonical_market_data_subscription_id(binding)
+            snapshot = snapshots.get(canonical_id or "")
+            subscriber = self._extract_market_data_subscriber(
+                snapshot,
+                stream=stream,
+                owner_id=owner_id,
+            )
+            historical_bars = list(snapshot.get("historical_bars") or []) if isinstance(snapshot, Mapping) else []
+            historical_count = len(historical_bars)
+            subscribed_at = self._parse_datetime(
+                subscriber.get("subscribed_at") if isinstance(subscriber, Mapping) else None
+            )
+            pushed_at = self._parse_datetime(
+                subscriber.get("pushed_at") if isinstance(subscriber, Mapping) else None
+            )
+            has_live_push = pushed_at is not None
+            occurred_at = pushed_at or last_heartbeat_at or subscribed_at or now_utc
+            severity = "info"
+            event_name = "subscription.active"
+            if stream == "bars":
+                if historical_count <= 0 and not has_live_push:
+                    severity = "warning"
+                    event_name = "historical.bars.unavailable"
+                elif historical_count <= 0:
+                    severity = "warning"
+                    event_name = "historical.bars.unavailable"
+                elif not has_live_push:
+                    event_name = "historical.bars.loaded"
+            reason = self._describe_subscription_health_reason(
+                binding=binding,
+                snapshot=snapshot,
+                historical_count=historical_count,
+                has_live_push=has_live_push,
+                sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
+            )
+            summaries.append(
+                {
+                    "id": deployment_id * 1_000_000_000 + 100_000 + index,
+                    "package_id": int(deployment.get("package_id") or 0) or None,
+                    "version_id": int(deployment.get("version_id") or 0) or None,
+                    "deployment_id": deployment_id,
+                    "run_id": deployment.get("run_id"),
+                    "event_scope": "runtime",
+                    "event_type": "subscription",
+                    "event_name": event_name,
+                    "trace_type": "subscription_state",
+                    "trace_id": f"{deployment_id}:{canonical_id or requested_subscription_id or 'subscription'}:state",
+                    "node_id": None,
+                    "order_id": None,
+                    "position_group_id": None,
+                    "correlation_id": None,
+                    "severity": severity,
+                    "payload": {
+                        "subscriptionId": canonical_id,
+                        "requestedSubscriptionId": requested_subscription_id,
+                        "symbol": symbol or None,
+                        "stream": stream or None,
+                        "timeframe": timeframe,
+                        "historyLookback": binding.get("historyLookback"),
+                        "historicalBarCount": historical_count,
+                        "firstBarAt": historical_bars[0].get("timestamp") if historical_bars else None,
+                        "lastBarAt": historical_bars[-1].get("timestamp") if historical_bars else None,
+                        "subscribedAt": subscribed_at.isoformat() if subscribed_at else None,
+                        "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
+                        "status": "active" if has_live_push else "idle",
+                        "reason": reason,
+                    },
+                    "occurred_at": occurred_at.isoformat(),
+                }
+            )
+        return summaries
+
     async def get_runtime_log_groups(
         self,
         deployment_id: int,
@@ -2314,6 +2740,11 @@ class StrategySpecService:
             raise KeyError(deployment_id)
         if str(deployment["status"]) == "running":
             deployment = await self._ensure_runtime_projection(deployment)
+        subscription_snapshots = (
+            await self._load_market_data_subscription_snapshots()
+            if str(deployment.get("status") or "") == "running"
+            else {}
+        )
 
         group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
         subscription_rows, deployment_rows, runtime_rows, signal_rows, risk_rows, order_rows = (
@@ -2350,13 +2781,35 @@ class StrategySpecService:
                 ),
             )
         )
+        live_subscription_rows = self._build_live_subscription_summaries(
+            deployment,
+            snapshots=subscription_snapshots,
+        )
+        if live_subscription_rows:
+            subscription_rows = self._sort_runtime_events_desc(
+                [*live_subscription_rows, *subscription_rows]
+            )
 
         processing_rows = self._sort_runtime_events_desc(
             [
                 *[row for row in deployment_rows if not self._is_runtime_heartbeat_event(row)],
                 *runtime_rows,
             ]
-        )[:normalized_limit]
+        )
+        if str(deployment.get("status") or "") == "running":
+            latest_processing_at = None
+            if processing_rows:
+                latest_processing_at = self._parse_datetime(processing_rows[0].get("occurred_at"))
+            latest_heartbeat_at = self._parse_datetime(deployment.get("last_heartbeat_at"))
+            if latest_heartbeat_at is not None and (
+                latest_processing_at is None or latest_heartbeat_at > latest_processing_at
+            ):
+                running_summary = self._build_running_processing_summary(deployment)
+                if running_summary is not None:
+                    processing_rows = self._sort_runtime_events_desc(
+                        [running_summary, *processing_rows]
+                    )
+        processing_rows = processing_rows[:normalized_limit]
 
         return StrategySpecRuntimeLogGroupsResponse(
             subscription=[
