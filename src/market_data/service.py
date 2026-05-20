@@ -3524,13 +3524,14 @@ class MarketDataService:
         historical_timeout = float(
             getattr(self.settings, "ib_historical_timeout_seconds", 0.0) or 0.0
         )
+        if historical_timeout > 0:
+            return max(15.0, historical_timeout)
         watchdog_timeout = float(
             getattr(self.settings, "stream_watchdog_timeout", 0.0) or 0.0
         )
-        candidates = [value for value in (historical_timeout, watchdog_timeout) if value > 0]
-        if not candidates:
-            return 30.0
-        return max(15.0, min(candidates))
+        if watchdog_timeout > 0:
+            return max(15.0, watchdog_timeout)
+        return 30.0
 
     def _ensure_bootstrap_task(
         self,

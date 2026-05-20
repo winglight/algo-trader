@@ -2141,11 +2141,7 @@ class StrategyMarketDataCoordinator:
             timestamp = datetime.now(timezone.utc)
             for key, refreshed, desired_streams, failure_reason in refresh_results:
                 if refreshed:
-                    state = self._subscription_counts.get(key)
-                    if state is not None:
-                        state.active_streams = desired_streams
                     self._record_refresh_locked(strategy_id, timestamp)
-                    self._record_success_locked(strategy_id, timestamp)
                 else:
                     reason = failure_reason or "market_data_refresh_failed"
                     self._record_failure_locked(
@@ -2316,6 +2312,7 @@ class StrategyMarketDataCoordinator:
         strategy_id: str | None = None,
         *,
         lock_timeout: float | None = None,
+        force_restart: bool = False,
     ) -> tuple[bool, str | None]:
         client = self._reconciliation_client
         if client is None:
@@ -2389,7 +2386,7 @@ class StrategyMarketDataCoordinator:
             channels=channels,
             metadata=metadata_payload,
             bar_timeframe=timeframe,
-            force_restart=True,
+            force_restart=force_restart,
         )
 
         policy = RetryPolicy()
@@ -2690,9 +2687,6 @@ class StrategyMarketDataCoordinator:
             if not refreshed_ok:
                 continue
             async with self._lock:
-                state = self._subscription_counts.get(key)
-                if state is not None:
-                    state.active_streams = expected_streams
                 timestamp = datetime.now(timezone.utc)
                 for sid in strategies:
                     self._record_refresh_locked(sid, timestamp)
@@ -6646,7 +6640,9 @@ class StrategyServiceResources:
                         strategy_id=str(identifier),
                         max_position=None,
                         max_trade_quantity=None,
-                        max_unrealized_loss=200.0,
+                        # Asset-level unrealized loss / loss-duration exit handling
+                        # belongs to Risk Service Exit Engine, not strategy-local risk.
+                        max_unrealized_loss=None,
                         allow_add_ons=True,
                         stop_timeout=None,
                         stop_reason="strategy_risk_timeout",

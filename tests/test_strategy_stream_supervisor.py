@@ -219,6 +219,32 @@ async def test_stream_supervisor_reensure_still_ensures_when_release_returns_fal
 
 
 @pytest.mark.asyncio
+async def test_stream_supervisor_subscription_refresh_requires_followup_verification() -> None:
+    strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
+    telemetry = MagicMock()
+    coordinator = MagicMock()
+    coordinator.refresh_subscription_async = AsyncMock(
+        return_value={"refreshed": True, "pending": False, "reason": None}
+    )
+
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+
+    runner = MagicMock()
+    supervisor = StrategyStreamSupervisor(resources, runner)
+
+    ok, reason = await supervisor._perform_action(
+        strategy,
+        {"bar"},
+        "subscription_refresh",
+    )
+
+    assert ok is False
+    assert reason == "subscription_refresh_pending_verification"
+
+
+@pytest.mark.asyncio
 async def test_stream_supervisor_reensure_ignores_transient_market_data_health_failure() -> None:
     strategy = SimpleNamespace(name="TestStrategy", active=True, strategy_type=None)
     telemetry = MagicMock()

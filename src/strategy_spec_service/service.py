@@ -2274,7 +2274,7 @@ class StrategySpecService:
     def _sort_runtime_events_desc(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         def sort_key(item: Mapping[str, Any]) -> tuple[float, int]:
             occurred_at = item.get("occurred_at")
-            parsed = datetime.min.replace(tzinfo=timezone.utc)
+            parsed = datetime.fromtimestamp(0, tz=timezone.utc)
             if isinstance(occurred_at, str) and occurred_at.strip():
                 maybe_parsed = StrategySpecService._parse_datetime(occurred_at)
                 if maybe_parsed is not None:
@@ -2282,6 +2282,25 @@ class StrategySpecService:
             return (parsed.timestamp(), int(item.get("id") or 0))
 
         return sorted(events, key=sort_key, reverse=True)
+
+    @staticmethod
+    def _parse_datetime(value: object) -> datetime | None:
+        if value is None:
+            return None
+        if isinstance(value, datetime):
+            parsed = value
+        else:
+            text = str(value).strip()
+            if not text:
+                return None
+            normalized = text.replace("Z", "+00:00")
+            try:
+                parsed = datetime.fromisoformat(normalized)
+            except ValueError:
+                return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
 
     async def get_runtime_log_groups(
         self,

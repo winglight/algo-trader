@@ -2,6 +2,7 @@ import asyncio
 import sys
 import threading
 import types
+from datetime import datetime, timezone
 import pytest
 
 # Avoid circular imports during test collection by stubbing heavy runtime modules
@@ -132,6 +133,47 @@ async def test_refresh_subscription_falls_back_to_requested_streams_when_counts_
     assert capture.last_request is not None
     assert capture.last_request.enable_bars is True
     assert capture.last_request.bar_timeframe == "bar_1m"
+    assert capture.last_request.force_restart is False
+
+
+@pytest.mark.asyncio
+async def test_refresh_subscription_records_refresh_without_marking_recovered():
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    coord = StrategyMarketDataCoordinator(
+        bootstrapper,
+        owner_id="test-owner",
+        throttles={"bar": 1.0},
+    )
+    capture = _CaptureRefreshClient()
+    coord._reconciliation_client = capture
+
+    strategy_id = "s-1"
+    demand = StrategySubscriptionDemand(
+        symbol="MNQ",
+        timeframe="bar_1m",
+        streams=frozenset({"bar"}),
+        channels={"bar": "market.bar-MNQ-1m"},
+    )
+    key = ("MNQ", "bar_1m")
+    coord._strategy_targets[strategy_id] = {key: demand}
+    coord._subscription_counts[key] = StrategyMarketDataCoordinator._SubscriptionState(
+        total=1,
+        stream_counts={"bar": 1},
+        active_streams=frozenset({"bar"}),
+        channels={"bar": "market.bar-MNQ-1m"},
+        subscription_id="sub-1",
+    )
+    existing_success = datetime.now(timezone.utc)
+    health = coord._get_or_create_health(strategy_id)
+    health.last_success_at = existing_success
+    health.last_failure_reason = "bar_stream_stale"
+
+    refreshed = await coord.refresh_subscription(strategy_id)
+
+    assert refreshed is True
+    assert health.last_refresh_at is not None
+    assert health.last_success_at == existing_success
+    assert health.last_failure_reason == "bar_stream_stale"
 
 
 @pytest.mark.asyncio
@@ -174,6 +216,7 @@ async def test_reconcile_once_refreshes_missing_ticker_stream() -> None:
     assert capture.start_calls == 1
     assert capture.last_request is not None
     assert capture.last_request.enable_ticker is True
+    assert capture.last_request.force_restart is False
 
 
 def test_ensure_targets_lock_is_shared_across_event_loops():
@@ -204,37 +247,6 @@ def test_ensure_targets_lock_is_shared_across_event_loops():
         streams=frozenset({"bar"}),
         channels={"bar": "market.bar-MNQ-1m"},
     )
-
-
-def test_clone_subscriber_entry_normalises_timestamps_and_timeframe() -> None:
-    payload = {
-        "ownerId": "strategy-service",
-        "source": "Mrs",
-        "pushedAt": "2026-05-01T10:42:06.039792+00:00",
-        "subscribedAt": "2026-05-01T10:23:07.339758+00:00",
-        "bar_timeframe": "bar_5m",
-    }
-    cloned = StrategyMarketDataCoordinator._clone_subscriber_entry(payload)
-    assert cloned.get("owner_id") == "strategy-service"
-    assert cloned.get("pushed_at") == payload["pushedAt"]
-    assert cloned.get("subscribed_at") == payload["subscribedAt"]
-    assert cloned.get("timeframe") == "bar_5m"
-
-    payload = {
-        "owner_id": "strategy-service",
-        "source": "Mrs",
-        "attachments": [
-            {
-                "pushed_at": "2026-05-01T10:42:06.039792+00:00",
-                "subscribed_at": "2026-05-01T10:23:07.339758+00:00",
-                "metadata": {"timeframe": "bar_5m"},
-            }
-        ],
-    }
-    cloned = StrategyMarketDataCoordinator._clone_subscriber_entry(payload)
-    assert cloned.get("timeframe") == "bar_5m"
-    assert cloned.get("pushed_at") == "2026-05-01T10:42:06.039792+00:00"
-    assert cloned.get("subscribed_at") == "2026-05-01T10:23:07.339758+00:00"
 
     first_result: dict[str, object] = {}
     second_result: dict[str, object] = {}
@@ -272,6 +284,37 @@ def test_clone_subscriber_entry_normalises_timestamps_and_timeframe() -> None:
     assert first_result.get("value") is True
     assert "error" not in second_result
     assert second_result.get("value") is False
+
+
+def test_clone_subscriber_entry_normalises_timestamps_and_timeframe() -> None:
+    payload = {
+        "ownerId": "strategy-service",
+        "source": "Mrs",
+        "pushedAt": "2026-05-01T10:42:06.039792+00:00",
+        "subscribedAt": "2026-05-01T10:23:07.339758+00:00",
+        "bar_timeframe": "bar_5m",
+    }
+    cloned = StrategyMarketDataCoordinator._clone_subscriber_entry(payload)
+    assert cloned.get("owner_id") == "strategy-service"
+    assert cloned.get("pushed_at") == payload["pushedAt"]
+    assert cloned.get("subscribed_at") == payload["subscribedAt"]
+    assert cloned.get("timeframe") == "bar_5m"
+
+    payload = {
+        "owner_id": "strategy-service",
+        "source": "Mrs",
+        "attachments": [
+            {
+                "pushed_at": "2026-05-01T10:42:06.039792+00:00",
+                "subscribed_at": "2026-05-01T10:23:07.339758+00:00",
+                "metadata": {"timeframe": "bar_5m"},
+            }
+        ],
+    }
+    cloned = StrategyMarketDataCoordinator._clone_subscriber_entry(payload)
+    assert cloned.get("timeframe") == "bar_5m"
+    assert cloned.get("pushed_at") == "2026-05-01T10:42:06.039792+00:00"
+    assert cloned.get("subscribed_at") == "2026-05-01T10:23:07.339758+00:00"
 
 
 def test_news_llm_trade_strategy_preserves_news_signal_stream_identity():
