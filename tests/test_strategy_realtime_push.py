@@ -1,10 +1,11 @@
 import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from src.risk.strategy_manager import StrategyRiskConfig, StrategyRiskManager
 from src.strategy.orders_client import OrdersEventBridge
 from src.strategy.repository import StrategyRiskSettingsRecord
-from src.strategy.resources import _record_to_risk_config
+from src.strategy.resources import StrategyServiceResources, _record_to_risk_config
 import src.risk.strategy_manager as strategy_manager_module
 
 
@@ -81,6 +82,55 @@ def test_strategy_risk_settings_no_longer_map_loss_controls_to_strategy_manager(
     assert config.max_position == 3.0
     assert config.max_trade_quantity == 3.0
     assert config.allow_add_ons is False
+    assert config.max_unrealized_loss is None
+    assert config.stop_timeout is None
+
+
+def test_refresh_risk_settings_does_not_default_unrealized_loss_to_strategy_manager(
+    monkeypatch,
+) -> None:
+    class _FakeManager:
+        def iter_strategies(self):
+            return [
+                SimpleNamespace(
+                    name="trend-coded-signal",
+                    active=True,
+                    runtime_config=SimpleNamespace(schedule=None),
+                )
+            ]
+
+    class _FakeRiskRepository:
+        async def list(self):
+            return []
+
+    resources = StrategyServiceResources(
+        manager=_FakeManager(),  # type: ignore[arg-type]
+        risk_repository=_FakeRiskRepository(),  # type: ignore[arg-type]
+        risk_manager=StrategyRiskManager(),
+    )
+    monkeypatch.setattr(
+        StrategyServiceResources,
+        "_resolve_strategy_risk_identifier",
+        lambda self, strategy: 22,
+    )
+    monkeypatch.setattr(
+        StrategyServiceResources,
+        "_refresh_risk_symbol_index",
+        lambda self: None,
+    )
+
+    async def _noop_retry(self) -> None:
+        return None
+
+    monkeypatch.setattr(
+        StrategyServiceResources,
+        "_maybe_retry_position_subscriber",
+        _noop_retry,
+    )
+
+    asyncio.run(resources.refresh_risk_settings())
+
+    config = resources.risk_manager._configs[22]
     assert config.max_unrealized_loss is None
     assert config.stop_timeout is None
 

@@ -13,6 +13,17 @@ from src.market_data.config import MarketDataServiceSettings, MarketDataSubscrip
 from src.market_data.service import MarketDataService, SubscriptionFeatureState
 
 
+def test_bootstrap_history_timeout_prefers_historical_timeout_over_watchdog() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            ib_historical_timeout_seconds=180.0,
+            stream_watchdog_timeout=30.0,
+        )
+    )
+
+    assert service._bootstrap_history_timeout_seconds() == 180.0
+
+
 @pytest.mark.asyncio
 async def test_restart_stream_does_not_mark_push_without_new_data(monkeypatch) -> None:
     service = MarketDataService(MarketDataServiceSettings())

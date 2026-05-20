@@ -633,8 +633,9 @@ class StrategyStreamSupervisor:
                 LOGGER.exception("Subscription refresh failed for %s", strategy.name)
                 return False, "market_data_refresh_failed"
             if result.get("refreshed"):
-                self._log_recovery_event(strategy, action, streams, None)
-                return True, None
+                reason = "subscription_refresh_pending_verification"
+                self._log_recovery_event(strategy, action, streams, reason)
+                return False, reason
             reason = result.get("reason") or "market_data_refresh_failed"
             self._log_recovery_event(strategy, action, streams, reason)
             return False, reason
