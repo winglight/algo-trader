@@ -23,6 +23,7 @@ import {
   type StudioAgentSession
 } from '@services/agentsApi';
 import {
+  checkRuntimeCompatibility,
   buildReleaseBundleUrl,
   compareReleaseVersions,
   createWorkflow,
@@ -38,9 +39,14 @@ import {
   fetchPresetDetail,
   fetchPresets,
   fetchReleaseBundle,
+  fetchReleasePackageDetail,
   fetchReleasePackages,
+  fetchLatestReleaseVersion,
   fetchReleaseVersions,
+  fetchRuntimeProfiles,
   fetchRuntimeSummary,
+  fetchStudioRiskSpecSummary,
+  fetchStudioSimulationTemplates,
   fetchSpecDeployments,
   fetchSpecSummary,
   fetchStageJob,
@@ -68,11 +74,15 @@ import {
   type StudioPresetValidateResponse,
   type StudioReleaseCompareResponse,
   type StudioReleaseBundle,
+  type StudioReleasePackageDetailResponse,
   type StudioReleasePackageSummary,
   type StudioReleaseVersionSummary,
+  type StudioRuntimeProfile,
+  type StudioCompatibilityCheckResponse,
   type StudioSubscriptionTargetDefinition,
   type StudioRuntimeSummaryResponse,
   type StudioSpecDeploymentRecord,
+  type StudioSimulationTemplate,
   type StudioSpecSummaryResponse,
   type StudioStageJobStatusResponse,
   type StudioWorkflowBindingResolutionResponse,
@@ -84,7 +94,8 @@ import {
   type StudioWorkflowRunState,
   type StudioWorkflowSummary,
   type StudioWorkflowValidateResponse,
-  type StudioWorkspaceDetail
+  type StudioWorkspaceDetail,
+  type StudioRiskSpecSummaryResponse
 } from '@services/studioApi';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
@@ -635,15 +646,22 @@ function StudioWorkbenchPage() {
 
   const [releasePackages, setReleasePackages] = useState<StudioReleasePackageSummary[]>([]);
   const [selectedPackageKey, setSelectedPackageKey] = useState<string | null>(null);
+  const [releasePackageDetail, setReleasePackageDetail] = useState<StudioReleasePackageDetailResponse | null>(null);
+  const [latestReleaseVersion, setLatestReleaseVersion] = useState<StudioReleaseVersionSummary | null>(null);
   const [releaseVersions, setReleaseVersions] = useState<StudioReleaseVersionSummary[]>([]);
   const [selectedVersionLabel, setSelectedVersionLabel] = useState<string | null>(null);
   const [releaseBundle, setReleaseBundle] = useState<StudioReleaseBundle | null>(null);
   const [compareLeftVersionLabel, setCompareLeftVersionLabel] = useState<string | null>(null);
   const [compareRightVersionLabel, setCompareRightVersionLabel] = useState<string | null>(null);
   const [releaseCompareResult, setReleaseCompareResult] = useState<StudioReleaseCompareResponse | null>(null);
+  const [runtimeProfiles, setRuntimeProfiles] = useState<StudioRuntimeProfile[]>([]);
+  const [selectedRuntimeProfileKey, setSelectedRuntimeProfileKey] = useState<string>('algo-trader-local-default');
+  const [compatibilityResult, setCompatibilityResult] = useState<StudioCompatibilityCheckResponse | null>(null);
 
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
   const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
+  const [riskSpecSummary, setRiskSpecSummary] = useState<StudioRiskSpecSummaryResponse | null>(null);
+  const [simulationTemplates, setSimulationTemplates] = useState<StudioSimulationTemplate[]>([]);
   const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
@@ -719,6 +737,10 @@ function StudioWorkbenchPage() {
     () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
     [nodeRegistry, selectedEditorNode]
   );
+  const selectedRuntimeProfile = useMemo(
+    () => runtimeProfiles.find((item) => item.profileKey === selectedRuntimeProfileKey) ?? runtimeProfiles[0] ?? null,
+    [runtimeProfiles, selectedRuntimeProfileKey]
+  );
   const selectedReleaseMetadata = releaseBundle?.releaseMetadata ?? null;
   const selectedStageState = stageJobs[selectedStageId];
   const groupedNodeRegistry = useMemo(() => {
@@ -788,12 +810,13 @@ function StudioWorkbenchPage() {
   }, []);
 
   const refreshBase = useCallback(async () => {
-    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse] = await Promise.all([
+    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
       fetchActiveWorkspace(),
       fetchWorkflows(),
       fetchPresets(),
       fetchReleasePackages(),
-      fetchNodeRegistry()
+      fetchNodeRegistry(),
+      fetchRuntimeProfiles()
     ]);
 
     const effectiveWorkspace = workspaceResponse.workspace;
@@ -819,6 +842,7 @@ function StudioWorkbenchPage() {
     setWorkflows(scopedWorkflows);
     setPresets(presetResponse.items);
     setReleasePackages(releaseResponse.items);
+    setRuntimeProfiles(runtimeProfileResponse.items);
     setNodeRegistry(registryResponse.items);
     nodeRegistryRef.current = registryResponse.items;
     setSpecSummary(specResponse);
@@ -826,6 +850,11 @@ function StudioWorkbenchPage() {
     setRuntimeSummary(runtimeResponse);
     setSelectedPresetId((previous) =>
       presetResponse.items.some((item) => item.presetId === previous) ? previous : presetResponse.items[0]?.presetId ?? null
+    );
+    setSelectedRuntimeProfileKey((previous) =>
+      runtimeProfileResponse.items.some((item) => item.profileKey === previous)
+        ? previous
+        : runtimeProfileResponse.items[0]?.profileKey ?? 'algo-trader-local-default'
     );
     setSelectedWorkflowId(effectiveWorkflowId);
   }, [selectedWorkflowId]);
@@ -888,6 +917,70 @@ function StudioWorkbenchPage() {
       cancelled = true;
     };
   }, [selectedWorkflowId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSupportSpecs = async () => {
+      if (!workflowDraft) {
+        setRiskSpecSummary(null);
+        setSimulationTemplates([]);
+        return;
+      }
+      try {
+        const [riskResponse, simulationResponse] = await Promise.all([
+          fetchStudioRiskSpecSummary({ symbol: workflowDraft.executionProfile.symbol ?? null }),
+          fetchStudioSimulationTemplates()
+        ]);
+        if (cancelled) {
+          return;
+        }
+        setRiskSpecSummary(riskResponse);
+        setSimulationTemplates(Array.isArray(simulationResponse) ? simulationResponse : []);
+      } catch {
+        if (!cancelled) {
+          setRiskSpecSummary(null);
+          setSimulationTemplates([]);
+        }
+      }
+    };
+    void loadSupportSpecs();
+    return () => {
+      cancelled = true;
+    };
+  }, [workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadPackageDetail = async () => {
+      const packageKey = selectedPackageKey ?? defaultPackageKey;
+      if (!packageKey) {
+        setReleasePackageDetail(null);
+        setLatestReleaseVersion(null);
+        return;
+      }
+      try {
+        const [packageResponse, latestResponse] = await Promise.all([
+          fetchReleasePackageDetail(packageKey),
+          fetchLatestReleaseVersion(packageKey)
+        ]);
+        if (cancelled) {
+          return;
+        }
+        setReleasePackageDetail(packageResponse);
+        setLatestReleaseVersion(latestResponse);
+      } catch (loadError) {
+        if (!cancelled) {
+          setReleasePackageDetail(null);
+          setLatestReleaseVersion(null);
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load release feed metadata');
+        }
+      }
+    };
+    void loadPackageDetail();
+    return () => {
+      cancelled = true;
+    };
+  }, [defaultPackageKey, selectedPackageKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1012,6 +1105,10 @@ function StudioWorkbenchPage() {
       cancelled = true;
     };
   }, [selectedPresetId]);
+
+  useEffect(() => {
+    setCompatibilityResult(null);
+  }, [selectedRuntimeProfileKey, selectedWorkflowId, workflowDraft]);
 
   useEffect(() => {
     if (!selectedEditorNode) {
@@ -1548,13 +1645,43 @@ function StudioWorkbenchPage() {
     }
   };
 
+  const handleCheckCompatibility = async (): Promise<StudioCompatibilityCheckResponse | null> => {
+    if (!selectedWorkflowId) {
+      return null;
+    }
+    try {
+      const response = await checkRuntimeCompatibility({
+        workflowId: selectedWorkflowId,
+        runtimeProfileKey: selectedRuntimeProfileKey || null
+      });
+      setCompatibilityResult(response);
+      return response;
+    } catch (compatibilityError) {
+      setCompatibilityResult(null);
+      setError(compatibilityError instanceof Error ? compatibilityError.message : 'Failed to check runtime compatibility');
+      return null;
+    }
+  };
+
   const handleDeploy = async () => {
+    if (!selectedWorkflowId) {
+      return;
+    }
     setDeploying(true);
     setError(null);
     try {
+      const compatibility = await handleCheckCompatibility();
+      if (!compatibility) {
+        return;
+      }
+      if (!compatibility.compatible) {
+        setError(`Runtime compatibility check failed: ${compatibility.issues.join('; ')}`);
+        return;
+      }
       await deploySpec({
         workflowId: selectedWorkflowId,
-        changeNote: deployNote.trim() || null
+        changeNote: deployNote.trim() || null,
+        runtimeProfileKey: selectedRuntimeProfileKey || null
       });
       setDeployNote('');
       await refreshBase();
@@ -1847,7 +1974,7 @@ function StudioWorkbenchPage() {
       summary: [
         `Type: ${String(currentRiskSpec.type || 'NON_OPTION_RISK_SPEC')}`,
         `Max daily loss: ${summarizeValue(currentRiskSpec.maxDailyLoss ?? (currentRiskSpec.lossLimits as Record<string, unknown> | undefined)?.maxDailyLoss)}`,
-        `Open positions: ${summarizeValue(currentRiskSpec.maxOpenPositions ?? (currentRiskSpec.positionLimits as Record<string, unknown> | undefined)?.maxLong)}`
+        `Rules available: ${riskSpecSummary ? riskSpecSummary.strategyRules.length + riskSpecSummary.assetRules.length + riskSpecSummary.globalRules.length : 0}`
       ]
     },
     {
@@ -1857,7 +1984,7 @@ function StudioWorkbenchPage() {
       summary: [
         `Scope: ${summarizeValue(currentEeSpec.scope ?? 'STRATEGY_POSITION')}`,
         `Template: ${summarizeValue((Array.isArray(currentEeSpec.templates) ? currentEeSpec.templates[0] : null) && (currentEeSpec.templates as Array<Record<string, unknown>>)[0]?.templateId)}`,
-        `Reverse signal: ${summarizeValue(currentEeSpec.reverseSignalPolicy ?? 'disabled')}`
+        `Exit templates: ${riskSpecSummary?.exitTemplates.length ?? 0}`
       ]
     },
     {
@@ -1877,7 +2004,8 @@ function StudioWorkbenchPage() {
       summary: [
         `Enabled: ${summarizeValue(currentSimulationSpec.enabled ?? false)}`,
         `Profile: ${summarizeValue(currentSimulationSpec.defaultProfileId)}`,
-        `Profiles: ${Array.isArray(currentSimulationSpec.profiles) ? `${currentSimulationSpec.profiles.length} configured` : '0 configured'}`
+        `Profiles: ${Array.isArray(currentSimulationSpec.profiles) ? `${currentSimulationSpec.profiles.length} configured` : '0 configured'}`,
+        `Backend templates: ${simulationTemplates.length}`
       ]
     }
   ];
@@ -1929,6 +2057,28 @@ function StudioWorkbenchPage() {
           {specEditorKind === 'risk' ? (
             <>
               <div className={styles.cardActions}>
+                {(riskSpecSummary?.strategyRules ?? []).slice(0, 2).map((rule) => (
+                  <button
+                    key={rule.ruleId}
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          id: rule.ruleId,
+                          type: rule.ruleType,
+                          scope: rule.scope,
+                          symbol: rule.symbol,
+                          enabled: rule.enabled,
+                          notes: rule.notes,
+                          ...rule.config
+                        })
+                      )
+                    }
+                  >
+                    {rule.ruleType}
+                  </button>
+                ))}
                 <button
                   type="button"
                   className={styles.secondaryButton}
@@ -2028,6 +2178,32 @@ function StudioWorkbenchPage() {
           {specEditorKind === 'ee' ? (
             <>
               <div className={styles.cardActions}>
+                {(riskSpecSummary?.exitTemplates ?? []).slice(0, 2).map((rule) => (
+                  <button
+                    key={rule.ruleId}
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          id: `ee_spec.${rule.ruleId}`,
+                          type: 'NON_OPTION_EE_SPEC',
+                          scope: 'STRATEGY_POSITION',
+                          sourceRuleId: rule.ruleId,
+                          sourceRuleType: rule.ruleType,
+                          templates: [
+                            {
+                              templateId: rule.ruleType,
+                              params: rule.config
+                            }
+                          ]
+                        })
+                      )
+                    }
+                  >
+                    {rule.ruleType}
+                  </button>
+                ))}
                 <button
                   type="button"
                   className={styles.secondaryButton}
@@ -2286,6 +2462,25 @@ function StudioWorkbenchPage() {
           {specEditorKind === 'simulation' ? (
             <>
               <div className={styles.cardActions}>
+                {simulationTemplates.slice(0, 3).map((template) => (
+                  <button
+                    key={template.template_id}
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          enabled: template.enabled,
+                          templateId: template.template_id,
+                          name: template.name,
+                          ...template.config
+                        })
+                      )
+                    }
+                  >
+                    {template.name}
+                  </button>
+                ))}
                 <button
                   type="button"
                   className={styles.secondaryButton}
@@ -2452,7 +2647,42 @@ function StudioWorkbenchPage() {
           className={styles.formInput}
           placeholder="Release note"
         />
+        <select
+          value={selectedRuntimeProfile?.profileKey ?? ''}
+          onChange={(event) => setSelectedRuntimeProfileKey(event.target.value)}
+          className={styles.formInput}
+        >
+          {runtimeProfiles.map((item) => (
+            <option key={item.profileKey} value={item.profileKey}>
+              {item.profileKey} / {item.runtimeFamily} {item.runtimeVersion}
+            </option>
+          ))}
+        </select>
+        <button type="button" className={styles.secondaryButton} onClick={() => void handleCheckCompatibility()}>
+          Check Compatibility
+        </button>
       </div>
+      {compatibilityResult ? (
+        <div className={styles.summaryCardGrid}>
+          <div className={styles.summaryCard}>
+            <div className={styles.summaryCardHeader}>
+              <span className={styles.sectionEyebrow}>Runtime Gate</span>
+              <span className={styles.badge}>{compatibilityResult.compatible ? 'Compatible' : 'Blocked'}</span>
+            </div>
+            <div className={styles.summaryCardBody}>
+              <div>{compatibilityResult.runtimeProfile.profileKey}</div>
+              <div>{compatibilityResult.runtimeProfile.runtimeFamily} / {compatibilityResult.runtimeProfile.runtimeVersion}</div>
+              <div>Issues: {compatibilityResult.issues.length} / Warnings: {compatibilityResult.warnings.length}</div>
+              {compatibilityResult.issues.length ? (
+                <pre>{compatibilityResult.issues.join('\n')}</pre>
+              ) : null}
+              {compatibilityResult.warnings.length ? (
+                <pre>{compatibilityResult.warnings.join('\n')}</pre>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
       <div className={styles.configStrip}>
         {runtimeConfigCards.map((item) => (
           <div key={item.kind} className={styles.configBlockCard}>
@@ -3735,18 +3965,22 @@ function StudioWorkbenchPage() {
           </div>
           <div className={styles.card}>
             <div className={styles.dataList}>
-              <div className={styles.dataRow}><span>Version</span><strong>{selectedReleaseVersion?.versionLabel ?? '—'}</strong></div>
-              <div className={styles.dataRow}><span>Schema</span><strong>{selectedReleaseVersion?.schemaVersion ?? '—'}</strong></div>
-              <div className={styles.dataRow}><span>Hash</span><strong>{compactHash(selectedReleaseVersion?.specHash ?? null)}</strong></div>
-              <div className={styles.dataRow}><span>Published</span><strong>{formatTime(selectedReleaseVersion?.publishedAt)}</strong></div>
-              <div className={styles.dataRow}><span>Workflow</span><strong>{selectedReleaseVersion?.workflowName ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Latest</span><strong>{latestReleaseVersion?.versionLabel ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Selected</span><strong>{selectedReleaseVersion?.versionLabel ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Versions</span><strong>{releasePackageDetail?.versionCount ?? selectedReleasePackage?.releaseCount ?? 0}</strong></div>
+              <div className={styles.dataRow}><span>Schema</span><strong>{selectedReleaseVersion?.schemaVersion ?? latestReleaseVersion?.schemaVersion ?? '—'}</strong></div>
+              <div className={styles.dataRow}><span>Hash</span><strong>{compactHash(selectedReleaseVersion?.specHash ?? latestReleaseVersion?.specHash ?? null)}</strong></div>
+              <div className={styles.dataRow}><span>Published</span><strong>{formatTime(selectedReleaseVersion?.publishedAt ?? latestReleaseVersion?.publishedAt ?? null)}</strong></div>
               <div className={styles.dataRow}><span>Compiler</span><strong>{selectedReleaseMetadata?.compilerVersion ?? '—'}</strong></div>
             </div>
-            {selectedReleaseVersion ? (
+            {selectedReleaseVersion || latestReleaseVersion ? (
               <div className={styles.cardActions}>
                 <a
                   className={styles.primaryButton}
-                  href={buildReleaseBundleUrl(selectedReleaseVersion.packageKey, selectedReleaseVersion.versionLabel)}
+                  href={buildReleaseBundleUrl(
+                    (selectedReleaseVersion ?? latestReleaseVersion)?.packageKey ?? '',
+                    (selectedReleaseVersion ?? latestReleaseVersion)?.versionLabel ?? ''
+                  )}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -3754,6 +3988,30 @@ function StudioWorkbenchPage() {
                 </a>
               </div>
             ) : null}
+          </div>
+          <div className={styles.card}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Release Feed</div>
+                <h3 className={styles.sectionTitle}>Manual Update Metadata</h3>
+              </div>
+            </div>
+            {releasePackageDetail && latestReleaseVersion ? (
+              <>
+                <div className={styles.dataList}>
+                  <div className={styles.dataRow}><span>Package Key</span><strong>{releasePackageDetail.package.packageKey}</strong></div>
+                  <div className={styles.dataRow}><span>Latest Version</span><strong>{latestReleaseVersion.versionLabel}</strong></div>
+                  <div className={styles.dataRow}><span>Published</span><strong>{formatTime(latestReleaseVersion.publishedAt)}</strong></div>
+                  <div className={styles.dataRow}><span>Release Notes</span><strong>{latestReleaseVersion.releaseNotes ?? '—'}</strong></div>
+                  <div className={styles.dataRow}><span>Download URL</span><strong>{latestReleaseVersion.bundleDownloadUrl ?? latestReleaseVersion.downloadUrl ?? '—'}</strong></div>
+                </div>
+                <div className={styles.previewBlock}>
+                  <pre>{formatJson({ package: releasePackageDetail.package, latestVersion: latestReleaseVersion })}</pre>
+                </div>
+              </>
+            ) : (
+              <div className={styles.empty}>Release feed metadata is unavailable.</div>
+            )}
           </div>
           <div className={styles.card}>
             <div className={styles.sectionHeader}>

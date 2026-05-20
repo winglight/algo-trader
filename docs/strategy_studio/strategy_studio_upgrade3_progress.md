@@ -376,19 +376,20 @@
 
 ## 7. 结论
 
-截至 2026-05-19，Upgrade3 的真实状态应定义为：
+截至 2026-05-20，Upgrade3 的真实状态应定义为：
 
 - “Studio 已有独立运行骨架，preset CRUD、workflow 编辑、基础 release/runtime 展示可用”
-- 但“完整的 SPEC V2 Package Designer、preset/workflow 同步体系、runtime specs 编辑体系、agent 驱动生成与修改体系”仍未完成
+- P3 中要求的 V2 agent 修改链路、release feed、bundle export、runtime profile compatibility 主路径现已补齐
+- 但“完整的 SPEC V2 Package Designer、preset/workflow 同步体系、runtime specs 设计器化、package/version/import 正式模型”仍未完成
 
 因此当前最准确的判断是：
 
-- 已完成：基础产品壳和部分工作流
-- 未完成：Upgrade3 的核心产品模型与关键能力
+- 已完成：基础产品壳、workflow 详情编辑重构、V2 agent 修改、P3 release/bundle/compatibility 主路径
+- 未完成：Upgrade3 的 package/version/import 正式产品模型与剩余关键能力
 
-如果继续推进，下一阶段不应再把重点放在 compatibility 之类的旧语义上，而应集中在：
+如果继续推进，下一阶段应集中在：
 
-1. 基础设置与 spec 编辑面
-2. preset/workflow/package/version 的正式对象关系
-3. agent 生成与 agent 修改
-4. preview/simulation/release/runtime 的完整闭环
+1. package/version/import/registry 的正式一等对象
+2. preview/simulation/package lineage 的完整闭环
+3. workflow designer 中的 config 节点化编辑
+4. 本地安装与云端 release 的双向产品链路

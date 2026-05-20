@@ -85,6 +85,7 @@ from .schemas import (
     StrategyStudioRuntimeSummaryResponse,
     StrategyStudioCompatibilityCheckRequest,
     StrategyStudioCompatibilityCheckResponse,
+    StrategyStudioReleasePackageDetailResponse,
     StrategyStudioReleasePackageListResponse,
     StrategyStudioReleasePackageSummary,
     StrategyStudioReleaseCompareResponse,
@@ -2388,6 +2389,30 @@ class StrategyStudioService:
             for deployment in deployments
         ]
         return StrategyStudioReleaseVersionListResponse(items=items)
+
+    def get_release_package(self, package_key: str) -> StrategyStudioReleasePackageDetailResponse:
+        workspace, workflow, deployments = self._find_release_deployments(package_key)
+        latest = max(deployments, key=lambda item: item.deploy_version)
+        return StrategyStudioReleasePackageDetailResponse(
+            package=StrategyStudioReleasePackageSummary(
+                packageKey=package_key,
+                packageName=workflow.name,
+                workspaceId=workspace.workspace_id,
+                workspaceName=workspace.name,
+                workflowId=workflow.workflow_id,
+                workflowName=workflow.name,
+                latestVersionLabel=latest.version_label,
+                latestSpecHash=latest.spec_hash,
+                publishedAt=latest.deployed_at,
+                releaseCount=len(deployments),
+            ),
+            latestVersion=self._build_release_version_summary(
+                workspace=workspace,
+                workflow=workflow,
+                deployment=latest,
+            ),
+            versionCount=len(deployments),
+        )
 
     def get_release_version(
         self,

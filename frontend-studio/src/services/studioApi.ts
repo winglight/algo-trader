@@ -273,6 +273,38 @@ export interface StudioRuntimeSummaryResponse {
   }>;
 }
 
+export interface StudioRiskSpecRulePayload {
+  ruleId: string;
+  scope: string;
+  symbol?: string | null;
+  enabled: boolean;
+  ruleType: string;
+  config: Record<string, unknown>;
+  notes?: string | null;
+}
+
+export interface StudioRiskSpecSummaryResponse {
+  specVersion: string;
+  generatedAt: string;
+  symbol?: string | null;
+  strategyRules: StudioRiskSpecRulePayload[];
+  assetRules: StudioRiskSpecRulePayload[];
+  globalRules: StudioRiskSpecRulePayload[];
+  exitTemplates: StudioRiskSpecRulePayload[];
+  globalSettings: Record<string, unknown>;
+  globalStatus: Record<string, unknown>;
+  haltDiagnostics: Record<string, unknown>;
+  simulationSettings: Record<string, unknown>;
+  guardrails?: Record<string, unknown> | null;
+}
+
+export interface StudioSimulationTemplate {
+  template_id: string;
+  name: string;
+  enabled: boolean;
+  config: Record<string, unknown>;
+}
+
 export interface StudioRuntimeProfile {
   profileKey: string;
   runtimeFamily: string;
@@ -426,6 +458,12 @@ export interface StudioReleasePackageSummary {
 
 export interface StudioReleasePackageListResponse {
   items: StudioReleasePackageSummary[];
+}
+
+export interface StudioReleasePackageDetailResponse {
+  package: StudioReleasePackageSummary;
+  latestVersion: StudioReleaseVersionSummary;
+  versionCount: number;
 }
 
 export interface StudioReleaseVersionSummary {
@@ -767,9 +805,21 @@ export function fetchReleasePackages() {
   return requestJson<StudioReleasePackageListResponse>('/studio/releases/packages');
 }
 
+export function fetchReleasePackageDetail(packageKey: string) {
+  return requestJson<StudioReleasePackageDetailResponse>(
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}`
+  );
+}
+
 export function fetchReleaseVersions(packageKey: string) {
   return requestJson<StudioReleaseVersionListResponse>(
     `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions`
+  );
+}
+
+export function fetchLatestReleaseVersion(packageKey: string) {
+  return requestJson<StudioReleaseVersionSummary>(
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/latest`
   );
 }
 
@@ -859,6 +909,18 @@ export function syncWorkflowToPreset(
   );
 }
 
+export function fetchStudioRiskSpecSummary(params: { symbol?: string | null } = {}) {
+  return requestJson<StudioRiskSpecSummaryResponse>(
+    `/risk/spec-summary${buildQuery({
+      symbol: params.symbol
+    })}`
+  );
+}
+
+export function fetchStudioSimulationTemplates() {
+  return requestJson<StudioSimulationTemplate[]>('/sim/templates');
+}
+
 export function compareReleaseVersions(packageKey: string, leftVersionLabel: string, rightVersionLabel: string) {
   return requestJson<StudioReleaseCompareResponse>(
     `/studio/releases/packages/${encodeURIComponent(packageKey)}/compare?left_version_label=${encodeURIComponent(leftVersionLabel)}&right_version_label=${encodeURIComponent(rightVersionLabel)}`
@@ -867,7 +929,7 @@ export function compareReleaseVersions(packageKey: string, leftVersionLabel: str
 
 export function buildReleaseBundleUrl(packageKey: string, versionLabel: string): string {
   return resolveApiUrl(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/${encodeURIComponent(versionLabel)}/bundle`
+    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/${encodeURIComponent(versionLabel)}/bundle?download=1`
   );
 }
 

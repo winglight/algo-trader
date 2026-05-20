@@ -27,7 +27,10 @@ def test_strategy_exit_atr_rules_request_default_5m_bar_subscription() -> None:
 
     targets = service._collect_rule_subscription_targets()
 
-    assert targets == {("MNQ", "bar_1m"): {"mnq:strategy_exit"}}
+    assert targets == {
+        ("MNQ", None): {"mnq:strategy_exit"},
+        ("MNQ", "bar_1m"): {"mnq:strategy_exit"},
+    }
 
 
 @pytest.mark.asyncio
@@ -246,12 +249,23 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
             metadata: object = None,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
+            if timeframe is None:
+                assert streams == {"ticker"}
+                assert bar_duration is None
+                return SubscriptionEnsureResult(
+                    success=True,
+                    subscription_id="mnq-ticker",
+                    attempts=1,
+                    enabled_streams=frozenset({"ticker"}),
+                    historical_bars=[],
+                )
+            assert streams == {"bar"}
             assert bar_duration == "1 D"
             return SubscriptionEnsureResult(
                 success=True,
                 subscription_id="mnq-bar-1d",
                 attempts=1,
-                enabled_streams=frozenset({"ticker", "bar"}),
+                enabled_streams=frozenset({"bar"}),
                 historical_bars=list(self._bars),
             )
 
@@ -301,7 +315,7 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
     synced = await service.refresh_market_data_subscriptions()
 
     assert synced is True
-    assert helper.ensure_calls == [("MNQ", "bar_1m")]
+    assert set(helper.ensure_calls) == {("MNQ", None), ("MNQ", "bar_1m")}
     assert helper.fetch_calls == []
     assert await store.get_atr("MNQ", "5m") is not None
 
@@ -328,12 +342,22 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
             metadata: object = None,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
+            if timeframe is None:
+                assert streams == {"ticker"}
+                assert bar_duration is None
+                return SubscriptionEnsureResult(
+                    success=True,
+                    subscription_id="mnq-ticker",
+                    attempts=1,
+                    enabled_streams=frozenset({"ticker"}),
+                )
+            assert streams == {"bar"}
             assert bar_duration == "1 D"
             return SubscriptionEnsureResult(
                 success=True,
                 subscription_id="mnq-bar-1d",
                 attempts=1,
-                enabled_streams=frozenset({"ticker", "bar"}),
+                enabled_streams=frozenset({"bar"}),
             )
 
         async def list_subscriptions(self) -> list[SimpleNamespace]:
@@ -382,7 +406,7 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
     synced = await service.refresh_market_data_subscriptions()
 
     assert synced is True
-    assert helper.ensure_calls == [("MNQ", "bar_1m")]
+    assert set(helper.ensure_calls) == {("MNQ", None), ("MNQ", "bar_1m")}
     assert helper.list_calls >= 1
     assert helper.fetch_calls == 0
     assert await store.get_atr("MNQ", "5m") is not None

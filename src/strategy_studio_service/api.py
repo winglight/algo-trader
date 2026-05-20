@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import Response
 from pydantic import ValidationError
 
 from src.common.schemas import StrategySpecDocument
@@ -33,6 +34,7 @@ from .schemas import (
     StrategyStudioStrategySpecDeployResponse,
     StrategyStudioSpecDeploymentListResponse,
     StrategyStudioReleasePackageListResponse,
+    StrategyStudioReleasePackageDetailResponse,
     StrategyStudioReleaseCompareResponse,
     StrategyStudioReleaseVersionListResponse,
     StrategyStudioReleaseVersionSummary,
@@ -336,6 +338,24 @@ async def list_release_packages(request: Request) -> StrategyStudioReleasePackag
 
 
 @router.get(
+    "/studio/releases/packages/{package_key}",
+    response_model=StrategyStudioReleasePackageDetailResponse,
+)
+async def get_release_package(
+    package_key: str,
+    request: Request,
+) -> StrategyStudioReleasePackageDetailResponse:
+    try:
+        item = _get_service(request).get_release_package(package_key)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release package not found") from exc
+    path = f"/studio/releases/packages/{package_key}/versions/{item.latest_version.version_label}/bundle"
+    item.latest_version.download_url = _absolute_url(request, path)
+    item.latest_version.bundle_download_url = item.latest_version.download_url
+    return item
+
+
+@router.get(
     "/studio/releases/packages/{package_key}/versions",
     response_model=StrategyStudioReleaseVersionListResponse,
 )
@@ -396,6 +416,7 @@ async def download_release_bundle(
     package_key: str,
     version_label: str,
     request: Request,
+    download: bool = False,
 ) -> dict[str, Any]:
     try:
         bundle = _get_service(request).get_release_bundle(package_key, version_label)
@@ -403,6 +424,15 @@ async def download_release_bundle(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if download:
+        filename = f"{package_key}-{version_label}.bundle.json"
+        return Response(
+            content=bundle.model_dump_json(by_alias=True, indent=2),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+            },
+        )
     return {"bundle": bundle.model_dump(by_alias=True, mode="json")}
 
 

@@ -1316,6 +1316,14 @@ class StrategyStudioReleasePackageListResponse(BaseModel):
     items: list[StrategyStudioReleasePackageSummary] = Field(default_factory=list)
 
 
+class StrategyStudioReleasePackageDetailResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    package: StrategyStudioReleasePackageSummary
+    latest_version: "StrategyStudioReleaseVersionSummary" = Field(alias="latestVersion")
+    version_count: int = Field(alias="versionCount")
+
+
 class StrategyStudioReleaseVersionSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
