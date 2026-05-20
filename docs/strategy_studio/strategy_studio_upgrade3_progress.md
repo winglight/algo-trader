@@ -1,6 +1,6 @@
 # Strategy Studio Upgrade3 进度核对与缺口清单
 
-更新时间：2026-05-19
+更新时间：2026-05-20
 
 本文基于以下事实重新核对：
 
@@ -125,6 +125,18 @@
 - Upgrade3 的云端 Studio 只服务 `SPEC V2`
 - 不需要再把 `V1/V2 compatibility` 混进 workflow 发布流程
 
+2026-05-20 页面结构补正：
+
+- `workflow` 详情页已把 `workflowConfig / universeSpec` 基础字段上移到顶部基础属性区统一展示与编辑
+- `Risk / EE / Order Specs` 已从直接 JSON 文本框改为只读摘要卡片 + 模板化弹窗编辑
+- `Subscriptions And Simulation` 中 `subscriptions` 已改为只读展示，按 designer 节点派生展示 `MNQ:bars:5m` 这类 runner 兼容格式
+- designer 里已新增非运行型的 config block 入口，允许在画布上下文里打开 risk / EE / order / simulation 编辑
+
+注意：
+
+- 这只是前端交互结构补正，不代表 Upgrade3 的完整 P3/P4 已完成。
+- simulation 仍不是完整对接到 simulation workspace 全部模板体系，只是提供了 V2 workflow 内的模板化编辑入口。
+
 ---
 
 ## 3. 已确认未完成的核心功能
@@ -229,6 +241,15 @@
 - 生成后可审阅、校验、确认导入
 - 生成后直接衍生 workflow
 - agent 执行日志 / 中间产物 / 审计可视化
+
+进一步核对结果：
+
+- `frontend-studio` 页面上虽然出现了 “Modify Preset / Modify Workflow” 按钮，但 `src/agents_service/service.py` 真实只实现了：
+  - `generate_strategy_intent`
+  - `generate_preset_yaml`
+  - `create_workflow_from_preset`
+- 并没有实现面向已有 preset/workflow 的 V2 revision action，也没有独立的 workflow patch / preset patch 写回链路。
+- 因此此前如果把 P3 agent modification 视为“已完成”，这是与当前代码不符的。
 
 ### 3.7 新需求：Agent 修改 Preset / Workflow 未开始
 

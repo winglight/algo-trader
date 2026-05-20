@@ -1512,6 +1512,22 @@ class OrderExecutionService:
         metadata_currency = self._metadata_text(metadata, "currency")
         metadata_sec_type = self._metadata_text(metadata, "sec_type", "secType") or "STK"
         metadata_notes = self._metadata_text(metadata, "notes", "note")
+        position_qty: float | None = self._safe_float(
+            metadata.get("current_position")
+            if "current_position" in metadata
+            else metadata.get("currentPosition")
+        )
+        if position_qty is None:
+            position_qty = self._safe_float(metadata.get("position"))
+        if position_qty is None:
+            try:
+                position = await self._load_open_position(
+                    symbol=intent.symbol,
+                    account=metadata_account,
+                )
+            except OrderExecutionError:
+                position = None
+            position_qty = self._safe_float(getattr(position, "position", None))
         runtime_source = str(intent.source).strip().lower()
         raw_metadata = {
             **metadata,
@@ -1520,6 +1536,9 @@ class OrderExecutionService:
             "runtime_source": runtime_source,
             "reduce_only": bool(intent.reduce_only),
         }
+        if position_qty is not None:
+            raw_metadata.setdefault("current_position", position_qty)
+            raw_metadata.setdefault("position", position_qty)
         package_id = self._metadata_int(metadata, "package_id", "packageId")
         package_version_id = self._metadata_int(
             metadata,
@@ -1568,6 +1587,8 @@ class OrderExecutionService:
                 "ee_rule_id": self._metadata_text(metadata, "ee_rule_id", "eeRuleId"),
                 "intent_type": self._metadata_text(metadata, "intent_type", "intentType"),
                 "correlation_id": intent.trace.correlation_id,
+                "current_position": position_qty,
+                "position": position_qty,
                 "metadata": raw_metadata,
             },
             decision_trace_id=intent.trace.decision_trace_id,

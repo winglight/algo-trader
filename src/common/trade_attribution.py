@@ -218,7 +218,7 @@ def build_close_order_attributions(
                 lots.pop(match_index)
                 continue
 
-            matched_quantity = min(abs(remaining), abs(lot_remaining))
+            matched_quantity = min(abs(close_remaining), abs(lot_remaining))
             matched_links.append(
                 AttributedEntryLink(
                     order_id=_normalise_text(lot.get("order_id")),
