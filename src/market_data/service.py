@@ -6061,6 +6061,13 @@ class MarketDataService:
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
+                paused, _ = self._live_market_data_paused(
+                    symbol=getattr(handle.config, "symbol", None),
+                    exchange=getattr(handle.config, "exchange", None),
+                    sec_type=getattr(handle.config, "sec_type", None),
+                )
+                if paused:
+                    continue
                 if stream == "bars" and bootstrap_task is not None and not bootstrap_task.done():
                     continue
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
@@ -6865,7 +6872,12 @@ def _parse_duration(raw: str | None) -> timedelta:
         LOGGER.debug("Unsupported IB duration format: %s", raw)
         return timedelta(days=1)
     value = int(match.group("value"))
-    unit_key = match.group("unit").lower()
+    raw_unit = match.group("unit")
+    if raw_unit == "M":
+        return timedelta(days=value * 30)
+    if raw_unit == "Y":
+        return timedelta(days=value * 365)
+    unit_key = raw_unit.lower()
     unit_map = {
         "s": 1,
         "sec": 1,
@@ -6888,6 +6900,14 @@ def _parse_duration(raw: str | None) -> timedelta:
         "w": 604800,
         "week": 604800,
         "weeks": 604800,
+        "mth": 2592000,
+        "mon": 2592000,
+        "month": 2592000,
+        "months": 2592000,
+        "y": 31536000,
+        "yr": 31536000,
+        "year": 31536000,
+        "years": 31536000,
     }
     seconds = unit_map.get(unit_key)
     if seconds is None:

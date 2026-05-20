@@ -283,6 +283,139 @@ async def test_stage_graph_spec_strategy_dedupes_same_closed_bar_runs() -> None:
     assert engine.run.await_count == 1
 
 
+@pytest.mark.asyncio
+async def test_stage_graph_spec_strategy_runs_without_prefilled_local_bars() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-history-fetch",
+                    "name": "History Fetch Workflow",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:1h",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "1h",
+                            "historyLookback": "30d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [
+                        {
+                            "nodeId": "bars-source",
+                            "type": "source.market_bars",
+                            "title": "Market Bars",
+                            "config": {"symbol": "MNQ", "timeframe": "1h", "lookbackBars": 200},
+                        }
+                    ],
+                    "edges": [],
+                    "outputNodeId": "bars-source",
+                },
+            }
+        }
+    )
+    engine = AsyncMock()
+    engine.run = AsyncMock(
+        return_value=SimpleNamespace(
+            status="completed",
+            output={"signals": []},
+            error=None,
+        )
+    )
+    strategy._ensure_workflow_engine = lambda: engine
+
+    await strategy.on_candle(
+        {
+            "is_closed": True,
+            "interval": "1h",
+            "timeframe": "1h",
+            "end": "2024-01-04T09:00:00+00:00",
+        }
+    )
+
+    assert engine.run.await_count == 1
+    assert engine.run.await_args.kwargs["inputs"] == {}
+
+
+@pytest.mark.asyncio
+async def test_stage_graph_spec_strategy_does_not_inline_cached_bars_into_market_nodes() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-history-source-of-truth",
+                    "name": "History Source Of Truth",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "10d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [
+                        {
+                            "nodeId": "bars-source",
+                            "type": "source.market_bars",
+                            "title": "Market Bars",
+                            "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 20},
+                        }
+                    ],
+                    "edges": [],
+                    "outputNodeId": "bars-source",
+                },
+            }
+        }
+    )
+    strategy._candles["5m"].append(
+        {
+            "symbol": "MNQ",
+            "interval": "5m",
+            "timeframe": "5m",
+            "close": 100.0,
+            "end": datetime(2024, 1, 4, 8, 55, tzinfo=timezone.utc),
+        }
+    )
+    engine = AsyncMock()
+    engine.run = AsyncMock(
+        return_value=SimpleNamespace(
+            status="completed",
+            output={"signals": []},
+            error=None,
+        )
+    )
+    strategy._ensure_workflow_engine = lambda: engine
+
+    await strategy.on_candle(
+        {
+            "is_closed": True,
+            "interval": "5m",
+            "timeframe": "5m",
+            "end": "2024-01-04T08:55:00+00:00",
+        }
+    )
+
+    assert engine.run.await_count == 1
+    assert engine.run.await_args.kwargs["inputs"] == {}
+
+
 def test_five_minute_momentum_push_threshold_min_allows_zero() -> None:
     strategy = FiveMinuteMomentumStrategy()
     definitions = strategy.get_parameter_definitions()

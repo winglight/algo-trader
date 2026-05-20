@@ -131,6 +131,35 @@ async def test_stream_watchdog_uses_per_stream_start_time_before_restarting() ->
 
 
 @pytest.mark.asyncio
+async def test_stream_watchdog_skips_paused_equity_ticker_streams() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["SPY"] = {"owner": SimpleNamespace(dom=0, ticker=1, bars=0)}
+    service._subscriptions["SPY"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="SPY",
+            symbol="SPY",
+            exchange="SMART",
+            sec_type="STK",
+            enable_dom=False,
+            enable_ticker=True,
+            enable_bars=False,
+        ),
+        started_at=monotonic() - 300.0,
+        stream_started_at=lambda stream: monotonic() - 600.0,
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+    service._live_market_data_paused = Mock(return_value=(True, 1800.0))
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     service._ib_client = SimpleNamespace(
