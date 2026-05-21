@@ -154,6 +154,7 @@ class StrategySpecRepository(BaseRepository):
         await self._ensure_position_group_columns()
         await self._ensure_orders_spec_columns()
         await self._ensure_package_version_columns()
+        await self._ensure_indexes()
 
     async def _table_exists(self, table_name: str) -> bool:
         try:
@@ -191,6 +192,63 @@ class StrategySpecRepository(BaseRepository):
                 )
             except Exception:
                 continue
+
+    async def _list_indexes(self, table_name: str) -> set[str]:
+        try:
+            rows = await self.fetch_all(f"SHOW INDEX FROM {table_name}")
+        except Exception:
+            return set()
+        indexes: set[str] = set()
+        for row in rows:
+            key_name = row.get("Key_name") or row.get("key_name")
+            if isinstance(key_name, str) and key_name:
+                indexes.add(key_name)
+        return indexes
+
+    async def _ensure_index(
+        self,
+        table_name: str,
+        index_name: str,
+        definition: str,
+    ) -> None:
+        if not await self._table_exists(table_name):
+            return
+        indexes = await self._list_indexes(table_name)
+        if index_name in indexes:
+            return
+        try:
+            await self.execute(
+                f"CREATE INDEX {index_name} ON {table_name} ({definition})"
+            )
+        except Exception:
+            return
+
+    async def _ensure_indexes(self) -> None:
+        await self._ensure_index(
+            "spec_runtime_events",
+            "idx_spec_runtime_events_trace_event",
+            "trace_type, trace_id, event_name",
+        )
+        await self._ensure_index(
+            "spec_runtime_events",
+            "idx_spec_runtime_events_deployment_type_occurred",
+            "deployment_id, event_type, occurred_at, id",
+        )
+        await self._ensure_index(
+            "strategy_deployments",
+            "idx_strategy_deployments_status_updated",
+            "status, updated_at, id",
+        )
+        await self._ensure_index(
+            "position_groups",
+            "idx_position_groups_deployment_updated",
+            "deployment_id, updated_at, id",
+        )
+        await self._ensure_index(
+            "orders",
+            "idx_orders_spec_deployment_updated",
+            "deployment_id, updated_at, id",
+        )
 
     async def _ensure_runtime_event_columns(self) -> None:
         await self._ensure_table_columns(

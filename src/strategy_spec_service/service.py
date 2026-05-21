@@ -93,6 +93,8 @@ _RUNTIME_HEARTBEAT_BUCKET_SECONDS = 30
 _DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
 _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
+_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
+_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 1.5
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
@@ -714,6 +716,28 @@ class StrategySpecService:
             return None
         return timedelta(seconds=value * factor)
 
+    def _runtime_projection_is_stale(self, deployment: Mapping[str, Any]) -> bool:
+        if str(deployment.get("status") or "") != "running":
+            return False
+        if not str(deployment.get("run_id") or "").strip():
+            return True
+        bindings = list(deployment.get("subscription_bindings") or [])
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        if not bindings or not runtime_state:
+            return True
+        expected_binding_count = len(bindings)
+        current_binding_count = runtime_state.get("subscriptionBindingCount")
+        if current_binding_count is None or int(current_binding_count) != expected_binding_count:
+            return True
+        last_heartbeat_at = self._parse_datetime(deployment.get("last_heartbeat_at"))
+        if last_heartbeat_at is None:
+            return True
+        refresh_after_seconds = max(
+            self._runtime_heartbeat_interval_seconds,
+            float(_RUNTIME_HEARTBEAT_BUCKET_SECONDS),
+        )
+        return (datetime.now(timezone.utc) - last_heartbeat_at).total_seconds() >= refresh_after_seconds
+
     async def _load_cached_history_snapshot(
         self,
         binding: Mapping[str, Any],
@@ -735,7 +759,10 @@ class StrategySpecService:
             window_bars = max(lookback_bars + 8, lookback_bars * 2)
             fetch_kwargs["start"] = datetime.now(timezone.utc) - (interval * window_bars)
         try:
-            response = await self._market_data_client.fetch_historical(**fetch_kwargs)
+            response = await asyncio.wait_for(
+                self._market_data_client.fetch_historical(**fetch_kwargs),
+                timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
+            )
         except Exception:
             LOGGER.exception(
                 "Failed to load cached historical bars for %s %s",
@@ -1681,7 +1708,12 @@ class StrategySpecService:
     async def _ensure_runtime_projection(
         self,
         deployment: dict[str, Any],
+        *,
+        project_events: bool = True,
+        force: bool = False,
     ) -> dict[str, Any]:
+        if not force and not self._runtime_projection_is_stale(deployment):
+            return deployment
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         run_id = str(deployment.get("run_id") or f"spec-deployment-{deployment['deployment_id']}")
         heartbeat_at = datetime.now(timezone.utc)
@@ -1709,13 +1741,14 @@ class StrategySpecService:
             )
             or deployment
         )
-        await self._ensure_runtime_events_for_deployment(
-            deployment=deployment,
-            bundle=bundle,
-            run_id=run_id,
-            subscription_bindings=bindings,
-            heartbeat_at=heartbeat_at,
-        )
+        if project_events:
+            await self._ensure_runtime_events_for_deployment(
+                deployment=deployment,
+                bundle=bundle,
+                run_id=run_id,
+                subscription_bindings=bindings,
+                heartbeat_at=heartbeat_at,
+            )
         return deployment
 
     async def _ensure_runtime_events_for_deployment(
@@ -2269,7 +2302,9 @@ class StrategySpecService:
         normalized_rows: list[dict[str, Any]] = []
         for row in rows:
             if str(row["status"]) == "running":
-                normalized_rows.append(await self._ensure_runtime_projection(row))
+                normalized_rows.append(
+                    await self._ensure_runtime_projection(row, project_events=False)
+                )
             else:
                 normalized_rows.append(row)
         return StrategySpecDeploymentListResponse(
@@ -2279,7 +2314,7 @@ class StrategySpecService:
     async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:
         row = await self.repository.get_deployment(deployment_id)
         if row is not None and str(row["status"]) == "running":
-            row = await self._ensure_runtime_projection(row)
+            row = await self._ensure_runtime_projection(row, project_events=False)
         return None if row is None else StrategySpecDeploymentSummary.model_validate(row)
 
     async def delete_deployment(self, deployment_id: int) -> None:
@@ -2490,7 +2525,7 @@ class StrategySpecService:
         if deployment_id is not None:
             deployment = await self.repository.get_deployment(deployment_id)
             if deployment is not None and str(deployment["status"]) == "running":
-                await self._ensure_runtime_projection(deployment)
+                await self._ensure_runtime_projection(deployment, project_events=False)
         rows = await self.repository.list_runtime_events(
             deployment_id=deployment_id,
             event_type=event_type,
@@ -2576,7 +2611,10 @@ class StrategySpecService:
         if self._market_data_client is None:
             return {}
         try:
-            subscriptions = await self._market_data_client.list_subscriptions()
+            subscriptions = await asyncio.wait_for(
+                self._market_data_client.list_subscriptions(),
+                timeout=_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS,
+            )
         except Exception:
             LOGGER.exception("Failed to load market-data subscription snapshots")
             return {}
@@ -2783,7 +2821,10 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError(deployment_id)
         if str(deployment["status"]) == "running":
-            deployment = await self._ensure_runtime_projection(deployment)
+            deployment = await self._ensure_runtime_projection(
+                deployment,
+                project_events=False,
+            )
         subscription_snapshots = (
             await self._load_market_data_subscription_snapshots()
             if str(deployment.get("status") or "") == "running"
@@ -2884,7 +2925,9 @@ class StrategySpecService:
         normalized_deployments: list[dict[str, Any]] = []
         for item in deployments:
             if str(item["status"]) == "running":
-                normalized_deployments.append(await self._ensure_runtime_projection(item))
+                normalized_deployments.append(
+                    await self._ensure_runtime_projection(item, project_events=False)
+                )
             else:
                 normalized_deployments.append(item)
         events = await self.repository.list_runtime_events(limit=20)
@@ -2899,18 +2942,35 @@ class StrategySpecService:
     async def get_performance_summary(self) -> StrategySpecPerformanceSummaryResponse:
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
-        version_count = 0
+        version_rows = await asyncio.gather(
+            *[
+                self.repository.list_versions_for_package(int(package["id"]))
+                for package in packages
+            ]
+        ) if packages else []
+        version_count = sum(len(items) for items in version_rows)
+        normalized_deployments = await asyncio.gather(
+            *[
+                self._ensure_runtime_projection(item, project_events=False)
+                if str(item["status"]) == "running"
+                else asyncio.sleep(0, result=item)
+                for item in deployments
+            ]
+        ) if deployments else []
+        details = await asyncio.gather(
+            *[
+                self._build_performance_detail(
+                    scope="deployment",
+                    deployment=deployment,
+                    package=None,
+                )
+                for deployment in normalized_deployments
+            ]
+        ) if normalized_deployments else []
         total_realized_pnl = 0.0
         total_unrealized_pnl = 0.0
         total_trade_count = 0
-        for package in packages:
-            version_count += len(await self.repository.list_versions_for_package(int(package["id"])))
-        for deployment in deployments:
-            detail = await self._build_performance_detail(
-                scope="deployment",
-                deployment=deployment,
-                package=None,
-            )
+        for detail in details:
             total_realized_pnl += detail.realized_pnl
             total_unrealized_pnl += detail.unrealized_pnl
             total_trade_count += detail.trade_count
@@ -2927,16 +2987,26 @@ class StrategySpecService:
 
     async def list_deployment_performance(self) -> StrategySpecDeploymentPerformanceListResponse:
         deployments = await self.repository.list_deployments()
+        normalized_deployments = await asyncio.gather(
+            *[
+                self._ensure_runtime_projection(item, project_events=False)
+                if str(item["status"]) == "running"
+                else asyncio.sleep(0, result=item)
+                for item in deployments
+            ]
+        ) if deployments else []
+        details = await asyncio.gather(
+            *[
+                self._build_performance_detail(
+                    scope="deployment",
+                    deployment=deployment,
+                    package=None,
+                )
+                for deployment in normalized_deployments
+            ]
+        ) if normalized_deployments else []
         items: list[StrategySpecDeploymentPerformanceSummary] = []
-        for deployment in deployments:
-            current = deployment
-            if str(current["status"]) == "running":
-                current = await self._ensure_runtime_projection(current)
-            detail = await self._build_performance_detail(
-                scope="deployment",
-                deployment=current,
-                package=None,
-            )
+        for current, detail in zip(normalized_deployments, details):
             runtime_state = current.get("runtime_state") or {}
             items.append(
                 StrategySpecDeploymentPerformanceSummary(
@@ -2978,7 +3048,10 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         if str(deployment["status"]) == "running":
-            deployment = await self._ensure_runtime_projection(deployment)
+            deployment = await self._ensure_runtime_projection(
+                deployment,
+                project_events=False,
+            )
         return await self._build_performance_detail(
             scope="deployment",
             deployment=deployment,
