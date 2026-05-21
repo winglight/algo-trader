@@ -108,6 +108,12 @@ class _LiveRequestKey:
     timeframe: str | None = None
 
 
+@dataclass(slots=True)
+class _LiveRequestClaim:
+    condition: asyncio.Condition
+    active_count: int = 0
+
+
 def _resolve_bar_interval_metadata(
     *,
     timeframe: str | None,
@@ -1451,32 +1457,50 @@ class _SubscriptionHandle:
                             )
 
                     contract = await self.ensure_contract()
-                    await asyncio.sleep(random.uniform(0.25, 0.5))
-                    historical_gate = getattr(self.service, "_historical_gate", None)
-                    async with _optional_historical_gate(
-                        historical_gate,
-                        priority=True,
+                    timeframe = self.config.resolved_bar_timeframe(
+                        self.service.settings
+                    )
+                    async with self.service._claim_live_request(
+                        stream="bars",
+                        symbol=self.config.symbol,
+                        timeframe=timeframe,
                     ):
-                        stream = await _resolve_async_iterator(
-                            client.stream_historical_bars(
-                                contract,
-                                end_datetime="",
-                                duration=self.config.resolved_bar_duration(self.service.settings),
-                                bar_size=self.config.resolved_bar_size(self.service.settings),
-                                what_to_show=self.config.resolved_bar_what_to_show(self.service.settings),
-                                use_rth=self.config.resolved_bar_use_rth(self.service.settings),
-                                keep_up_to_date=self.config.keep_up_to_date,
-                                emit_history=False,
-                            )
+                        await asyncio.sleep(random.uniform(0.25, 0.5))
+                        historical_gate = getattr(
+                            self.service, "_historical_gate", None
                         )
-                    try:
-                        self.bar_request_id = getattr(stream, "req_id", None)
-                        async for bar in stream:
-                            await self.service._handle_bar_update(self, bar)
-                            competing_session_failures = 0
-                    finally:
-                        self.bar_request_id = None
-                        await _close_async_iterator(stream)
+                        async with _optional_historical_gate(
+                            historical_gate,
+                            priority=True,
+                        ):
+                            stream = await _resolve_async_iterator(
+                                client.stream_historical_bars(
+                                    contract,
+                                    end_datetime="",
+                                    duration=self.config.resolved_bar_duration(
+                                        self.service.settings
+                                    ),
+                                    bar_size=self.config.resolved_bar_size(
+                                        self.service.settings
+                                    ),
+                                    what_to_show=self.config.resolved_bar_what_to_show(
+                                        self.service.settings
+                                    ),
+                                    use_rth=self.config.resolved_bar_use_rth(
+                                        self.service.settings
+                                    ),
+                                    keep_up_to_date=self.config.keep_up_to_date,
+                                    emit_history=False,
+                                )
+                            )
+                        try:
+                            self.bar_request_id = getattr(stream, "req_id", None)
+                            async for bar in stream:
+                                await self.service._handle_bar_update(self, bar)
+                                competing_session_failures = 0
+                        finally:
+                            self.bar_request_id = None
+                            await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -1617,17 +1641,21 @@ class _SubscriptionHandle:
                             )
                     
                     contract = await self.ensure_contract()
-                    stream = await _resolve_async_iterator(
-                        client.stream_market_depth(contract, depth=depth)
-                    )
-                    try:
-                        self.dom_request_id = getattr(stream, "req_id", None)
-                        async for snapshot in stream:
-                            had_data = True
-                            await self.service._handle_dom_snapshot(self, snapshot)
-                    finally:
-                        self.dom_request_id = None
-                        await _close_async_iterator(stream)
+                    async with self.service._claim_live_request(
+                        stream="dom",
+                        symbol=self.config.symbol,
+                    ):
+                        stream = await _resolve_async_iterator(
+                            client.stream_market_depth(contract, depth=depth)
+                        )
+                        try:
+                            self.dom_request_id = getattr(stream, "req_id", None)
+                            async for snapshot in stream:
+                                had_data = True
+                                await self.service._handle_dom_snapshot(self, snapshot)
+                        finally:
+                            self.dom_request_id = None
+                            await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -1818,17 +1846,23 @@ class _SubscriptionHandle:
                             )
 
                     contract = await self.ensure_contract()
-                    stream = await _resolve_async_iterator(
-                        client.stream_real_time_price(contract, snapshot=snapshot_flag)
-                    )
-                    try:
-                        self.ticker_request_id = getattr(stream, "req_id", None)
-                        async for tick in stream:
-                            had_data = True
-                            await self.service._handle_price_tick(self, tick)
-                    finally:
-                        self.ticker_request_id = None
-                        await _close_async_iterator(stream)
+                    async with self.service._claim_live_request(
+                        stream="ticker",
+                        symbol=self.config.symbol,
+                    ):
+                        stream = await _resolve_async_iterator(
+                            client.stream_real_time_price(
+                                contract, snapshot=snapshot_flag
+                            )
+                        )
+                        try:
+                            self.ticker_request_id = getattr(stream, "req_id", None)
+                            async for tick in stream:
+                                had_data = True
+                                await self.service._handle_price_tick(self, tick)
+                        finally:
+                            self.ticker_request_id = None
+                            await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -2024,6 +2058,7 @@ class MarketDataService:
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
         self._live_request_locks: dict[_LiveRequestKey, asyncio.Lock] = {}
+        self._live_request_claims: dict[_LiveRequestKey, _LiveRequestClaim] = {}
         self._recovery_state_lock = asyncio.Lock()
         self._recovery_state_path = _RECOVERY_STATE_PATH
         # Initialize DOM concurrency gate if configured (> 0). Older code paths
@@ -3694,21 +3729,26 @@ class MarketDataService:
                 historical_gate = self._historical_gate
                 bootstrap_timeout = self._bootstrap_history_timeout_seconds()
                 try:
-                    async with _optional_historical_gate(
-                        historical_gate,
-                        priority=True,
+                    async with self._claim_live_request(
+                        stream="historical_bars",
+                        symbol=handle.config.symbol,
+                        timeframe=timeframe,
                     ):
-                        fetched = await asyncio.wait_for(
-                            client.get_historical_data(
-                                contract,
-                                end_datetime="",
-                                duration=handle.config.resolved_bar_duration(self.settings),
-                                bar_size=handle.config.resolved_bar_size(self.settings),
-                                what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
-                                use_rth=handle.config.resolved_bar_use_rth(self.settings),
-                            ),
-                            timeout=bootstrap_timeout,
-                        )
+                        async with _optional_historical_gate(
+                            historical_gate,
+                            priority=True,
+                        ):
+                            fetched = await asyncio.wait_for(
+                                client.get_historical_data(
+                                    contract,
+                                    end_datetime="",
+                                    duration=handle.config.resolved_bar_duration(self.settings),
+                                    bar_size=handle.config.resolved_bar_size(self.settings),
+                                    what_to_show=handle.config.resolved_bar_what_to_show(self.settings),
+                                    use_rth=handle.config.resolved_bar_use_rth(self.settings),
+                                ),
+                                timeout=bootstrap_timeout,
+                            )
                 except asyncio.TimeoutError:
                     LOGGER.warning(
                         "Historical bootstrap timed out for %s",
@@ -4359,30 +4399,53 @@ class MarketDataService:
                     "IB client unavailable for historical bars",
                     reason="ib_unavailable",
                 )
-        
-        historical_gate = self._historical_gate
-        try:
-            async with _optional_historical_gate(historical_gate):
-                bars = await client.get_historical_data(
-                    contract,
-                    end_datetime="",
-                    duration=snapshot_config.resolved_bar_duration(self.settings),
-                    bar_size=snapshot_config.resolved_bar_size(self.settings),
-                    what_to_show=snapshot_config.resolved_bar_what_to_show(self.settings),
-                    use_rth=snapshot_config.resolved_bar_use_rth(self.settings),
+
+        timeframe = snapshot_config.resolved_bar_timeframe(self.settings)
+        async with self._live_request_lock(
+            stream="bars",
+            symbol=snapshot_config.symbol,
+            timeframe=timeframe,
+        ):
+            if self._has_live_request_claim(
+                stream="bars",
+                symbol=snapshot_config.symbol,
+                timeframe=timeframe,
+            ):
+                payload = await self._wait_for_live_payload(
+                    subscription_id=snapshot_config.subscription_id,
+                    payload_kind="bars",
                 )
-        except Exception as exc:
-            LOGGER.exception(
-                "Failed to fetch historical bars for symbol lookup: %s",
-                snapshot_config.subscription_id,
-            )
-            raise RealTimeDataUnavailableError(
-                (
-                    "Failed to fetch real-time bars from IB for "
-                    f"{snapshot_config.symbol}"
-                ),
-                reason="ib_request_failed",
-            ) from exc
+                if payload is not None:
+                    return payload
+
+            historical_gate = self._historical_gate
+            try:
+                async with self._claim_live_request(
+                    stream="historical_bars",
+                    symbol=snapshot_config.symbol,
+                    timeframe=timeframe,
+                ):
+                    async with _optional_historical_gate(historical_gate):
+                        bars = await client.get_historical_data(
+                            contract,
+                            end_datetime="",
+                            duration=snapshot_config.resolved_bar_duration(self.settings),
+                            bar_size=snapshot_config.resolved_bar_size(self.settings),
+                            what_to_show=snapshot_config.resolved_bar_what_to_show(self.settings),
+                            use_rth=snapshot_config.resolved_bar_use_rth(self.settings),
+                        )
+            except Exception as exc:
+                LOGGER.exception(
+                    "Failed to fetch historical bars for symbol lookup: %s",
+                    snapshot_config.subscription_id,
+                )
+                raise RealTimeDataUnavailableError(
+                    (
+                        "Failed to fetch real-time bars from IB for "
+                        f"{snapshot_config.symbol}"
+                    ),
+                    reason="ib_request_failed",
+                ) from exc
 
         if not bars:
             placeholder = self._build_placeholder_snapshot(
@@ -4606,15 +4669,20 @@ class MarketDataService:
                 duration = _duration_from_bounds(range_start, range_end)
                 end_stamp = _format_ib_timestamp(range_end, tz=timezone)
                 try:
-                    async with _optional_historical_gate(historical_gate):
-                        chunk_bars = await client.get_historical_data(
-                            contract,
-                            end_datetime=end_stamp,
-                            duration=duration,
-                            bar_size=bar_size,
-                            what_to_show=req_config.resolved_bar_what_to_show(self.settings),
-                            use_rth=use_regular_trading_hours,
-                        )
+                    async with self._claim_live_request(
+                        stream="historical_bars",
+                        symbol=req_config.symbol,
+                        timeframe=timeframe_token,
+                    ):
+                        async with _optional_historical_gate(historical_gate):
+                            chunk_bars = await client.get_historical_data(
+                                contract,
+                                end_datetime=end_stamp,
+                                duration=duration,
+                                bar_size=bar_size,
+                                what_to_show=req_config.resolved_bar_what_to_show(self.settings),
+                                use_rth=use_regular_trading_hours,
+                            )
                     if not chunk_bars:
                         LOGGER.debug(
                             "IB historical request returned no bars for chunk",
@@ -4773,9 +4841,19 @@ class MarketDataService:
         
         try:
             async with self._live_request_lock(
-                stream="dom_snapshot",
+                stream="dom",
                 symbol=snapshot_config.symbol,
             ):
+                if self._has_live_request_claim(
+                    stream="dom",
+                    symbol=snapshot_config.symbol,
+                ):
+                    payload = await self._wait_for_live_payload(
+                        subscription_id=snapshot_config.subscription_id,
+                        payload_kind="dom",
+                    )
+                    if payload is not None:
+                        return payload
                 async with aclosing(
                     await _resolve_async_iterator(
                         client.stream_market_depth(
@@ -4949,10 +5027,20 @@ class MarketDataService:
                 )
         
         async with self._live_request_lock(
-            stream="ticker_snapshot",
+            stream="ticker",
             symbol=snapshot_config.symbol,
             timeframe=None,
         ):
+            if self._has_live_request_claim(
+                stream="ticker",
+                symbol=snapshot_config.symbol,
+            ):
+                payload = await self._wait_for_live_payload(
+                    subscription_id=snapshot_config.subscription_id,
+                    payload_kind="ticker",
+                )
+                if payload is not None:
+                    return payload
             async with aclosing(
                 await _resolve_async_iterator(
                     client.stream_real_time_price(
@@ -5863,6 +5951,100 @@ class MarketDataService:
             lock = asyncio.Lock()
             self._live_request_locks[key] = lock
         return lock
+
+    def _live_request_claim(
+        self,
+        *,
+        stream: str,
+        symbol: str,
+        timeframe: str | None = None,
+    ) -> tuple[_LiveRequestKey, _LiveRequestClaim]:
+        key = self._live_request_key(stream=stream, symbol=symbol, timeframe=timeframe)
+        claim = self._live_request_claims.get(key)
+        if claim is None:
+            claim = _LiveRequestClaim(condition=asyncio.Condition())
+            self._live_request_claims[key] = claim
+        return key, claim
+
+    def _has_live_request_claim(
+        self,
+        *,
+        stream: str,
+        symbol: str,
+        timeframe: str | None = None,
+    ) -> bool:
+        _key, claim = self._live_request_claim(
+            stream=stream,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+        return claim.active_count > 0
+
+    @asynccontextmanager
+    async def _claim_live_request(
+        self,
+        *,
+        stream: str,
+        symbol: str,
+        timeframe: str | None = None,
+    ) -> Any:
+        lock = self._live_request_lock(
+            stream=stream,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+        key: _LiveRequestKey | None = None
+        claim: _LiveRequestClaim | None = None
+        while True:
+            async with lock:
+                key, claim = self._live_request_claim(
+                    stream=stream,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                )
+                if claim.active_count <= 0:
+                    claim.active_count = 1
+                    break
+            assert claim is not None
+            async with claim.condition:
+                if claim.active_count > 0:
+                    await claim.condition.wait()
+        try:
+            yield
+        finally:
+            assert key is not None
+            assert claim is not None
+            async with claim.condition:
+                claim.active_count = max(0, claim.active_count - 1)
+                claim.condition.notify_all()
+                if claim.active_count <= 0:
+                    current = self._live_request_claims.get(key)
+                    if current is claim:
+                        self._live_request_claims.pop(key, None)
+
+    async def _wait_for_live_payload(
+        self,
+        *,
+        subscription_id: str,
+        payload_kind: str,
+        timeout_seconds: float = 1.5,
+    ) -> Mapping[str, Any] | None:
+        deadline = monotonic() + max(timeout_seconds, 0.0)
+        while True:
+            async with self._state_lock:
+                if payload_kind == "ticker":
+                    payload = self._latest_price.get(subscription_id)
+                elif payload_kind == "dom":
+                    payload = self._latest_dom.get(subscription_id)
+                elif payload_kind == "bars":
+                    payload = self._latest_bar.get(subscription_id)
+                else:
+                    payload = None
+                if payload is not None:
+                    return dict(payload)
+            if monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.1)
 
     def _live_market_data_paused(
         self,

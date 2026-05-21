@@ -1404,6 +1404,37 @@ class IBAsyncClient:
 
         return await self._run_with_ib_async(fetch)
 
+    async def request_completed_orders(self) -> list[TradeUpdate]:
+        """Retrieve completed orders from IB and convert them into trade updates."""
+
+        async def fetch(ib: IB) -> list[TradeUpdate]:
+            method = getattr(ib, "reqCompletedOrdersAsync", None)
+            if not callable(method):
+                LOGGER.debug("IB client does not expose reqCompletedOrdersAsync; skipping poll")
+                return []
+
+            try:
+                trades = await method(apiOnly=False)
+            except TypeError:
+                try:
+                    trades = await method()
+                except Exception as exc:  # pragma: no cover - network failure
+                    LOGGER.exception("Failed to request completed orders from IB", exc_info=exc)
+                    return []
+            except Exception as exc:  # pragma: no cover - network failure
+                LOGGER.exception("Failed to request completed orders from IB", exc_info=exc)
+                return []
+
+            updates: list[TradeUpdate] = []
+            for trade in trades or []:
+                try:
+                    updates.append(_trade_to_update(trade, "poll.completed_orders"))
+                except Exception:  # pragma: no cover - defensive conversion
+                    LOGGER.exception("Failed to convert completed order trade update")
+            return updates
+
+        return await self._run_with_ib_async(fetch)
+
     async def get_historical_data(
         self,
         contract: Any,
@@ -2498,6 +2529,17 @@ class IBAsyncClient:
                 standalone_report = arg
 
         if trade is None:
+            execution = getattr(fill, "execution", fill) if fill is not None else None
+            commission_report = standalone_report or getattr(fill, "commissionReport", None)
+            update = _build_execution_update(
+                execution,
+                source="commissionReportEvent",
+                fill=fill,
+                commission_report=commission_report,
+            )
+            if update is None:
+                return
+            self._dispatch_trade_update(update)
             return
 
         status = getattr(trade, "orderStatus", None)
@@ -2577,30 +2619,26 @@ class IBAsyncClient:
             with suppress(Exception):
                 event_time = _parse_ib_datetime(exec_time)
 
-        message: Mapping[str, Any] = {
-            "source": "execDetailsEvent",
-            "req_id": req_id,
-            "contract": _contract_to_dict(contract),
-            "order": {},
-            "status": {},
-            "commissionReport": {},
-            "execution": {
-                "side": _safe_get(execution, "side"),
-                "perm_id": _safe_get(execution, "permId"),
-                "client_id": _safe_get(execution, "clientId"),
-                "last_liquidity": _safe_get(execution, "lastLiquidity"),
-            },
-        }
-
-        update = TradeUpdate(
-            ib_order_id=order_id,
-            filled=cum_quantity,
-            avg_fill_price=avg_price,
-            last_fill_price=last_price,
-            last_fill_quantity=last_quantity,
-            event_time=event_time or datetime.now(timezone.utc),
-            message=message,
+        update = _build_execution_update(
+            execution,
+            source="execDetailsEvent",
+            contract=contract,
+            req_id=req_id,
         )
+        if update is None:
+            return
+        if update.ib_order_id is None:
+            update.ib_order_id = order_id
+        if update.filled is None:
+            update.filled = cum_quantity
+        if update.avg_fill_price is None:
+            update.avg_fill_price = avg_price
+        if update.last_fill_price is None:
+            update.last_fill_price = last_price
+        if update.last_fill_quantity is None:
+            update.last_fill_quantity = last_quantity
+        if update.event_time is None:
+            update.event_time = event_time or datetime.now(timezone.utc)
         self._dispatch_trade_update(update)
 
     async def _run_with_ib(self, func: Callable[[IB], T]) -> T:
@@ -3121,13 +3159,13 @@ def _trade_to_update(
             update.rejection_reason = "; ".join(deduped)
 
     update.commission = _add_optional_numbers(
-        update.commission, None
+        update.commission, _optional_float(_safe_get(commission_report_data, "commission"))
     )
     update.realized_pnl = _add_optional_numbers(
-        update.realized_pnl, None
+        update.realized_pnl, _optional_float(_get_pnl_value(commission_report_data, "realized"))
     )
     update.unrealized_pnl = _add_optional_numbers(
-        update.unrealized_pnl, None
+        update.unrealized_pnl, _optional_float(_get_pnl_value(commission_report_data, "unrealized"))
     )
 
     if fill is not None:
@@ -3196,6 +3234,78 @@ def _fill_to_update(
 
     update.message = payload
     return update
+
+
+def _build_execution_update(
+    execution: Any,
+    *,
+    source: str,
+    contract: Any | None = None,
+    fill: Any | None = None,
+    commission_report: Any | None = None,
+    req_id: int | None = None,
+) -> TradeUpdate | None:
+    if execution is None and commission_report is None:
+        return None
+
+    exec_time = _safe_get(execution, "time")
+    event_time: datetime | None = None
+    if exec_time:
+        with suppress(Exception):
+            event_time = _parse_ib_datetime(exec_time)
+
+    order_id = _safe_get(execution, "orderId")
+    last_price = _optional_float(_safe_get(execution, "price"))
+    last_quantity = _optional_float(_safe_get(execution, "shares"))
+    cum_quantity = _optional_float(_safe_get(execution, "cumQty"))
+    avg_price = _optional_float(_safe_get(execution, "avgPrice"))
+    commission = _optional_float(_safe_get(execution, "commission"))
+    realized_pnl = _optional_float(_get_pnl_value(execution, "realized"))
+    unrealized_pnl = _optional_float(_get_pnl_value(execution, "unrealized"))
+
+    commission = _add_optional_numbers(
+        commission, _optional_float(_safe_get(commission_report, "commission"))
+    )
+    realized_pnl = _add_optional_numbers(
+        realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
+    )
+    unrealized_pnl = _add_optional_numbers(
+        unrealized_pnl, _optional_float(_get_pnl_value(commission_report, "unrealized"))
+    )
+
+    message: dict[str, Any] = {
+        "source": source,
+        "contract": _contract_to_dict(contract),
+        "order": {},
+        "status": {},
+        "commissionReport": _commission_report_to_dict(commission_report),
+        "execution": _execution_to_dict(execution),
+    }
+    if req_id is not None:
+        message["req_id"] = req_id
+
+    if fill is not None:
+        timestamp = getattr(fill, "time", None) or exec_time
+        message["fill"] = {
+            "time": timestamp,
+            "execution": _execution_to_dict(execution),
+            "commissionReport": _commission_report_to_dict(
+                commission_report if commission_report is not None else getattr(fill, "commissionReport", None)
+            ),
+        }
+
+    return TradeUpdate(
+        ib_order_id=order_id,
+        filled=cum_quantity,
+        avg_fill_price=avg_price,
+        last_fill_price=last_price,
+        last_fill_quantity=last_quantity,
+        commission=commission,
+        realized_pnl=realized_pnl,
+        unrealized_pnl=unrealized_pnl,
+        event_time=event_time or datetime.now(timezone.utc),
+        message=message,
+    )
 
 
 def _cancel_market_depth(client: Any, ticker: Any, contract: Any) -> None:

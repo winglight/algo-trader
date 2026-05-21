@@ -14,6 +14,7 @@ import httpx
 import yaml
 
 from src.common.audit import AuditEventReporter
+from src.common.strategy_bundle_signing import sign_release_metadata
 from src.common.schemas import (
     CodeInjectionSpec,
     DataSubscriptionSpec,
@@ -623,6 +624,8 @@ class StrategyStudioService:
         llm_service: LlmService | None = None,
         audit_reporter: AuditEventReporter | None = None,
         market_data_client: MarketDataServiceClient | None = None,
+        bundle_signature_key_id: str = "studio-default",
+        bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
     ) -> None:
         self._workspace_store = workspace_store
         self._workflow_store = workflow_store
@@ -640,6 +643,8 @@ class StrategyStudioService:
         self._llm_service = llm_service
         self._audit_reporter = audit_reporter
         self._market_data_client = market_data_client
+        self._bundle_signature_key_id = str(bundle_signature_key_id or "").strip() or "studio-default"
+        self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
         self._runtime_profiles = {
             item.profile_key: item for item in _default_runtime_profiles()
         }
@@ -1935,6 +1940,20 @@ class StrategyStudioService:
             "category": workflow.category,
             "origin": workflow.origin.model_dump(by_alias=True, mode="json"),
         }
+        release_metadata = StrategySpecReleaseMetadata(
+            packageKey=package_key,
+            versionLabel=version_label,
+            specHash=spec.spec_hash,
+            compilerVersion="strategy-studio-service",
+            exportedAt=deployed_at,
+            exportedBy="strategy-studio-service",
+            releaseNotes=release_notes,
+        )
+        release_metadata.signature = sign_release_metadata(
+            release_metadata,
+            key_id=self._bundle_signature_key_id,
+            secret=self._bundle_signature_secret,
+        )
         return StrategyPackageBundle(
             manifest=StrategyPackageManifest(
                 metadata=manifest_metadata,
@@ -1964,15 +1983,7 @@ class StrategyStudioService:
             uiLayout=(dict(workflow.ui_layout) if workflow.ui_layout else dict(workflow.layout)),
             compileDiagnostics={"issues": []},
             simulationSummary={},
-            releaseMetadata=StrategySpecReleaseMetadata(
-                packageKey=package_key,
-                versionLabel=version_label,
-                specHash=spec.spec_hash,
-                compilerVersion="strategy-studio-service",
-                exportedAt=deployed_at,
-                exportedBy="strategy-studio-service",
-                releaseNotes=release_notes,
-            ),
+            releaseMetadata=release_metadata,
             compatibilityReports=compatibility_reports,
         )
 

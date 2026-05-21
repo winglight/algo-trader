@@ -51,6 +51,9 @@ class StrategySpecServiceSettings:
     risk_service_url: str | None = None
     risk_request_timeout: float = 10.0
     runtime_heartbeat_interval_seconds: float = 15.0
+    bundle_signature_key_id: str = "studio-default"
+    bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
+    require_bundle_signature: bool = True
 
 
 def _coerce_bool(value: str | None, *, default: bool) -> bool:
@@ -117,6 +120,11 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "RISK_SERVICE_TIMEOUT": str(defaults.risk_request_timeout),
         "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": str(
             defaults.runtime_heartbeat_interval_seconds
+        ),
+        "STRATEGY_SPEC_BUNDLE_SIGNATURE_KEY_ID": defaults.bundle_signature_key_id,
+        "STRATEGY_SPEC_BUNDLE_SIGNATURE_SECRET": defaults.bundle_signature_secret,
+        "STRATEGY_SPEC_REQUIRE_BUNDLE_SIGNATURE": (
+            "true" if defaults.require_bundle_signature else "false"
         ),
     }
 
@@ -243,5 +251,17 @@ def load_strategy_spec_service_settings(
                 "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS",
                 str(defaults.runtime_heartbeat_interval_seconds),
             )
+        ),
+        bundle_signature_key_id=env_map.get(
+            "STRATEGY_SPEC_BUNDLE_SIGNATURE_KEY_ID",
+            defaults.bundle_signature_key_id,
+        ),
+        bundle_signature_secret=env_map.get(
+            "STRATEGY_SPEC_BUNDLE_SIGNATURE_SECRET",
+            defaults.bundle_signature_secret,
+        ),
+        require_bundle_signature=_coerce_bool(
+            env_map.get("STRATEGY_SPEC_REQUIRE_BUNDLE_SIGNATURE"),
+            default=defaults.require_bundle_signature,
         ),
     )

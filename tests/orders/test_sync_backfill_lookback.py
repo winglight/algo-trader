@@ -22,8 +22,13 @@ class _Repo:
 class _Client:
     def __init__(self) -> None:
         self.execution_since: list[datetime | None] = []
+        self.completed_polls = 0
 
     async def request_open_orders(self):
+        return []
+
+    async def request_completed_orders(self):
+        self.completed_polls += 1
         return []
 
     async def request_executions(self, since: datetime | None = None):
@@ -57,6 +62,7 @@ async def test_sync_with_broker_include_stale_disables_24h_backfill_cutoff(monke
 
     assert updated == []
     assert repository.lookback_calls == [0.0]
+    assert client.completed_polls == 1
     assert len(client.execution_since) == 1
 
 
@@ -75,3 +81,4 @@ async def test_sync_with_broker_default_keeps_24h_backfill_cutoff(monkeypatch):
 
     assert updated == []
     assert repository.lookback_calls == [24.0]
+    assert client.completed_polls == 1

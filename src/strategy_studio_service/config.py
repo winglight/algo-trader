@@ -43,6 +43,8 @@ class StrategyStudioServiceSettings:
     service_registry_restart_mode: str | None = None
     service_registry_docker_container: str | None = None
     service_registry_docker_host: str | None = None
+    bundle_signature_key_id: str = "studio-default"
+    bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -212,5 +214,13 @@ def load_strategy_studio_service_settings(
         service_registry_docker_host=(
             (env_map.get("STRATEGY_STUDIO_SERVICE_REGISTRY_DOCKER_HOST") or "").strip()
             or None
+        ),
+        bundle_signature_key_id=(
+            (env_map.get("STRATEGY_STUDIO_BUNDLE_SIGNATURE_KEY_ID") or "").strip()
+            or defaults.bundle_signature_key_id
+        ),
+        bundle_signature_secret=(
+            (env_map.get("STRATEGY_STUDIO_BUNDLE_SIGNATURE_SECRET") or "").strip()
+            or defaults.bundle_signature_secret
         ),
     )

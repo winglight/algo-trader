@@ -424,6 +424,8 @@ def create_app(
                 llm_service=llm_service,
                 audit_reporter=audit_reporter,
                 market_data_client=market_data_client,
+                bundle_signature_key_id=settings.bundle_signature_key_id,
+                bundle_signature_secret=settings.bundle_signature_secret,
             )
             app.state.strategy_studio_service = service
             app.state.llm_config_store = llm_config_store

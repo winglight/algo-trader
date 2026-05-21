@@ -1,6 +1,6 @@
 # Strategy Studio Upgrade3 进度核对与缺口清单
 
-更新时间：2026-05-20
+更新时间：2026-05-21
 
 本文基于以下事实重新核对：
 
@@ -372,6 +372,24 @@
 - preview/simulation/parameter sweep
 - runtime event / performance / deployment 管理强化
 
+2026-05-21 本轮已完成的本地 P4 主路径：
+
+- `strategy_spec_service` 已支持 `POST /spec/packages/import` 的 JSON 与 multipart 文件上传两种导入方式
+- 云端 bundle 与本地 create-from-spec bundle 已统一写入 `releaseMetadata.signature`
+- 本地 import/install-update 已执行 `specHash + signature + compatibility` 诊断，并把 import diagnostics 持久化到 version registry
+- 本地 package/version registry 已能在 version 详情里查看：
+  - import source
+  - remote version metadata
+  - installed from release URI
+  - import diagnostics
+- 主程序 `/specs/*` 代理链路已可透传本地 package import / check-updates / install-update / package detail
+- 本地前端 `SPEC Runtime` 页面已补齐：
+  - 本地 SPEC package 列表/详情
+  - update diagnostics 展示
+  - import diagnostics 展示
+  - bundle JSON 导入
+  - bundle 文件上传导入
+
 ---
 
 ## 7. 结论
@@ -380,16 +398,17 @@
 
 - “Studio 已有独立运行骨架，preset CRUD、workflow 编辑、基础 release/runtime 展示可用”
 - P3 中要求的 V2 agent 修改链路、release feed、bundle export、runtime profile compatibility 主路径现已补齐
-- 但“完整的 SPEC V2 Package Designer、preset/workflow 同步体系、runtime specs 设计器化、package/version/import 正式模型”仍未完成
+- P4 中“本地 import / install / package registry”的主路径现已补齐
+- 但“完整的 SPEC V2 Package Designer、preset/workflow 同步体系、runtime specs 设计器化、preview/simulation 完整产品面、deployment 自动切换策略”仍未完成
 
 因此当前最准确的判断是：
 
-- 已完成：基础产品壳、workflow 详情编辑重构、V2 agent 修改、P3 release/bundle/compatibility 主路径
-- 未完成：Upgrade3 的 package/version/import 正式产品模型与剩余关键能力
+- 已完成：基础产品壳、workflow 详情编辑重构、V2 agent 修改、P3 release/bundle/compatibility 主路径、P4 本地 import/install/package registry 主路径
+- 未完成：Upgrade3 的 preview/simulation/deployment 正式产品模型与剩余关键能力
 
 如果继续推进，下一阶段应集中在：
 
-1. package/version/import/registry 的正式一等对象
-2. preview/simulation/package lineage 的完整闭环
-3. workflow designer 中的 config 节点化编辑
-4. 本地安装与云端 release 的双向产品链路
+1. preview/simulation/package lineage 的完整闭环
+2. workflow designer 中的 config 节点化编辑
+3. deployment 生命周期与运行中切换治理
+4. package/version/deployment/position_group 的完整绩效与归因面
