@@ -97,8 +97,9 @@ class _CancelRepository:
 
 
 class _ContextMatchRepository:
-    def __init__(self) -> None:
+    def __init__(self, candidates: list[OrderRecord] | None = None) -> None:
         self.include_inactive_flags: list[bool] = []
+        self._candidates = list(candidates or [])
 
     async def find_candidates_for_trade_match(
         self,
@@ -112,7 +113,7 @@ class _ContextMatchRepository:
         include_inactive,
     ):
         self.include_inactive_flags.append(bool(include_inactive))
-        return []
+        return list(self._candidates)
 
     async def find_commission_backfill_candidates(
         self,
@@ -1204,3 +1205,106 @@ async def test_match_order_by_context_includes_inactive_for_fill_signal() -> Non
     assert matched is None
     assert repository.include_inactive_flags
     assert all(repository.include_inactive_flags)
+
+
+@pytest.mark.asyncio
+async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_updates() -> None:
+    filled = OrderRecord(
+        id=4101,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+        created_at=datetime(2026, 5, 21, 2, 0, tzinfo=timezone.utc),
+        executed_at=datetime(2026, 5, 21, 2, 0, 3, tzinfo=timezone.utc),
+        avg_fill_price=29355.0,
+    )
+    inactive = OrderRecord(
+        id=4102,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.INACTIVE,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+        created_at=datetime(2026, 5, 21, 2, 0, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 5, 21, 2, 0, 5, tzinfo=timezone.utc),
+    )
+    repository = _ContextMatchRepository([filled, inactive])
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="5104",
+        filled=1.0,
+        last_fill_quantity=1.0,
+        last_fill_price=29355.0,
+        event_time=datetime(2026, 5, 21, 2, 0, 6, tzinfo=timezone.utc),
+        message={
+            "source": "execDetailsEvent",
+            "contract": {"symbol": "MNQ"},
+            "execution": {
+                "execId": "0000e1a7.6a1655c6.01.01",
+                "time": "20260521 02:00:06",
+                "shares": 1,
+                "price": 29355.0,
+                "side": "BOT",
+            },
+        },
+    )
+
+    matched = await service._match_order_by_context(update)
+
+    assert matched is not None
+    assert matched.id == 4102
+
+
+@pytest.mark.asyncio
+async def test_match_order_by_context_skips_stale_inactive_candidates_without_identifiers() -> None:
+    stale_inactive = OrderRecord(
+        id=4201,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.INACTIVE,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+        created_at=datetime(2026, 5, 21, 1, 0, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 5, 21, 1, 5, tzinfo=timezone.utc),
+    )
+    repository = _ContextMatchRepository([stale_inactive])
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="5104",
+        filled=1.0,
+        last_fill_quantity=1.0,
+        last_fill_price=29355.0,
+        event_time=datetime(2026, 5, 21, 2, 0, 6, tzinfo=timezone.utc),
+        message={
+            "source": "execDetailsEvent",
+            "contract": {"symbol": "MNQ"},
+            "execution": {
+                "execId": "0000e1a7.6a1655c6.01.01",
+                "time": "20260521 02:00:06",
+                "shares": 1,
+                "price": 29355.0,
+                "side": "BOT",
+            },
+        },
+    )
+
+    matched = await service._match_order_by_context(update)
+
+    assert matched is None

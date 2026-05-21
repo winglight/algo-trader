@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import uuid
 from collections import defaultdict
@@ -1290,6 +1291,11 @@ class StrategySpecService:
             deployment = await self._record_processed_bar_trigger(deployment, trigger)
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
             return deployment
+        workflow_summary = (
+            dict(workflow_run.output.get("summary"))
+            if isinstance(workflow_run.output.get("summary"), Mapping)
+            else None
+        )
         signals = self._extract_signal_list(workflow_run.output)
         if not signals:
             await self.repository.record_event(
@@ -1303,7 +1309,11 @@ class StrategySpecService:
                 trace_type="signal",
                 trace_id=f"signal:none:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
                 severity="info",
-                payload={"deploymentId": int(deployment["deployment_id"]), "workflowId": workflow.workflow_id},
+                payload={
+                    "deploymentId": int(deployment["deployment_id"]),
+                    "workflowId": workflow.workflow_id,
+                    "summary": workflow_summary,
+                },
             )
             return deployment
 
@@ -1419,6 +1429,8 @@ class StrategySpecService:
                 },
                 metadata={"packageId": int(deployment["package_id"])},
             ).model_dump(by_alias=True, mode="json")
+            signal_payload["summary"] = workflow_summary
+            signal_payload["rawSignal"] = dict(signal)
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
                 version_id=int(deployment["version_id"]),
@@ -2093,6 +2105,17 @@ class StrategySpecService:
             bundle=bundle,
         )
 
+    def _sign_bundle(self, bundle: StrategyPackageBundle) -> StrategyPackageBundle:
+        next_bundle = bundle.model_copy(deep=True)
+        next_bundle.release_metadata.spec_hash = compute_strategy_spec_hash(next_bundle.normalized_spec)
+        next_bundle.normalized_spec.spec_hash = next_bundle.release_metadata.spec_hash
+        next_bundle.release_metadata.signature = sign_release_metadata(
+            next_bundle.release_metadata,
+            key_id=self._bundle_signature_key_id,
+            secret=self._bundle_signature_secret,
+        )
+        return next_bundle
+
     async def save_version_bundle(
         self,
         version_id: int,
@@ -2109,6 +2132,7 @@ class StrategySpecService:
             raise ValueError("bundle packageKey does not match target package")
         if bundle.release_metadata.version_label != str(version["version_label"]):
             raise ValueError("bundle versionLabel does not match target version")
+        bundle = self._sign_bundle(bundle)
         import_request = StrategySpecImportRequest(
             bundle=bundle,
             source="inline_json",
@@ -2825,6 +2849,10 @@ class StrategySpecService:
                 deployment,
                 project_events=False,
             )
+            await self._project_order_events(
+                deployment=deployment,
+                run_id=str(deployment.get("run_id") or f"spec-deployment-{deployment_id}"),
+            )
         subscription_snapshots = (
             await self._load_market_data_subscription_snapshots()
             if str(deployment.get("status") or "") == "running"
@@ -2985,7 +3013,12 @@ class StrategySpecService:
             totalTradeCount=total_trade_count,
         )
 
-    async def list_deployment_performance(self) -> StrategySpecDeploymentPerformanceListResponse:
+    async def list_deployment_performance(
+        self,
+        *,
+        start_time: str | None = None,
+        end_time: str | None = None,
+    ) -> StrategySpecDeploymentPerformanceListResponse:
         deployments = await self.repository.list_deployments()
         normalized_deployments = await asyncio.gather(
             *[
@@ -3001,6 +3034,8 @@ class StrategySpecService:
                     scope="deployment",
                     deployment=deployment,
                     package=None,
+                    start_time=start_time,
+                    end_time=end_time,
                 )
                 for deployment in normalized_deployments
             ]
@@ -3023,8 +3058,13 @@ class StrategySpecService:
                     netPnl=detail.net_pnl,
                     realizedPnl=detail.realized_pnl,
                     unrealizedPnl=detail.unrealized_pnl,
+                    commission=detail.commission,
                     tradeCount=detail.trade_count,
                     filledOrderCount=detail.filled_order_count,
+                    winRate=detail.win_rate,
+                    profitFactor=detail.profit_factor,
+                    maxDrawdown=detail.max_drawdown,
+                    sharpe=detail.sharpe,
                     openPositionGroupCount=detail.open_position_group_count,
                     closedPositionGroupCount=detail.closed_position_group_count,
                     lastHeartbeatAt=current.get("last_heartbeat_at"),
@@ -3033,7 +3073,15 @@ class StrategySpecService:
             )
         return StrategySpecDeploymentPerformanceListResponse(items=items)
 
-    async def get_package_performance(self, package_id: int) -> StrategySpecPerformanceDetailResponse:
+    async def get_package_performance(
+        self,
+        package_id: int,
+        *,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        orders_page: int = 1,
+        orders_page_size: int = 20,
+    ) -> StrategySpecPerformanceDetailResponse:
         package = await self.repository.get_package(package_id)
         if package is None:
             raise KeyError("package not found")
@@ -3041,9 +3089,21 @@ class StrategySpecService:
             scope="package",
             deployment=None,
             package=package,
+            start_time=start_time,
+            end_time=end_time,
+            orders_page=orders_page,
+            orders_page_size=orders_page_size,
         )
 
-    async def get_deployment_performance(self, deployment_id: int) -> StrategySpecPerformanceDetailResponse:
+    async def get_deployment_performance(
+        self,
+        deployment_id: int,
+        *,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        orders_page: int = 1,
+        orders_page_size: int = 20,
+    ) -> StrategySpecPerformanceDetailResponse:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError("deployment not found")
@@ -3056,6 +3116,10 @@ class StrategySpecService:
             scope="deployment",
             deployment=deployment,
             package=None,
+            start_time=start_time,
+            end_time=end_time,
+            orders_page=orders_page,
+            orders_page_size=orders_page_size,
         )
 
     def _normalize_order_row(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -3102,16 +3166,43 @@ class StrategySpecService:
         scope: str,
         deployment: dict[str, Any] | None,
         package: dict[str, Any] | None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        orders_page: int = 1,
+        orders_page_size: int = 20,
     ) -> StrategySpecPerformanceDetailResponse:
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
         version_id = int(deployment["version_id"]) if deployment is not None else None
         deployment_id = int(deployment["deployment_id"]) if deployment is not None else None
+        normalized_orders_page = max(1, int(orders_page))
+        normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
+        page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
         orders = await self.repository.list_orders_for_spec(
             package_id=package_id,
             version_id=version_id,
             deployment_id=deployment_id,
+            start_time=start_time,
+            end_time=end_time,
             limit=500,
+        )
+        paged_orders = await self.repository.list_orders_for_spec(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            start_time=start_time,
+            end_time=end_time,
+            filled_only=True,
+            limit=normalized_orders_page_size,
+            offset=page_offset,
+        )
+        filled_orders_total = await self.repository.count_orders_for_spec(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            start_time=start_time,
+            end_time=end_time,
+            filled_only=True,
         )
         position_groups = await self.repository.list_position_groups(
             package_id=package_id,
@@ -3139,7 +3230,13 @@ class StrategySpecService:
         win_rate = (len(winning_orders) / trade_count) if trade_count > 0 else None
         profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (None if gross_profit <= 0 else float("inf"))
         by_day_map: dict[str, dict[str, float | int]] = defaultdict(
-            lambda: {"realizedPnl": 0.0, "unrealizedPnl": 0.0, "netPnl": 0.0, "tradeCount": 0}
+            lambda: {
+                "realizedPnl": 0.0,
+                "unrealizedPnl": 0.0,
+                "commission": 0.0,
+                "netPnl": 0.0,
+                "tradeCount": 0,
+            }
         )
         for item in normalized_orders:
             ts = str(item.get("executedAt") or item.get("updatedAt") or "")
@@ -3147,7 +3244,13 @@ class StrategySpecService:
             bucket = by_day_map[day_key]
             bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(item.get("realizedPnl") or 0.0)
             bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(item.get("unrealizedPnl") or 0.0)
-            bucket["netPnl"] = float(bucket["realizedPnl"]) + float(bucket["unrealizedPnl"]) - commission
+            bucket["netPnl"] = (
+                float(bucket["realizedPnl"])
+                + float(bucket["unrealizedPnl"])
+                - float(bucket.get("commission") or 0.0)
+                - float(item.get("commission") or 0.0)
+            )
+            bucket["commission"] = float(bucket.get("commission") or 0.0) + float(item.get("commission") or 0.0)
             if (item.get("filledQuantity") or 0) > 0:
                 bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
         sorted_days = sorted(by_day_map.items(), key=lambda item: item[0])
@@ -3155,10 +3258,12 @@ class StrategySpecService:
         peak_pnl = 0.0
         max_drawdown = 0.0
         by_day = []
+        daily_returns: list[float] = []
         for day_key, bucket in sorted_days:
             running_pnl += float(bucket["realizedPnl"])
             peak_pnl = max(peak_pnl, running_pnl)
             max_drawdown = min(max_drawdown, running_pnl - peak_pnl)
+            daily_returns.append(float(bucket["netPnl"]))
             by_day.append(
                 StrategySpecPerformanceDayPoint(
                     date=day_key,
@@ -3168,6 +3273,7 @@ class StrategySpecService:
                     tradeCount=int(bucket["tradeCount"]),
                 )
             )
+        sharpe = self._compute_daily_sharpe(daily_returns)
         recent_orders = [
             StrategySpecPerformanceOrderSummary(
                 orderId=int(item["orderId"]),
@@ -3189,7 +3295,7 @@ class StrategySpecService:
                 updatedAt=item.get("updatedAt"),
                 metadata=item.get("metadata") or {},
             )
-            for item in normalized_orders[:20]
+            for item in [self._normalize_order_row(item) for item in paged_orders]
         ]
         position_group_items = [
             StrategySpecPositionGroupSummary.model_validate(item)
@@ -3213,13 +3319,30 @@ class StrategySpecService:
             winRate=win_rate,
             profitFactor=profit_factor,
             maxDrawdown=max_drawdown if by_day else None,
+            sharpe=sharpe,
             openPositionGroupCount=sum(1 for item in position_group_items if item.status == "open"),
             closedPositionGroupCount=sum(1 for item in position_group_items if item.status != "open"),
             byDay=by_day,
             recentOrders=recent_orders,
             positionGroups=position_group_items,
+            rangeStart=start_time,
+            rangeEnd=end_time,
+            ordersPage=normalized_orders_page,
+            ordersPageSize=normalized_orders_page_size,
+            ordersTotal=filled_orders_total,
             updatedAt=datetime.now(timezone.utc).isoformat(),
         )
+
+    @staticmethod
+    def _compute_daily_sharpe(daily_returns: list[float]) -> float | None:
+        values = [float(item) for item in daily_returns if math.isfinite(float(item))]
+        if len(values) < 2:
+            return None
+        mean_return = sum(values) / len(values)
+        variance = sum((value - mean_return) ** 2 for value in values) / (len(values) - 1)
+        if variance <= 0:
+            return None
+        return mean_return / math.sqrt(variance) * math.sqrt(252.0)
 
     @staticmethod
     def _coerce_float(value: Any) -> float | None:
