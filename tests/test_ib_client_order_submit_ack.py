@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -82,3 +83,141 @@ def test_trade_update_does_not_treat_order_id_as_perm_id_identifier() -> None:
     assert update.ib_order_id == 290
     assert isinstance(update.message, dict)
     assert "order_identifier" not in update.message
+
+
+@pytest.mark.asyncio
+async def test_exec_details_event_preserves_execution_identity_fields() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    captured = asyncio.Future()
+
+    async def _handle(update):
+        if not captured.done():
+            captured.set_result(update)
+
+    client._loop = asyncio.get_running_loop()
+    client.set_trade_update_handler(_handle)
+
+    execution = SimpleNamespace(
+        orderId=6714,
+        execId="0000e1a7.6a149c97.01.01",
+        time="20260520 12:43:01",
+        price=21123.5,
+        shares=1,
+        cumQty=1,
+        avgPrice=21123.5,
+        permId=749055353,
+        clientId=101,
+        side="SLD",
+        lastLiquidity=1,
+    )
+    contract = SimpleNamespace(symbol="MNQ", exchange="CME", secType="FUT")
+
+    client._on_exec_details_event(7, contract, execution)
+
+    update = await asyncio.wait_for(captured, timeout=0.2)
+
+    assert update.ib_order_id == 6714
+    assert update.last_fill_quantity == 1
+    assert update.last_fill_price == pytest.approx(21123.5)
+    assert update.message["execution"]["execId"] == "0000e1a7.6a149c97.01.01"
+    assert update.message["execution"]["time"] == "20260520 12:43:01"
+    assert update.message["execution"]["shares"] == 1
+    assert update.message["execution"]["price"] == pytest.approx(21123.5)
+    assert update.message["execution"]["cumQty"] == 1
+    assert update.message["execution"]["avgPrice"] == pytest.approx(21123.5)
+
+
+@pytest.mark.asyncio
+async def test_commission_report_event_without_trade_still_dispatches_update() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    captured = asyncio.Future()
+
+    async def _handle(update):
+        if not captured.done():
+            captured.set_result(update)
+
+    client._loop = asyncio.get_running_loop()
+    client.set_trade_update_handler(_handle)
+
+    execution = SimpleNamespace(
+        orderId=6714,
+        execId="0000e1a7.6a149c97.01.01",
+        time="20260520 12:43:01",
+        price=21123.5,
+        shares=1,
+        cumQty=1,
+        avgPrice=21123.5,
+        permId=749055353,
+    )
+    commission_report = SimpleNamespace(
+        execId="0000e1a7.6a149c97.01.01",
+        commission=1.24,
+        realizedPNL=83.75,
+        unrealizedPNL=0.0,
+    )
+    fill = SimpleNamespace(
+        execution=execution,
+        commissionReport=commission_report,
+        time=datetime(2026, 5, 20, 12, 43, 1, tzinfo=timezone.utc),
+    )
+
+    client._on_commission_report_event(fill, commission_report)
+
+    update = await asyncio.wait_for(captured, timeout=0.2)
+
+    assert update.ib_order_id == 6714
+    assert update.commission == pytest.approx(1.24)
+    assert update.realized_pnl == pytest.approx(83.75)
+    assert update.unrealized_pnl == pytest.approx(0.0)
+    assert update.message["commissionReport"]["execId"] == "0000e1a7.6a149c97.01.01"
+    assert update.message["execution"]["execId"] == "0000e1a7.6a149c97.01.01"
+
+
+@pytest.mark.asyncio
+async def test_request_completed_orders_converts_completed_trades() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    trade = SimpleNamespace(
+        order=SimpleNamespace(orderId=6714, permId=749055353),
+        orderStatus=SimpleNamespace(
+            status="Filled",
+            filled=1.0,
+            remaining=0.0,
+            avgFillPrice=21123.5,
+            lastFillPrice=21123.5,
+            lastFillQty=1.0,
+            commission=None,
+            whyHeld=None,
+            warningText=None,
+        ),
+        contract=SimpleNamespace(symbol="MNQ", exchange="CME", secType="FUT"),
+        commissionReport=SimpleNamespace(
+            execId="0000e1a7.6a149c97.01.01",
+            commission=1.24,
+            realizedPNL=83.75,
+            unrealizedPNL=0.0,
+        ),
+        advancedError=None,
+        warningText=None,
+        log=[],
+    )
+
+    class _CompletedIB:
+        async def reqCompletedOrdersAsync(self, apiOnly=False):
+            assert apiOnly is False
+            return [trade]
+
+    client._ib = _CompletedIB()
+
+    async def _fake_runner(func):
+        return await func(client._ib)
+
+    client._run_with_ib_async = _fake_runner  # type: ignore[method-assign]
+
+    updates = await client.request_completed_orders()
+
+    assert len(updates) == 1
+    assert updates[0].ib_order_id == 6714
+    assert updates[0].status == "Filled"
+    assert updates[0].commission == pytest.approx(1.24)
+    assert updates[0].realized_pnl == pytest.approx(83.75)
+    assert updates[0].message["source"] == "poll.completed_orders"

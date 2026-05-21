@@ -364,6 +364,9 @@ def create_app(
             market_data_client=market_data_client,
             event_publisher=redis_publisher,
             runtime_heartbeat_interval_seconds=settings.runtime_heartbeat_interval_seconds,
+            bundle_signature_key_id=settings.bundle_signature_key_id,
+            bundle_signature_secret=settings.bundle_signature_secret,
+            require_bundle_signature=settings.require_bundle_signature,
         )
         if repository is not None:
             await app.state.strategy_spec_service.resume_running_deployments()

@@ -16,6 +16,10 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import ValidationError
 
+from src.common.strategy_bundle_signing import (
+    sign_release_metadata,
+    verify_release_metadata_signature,
+)
 from src.common.schemas import (
     OrderIntent,
     StrategyPackageBundle,
@@ -108,6 +112,9 @@ class StrategySpecService:
         market_data_client: MarketDataServiceClient | None = None,
         event_publisher: PubSubChannel | None = None,
         runtime_heartbeat_interval_seconds: float = 15.0,
+        bundle_signature_key_id: str = "studio-default",
+        bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
+        require_bundle_signature: bool = True,
     ) -> None:
         self._repository = repository
         self._request_timeout = request_timeout
@@ -123,6 +130,9 @@ class StrategySpecService:
             5.0,
             float(runtime_heartbeat_interval_seconds),
         )
+        self._bundle_signature_key_id = str(bundle_signature_key_id or "").strip() or "studio-default"
+        self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
+        self._require_bundle_signature = bool(require_bundle_signature)
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._task_lock = asyncio.Lock()
 
@@ -1950,6 +1960,39 @@ class StrategySpecService:
                 )
             )
 
+        if bundle.release_metadata.signature is None:
+            issues.append(
+                StrategySpecImportIssue(
+                    severity="error" if self._require_bundle_signature else "warning",
+                    path="bundle.releaseMetadata.signature",
+                    message="bundle release signature is missing",
+                )
+            )
+        else:
+            if bundle.release_metadata.signature.key_id != self._bundle_signature_key_id:
+                issues.append(
+                    StrategySpecImportIssue(
+                        severity="error",
+                        path="bundle.releaseMetadata.signature.keyId",
+                        message=(
+                            "bundle release signature keyId does not match local trust configuration"
+                        ),
+                    )
+                )
+            else:
+                signature_ok, signature_message = verify_release_metadata_signature(
+                    bundle.release_metadata,
+                    secret=self._bundle_signature_secret,
+                )
+                if not signature_ok:
+                    issues.append(
+                        StrategySpecImportIssue(
+                            severity="error",
+                            path="bundle.releaseMetadata.signature",
+                            message=signature_message,
+                        )
+                    )
+
         summary = StrategySpecImportSummary(
             packageKey=bundle.release_metadata.package_key,
             versionLabel=bundle.release_metadata.version_label,
@@ -1973,6 +2016,7 @@ class StrategySpecService:
             overwrite_existing=request.overwrite_existing,
             installed_from_release_uri=installed_from_release_uri,
             update_channel=update_channel,
+            import_diagnostics=response.model_dump(by_alias=True, mode="json"),
         )
         return response
 
@@ -3247,6 +3291,20 @@ class StrategySpecService:
         spec.spec_hash = compute_strategy_spec_hash(spec)
         package_key = self._normalize_package_key(request.package_key, spec.metadata.workflow_id)
         exported_at = datetime.now(timezone.utc).isoformat()
+        release_metadata = StrategySpecReleaseMetadata(
+            packageKey=package_key,
+            versionLabel=request.version_label.strip(),
+            specHash=spec.spec_hash,
+            compilerVersion="strategy-spec-service",
+            exportedAt=exported_at,
+            exportedBy="strategy-spec-service",
+            releaseNotes=request.release_notes,
+        )
+        release_metadata.signature = sign_release_metadata(
+            release_metadata,
+            key_id=self._bundle_signature_key_id,
+            secret=self._bundle_signature_secret,
+        )
         return StrategyPackageBundle(
             manifest=StrategyPackageManifest(
                 metadata={
@@ -3272,15 +3330,7 @@ class StrategySpecService:
             uiLayout=request.ui_layout,
             compileDiagnostics=request.compile_diagnostics,
             simulationSummary=request.simulation_summary,
-            releaseMetadata=StrategySpecReleaseMetadata(
-                packageKey=package_key,
-                versionLabel=request.version_label.strip(),
-                specHash=spec.spec_hash,
-                compilerVersion="strategy-spec-service",
-                exportedAt=exported_at,
-                exportedBy="strategy-spec-service",
-                releaseNotes=request.release_notes,
-            ),
+            releaseMetadata=release_metadata,
             compatibilityReports=[
                 StrategySpecCompatibilityReport(
                     runtimeFamily="algo-trader-local",

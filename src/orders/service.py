@@ -2147,6 +2147,13 @@ class OrderExecutionService:
             except Exception:  # pragma: no cover - network failure
                 LOGGER.warning("Failed to poll open orders from IB")
 
+        poll_completed = getattr(client, "request_completed_orders", None)
+        if callable(poll_completed):
+            try:
+                updates.extend(await poll_completed())
+            except Exception:  # pragma: no cover - network failure
+                LOGGER.warning("Failed to poll completed orders from IB")
+
         poll_exec = getattr(client, "request_executions", None)
         if callable(poll_exec):
             if backfill_filters:

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, HTTPException, Request, Response, status
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from .schemas import (
     StrategySpecBundleResponse,
@@ -34,6 +38,17 @@ from .schemas import (
 from .service import StrategySpecService
 
 router = APIRouter(tags=["strategy-spec"])
+
+
+def _parse_bool(value: object, *, default: bool) -> bool:
+    if value is None:
+        return default
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
 
 
 def _get_service(request: Request) -> StrategySpecService:
@@ -135,8 +150,42 @@ async def create_package_from_spec(
 )
 async def import_package(
     request: Request,
-    payload: StrategySpecImportRequest,
 ) -> StrategySpecImportResponse:
+    content_type = (request.headers.get("content-type") or "").lower()
+    try:
+        if content_type.startswith("multipart/form-data"):
+            form = await request.form()
+            upload = form.get("file") or form.get("bundle")
+            if not isinstance(upload, StarletteUploadFile):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="multipart import requires a 'file' upload field",
+                )
+            raw = await upload.read()
+            if not raw:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="uploaded bundle file is empty",
+                )
+            try:
+                bundle_payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="uploaded bundle file must be valid UTF-8 JSON",
+                ) from exc
+            payload = StrategySpecImportRequest(
+                bundle=bundle_payload,
+                source=str(form.get("source") or "manual_upload"),
+                overwriteExisting=_parse_bool(form.get("overwriteExisting"), default=False),
+            )
+        else:
+            payload = StrategySpecImportRequest.model_validate(await request.json())
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=exc.errors(include_url=False),
+        ) from exc
     try:
         return await _get_service(request).import_bundle(payload)
     except ValueError as exc:

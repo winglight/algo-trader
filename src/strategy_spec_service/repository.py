@@ -65,6 +65,7 @@ class StrategySpecRepository(BaseRepository):
                 remote_published_at DATETIME NULL,
                 update_channel VARCHAR(64) NULL,
                 installed_from_release_uri TEXT NULL,
+                import_diagnostics_json LONGTEXT NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 CONSTRAINT uq_strategy_package_versions_package_version UNIQUE KEY (package_id, version_no),
@@ -152,6 +153,7 @@ class StrategySpecRepository(BaseRepository):
         await self._ensure_deployment_columns()
         await self._ensure_position_group_columns()
         await self._ensure_orders_spec_columns()
+        await self._ensure_package_version_columns()
 
     async def _table_exists(self, table_name: str) -> bool:
         try:
@@ -258,6 +260,14 @@ class StrategySpecRepository(BaseRepository):
             },
         )
 
+    async def _ensure_package_version_columns(self) -> None:
+        await self._ensure_table_columns(
+            "strategy_package_versions",
+            {
+                "import_diagnostics_json": "LONGTEXT NULL",
+            },
+        )
+
     async def import_bundle(
         self,
         *,
@@ -266,6 +276,7 @@ class StrategySpecRepository(BaseRepository):
         overwrite_existing: bool,
         installed_from_release_uri: str | None = None,
         update_channel: str | None = None,
+        import_diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         package_key = bundle.release_metadata.package_key
         version_label = bundle.release_metadata.version_label
@@ -355,6 +366,7 @@ class StrategySpecRepository(BaseRepository):
             remote_published_at,
             update_channel,
             installed_from_release_uri,
+            self._dump_json(import_diagnostics or {}),
         )
         if existing is not None:
             await self.execute(
@@ -367,7 +379,7 @@ class StrategySpecRepository(BaseRepository):
                     spec_hash = ?, compiler_version = ?, import_source = ?, import_bundle_hash = ?,
                     imported_at = CURRENT_TIMESTAMP, imported_by = ?, remote_package_key = ?,
                     remote_version_label = ?, remote_published_at = ?, update_channel = ?,
-                    installed_from_release_uri = ?, updated_at = CURRENT_TIMESTAMP
+                    installed_from_release_uri = ?, import_diagnostics_json = ?, updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
                 (*values, version_id),
@@ -382,8 +394,8 @@ class StrategySpecRepository(BaseRepository):
                     release_metadata_json, ui_layout_json, spec_hash, compiler_version,
                     import_source, import_bundle_hash, imported_by, remote_package_key,
                     remote_version_label, remote_published_at, update_channel,
-                    installed_from_release_uri
-                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    installed_from_release_uri, import_diagnostics_json
+                ) VALUES (?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -579,6 +591,7 @@ class StrategySpecRepository(BaseRepository):
                 v.remote_published_at,
                 v.update_channel,
                 v.installed_from_release_uri,
+                v.import_diagnostics_json,
                 v.created_at,
                 v.updated_at
             FROM strategy_package_versions v
@@ -613,6 +626,7 @@ class StrategySpecRepository(BaseRepository):
                 v.remote_published_at,
                 v.update_channel,
                 v.installed_from_release_uri,
+                v.import_diagnostics_json,
                 v.created_at,
                 v.updated_at
             FROM strategy_package_versions v
@@ -646,6 +660,7 @@ class StrategySpecRepository(BaseRepository):
                 v.remote_published_at,
                 v.update_channel,
                 v.installed_from_release_uri,
+                v.import_diagnostics_json,
                 v.created_at,
                 v.updated_at
             FROM strategy_package_versions v
@@ -1115,6 +1130,7 @@ class StrategySpecRepository(BaseRepository):
             "remote_published_at": self._stringify_datetime(row.get("remote_published_at")),
             "update_channel": row.get("update_channel"),
             "installed_from_release_uri": row.get("installed_from_release_uri"),
+            "import_diagnostics": self._load_json(row.get("import_diagnostics_json")),
             "created_at": self._stringify_datetime(row.get("created_at")),
             "updated_at": self._stringify_datetime(row.get("updated_at")),
         }
