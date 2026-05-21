@@ -164,6 +164,14 @@ class AccountSubscriptionStatus(BaseModel):
     subscriptions: int = Field(..., description="Active subscription count")
 
 
+class AccountSubscriptionRequest(BaseModel):
+    """Client-identified subscribe/unsubscribe request."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    client_id: str = Field(..., min_length=1, description="Stable client identifier")
+
+
 class AccountServiceError(RuntimeError):
     """Base exception for account aggregation failures."""
 
@@ -262,16 +270,16 @@ class AccountServiceClient:
         payload = await self._request("GET", "/market/subscriptions")
         return AccountMarketSubscriptionsResponse.model_validate(payload)
 
-    async def subscribe(self) -> AccountSubscriptionStatus:
+    async def subscribe(self, *, client_id: str) -> AccountSubscriptionStatus:
         """Request the downstream service to start publishing account updates."""
 
-        payload = await self._request("POST", "/account/subscribe")
+        payload = await self._request("POST", "/account/subscribe", json={"client_id": client_id})
         return AccountSubscriptionStatus.model_validate(payload)
 
-    async def unsubscribe(self) -> AccountSubscriptionStatus:
+    async def unsubscribe(self, *, client_id: str) -> AccountSubscriptionStatus:
         """Request the downstream service to stop publishing account updates."""
 
-        payload = await self._request("POST", "/account/unsubscribe")
+        payload = await self._request("POST", "/account/unsubscribe", json={"client_id": client_id})
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def is_ready(self) -> bool:

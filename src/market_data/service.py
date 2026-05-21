@@ -6526,7 +6526,14 @@ class MarketDataService:
     async def _invoke_ib_restart(self, restart_url: str) -> None:
         timeout = float(self.settings.ib_restart_timeout_seconds)
         try:
-            result = await invoke_runtime_action(restart_url, timeout=timeout)
+            result = await invoke_runtime_action(
+                restart_url,
+                timeout=timeout,
+                payload={
+                    "reason": "ib_market_data_recovery",
+                    "source": "market-data:auto-recovery",
+                },
+            )
             if not result["succeeded"]:
                 raise RuntimeError(
                     f"status={result['status_code']} detail={result['detail']}"

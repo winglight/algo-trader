@@ -244,9 +244,10 @@ async def invoke_runtime_action(
     url: str,
     *,
     timeout: float,
+    payload: Mapping[str, Any] | None = None,
 ) -> dict[str, object]:
     async with httpx.AsyncClient(timeout=max(0.2, float(timeout))) as client:
-        response = await client.post(url)
+        response = await client.post(url, json=dict(payload) if payload else None)
     detail = response.text.strip() if response.text else ""
     return {
         "url": url,

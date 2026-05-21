@@ -485,7 +485,14 @@ class OrderExecutionService:
                 return
             url = f"{self._ib_gateway_restart_base_url}/system/runtime/ib-gateway/restart"
             try:
-                result = await invoke_runtime_action(url, timeout=5.0)
+                result = await invoke_runtime_action(
+                    url,
+                    timeout=5.0,
+                    payload={
+                        "reason": f"orders_ib_gateway_failure:{context}",
+                        "source": "orders:auto-recovery",
+                    },
+                )
                 if not result["succeeded"]:
                     LOGGER.error(
                         "IB gateway auto-restart request failed with status %s",
@@ -637,16 +644,7 @@ class OrderExecutionService:
             if not (target_perm is not None and target.status in terminal_statuses):
                 return None
 
-        existing_symbol = self._normalize_symbol_for_match(existing.symbol)
-        target_symbol = self._normalize_symbol_for_match(target.symbol)
         existing_has_execution_history = self._order_has_execution_history(existing)
-        if (
-            existing_symbol
-            and target_symbol
-            and existing_symbol != target_symbol
-            and existing_has_execution_history
-        ):
-            return None
 
         existing_time = self._ensure_aware_datetime(
             existing.order_timestamp or existing.created_at
@@ -679,7 +677,18 @@ class OrderExecutionService:
         # on the incoming target. Allow rebinding when the old owner is terminal
         # and temporally older than the target.
         if delta_seconds > 30 and existing_terminal:
+            existing_symbol = self._normalize_symbol_for_match(existing.symbol)
+            target_symbol = self._normalize_symbol_for_match(target.symbol)
+            cross_symbol_recycle = bool(
+                existing_symbol
+                and target_symbol
+                and existing_symbol != target_symbol
+            )
             if target.status in active_target_statuses:
+                if cross_symbol_recycle and delta_seconds >= 900:
+                    return "cross_symbol_terminal_order_id_recycled_active_target"
+                if cross_symbol_recycle and existing_has_execution_history:
+                    return None
                 if not existing_has_execution_history and delta_seconds <= 300:
                     return "stale_unfilled_reuse"
                 # Broker order ids can be recycled quickly after reconnect.
@@ -705,6 +714,8 @@ class OrderExecutionService:
                 return None
             if existing_perm and target_perm and existing_perm == target_perm:
                 return None
+            if cross_symbol_recycle and delta_seconds >= 900:
+                return "cross_symbol_terminal_order_id_recycled"
             return "terminal_order_id_recycled"
 
         return None
@@ -2830,12 +2841,19 @@ class OrderExecutionService:
                 target=order,
             )
 
+        previous_order = self._snapshot_order(order)
         updated = await self._repository.update_fields(order.id, updates)
         if updated is None:
             raise OrderNotFoundError("failed to update order after IB submission")
 
         status_changed = updated.status != order.status
-        await self._maybe_publish_status(updated, event_time, status_changed, None)
+        await self._maybe_publish_status(
+            updated,
+            event_time,
+            status_changed,
+            None,
+            previous_record=previous_order,
+        )
 
         previous_filled = order.filled_quantity or 0.0
         current_filled = updated.filled_quantity or 0.0
@@ -2994,6 +3012,7 @@ class OrderExecutionService:
             updates["notes"] = merged_notes
 
         try:
+            previous_order = self._snapshot_order(order)
             updated = await self._repository.update_fields(
                 order.id,
                 updates,
@@ -3007,7 +3026,13 @@ class OrderExecutionService:
 
         if updated is not None:
             status_changed = updated.status != order.status
-            await self._maybe_publish_status(updated, event_time, status_changed, None)
+            await self._maybe_publish_status(
+                updated,
+                event_time,
+                status_changed,
+                None,
+                previous_record=previous_order,
+            )
             if updated.id is not None and updated.status in {
                 OrderStatus.REJECTED,
                 OrderStatus.CANCELLED,
@@ -4137,6 +4162,49 @@ class OrderExecutionService:
                     extra={"orders.id": order.id, "exec_id": fill.exec_id},
                 )
         return True, stored_timestamp, fill_tracked, False
+
+    async def _backfill_existing_fill_metrics_from_update(
+        self,
+        order: OrderRecord,
+        update: TradeUpdate,
+    ) -> tuple[bool, datetime | None]:
+        if order.id is None:
+            return False, None
+
+        fill = self._extract_execution_fill(update)
+        if fill is None:
+            return False, None
+        if fill.commission is None and fill.realized_pnl is None and not fill.currency:
+            return False, self._ensure_aware_datetime(fill.fill_time)
+
+        existing = await self._repository.get_fill_by_exec_id(fill.exec_id)
+        if existing is None or existing.order_id != order.id:
+            return False, self._ensure_aware_datetime(fill.fill_time)
+
+        updates: dict[str, Any] = {}
+        if fill.commission is not None and (
+            existing.commission is None
+            or abs(existing.commission - fill.commission) > 1e-9
+        ):
+            updates["commission"] = self._normalise_commission_value(fill.commission)
+        if fill.realized_pnl is not None and (
+            existing.realized_pnl is None
+            or abs(existing.realized_pnl - fill.realized_pnl) > 1e-9
+        ):
+            updates["realized_pnl"] = fill.realized_pnl
+        if fill.currency and (existing.currency or "").strip().upper() != fill.currency.strip().upper():
+            updates["currency"] = fill.currency.strip().upper()
+            updates["commission_currency"] = fill.currency.strip().upper()
+        if fill.fill_time and existing.fill_time is None:
+            updates["fill_time"] = fill.fill_time
+
+        if not updates:
+            return False, self._ensure_aware_datetime(existing.fill_time)
+
+        refreshed = await self._repository.update_fill_fields(fill.exec_id, **updates)
+        if refreshed is None:
+            return False, self._ensure_aware_datetime(existing.fill_time)
+        return True, self._ensure_aware_datetime(refreshed.fill_time)
 
     async def _spawn_child_order_from_fill(
         self, parent: OrderRecord, fill: OrderFillRecord, *, had_prior_fill: bool
@@ -5637,6 +5705,23 @@ class OrderExecutionService:
         source = message.get("source") if isinstance(message, Mapping) else None
         return str(source or "").strip()
 
+    def _status_publish_signature(self, record: OrderRecord) -> tuple[tuple[str, Any], ...]:
+        payload = self._serialise_record(record, datetime(1970, 1, 1, tzinfo=timezone.utc))
+        payload.pop("timestamp", None)
+        return tuple(sorted(payload.items(), key=lambda item: item[0]))
+
+    def _has_publishable_status_change(
+        self,
+        *,
+        previous_record: OrderRecord | None,
+        current_record: OrderRecord,
+    ) -> bool:
+        if previous_record is None:
+            return True
+        return self._status_publish_signature(previous_record) != self._status_publish_signature(
+            current_record
+        )
+
     def _has_fill_signal(
         self,
         *,
@@ -5952,6 +6037,7 @@ class OrderExecutionService:
                 latest_event_time,
                 status_changed,
                 latest_update,
+                previous_record=base_order,
             )
 
             current_filled = updated.filled_quantity or 0.0
@@ -6309,6 +6395,27 @@ class OrderExecutionService:
                     "Failed to aggregate fills for order",
                     extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
                 )
+        elif order_pk is not None:
+            try:
+                fill_metrics_updated, last_fill_time = await self._backfill_existing_fill_metrics_from_update(
+                    order,
+                    update,
+                )
+            except Exception:
+                fill_metrics_updated = False
+                LOGGER.exception(
+                    "Failed to backfill existing fill metrics",
+                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                )
+            if fill_metrics_updated:
+                try:
+                    aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
+                except Exception:  # pragma: no cover - defensive logging
+                    aggregated_metrics = None
+                    LOGGER.warning(
+                        "Failed to aggregate fills for order after fill metric backfill",
+                        extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                    )
 
         if aggregated_metrics and not metrics_only:
             pending_status_hint = self._infer_trade_metric_status(
@@ -6978,10 +7085,17 @@ class OrderExecutionService:
                 updates["notes"] = merged_notes
             elif fallback_reason:
                 updates["notes"] = merged_notes
+            previous_order = self._snapshot_order(order)
             updated = await self._repository.update_fields(order.id, updates)
             if updated is None:
                 raise OrderNotFoundError(f"failed to update order {order.id} after local cancellation")
-            await self._maybe_publish_status(updated, event_time, True, None)
+            await self._maybe_publish_status(
+                updated,
+                event_time,
+                True,
+                None,
+                previous_record=previous_order,
+            )
             self._clear_fill_markers(order.id)
             self._cancel_market_timeout(order.id)
             return updated
@@ -7028,10 +7142,17 @@ class OrderExecutionService:
             # Reason provided but merged result matches trimmed existing notes; still persist for completeness.
             updates["notes"] = merged_notes
 
+        previous_order = self._snapshot_order(order)
         updated = await self._repository.update_fields(order.id, updates)
         if updated is None:
             raise OrderNotFoundError(f"failed to update order {order.id} after cancellation")
-        await self._maybe_publish_status(updated, event_time, True, None)
+        await self._maybe_publish_status(
+            updated,
+            event_time,
+            True,
+            None,
+            previous_record=previous_order,
+        )
         self._clear_fill_markers(order.id)
         self._cancel_market_timeout(order.id)
         return updated
@@ -7101,8 +7222,20 @@ class OrderExecutionService:
         event_time: datetime,
         status_changed: bool,
         update: TradeUpdate | None,
+        *,
+        previous_record: OrderRecord | None = None,
     ) -> None:
         if not self._publisher or not self._settings.enable_status_events:
+            return
+        if not self._has_publishable_status_change(
+            previous_record=previous_record,
+            current_record=record,
+        ):
+            LOGGER.debug(
+                "Suppressing duplicate order status publish for order_id=%s source=%s",
+                record.id,
+                self._trade_update_source(update) or "unknown",
+            )
             return
         payload = self._serialise_record(record, event_time)
         if update and update.message:

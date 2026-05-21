@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+import pytest
+
+from src.common.orders import OrderSide
+from src.common.trade_update import TradeUpdate
+from src.orders.config import OrdersServiceSettings
+from src.orders.models import OrderRecord, OrderStatus, OrderType
+from src.orders.service import OrderExecutionService
+
+
+class _Publisher:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict[str, object]]] = []
+
+    async def publish(self, channel: str, message: dict[str, object]) -> int:
+        self.messages.append((channel, dict(message)))
+        return 1
+
+
+def _build_record() -> OrderRecord:
+    return OrderRecord(
+        id=101,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        order_type=OrderType.LIMIT,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=1.0,
+        limit_price=5250.0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_duplicate_replay_status_event_is_not_republished() -> None:
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    previous = _build_record()
+    current = service._snapshot_order(previous)  # noqa: SLF001
+    update = TradeUpdate(
+        ib_order_id="101",
+        status="Submitted",
+        event_time=datetime.now(timezone.utc),
+        message={"source": "poll.completed_orders"},
+    )
+
+    await service._maybe_publish_status(  # noqa: SLF001
+        current,
+        datetime.now(timezone.utc),
+        False,
+        update,
+        previous_record=previous,
+    )
+
+    assert publisher.messages == []
+
+
+@pytest.mark.asyncio
+async def test_meaningful_status_payload_change_is_still_published() -> None:
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=object(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    previous = _build_record()
+    current = service._snapshot_order(previous)  # noqa: SLF001
+    current.commission = -1.25
+    update = TradeUpdate(
+        ib_order_id="101",
+        status="Submitted",
+        event_time=datetime.now(timezone.utc),
+        message={"source": "poll.executions"},
+    )
+
+    await service._maybe_publish_status(  # noqa: SLF001
+        current,
+        datetime.now(timezone.utc),
+        False,
+        update,
+        previous_record=previous,
+    )
+
+    assert len(publisher.messages) == 1
+    channel, payload = publisher.messages[0]
+    assert channel == "orders.status"
+    assert payload["commission"] == -1.25

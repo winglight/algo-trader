@@ -680,8 +680,12 @@ async def test_invoke_ib_restart_clears_pending_service_restart_escalation(
     service._recovery_state_path = tmp_path / "recovery.json"
     await service._record_service_restart_attempt(reason="stream_restart_exhausted")
 
-    async def _fake_invoke_runtime_action(url, timeout):
+    async def _fake_invoke_runtime_action(url, timeout, payload=None):
         assert url == "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
+        assert payload == {
+            "reason": "ib_market_data_recovery",
+            "source": "market-data:auto-recovery",
+        }
         return {"succeeded": True, "status_code": 202, "detail": "accepted"}
 
     monkeypatch.setattr("src.market_data.service.invoke_runtime_action", _fake_invoke_runtime_action)

@@ -11,6 +11,7 @@ from pathlib import Path
 from anyio import to_thread
 from fastapi import APIRouter, HTTPException, Query, Request, status
 import httpx
+from pydantic import BaseModel
 
 from src.common.ib_gateway import IBGatewaySettings
 from src.common.runtime_control import (
@@ -30,6 +31,66 @@ from src.server.logs import (
 
 router = APIRouter(prefix="/system", tags=["system"])
 LOGGER = logging.getLogger(__name__)
+
+
+class RuntimeActionRequestPayload(BaseModel):
+    reason: str | None = None
+    source: str | None = None
+
+
+def _normalize_runtime_action_reason(reason: str | None, *, default: str) -> str:
+    if reason is None:
+        return default
+    text = str(reason).strip()
+    return text or default
+
+
+def _normalize_runtime_action_source(source: str | None, *, default: str) -> str:
+    if source is None:
+        return default
+    text = str(source).strip()
+    return text or default
+
+
+async def _publish_ib_gateway_restart_notification(
+    request: Request,
+    *,
+    succeeded: bool,
+    reason: str,
+    source: str,
+    error: str | None = None,
+) -> None:
+    manager = getattr(request.app.state, "notifications", None)
+    if manager is None:
+        return
+    occurred_at = datetime.now(timezone.utc)
+    status_text = "成功" if succeeded else "失败"
+    message = (
+        "IB Gateway 触发重启，"
+        f"结果：{status_text}。时间：{occurred_at.isoformat()}。原因：{reason}"
+    )
+    if error:
+        message = f"{message}。错误：{error}"
+    try:
+        notification = await manager.push(
+            message,
+            level="warning" if not succeeded else "info",
+            category="system",
+            title="IB Gateway 重启通知",
+            metadata={
+                "service": "ib-gateway",
+                "status": "succeeded" if succeeded else "failed",
+                "reason": reason,
+                "error": error,
+                "source": source,
+                "timestamp": occurred_at.isoformat(),
+            },
+        )
+        hub = getattr(request.app.state, "websocket_hub", None)
+        if hub is not None:
+            await hub.broadcast("notifications", notification.to_dict())
+    except Exception:
+        LOGGER.warning("Failed to publish IB Gateway restart notification", exc_info=True)
 
 
 def _is_docker_runtime() -> bool:
@@ -564,7 +625,36 @@ async def restart_ib_gateway(request: Request) -> dict[str, object]:
     host = normalize_docker_host(settings.ib_gateway_docker_host)
     timeout = float(getattr(settings, "service_restart_timeout", 5.0))
     controller = DockerRuntimeController(host=host, timeout=timeout)
-    return await controller.container_action(container_id, "restart")
+    payload_dict: dict[str, object] = {}
+    try:
+        payload_dict = await request.json()
+    except Exception:
+        payload_dict = {}
+    payload = RuntimeActionRequestPayload.model_validate(payload_dict or {})
+    reason = _normalize_runtime_action_reason(
+        payload.reason,
+        default="manual ib-gateway restart",
+    )
+    source = _normalize_runtime_action_source(payload.source, default="api:manual")
+    try:
+        result = await controller.container_action(container_id, "restart")
+    except Exception as exc:
+        await _publish_ib_gateway_restart_notification(
+            request,
+            succeeded=False,
+            reason=reason,
+            source=source,
+            error=str(exc),
+        )
+        raise
+    await _publish_ib_gateway_restart_notification(
+        request,
+        succeeded=bool(result.get("succeeded")),
+        reason=reason,
+        source=source,
+        error=None if result.get("succeeded") else str(result.get("detail") or ""),
+    )
+    return result
 
 
 @router.post("/runtime/restart", summary="Restart runtime containers")
