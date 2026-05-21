@@ -18,8 +18,10 @@ import '@xyflow/react/dist/style.css';
 import {
   appendAgentSessionMessage,
   createStrategyStudioAgentSession,
+  fetchAgentSessions,
   fetchAgentSession,
   triggerAgentSessionAction,
+  type StudioAgentSessionListResponse,
   type StudioAgentSession
 } from '@services/agentsApi';
 import {
@@ -125,12 +127,14 @@ type ArtifactChartMarker = {
   price?: number | null;
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
+type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow';
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
   { key: 'workflow-market', label: 'Presets', short: 'PR' },
   { key: 'releases', label: 'Releases', short: 'RL' },
-  { key: 'runtime', label: 'Runtime', short: 'RT' }
+  { key: 'runtime', label: 'Runtime', short: 'RT' },
+  { key: 'agents', label: 'Agents', short: 'AG' }
 ];
 
 const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
@@ -681,8 +685,11 @@ function StudioWorkbenchPage() {
   const [nodeConfigText, setNodeConfigText] = useState('{}');
   const [specEditorKind, setSpecEditorKind] = useState<SpecEditorKind | null>(null);
   const [specEditorDraft, setSpecEditorDraft] = useState<Record<string, unknown>>({});
+  const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentPrompt, setAgentPrompt] = useState('');
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
+  const [agentSessions, setAgentSessions] = useState<StudioAgentSessionListResponse['items']>([]);
+  const [selectedAgentHistorySessionId, setSelectedAgentHistorySessionId] = useState<string | null>(null);
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
   const [deployNote, setDeployNote] = useState('');
@@ -721,6 +728,38 @@ function StudioWorkbenchPage() {
     () => presets.find((item) => item.presetId === selectedPresetId) ?? presets[0] ?? null,
     [presets, selectedPresetId]
   );
+  const selectedAgentHistorySession = useMemo(
+    () => agentSessions.find((item) => item.sessionId === selectedAgentHistorySessionId) ?? null,
+    [agentSessions, selectedAgentHistorySessionId]
+  );
+  const agentDialogContext = useMemo<Record<string, unknown>>(() => {
+    const context: Record<string, unknown> = {};
+    if (selectedPreset) {
+      context.preset = presetDetail?.preset ?? selectedPreset;
+    }
+    if (workflowDraft) {
+      context.workflow = {
+        ...workflowDraft,
+        sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? null
+      };
+    }
+    return context;
+  }, [presetDetail?.preset, selectedPreset, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  const agentDialogTitle = useMemo(() => {
+    if (agentDialogMode === 'modify-preset') {
+      return selectedPreset ? `Preset Agent: ${selectedPreset.name}` : 'Preset Agent';
+    }
+    if (agentDialogMode === 'modify-workflow') {
+      return workflowDraft ? `Workflow Agent: ${workflowDraft.name}` : 'Workflow Agent';
+    }
+    return 'Strategy Studio V2 Agent';
+  }, [agentDialogMode, selectedPreset, workflowDraft]);
+  const agentPrimaryActionLabel =
+    agentDialogMode === 'modify-preset'
+      ? 'Generate Preset Revision'
+      : agentDialogMode === 'modify-workflow'
+        ? 'Generate Workflow Revision'
+        : 'Generate Preset';
   const selectedReleasePackage = useMemo(
     () => releasePackages.find((item) => item.packageKey === selectedPackageKey) ?? null,
     [releasePackages, selectedPackageKey]
@@ -881,6 +920,32 @@ function StudioWorkbenchPage() {
       cancelled = true;
     };
   }, [refreshBase]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadAgentSessions = async () => {
+      try {
+        const response = await fetchAgentSessions();
+        if (cancelled) {
+          return;
+        }
+        setAgentSessions(response.items ?? []);
+        setSelectedAgentHistorySessionId((previous) =>
+          (response.items ?? []).some((item) => item.sessionId === previous)
+            ? previous
+            : response.items[0]?.sessionId ?? null
+        );
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load agent sessions');
+        }
+      }
+    };
+    void loadAgentSessions();
+    return () => {
+      cancelled = true;
+    };
+  }, [agentSession?.sessionId, agentSession?.updatedAt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1845,7 +1910,19 @@ function StudioWorkbenchPage() {
     }
   };
 
-  const handleRunAgent = async (mode: 'generate' | 'modify-preset' | 'modify-workflow') => {
+  const openAgentDialog = (mode: AgentDialogMode) => {
+    setAgentDialogMode(mode);
+    setAgentPrompt('');
+    setAgentSession(null);
+    setError(null);
+  };
+
+  const closeAgentDialog = () => {
+    setAgentDialogMode(null);
+    setAgentBusy(false);
+  };
+
+  const handleRunAgent = async (mode: AgentDialogMode) => {
     const prompt = agentPrompt.trim();
     if (!prompt) {
       setError('Agent prompt is empty');
@@ -1854,15 +1931,10 @@ function StudioWorkbenchPage() {
     setAgentBusy(true);
     setError(null);
     try {
-      const contextBlock =
-        mode === 'modify-preset' && selectedPreset
-          ? `\nCurrent preset context:\n${formatJson(presetDetail?.preset ?? selectedPreset)}`
-          : mode === 'modify-workflow' && workflowDraft
-            ? `\nCurrent workflow context:\n${formatJson({ ...workflowDraft, sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? null })}`
-            : '';
       const session = await createStrategyStudioAgentSession(
-        `${prompt}\n\nMode: ${mode}.${contextBlock}`,
-        mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision'
+        `${prompt}\n\nMode: ${mode}.`,
+        mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
+        agentDialogContext
       );
       const actionId =
         mode === 'generate'
@@ -2010,28 +2082,134 @@ function StudioWorkbenchPage() {
     }
   ];
 
-  const detailSummaryCards = [
-    {
-      title: 'Risk / EE / Order Specs',
-      eyebrow: 'Runtime Specs',
-      items: runtimeConfigCards.filter((item) => item.kind !== 'simulation')
-    },
-    {
-      title: 'Subscriptions And Simulation',
-      eyebrow: 'Package Inputs',
-      items: [
-        {
-          kind: 'simulation' as SpecEditorKind,
-          title: 'Data Subscriptions',
-          eyebrow: 'Read Only',
-          summary: derivedSubscriptions.length
-            ? derivedSubscriptions.slice(0, 4).map(subscriptionDisplayLabel)
-            : ['Derived from workflow designer nodes', 'No editable standalone subscription spec']
-        },
-        runtimeConfigCards.find((item) => item.kind === 'simulation')!
-      ]
-    }
-  ];
+  const agentDialogModal =
+    agentDialogMode === null ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={closeAgentDialog}>
+        <div className={styles.modalCard} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Agent Dialog</div>
+              <h3 className={styles.sectionTitle}>{agentDialogTitle}</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closeAgentDialog}>
+              Close
+            </button>
+          </div>
+          <div className={styles.agentDialogGrid}>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Prompt</div>
+                  <h3 className={styles.sectionTitle}>Natural Language Request</h3>
+                </div>
+                <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
+              </div>
+              <textarea
+                className={styles.configEditor}
+                value={agentPrompt}
+                onChange={(event) => setAgentPrompt(event.target.value)}
+                placeholder={
+                  agentDialogMode === 'modify-workflow'
+                    ? 'Describe the workflow change you want the agent to apply.'
+                    : agentDialogMode === 'modify-preset'
+                      ? 'Describe how the selected preset should change.'
+                      : 'Describe a new SPEC V2 preset to generate.'
+                }
+                spellCheck={false}
+              />
+              <div className={styles.verificationWarning}>
+                Revision mode binds the current preset/workflow as session context, generates a full reviewed revision, and emits a changed-path diff summary before any apply step.
+              </div>
+              <div className={styles.cardActions}>
+                <button
+                  type="button"
+                  className={styles.primaryButton}
+                  onClick={() => void handleRunAgent(agentDialogMode)}
+                  disabled={agentBusy}
+                >
+                  {agentBusy ? 'Running...' : agentPrimaryActionLabel}
+                </button>
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={() => void handleSendAgentFollowup()}
+                  disabled={agentBusy || !agentSession}
+                >
+                  Send Follow-up
+                </button>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Target Context</div>
+                  <h3 className={styles.sectionTitle}>Bound Object Snapshot</h3>
+                </div>
+              </div>
+              <div className={styles.previewBlock}>
+                <pre>{formatJson(agentDialogContext)}</pre>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Session</div>
+                  <h3 className={styles.sectionTitle}>Messages And Actions</h3>
+                </div>
+              </div>
+              {agentSession ? (
+                <>
+                  <div className={styles.dataList}>
+                    <div className={styles.dataRow}><span>Session</span><strong>{agentSession.sessionId}</strong></div>
+                    <div className={styles.dataRow}><span>State</span><strong>{agentSession.state}</strong></div>
+                    <div className={styles.dataRow}><span>Artifacts</span><strong>{agentSession.artifacts.length}</strong></div>
+                    <div className={styles.dataRow}><span>Polling</span><strong>{loadingAgentSession ? 'refreshing' : 'idle'}</strong></div>
+                  </div>
+                  <div className={styles.timelineList}>
+                    {agentSession.messages.slice(-6).map((message) => (
+                      <div key={message.messageId} className={styles.timelineItem}>
+                        <strong>{message.role}</strong>
+                        <span>{message.content}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div className={styles.cardActions}>
+                    {agentSession.messages.flatMap((message) => message.actions).map((action) => (
+                      <button
+                        key={`${action.actionId}-${action.command}`}
+                        type="button"
+                        className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
+                        onClick={() => void handleRunAgentAction(action.actionId)}
+                        disabled={agentBusy}
+                      >
+                        {action.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <div className={styles.empty}>Start a session to review revision artifacts and apply actions.</div>
+              )}
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Artifacts</div>
+                  <h3 className={styles.sectionTitle}>Latest Outputs</h3>
+                </div>
+              </div>
+              {agentSession ? (
+                <div className={styles.previewBlock}>
+                  <pre>{formatJson(agentSession.artifacts.slice(-6))}</pre>
+                </div>
+              ) : (
+                <div className={styles.empty}>No artifacts yet.</div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
 
   const specEditorModal =
     specEditorKind === null ? null : (
@@ -3275,6 +3453,14 @@ function StudioWorkbenchPage() {
           <button
             type="button"
             className={styles.secondaryButton}
+            onClick={() => openAgentDialog('modify-workflow')}
+            disabled={!workflowDraft || agentBusy}
+          >
+            Modify In Agent
+          </button>
+          <button
+            type="button"
+            className={styles.secondaryButton}
             onClick={() => setIsWorkflowMetaEditing((current) => !current)}
           >
             {isWorkflowMetaEditing ? 'Done' : 'Edit'}
@@ -3291,53 +3477,6 @@ function StudioWorkbenchPage() {
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
           </button>
         </div>
-      </div>
-
-      <div className={styles.detailGrid}>
-        {detailSummaryCards.map((section) => (
-          <section key={section.title} className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>{section.eyebrow}</div>
-                <h3 className={styles.sectionTitle}>{section.title}</h3>
-              </div>
-            </div>
-            <div className={styles.summaryCardGrid}>
-              {section.items.map((item) => (
-                <article key={`${section.title}-${item.title}`} className={styles.summaryCard}>
-                  <div className={styles.summaryCardHeader}>
-                    <div>
-                      <div className={styles.compactMetaLabel}>{item.eyebrow}</div>
-                      <strong className={styles.summaryCardTitle}>{item.title}</strong>
-                    </div>
-                    {item.kind === 'simulation' || item.title === 'Data Subscriptions' ? null : (
-                      <button type="button" className={styles.secondaryButton} onClick={() => openSpecEditor(item.kind)}>
-                        Edit
-                      </button>
-                    )}
-                  </div>
-                  <div className={styles.summaryCardBody}>
-                    {item.summary.map((line) => (
-                      <span key={line}>{line}</span>
-                    ))}
-                  </div>
-                  {item.title === 'Data Subscriptions' ? (
-                    <div className={styles.cardText}>
-                      Subscriptions are derived from explicit source nodes in designer. Format like `MNQ:bars:5m` is compatible with current SPEC runner.
-                    </div>
-                  ) : null}
-                  {item.kind === 'simulation' ? (
-                    <div className={styles.cardActions}>
-                      <button type="button" className={styles.secondaryButton} onClick={() => openSpecEditor('simulation')}>
-                        Edit Simulation
-                      </button>
-                    </div>
-                  ) : null}
-                </article>
-              ))}
-            </div>
-          </section>
-        ))}
       </div>
 
       <section className={styles.verificationPanel}>
@@ -3755,64 +3894,29 @@ function StudioWorkbenchPage() {
               <div className={styles.sectionHeader}>
                 <div>
                   <div className={styles.sectionEyebrow}>Agent</div>
-                  <h3 className={styles.sectionTitle}>V2 Preset Assistant</h3>
+                  <h3 className={styles.sectionTitle}>V2 Agent Dialog</h3>
                 </div>
-                <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
+                <span className={styles.badge}>
+                  {agentSession && agentDialogMode ? agentSession.state : 'idle'}
+                </span>
               </div>
-              <textarea
-                className={styles.configEditor}
-                value={agentPrompt}
-                onChange={(event) => setAgentPrompt(event.target.value)}
-                placeholder="Describe a new V2 preset, or describe how to modify the selected preset/workflow."
-                spellCheck={false}
-              />
-              <div className={styles.verificationWarning}>
-                Agent revision now uses V2-specific modify flows. Generate starts with `Strategy Intent`, while preset/workflow changes are generated as full reviewed revisions and only write back after explicit apply.
-              </div>
+              <p className={styles.cardText}>
+                Preset 和 workflow 的 agent 入口已统一为弹出对话窗。修订稿先生成完整可校验对象，再附带 diff 摘要，只有显式 apply 才会写回。
+              </p>
               <div className={styles.cardActions}>
-                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('generate')} disabled={agentBusy}>
+                <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('generate')} disabled={agentBusy}>
                   Generate Preset
                 </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-preset')} disabled={agentBusy || !selectedPreset}>
+                <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('modify-preset')} disabled={agentBusy || !selectedPreset}>
                   Modify Preset
                 </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => void handleRunAgent('modify-workflow')} disabled={agentBusy || !workflowDraft}>
+                <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('modify-workflow')} disabled={agentBusy || !workflowDraft}>
                   Modify Workflow
                 </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => void handleSendAgentFollowup()} disabled={agentBusy || !agentSession}>
-                  Send Follow-up
-                </button>
               </div>
-              {agentSession ? (
-                <>
-                  <div className={styles.dataList}>
-                    <div className={styles.dataRow}><span>Session</span><strong>{agentSession.sessionId}</strong></div>
-                    <div className={styles.dataRow}><span>State</span><strong>{agentSession.state}</strong></div>
-                    <div className={styles.dataRow}><span>Artifacts</span><strong>{agentSession.artifacts.length}</strong></div>
-                    <div className={styles.dataRow}><span>Polling</span><strong>{loadingAgentSession ? 'refreshing' : 'idle'}</strong></div>
-                  </div>
-                  <div className={styles.timelineList}>
-                    {agentSession.messages.slice(-4).map((message) => (
-                      <div key={message.messageId} className={styles.timelineItem}>
-                        <strong>{message.role}</strong>
-                        <span>{message.content}</span>
-                      </div>
-                    ))}
-                  </div>
-                  <div className={styles.cardActions}>
-                    {agentSession.messages.flatMap((message) => message.actions).map((action) => (
-                      <button key={`${action.actionId}-${action.command}`} type="button" className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton} onClick={() => void handleRunAgentAction(action.actionId)} disabled={agentBusy}>
-                        {action.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className={styles.previewBlock}>
-                    <pre>{formatJson(agentSession.artifacts.slice(-3))}</pre>
-                  </div>
-                </>
-              ) : (
-                <div className={styles.empty}>Start a Strategy Studio V2 agent session from this page.</div>
-              )}
+              <div className={styles.verificationWarning}>
+                Workflow designer 示例：在弹窗里输入“增加 Trend Guardrails 节点的数据来源 1h 和 1d 的 K 线数据，确保和 5m 的趋势一致才能交易”，系统会生成 workflow 修订稿与 changed paths。
+              </div>
             </div>
             <div className={styles.card}>
               <div className={styles.sectionHeader}>
@@ -4253,6 +4357,102 @@ function StudioWorkbenchPage() {
     </section>
   );
 
+  const agentsView = (
+    <section className={styles.contentLayout}>
+      <aside className={styles.workflowRail}>
+        <div className={styles.workspaceSummary}>
+          <div className={styles.workspaceBadge}>Agents</div>
+          <h2>Session History</h2>
+          <p>Review past Strategy Studio agent sessions, their latest state, and generated artifacts.</p>
+        </div>
+        <div className={styles.workflowList}>
+          {agentSessions.map((item) => (
+            <button
+              key={item.sessionId}
+              type="button"
+              className={clsx(styles.workflowItem, item.sessionId === selectedAgentHistorySessionId && styles.workflowItemActive)}
+              onClick={() => {
+                setSelectedAgentHistorySessionId(item.sessionId);
+                setAgentSession(item);
+              }}
+            >
+              <strong>{item.title}</strong>
+              <span>{item.state}</span>
+              <span>{formatTime(item.updatedAt)}</span>
+            </button>
+          ))}
+          {!agentSessions.length ? <div className={styles.empty}>No agent sessions yet.</div> : null}
+        </div>
+      </aside>
+      <section className={styles.detailPane}>
+        <div className={styles.detailHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Agents Detail</div>
+            <h2 className={styles.detailTitle}>{selectedAgentHistorySession?.title ?? 'Agent session'}</h2>
+          </div>
+        </div>
+        {selectedAgentHistorySession ? (
+          <div className={styles.detailGrid}>
+            <div className={styles.card}>
+              <div className={styles.dataList}>
+                <div className={styles.dataRow}><span>Session ID</span><strong>{selectedAgentHistorySession.sessionId}</strong></div>
+                <div className={styles.dataRow}><span>Agent</span><strong>{selectedAgentHistorySession.agentId}</strong></div>
+                <div className={styles.dataRow}><span>State</span><strong>{selectedAgentHistorySession.state}</strong></div>
+                <div className={styles.dataRow}><span>Artifacts</span><strong>{selectedAgentHistorySession.artifacts.length}</strong></div>
+                <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(selectedAgentHistorySession.updatedAt)}</strong></div>
+              </div>
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.secondaryButton} onClick={() => setAgentSession(selectedAgentHistorySession)}>
+                  Use As Current Session
+                </button>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Messages</div>
+                  <h3 className={styles.sectionTitle}>Conversation</h3>
+                </div>
+              </div>
+              <div className={styles.timelineList}>
+                {selectedAgentHistorySession.messages.map((message) => (
+                  <div key={message.messageId} className={styles.timelineItem}>
+                    <strong>{message.role}</strong>
+                    <span>{message.content}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Context</div>
+                  <h3 className={styles.sectionTitle}>Bound Objects</h3>
+                </div>
+              </div>
+              <div className={styles.previewBlock}>
+                <pre>{formatJson(selectedAgentHistorySession.context)}</pre>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.sectionHeader}>
+                <div>
+                  <div className={styles.sectionEyebrow}>Artifacts</div>
+                  <h3 className={styles.sectionTitle}>Generated Outputs</h3>
+                </div>
+              </div>
+              <div className={styles.previewBlock}>
+                <pre>{formatJson(selectedAgentHistorySession.artifacts)}</pre>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.empty}>Select an agent session from the left history list.</div>
+        )}
+      </section>
+    </section>
+  );
+
   return (
     <div className={styles.page}>
       <aside className={styles.rail}>
@@ -4302,7 +4502,9 @@ function StudioWorkbenchPage() {
         {!loading && activeView === 'workflow-market' ? presetView : null}
         {!loading && activeView === 'releases' ? releaseView : null}
         {!loading && activeView === 'runtime' ? runtimeView : null}
+        {!loading && activeView === 'agents' ? agentsView : null}
       </main>
+      {agentDialogModal}
     </div>
   );
 }

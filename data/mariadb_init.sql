@@ -13,6 +13,49 @@ CREATE TABLE IF NOT EXISTS config (
     CONSTRAINT uq_config_config_key UNIQUE KEY (config_key)
 );
 
+CREATE TABLE IF NOT EXISTS agents_chat_sessions (
+    session_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    agent_id VARCHAR(128) NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    state VARCHAR(64) NOT NULL,
+    messages_json LONGTEXT NOT NULL,
+    artifacts_json LONGTEXT NOT NULL,
+    context_json LONGTEXT NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    KEY idx_agents_chat_sessions_updated_at (updated_at),
+    KEY idx_agents_chat_sessions_agent_id (agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS agents_action_runs (
+    run_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    session_id VARCHAR(64) NOT NULL,
+    agent_id VARCHAR(128) NOT NULL,
+    action_id VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    progress INT NOT NULL DEFAULT 0,
+    steps_json LONGTEXT NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    started_at DATETIME(6) NULL,
+    finished_at DATETIME(6) NULL,
+    estimated_duration_ms INT NULL,
+    error_text TEXT NULL,
+    KEY idx_agents_action_runs_session_id (session_id),
+    KEY idx_agents_action_runs_updated_at (updated_at)
+);
+
+CREATE TABLE IF NOT EXISTS agents_run_events (
+    event_id VARCHAR(64) NOT NULL PRIMARY KEY,
+    run_id VARCHAR(64) NOT NULL,
+    kind VARCHAR(128) NOT NULL,
+    message_text TEXT NOT NULL,
+    payload_json LONGTEXT NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    KEY idx_agents_run_events_run_id (run_id),
+    KEY idx_agents_run_events_created_at (created_at)
+);
+
 CREATE TABLE IF NOT EXISTS studio_workflow_definitions (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     workflow_id VARCHAR(191) NOT NULL,

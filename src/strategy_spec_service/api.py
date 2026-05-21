@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -535,8 +535,13 @@ async def get_performance_summary(request: Request) -> StrategySpecPerformanceSu
 )
 async def list_deployment_performance(
     request: Request,
+    start_time: str | None = Query(default=None, alias="start_time"),
+    end_time: str | None = Query(default=None, alias="end_time"),
 ) -> StrategySpecDeploymentPerformanceListResponse:
-    return await _get_service(request).list_deployment_performance()
+    return await _get_service(request).list_deployment_performance(
+        start_time=start_time,
+        end_time=end_time,
+    )
 
 
 @router.get(
@@ -546,9 +551,19 @@ async def list_deployment_performance(
 async def get_package_performance(
     package_id: int,
     request: Request,
+    start_time: str | None = Query(default=None, alias="start_time"),
+    end_time: str | None = Query(default=None, alias="end_time"),
+    orders_page: int = Query(default=1, alias="orders_page", ge=1),
+    orders_page_size: int = Query(default=20, alias="orders_page_size", ge=1, le=200),
 ) -> StrategySpecPerformanceDetailResponse:
     try:
-        return await _get_service(request).get_package_performance(package_id)
+        return await _get_service(request).get_package_performance(
+            package_id,
+            start_time=start_time,
+            end_time=end_time,
+            orders_page=orders_page,
+            orders_page_size=orders_page_size,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Package not found") from exc
 
@@ -560,8 +575,18 @@ async def get_package_performance(
 async def get_deployment_performance(
     deployment_id: int,
     request: Request,
+    start_time: str | None = Query(default=None, alias="start_time"),
+    end_time: str | None = Query(default=None, alias="end_time"),
+    orders_page: int = Query(default=1, alias="orders_page", ge=1),
+    orders_page_size: int = Query(default=20, alias="orders_page_size", ge=1, le=200),
 ) -> StrategySpecPerformanceDetailResponse:
     try:
-        return await _get_service(request).get_deployment_performance(deployment_id)
+        return await _get_service(request).get_deployment_performance(
+            deployment_id,
+            start_time=start_time,
+            end_time=end_time,
+            orders_page=orders_page,
+            orders_page_size=orders_page_size,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc

@@ -20,6 +20,8 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.database.engine import AsyncEngine, create_async_engine
+from src.database.settings import DatabaseSettings
 from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.redis_client.service_registry import (
@@ -41,7 +43,14 @@ from src.llm import (
 
 from .api import router
 from .config import AgentsServiceSettings, load_agents_service_settings
-from .repository import AgentChatSessionStore, AgentRunStore, AgentsRegistryStore
+from .repository import (
+    AgentChatSessionRepository,
+    AgentChatSessionStore,
+    AgentRunRepository,
+    AgentRunStore,
+    AgentsRegistryRepository,
+    AgentsRegistryStore,
+)
 from .service import AgentsService
 
 __all__ = ["create_app"]
@@ -155,6 +164,10 @@ def _resolve_path(path_value: str) -> Path:
     return path
 
 
+def _should_auto_configure_database(env: dict[str, str]) -> bool:
+    return "MARIADB_URL" in env
+
+
 def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
     env_map = dict(os.environ)
     settings = settings or load_agents_service_settings(env_map)
@@ -165,9 +178,32 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
     )
     audit_reporter = build_audit_reporter_from_env(env_map, service="agents")
 
-    registry_store = AgentsRegistryStore(_resolve_path(settings.agent_registry_path))
-    session_store = AgentChatSessionStore(_resolve_path(settings.chat_session_path))
-    run_store = AgentRunStore(_resolve_path(settings.action_run_path))
+    database_engine: AsyncEngine | None = None
+    registry_repository: AgentsRegistryRepository | None = None
+    session_repository: AgentChatSessionRepository | None = None
+    run_repository: AgentRunRepository | None = None
+    if _should_auto_configure_database(env_map):
+        try:
+            db_settings = DatabaseSettings.from_env(env=env_map)
+            database_engine = create_async_engine(db_settings)
+            registry_repository = AgentsRegistryRepository(database_engine.session_factory())
+            session_repository = AgentChatSessionRepository(database_engine.session_factory())
+            run_repository = AgentRunRepository(database_engine.session_factory())
+        except Exception:
+            LOGGER.exception("Failed to initialize Agents database")
+
+    registry_store = AgentsRegistryStore(
+        _resolve_path(settings.agent_registry_path),
+        repository=registry_repository,
+    )
+    session_store = AgentChatSessionStore(
+        _resolve_path(settings.chat_session_path),
+        repository=session_repository,
+    )
+    run_store = AgentRunStore(
+        _resolve_path(settings.action_run_path),
+        repository=run_repository,
+    )
     llm_config_store = LlmProviderConfigStore(
         resolve_llm_provider_config_path(settings.llm_provider_config_path)
     )
@@ -201,6 +237,8 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
         app.state.audit_reporter = audit_reporter
 
         await registry_store.initialize()
+        await session_store.initialize()
+        await run_store.initialize()
         await llm_config_store.initialize()
         await llm_template_store.initialize()
 
@@ -307,6 +345,8 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             await audit_reporter.aclose()
         if redis_manager is not None:
             await redis_manager.close()
+        if database_engine is not None:
+            await database_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,

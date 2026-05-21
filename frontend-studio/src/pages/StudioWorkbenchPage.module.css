@@ -679,6 +679,12 @@
   gap: 16px;
 }
 
+.agentDialogGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
 .summaryCardGrid {
   display: grid;
   gap: 12px;
@@ -816,6 +822,7 @@
   .contentLayout,
   .detailGrid,
   .stageGrid,
+  .agentDialogGrid,
   .canvasLayout,
   .configStrip {
     grid-template-columns: 1fr;

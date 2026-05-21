@@ -66,6 +66,7 @@ class AgentChatSession(BaseModel):
     messages: list[AgentMessage] = Field(default_factory=list)
     state: str = "draft"
     artifacts: list[AgentArtifact] = Field(default_factory=list)
+    context: dict[str, Any] = Field(default_factory=dict)
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
 
@@ -83,6 +84,7 @@ class AgentChatSessionCreateRequest(BaseModel):
     agent_id: str = Field(alias="agentId")
     title: str | None = None
     initial_message: str | None = Field(default=None, alias="initialMessage")
+    context: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentChatSessionMessageCreateRequest(BaseModel):

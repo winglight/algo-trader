@@ -32,8 +32,14 @@ export interface StudioAgentSession {
   messages: StudioAgentMessage[];
   state: string;
   artifacts: StudioAgentArtifact[];
+  context: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface StudioAgentSessionListResponse {
+  items: StudioAgentSession[];
+  updatedAt?: string | null;
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -52,19 +58,28 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   return (await response.json()) as T;
 }
 
-export function createStrategyStudioAgentSession(initialMessage: string, title?: string) {
+export function createStrategyStudioAgentSession(
+  initialMessage: string,
+  title?: string,
+  context?: Record<string, unknown>
+) {
   return requestJson<StudioAgentSession>('/agents/chat/sessions', {
     method: 'POST',
     body: JSON.stringify({
       agentId: 'strategy_studio_agent',
       title: title ?? 'Strategy Studio V2 Agent',
-      initialMessage
+      initialMessage,
+      context: context ?? {}
     })
   });
 }
 
 export function fetchAgentSession(sessionId: string) {
   return requestJson<StudioAgentSession>(`/agents/chat/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export function fetchAgentSessions() {
+  return requestJson<StudioAgentSessionListResponse>('/agents/chat/sessions');
 }
 
 export function appendAgentSessionMessage(sessionId: string, content: string) {

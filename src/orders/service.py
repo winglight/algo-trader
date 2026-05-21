@@ -3412,6 +3412,22 @@ class OrderExecutionService:
             if has_fill_signal:
                 include_inactive = True
 
+        prefer_non_terminal = bool(
+            not metrics_only
+            and (
+                self._safe_float(getattr(update, "last_fill_quantity", None))
+                or self._safe_float(getattr(update, "filled", None))
+                or self._extract_execution_identifiers(update)
+                or (
+                    isinstance(update.message, Mapping)
+                    and (
+                        isinstance(update.message.get("fill"), Mapping)
+                        or isinstance(update.message.get("execution"), Mapping)
+                    )
+                )
+            )
+        )
+
         for window in window_options:
             for symbol_filter in symbol_filters:
                 candidates = await self._repository.find_candidates_for_trade_match(
@@ -3425,6 +3441,13 @@ class OrderExecutionService:
                 )
                 best: tuple[OrderRecord, float] | None = None
                 for candidate in candidates:
+                    if self._should_skip_context_candidate(
+                        candidate,
+                        update=update,
+                        context=context,
+                        prefer_non_terminal=prefer_non_terminal,
+                    ):
+                        continue
                     score = self._score_trade_match_candidate(
                         candidate,
                         context,
@@ -3527,6 +3550,77 @@ class OrderExecutionService:
                 account,
             )
         return None
+
+    def _should_skip_context_candidate(
+        self,
+        candidate: OrderRecord,
+        *,
+        update: TradeUpdate,
+        context: _TradeMatchContext,
+        prefer_non_terminal: bool,
+    ) -> bool:
+        if not prefer_non_terminal:
+            return False
+
+        status = candidate.status
+        if status not in {
+            OrderStatus.FILLED,
+            OrderStatus.INACTIVE,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+        }:
+            return False
+
+        candidate_ib = self._normalise_identifier(candidate.ib_order_id)
+        update_ib = self._normalise_identifier(update.ib_order_id)
+        candidate_perm = self._normalise_identifier(candidate.ib_perm_id)
+        update_perm = self._normalise_identifier(self._extract_perm_identifier(update))
+        candidate_client = self._normalise_identifier(candidate.client_order_id)
+        update_client = self._normalise_identifier(update.client_order_id)
+        strong_identifier_match = any(
+            (
+                candidate_ib is not None and update_ib is not None and candidate_ib == update_ib,
+                candidate_perm is not None and update_perm is not None and candidate_perm == update_perm,
+                candidate_client is not None
+                and update_client is not None
+                and candidate_client == update_client,
+            )
+        )
+        if strong_identifier_match:
+            return False
+
+        if status is OrderStatus.FILLED:
+            return True
+
+        if status in {
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+            OrderStatus.REJECTED,
+        }:
+            return True
+
+        if status is not OrderStatus.INACTIVE:
+            return False
+
+        if self._order_has_execution_history(candidate):
+            return True
+
+        candidate_time = self._ensure_aware_datetime(
+            candidate.order_timestamp
+            or candidate.updated_at
+            or candidate.created_at
+        )
+        event_time = self._ensure_aware_datetime(context.event_time) or self._ensure_aware_datetime(update.event_time)
+        if candidate_time is None or event_time is None:
+            return False
+
+        recovery_window = max(
+            self._transient_market_terminal_status_grace,
+            self._transient_terminal_status_grace,
+            timedelta(minutes=5),
+        )
+        return abs((event_time - candidate_time).total_seconds()) > recovery_window.total_seconds()
 
     def _extract_perm_identifier(self, update: TradeUpdate) -> str | None:
         message = update.message if isinstance(update.message, Mapping) else None

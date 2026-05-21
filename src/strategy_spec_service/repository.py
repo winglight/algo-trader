@@ -16,6 +16,61 @@ __all__ = ["StrategySpecRepository"]
 class StrategySpecRepository(BaseRepository):
     """Persist imported strategy packages and versions."""
 
+    async def _build_spec_order_filters(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        position_group_id: int | None = None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        filled_only: bool = False,
+    ) -> tuple[set[str], list[str], list[Any]]:
+        available = await self._list_columns("orders")
+        conditions: list[str] = []
+        params: list[Any] = []
+        if "is_deleted" in available:
+            conditions.append("(is_deleted = 0 OR is_deleted IS NULL)")
+        for column_name, json_key, value in (
+            ("package_id", "package_id", package_id),
+            ("package_version_id", "package_version_id", version_id),
+            ("deployment_id", "deployment_id", deployment_id),
+            ("position_group_id", "position_group_id", position_group_id),
+        ):
+            if value is None:
+                continue
+            matches: list[str] = []
+            local_params: list[Any] = []
+            if column_name in available:
+                matches.append(f"{column_name} = ?")
+                local_params.append(value)
+            if "raw_payload" in available:
+                matches.append(f"JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.{json_key}')) = ?")
+                local_params.append(str(value))
+            if matches:
+                conditions.append(f"({' OR '.join(matches)})")
+                params.extend(local_params)
+        order_time_expr = "COALESCE(executed_at, updated_at, created_at)"
+        if start_time is not None:
+            conditions.append(f"{order_time_expr} >= ?")
+            params.append(start_time)
+        if end_time is not None:
+            conditions.append(f"{order_time_expr} <= ?")
+            params.append(end_time)
+        if filled_only:
+            filled_matches: list[str] = []
+            if "status" in available:
+                filled_matches.append("LOWER(status) = 'filled'")
+            if "filled_quantity" in available:
+                filled_matches.append("COALESCE(filled_quantity, 0) > 0")
+            if "raw_payload" in available:
+                filled_matches.append("LOWER(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.status'))) = 'filled'")
+                filled_matches.append("COALESCE(JSON_EXTRACT(raw_payload, '$.filled_quantity'), JSON_EXTRACT(raw_payload, '$.filledQuantity'), 0) > 0")
+            if filled_matches:
+                conditions.append(f"({' OR '.join(filled_matches)})")
+        return available, conditions, params
+
     async def ensure_compat_schema(self) -> None:
         await self.execute(
             """
@@ -1200,34 +1255,23 @@ class StrategySpecRepository(BaseRepository):
         version_id: int | None = None,
         deployment_id: int | None = None,
         position_group_id: int | None = None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        filled_only: bool = False,
         limit: int = 200,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         if not await self._table_exists("orders"):
             return []
-        available = await self._list_columns("orders")
-        conditions: list[str] = []
-        params: list[Any] = []
-        if "is_deleted" in available:
-            conditions.append("(is_deleted = 0 OR is_deleted IS NULL)")
-        for column_name, json_key, value in (
-            ("package_id", "package_id", package_id),
-            ("package_version_id", "package_version_id", version_id),
-            ("deployment_id", "deployment_id", deployment_id),
-            ("position_group_id", "position_group_id", position_group_id),
-        ):
-            if value is None:
-                continue
-            matches: list[str] = []
-            local_params: list[Any] = []
-            if column_name in available:
-                matches.append(f"{column_name} = ?")
-                local_params.append(value)
-            if "raw_payload" in available:
-                matches.append(f"JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.{json_key}')) = ?")
-                local_params.append(str(value))
-            if matches:
-                conditions.append(f"({' OR '.join(matches)})")
-                params.extend(local_params)
+        _available, conditions, params = await self._build_spec_order_filters(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            position_group_id=position_group_id,
+            start_time=start_time,
+            end_time=end_time,
+            filled_only=filled_only,
+        )
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         rows = await self.fetch_all(
             f"""
@@ -1236,10 +1280,44 @@ class StrategySpecRepository(BaseRepository):
             {where_sql}
             ORDER BY COALESCE(executed_at, updated_at, created_at) DESC, id DESC
             LIMIT ?
+            OFFSET ?
             """,
-            (*params, limit),
+            (*params, limit, offset),
         )
         return [dict(row) for row in rows]
+
+    async def count_orders_for_spec(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        position_group_id: int | None = None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        filled_only: bool = False,
+    ) -> int:
+        if not await self._table_exists("orders"):
+            return 0
+        _available, conditions, params = await self._build_spec_order_filters(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            position_group_id=position_group_id,
+            start_time=start_time,
+            end_time=end_time,
+            filled_only=filled_only,
+        )
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        row = await self.fetch_one(
+            f"""
+            SELECT COUNT(*) AS total
+            FROM orders
+            {where_sql}
+            """,
+            tuple(params),
+        )
+        return int((row or {}).get("total") or 0)
 
     async def list_position_groups(
         self,

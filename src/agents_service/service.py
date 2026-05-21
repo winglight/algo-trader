@@ -103,6 +103,7 @@ class AgentsService:
             agent_id=payload.agent_id,
             title=title,
             initial_message=payload.initial_message,
+            context=payload.context,
         )
         return await self._append_assistant_message(
             session,
@@ -729,6 +730,7 @@ class AgentsService:
         if not prompt_result.ok:
             raise RuntimeError(prompt_result.error or "preset revision generation failed")
         revised_preset, validation = await self._extract_and_validate_preset_response(prompt_result)
+        diff_summary = self._build_revision_diff_summary(current_preset, revised_preset)
         updated_session = self._session_store.get_session(session.session_id)
         updated_session = await self._save_artifact(
             updated_session,
@@ -738,6 +740,18 @@ class AgentsService:
                 title="Preset Revision",
                 content=revised_preset,
                 metadata={"runId": run.run_id, "presetId": preset_id, "contentType": "json", "model": prompt_result.model or ""},
+                createdAt=_now(),
+            ),
+            state="preset_revision_ready",
+        )
+        updated_session = await self._save_artifact(
+            updated_session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="preset_revision_diff",
+                title="Preset Revision Diff",
+                content=diff_summary,
+                metadata={"runId": run.run_id, "presetId": preset_id, "contentType": "json"},
                 createdAt=_now(),
             ),
             state="preset_revision_ready",
@@ -857,6 +871,7 @@ class AgentsService:
         validation = await self._validate_workflow_content(workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow revision validation failed: {validation.get('issues')}")
+        diff_summary = self._build_revision_diff_summary(current_workflow, revised_workflow)
         updated_session = self._session_store.get_session(session.session_id)
         updated_session = await self._save_artifact(
             updated_session,
@@ -866,6 +881,18 @@ class AgentsService:
                 title="Workflow Revision",
                 content=revised_workflow,
                 metadata={"runId": run.run_id, "workflowId": workflow_id, "model": prompt_result.model or ""},
+                createdAt=_now(),
+            ),
+            state="workflow_revision_ready",
+        )
+        updated_session = await self._save_artifact(
+            updated_session,
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_revision_diff",
+                title="Workflow Revision Diff",
+                content=diff_summary,
+                metadata={"runId": run.run_id, "workflowId": workflow_id, "contentType": "json"},
                 createdAt=_now(),
             ),
             state="workflow_revision_ready",
@@ -1909,6 +1936,9 @@ class AgentsService:
         session: AgentChatSession,
         target: str,
     ) -> Mapping[str, Any]:
+        session_context = session.context.get(target)
+        if isinstance(session_context, Mapping):
+            return session_context
         latest_request = self._latest_user_request(session)
         marker = "Current preset context:" if target == "preset" else "Current workflow context:"
         if marker not in latest_request:
@@ -1923,6 +1953,48 @@ class AgentsService:
         if not isinstance(payload, Mapping):
             raise RuntimeError(f"{target} context must be a JSON object")
         return payload
+
+    def _build_revision_diff_summary(
+        self,
+        current_value: Mapping[str, Any],
+        revised_value: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        changed_paths = self._collect_changed_paths(current_value, revised_value)
+        return {
+            "changed": bool(changed_paths),
+            "changedPaths": changed_paths[:200],
+            "changedPathCount": len(changed_paths),
+            "summary": (
+                "No structural changes detected."
+                if not changed_paths
+                else f"Detected {len(changed_paths)} changed path(s)."
+            ),
+        }
+
+    @classmethod
+    def _collect_changed_paths(cls, left: Any, right: Any, *, prefix: str = "") -> list[str]:
+        if type(left) is not type(right):
+            return [prefix or "$"]
+        if isinstance(left, Mapping) and isinstance(right, Mapping):
+            paths: list[str] = []
+            left_keys = {str(key) for key in left.keys()}
+            right_keys = {str(key) for key in right.keys()}
+            for key in sorted(left_keys | right_keys):
+                next_prefix = f"{prefix}.{key}" if prefix else key
+                if key not in left or key not in right:
+                    paths.append(next_prefix)
+                    continue
+                paths.extend(cls._collect_changed_paths(left[key], right[key], prefix=next_prefix))
+            return paths
+        if isinstance(left, list) and isinstance(right, list):
+            if len(left) != len(right):
+                return [prefix or "$"]
+            paths: list[str] = []
+            for index, (left_item, right_item) in enumerate(zip(left, right, strict=False)):
+                next_prefix = f"{prefix}[{index}]" if prefix else f"[{index}]"
+                paths.extend(cls._collect_changed_paths(left_item, right_item, prefix=next_prefix))
+            return paths
+        return [] if left == right else [prefix or "$"]
 
     def _extract_target_source_workspace_id(
         self,
