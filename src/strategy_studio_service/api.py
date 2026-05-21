@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import Response
 from pydantic import ValidationError
 
 from src.common.schemas import StrategySpecDocument
+from src.common.discovery import ServiceDiscoveryError, build_service_url
 from .schemas import (
     StrategyStudioBindingUpdateRequest,
     StrategyStudioBlueprintResponse,
@@ -89,9 +91,103 @@ def _absolute_url(request: Request, path: str) -> str:
     return str(request.base_url).rstrip("/") + path
 
 
+async def _resolve_upstream_base_url(request: Request, service_names: tuple[str, ...]) -> str:
+    discovery = getattr(request.app.state, "service_discovery", None)
+    if discovery is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service discovery is unavailable",
+        )
+    last_error: str | None = None
+    for name in service_names:
+        try:
+            instance = await discovery.get_service(name)
+        except ServiceDiscoveryError as exc:
+            last_error = str(exc)
+            continue
+        if instance is not None:
+            resolved = build_service_url(instance)
+            if resolved:
+                return resolved.rstrip("/")
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=last_error or f"Unable to resolve upstream service: {service_names}",
+    )
+
+
+async def _proxy_upstream_request(
+    request: Request,
+    *,
+    service_names: tuple[str, ...],
+    upstream_path: str,
+) -> Response:
+    base_url = await _resolve_upstream_base_url(request, service_names)
+    payload = await request.body()
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() in {"content-type", "accept", "x-request-id"}
+    }
+    try:
+        async with httpx.AsyncClient(base_url=base_url, timeout=30.0) as client:
+            response = await client.request(
+                request.method,
+                upstream_path,
+                params=request.query_params,
+                content=payload,
+                headers=headers or None,
+            )
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc).strip() or f"Upstream request failed: {base_url}{upstream_path}",
+        ) from exc
+    content_type = response.headers.get("content-type")
+    response_headers = {"content-type": content_type} if content_type else None
+    return Response(content=response.content, status_code=response.status_code, headers=response_headers)
+
+
 @router.get("/healthz")
 async def healthz() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.api_route("/agents/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def proxy_agents(path: str, request: Request) -> Response:
+    normalized = path.strip("/")
+    upstream_path = f"/agents/{normalized}" if normalized else "/agents"
+    return await _proxy_upstream_request(
+        request,
+        service_names=("agents", "agents-service"),
+        upstream_path=upstream_path,
+    )
+
+
+@router.api_route("/agents", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+async def proxy_agents_root(request: Request) -> Response:
+    return await _proxy_upstream_request(
+        request,
+        service_names=("agents", "agents-service"),
+        upstream_path="/agents",
+    )
+
+
+@router.get("/risk/spec-summary")
+async def proxy_risk_spec_summary(request: Request) -> Response:
+    return await _proxy_upstream_request(
+        request,
+        service_names=("risk", "risk-service"),
+        upstream_path="/risk/spec-summary",
+    )
+
+
+@router.get("/sim/templates")
+async def proxy_sim_templates(request: Request) -> Response:
+    return await _proxy_upstream_request(
+        request,
+        service_names=("simulation", "sim", "simulation-service"),
+        upstream_path="/sim/templates",
+    )
 
 
 @router.get(
