@@ -1328,7 +1328,7 @@ class _SubscriptionHandle:
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
             )
 
-    async def _stop_stream_task(self, stream: str, *, timeout: float = 5.0) -> bool:
+    def _stream_task_attr(self, stream: str) -> str:
         attr = {
             "bars": "bar_task",
             "dom": "dom_task",
@@ -1336,6 +1336,20 @@ class _SubscriptionHandle:
         }.get(stream)
         if attr is None:
             raise ValueError(f"Unsupported stream type: {stream}")
+        return attr
+
+    def owns_stream_task(
+        self,
+        stream: str,
+        task: asyncio.Task[Any] | None = None,
+    ) -> bool:
+        current_task = task or _safe_current_task()
+        if current_task is None:
+            return False
+        return getattr(self, self._stream_task_attr(stream)) is current_task
+
+    async def _stop_stream_task(self, stream: str, *, timeout: float = 5.0) -> bool:
+        attr = self._stream_task_attr(stream)
         task = getattr(self, attr)
         if task is None:
             return True
@@ -1356,9 +1370,13 @@ class _SubscriptionHandle:
                         "symbol": self.config.symbol,
                         "stream": stream,
                         "timeout_seconds": timeout,
+                        "forced_detach": True,
                     },
                 )
-                return False
+                if getattr(self, attr) is task:
+                    setattr(self, attr, None)
+                self._mark_stream_stopped(stream)
+                return True
         if getattr(self, attr) is task:
             setattr(self, attr, None)
         self._mark_stream_stopped(stream)
@@ -1492,10 +1510,12 @@ class _SubscriptionHandle:
                                     keep_up_to_date=self.config.keep_up_to_date,
                                     emit_history=False,
                                 )
-                            )
+                        )
                         try:
                             self.bar_request_id = getattr(stream, "req_id", None)
                             async for bar in stream:
+                                if not self.owns_stream_task("bars"):
+                                    break
                                 await self.service._handle_bar_update(self, bar)
                                 competing_session_failures = 0
                         finally:
@@ -1651,6 +1671,8 @@ class _SubscriptionHandle:
                         try:
                             self.dom_request_id = getattr(stream, "req_id", None)
                             async for snapshot in stream:
+                                if not self.owns_stream_task("dom"):
+                                    break
                                 had_data = True
                                 await self.service._handle_dom_snapshot(self, snapshot)
                         finally:
@@ -1858,6 +1880,8 @@ class _SubscriptionHandle:
                         try:
                             self.ticker_request_id = getattr(stream, "req_id", None)
                             async for tick in stream:
+                                if not self.owns_stream_task("ticker"):
+                                    break
                                 had_data = True
                                 await self.service._handle_price_tick(self, tick)
                         finally:

@@ -839,6 +839,9 @@ class StrategySpecRepository(BaseRepository):
         payload: dict[str, Any] | None = None,
         occurred_at: str | None = None,
     ) -> None:
+        occurred_at_value = self._parse_utc_datetime(occurred_at)
+        if occurred_at_value is None:
+            occurred_at_value = self._format_datetime(datetime.now(timezone.utc))
         await self.execute(
             """
             INSERT INTO spec_runtime_events (
@@ -864,7 +867,7 @@ class StrategySpecRepository(BaseRepository):
                 correlation_id,
                 severity,
                 self._dump_json(payload or {}),
-                occurred_at,
+                occurred_at_value,
             ),
         )
 

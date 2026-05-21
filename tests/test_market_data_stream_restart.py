@@ -10,7 +10,11 @@ import httpx
 import pytest
 
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
-from src.market_data.service import MarketDataService, SubscriptionFeatureState
+from src.market_data.service import (
+    MarketDataService,
+    SubscriptionFeatureState,
+    _SubscriptionHandle,
+)
 
 
 def test_bootstrap_history_timeout_prefers_historical_timeout_over_watchdog() -> None:
@@ -79,6 +83,96 @@ async def test_restart_stream_skips_restart_when_stream_does_not_stop(monkeypatc
 
     stop_dom.assert_awaited_once()
     start_dom.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stop_bar_stream_force_detaches_stuck_task() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    handle = _SubscriptionHandle(
+        service=service,
+        config=MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_1h",
+        ),
+        contract=None,
+    )
+    release = asyncio.Event()
+
+    async def _stuck_stream() -> None:
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    task = asyncio.create_task(_stuck_stream())
+    handle.bar_task = task
+    handle.bar_started_at = monotonic()
+
+    try:
+        stopped = await handle._stop_stream_task("bars", timeout=0.01)
+    finally:
+        release.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    assert stopped is True
+    assert handle.bar_task is None
+    assert handle.bar_started_at is None
+
+
+@pytest.mark.asyncio
+async def test_restart_stream_restarts_bars_after_forced_detach(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    handle = _SubscriptionHandle(
+        service=service,
+        config=MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_1h",
+        ),
+        contract=None,
+    )
+    release = asyncio.Event()
+
+    async def _stuck_stream() -> None:
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()
+
+    task = asyncio.create_task(_stuck_stream())
+    handle.bar_task = task
+    handle.bar_started_at = monotonic()
+
+    ensure_bootstrap = Mock()
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", ensure_bootstrap)
+    monkeypatch.setattr(service, "_request_service_restart", AsyncMock(return_value=False))
+
+    async def _fast_stop_bar_stream(self) -> bool:
+        return await self._stop_stream_task("bars", timeout=0.01)
+
+    monkeypatch.setattr(_SubscriptionHandle, "stop_bar_stream", _fast_stop_bar_stream)
+
+    try:
+        await service._restart_stream(handle, "bars")
+    finally:
+        release.set()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    ensure_bootstrap.assert_called_once_with(handle, reason="stream_restart")
+    assert handle.bar_task is None
 
 
 @pytest.mark.asyncio
