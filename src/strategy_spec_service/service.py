@@ -1842,6 +1842,9 @@ class StrategySpecService:
             if order_id <= 0:
                 continue
             order_payload = self._normalize_order_row(order)
+            event_occurred_at = self._string_or_none(
+                order_payload.get("executedAt") or order_payload.get("updatedAt")
+            )
             correlation_id = order_payload.get("correlationId")
             signal_node_id = order_payload.get("signalNodeId")
             position_group_id = order_payload.get("positionGroupId")
@@ -1868,6 +1871,7 @@ class StrategySpecService:
                     correlation_id=correlation_id,
                     severity="info",
                     payload=order_payload,
+                    occurred_at=event_occurred_at,
                 )
             if not await self.repository.runtime_event_exists(
                 trace_type="risk",
@@ -1896,6 +1900,7 @@ class StrategySpecService:
                         "ruleId": order_payload.get("eeRuleId"),
                         "status": "passed",
                     },
+                    occurred_at=event_occurred_at,
                 )
             if not await self.repository.runtime_event_exists(
                 trace_type="order",
@@ -1918,6 +1923,7 @@ class StrategySpecService:
                     correlation_id=correlation_id,
                     severity="info",
                     payload=order_payload,
+                    occurred_at=event_occurred_at,
                 )
 
     async def create_package_from_spec(
@@ -3228,7 +3234,7 @@ class StrategySpecService:
         gross_profit = sum(item.get("realizedPnl") or 0.0 for item in winning_orders)
         gross_loss = sum(abs(item.get("realizedPnl") or 0.0) for item in losing_orders)
         win_rate = (len(winning_orders) / trade_count) if trade_count > 0 else None
-        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (None if gross_profit <= 0 else float("inf"))
+        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else None
         by_day_map: dict[str, dict[str, float | int]] = defaultdict(
             lambda: {
                 "realizedPnl": 0.0,
@@ -3317,9 +3323,9 @@ class StrategySpecService:
             tradeCount=trade_count,
             filledOrderCount=filled_order_count,
             winRate=win_rate,
-            profitFactor=profit_factor,
-            maxDrawdown=max_drawdown if by_day else None,
-            sharpe=sharpe,
+            profitFactor=self._finite_or_none(profit_factor),
+            maxDrawdown=self._finite_or_none(max_drawdown) if by_day else None,
+            sharpe=self._finite_or_none(sharpe),
             openPositionGroupCount=sum(1 for item in position_group_items if item.status == "open"),
             closedPositionGroupCount=sum(1 for item in position_group_items if item.status != "open"),
             byDay=by_day,
@@ -3343,6 +3349,13 @@ class StrategySpecService:
         if variance <= 0:
             return None
         return mean_return / math.sqrt(variance) * math.sqrt(252.0)
+
+    @staticmethod
+    def _finite_or_none(value: float | None) -> float | None:
+        if value is None:
+            return None
+        numeric = float(value)
+        return numeric if math.isfinite(numeric) else None
 
     @staticmethod
     def _coerce_float(value: Any) -> float | None:

@@ -38,3 +38,28 @@ export const resolveApiUrl = (path: string): string => {
   }
   return `${base}${path.startsWith('/') ? path : `/${path}`}`;
 };
+
+export const resolveWsUrl = (path: string): string => {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const base = getApiBaseUrl();
+
+  if (base && ABSOLUTE_URL_PATTERN.test(base)) {
+    try {
+      const url = new URL(base);
+      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+      url.pathname = normalizedPath;
+      url.search = '';
+      url.hash = '';
+      return url.toString();
+    } catch {
+      // Fall through to window.location-based resolution.
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.location) {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${protocol}//${window.location.host}${normalizedPath}`;
+  }
+
+  return normalizedPath;
+};

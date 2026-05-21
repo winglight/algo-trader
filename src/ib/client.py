@@ -3167,6 +3167,16 @@ def _trade_to_update(
     update.unrealized_pnl = _add_optional_numbers(
         update.unrealized_pnl, _optional_float(_get_pnl_value(commission_report_data, "unrealized"))
     )
+    if fill_commission_report is not None and fill_commission_report is not commission_report_data:
+        update.commission = _add_optional_numbers(
+            update.commission, _optional_float(_safe_get(fill_commission_report, "commission"))
+        )
+        update.realized_pnl = _add_optional_numbers(
+            update.realized_pnl, _optional_float(_get_pnl_value(fill_commission_report, "realized"))
+        )
+        update.unrealized_pnl = _add_optional_numbers(
+            update.unrealized_pnl, _optional_float(_get_pnl_value(fill_commission_report, "unrealized"))
+        )
 
     if fill is not None:
         update = _fill_to_update(

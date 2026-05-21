@@ -174,6 +174,67 @@ async def test_commission_report_event_without_trade_still_dispatches_update() -
 
 
 @pytest.mark.asyncio
+async def test_commission_report_event_uses_fill_commission_when_trade_report_missing() -> None:
+    client = IBAsyncClient(IBGatewaySettings())
+    captured = asyncio.Future()
+
+    async def _handle(update):
+        if not captured.done():
+            captured.set_result(update)
+
+    client._loop = asyncio.get_running_loop()
+    client.set_trade_update_handler(_handle)
+
+    trade = SimpleNamespace(
+        order=SimpleNamespace(orderId=6714, permId=749055353),
+        orderStatus=SimpleNamespace(
+            status="Filled",
+            filled=1.0,
+            remaining=0.0,
+            avgFillPrice=21123.5,
+            lastFillPrice=21123.5,
+            lastFillQty=1.0,
+            commission=None,
+            whyHeld=None,
+            warningText=None,
+        ),
+        contract=SimpleNamespace(symbol="MNQ", exchange="CME", secType="FUT"),
+        commissionReport=None,
+        advancedError=None,
+        warningText=None,
+        log=[],
+    )
+    execution = SimpleNamespace(
+        orderId=6714,
+        execId="0000e1a7.6a149c97.01.01",
+        time="20260520 12:43:01",
+        price=21123.5,
+        shares=1,
+        cumQty=1,
+        avgPrice=21123.5,
+        permId=749055353,
+    )
+    fill_report = SimpleNamespace(
+        execId="0000e1a7.6a149c97.01.01",
+        commission=1.24,
+        realizedPNL=83.75,
+        unrealizedPNL=0.0,
+    )
+    fill = SimpleNamespace(
+        execution=execution,
+        commissionReport=fill_report,
+        time=datetime(2026, 5, 20, 12, 43, 1, tzinfo=timezone.utc),
+    )
+
+    client._on_commission_report_event(trade, fill)
+
+    update = await asyncio.wait_for(captured, timeout=0.2)
+
+    assert update.commission == pytest.approx(1.24)
+    assert update.realized_pnl == pytest.approx(83.75)
+
+
+@pytest.mark.asyncio
 async def test_request_completed_orders_converts_completed_trades() -> None:
     client = IBAsyncClient(IBGatewaySettings())
     trade = SimpleNamespace(

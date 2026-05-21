@@ -1,4 +1,5 @@
 import { resolveApiUrl } from './config';
+import { subscribeWebSocket, type WebSocketSubscription } from './websocketHub';
 
 export interface StudioAgentAction {
   actionId: string;
@@ -95,3 +96,222 @@ export function triggerAgentSessionAction(sessionId: string, actionId: string) {
     { method: 'POST' }
   );
 }
+
+interface AgentSessionUpdateEvent {
+  sessionId: string;
+  session: StudioAgentSession;
+}
+
+interface AgentRunUpdateEvent {
+  runId: string;
+  sessionId: string;
+}
+
+const toAgentSessionUpdateEvent = (value: unknown): AgentSessionUpdateEvent | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const session = raw.session;
+  if (!session || typeof session !== 'object' || Array.isArray(session)) {
+    return null;
+  }
+  const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : typeof (session as { sessionId?: unknown }).sessionId === 'string' ? (session as { sessionId: string }).sessionId : null;
+  if (!sessionId) {
+    return null;
+  }
+  return {
+    sessionId,
+    session: session as StudioAgentSession
+  };
+};
+
+const toAgentRunUpdateEvent = (value: unknown): AgentRunUpdateEvent | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const run = raw.run;
+  if (!run || typeof run !== 'object' || Array.isArray(run)) {
+    return null;
+  }
+  const runId = typeof raw.runId === 'string' ? raw.runId : typeof (run as { runId?: unknown }).runId === 'string' ? (run as { runId: string }).runId : null;
+  const sessionId =
+    typeof raw.sessionId === 'string'
+      ? raw.sessionId
+      : typeof (run as { sessionId?: unknown }).sessionId === 'string'
+        ? (run as { sessionId: string }).sessionId
+        : null;
+  if (!runId || !sessionId) {
+    return null;
+  }
+  return { runId, sessionId };
+};
+
+export const subscribeAgentSessionEvents = (options: {
+  sessionId?: string | null;
+  onSubscribed?: () => void;
+  onEvent: (event: AgentSessionUpdateEvent) => void;
+  onError?: (error: Error) => void;
+  onClose?: (event: CloseEvent) => void;
+}): WebSocketSubscription => {
+  const topic = 'agents.session';
+  let subscribed = false;
+  let disposed = false;
+  let readyNotified = false;
+
+  const sendSubscribe = (handle: WebSocketSubscription) => {
+    if (!subscribed && handle.send({ action: 'subscribe', topics: [topic] })) {
+      subscribed = true;
+    }
+  };
+
+  const sendUnsubscribe = (handle: WebSocketSubscription) => {
+    if (!subscribed) {
+      return;
+    }
+    handle.send({ action: 'unsubscribe', topics: [topic] });
+    subscribed = false;
+  };
+
+  const subscription = subscribeWebSocket({
+    name: 'studio-agents-session-events',
+    path: '/ws/events',
+    onOpen: () => {
+      subscribed = false;
+      sendSubscribe(subscription);
+    },
+    onMessage: (raw) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const envelope = parsed as Record<string, unknown>;
+      if (envelope.type === 'ack' && envelope.action === 'subscribe') {
+        const topics = Array.isArray(envelope.topics) ? envelope.topics : [];
+        if (!readyNotified && topics.includes(topic)) {
+          readyNotified = true;
+          options.onSubscribed?.();
+        }
+        return;
+      }
+      const payload = envelope.type === 'event' && envelope.event === topic ? toAgentSessionUpdateEvent(envelope.payload) : null;
+      if (!payload) {
+        return;
+      }
+      if (options.sessionId && payload.sessionId !== options.sessionId) {
+        return;
+      }
+      options.onEvent(payload);
+    },
+    onError: () => options.onError?.(new Error('Strategy Studio agent session realtime channel error')),
+    onClose: (event) => {
+      subscribed = false;
+      options.onClose?.(event);
+    }
+  });
+
+  sendSubscribe(subscription);
+
+  return {
+    send: subscription.send,
+    isOpen: subscription.isOpen,
+    dispose: () => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      sendUnsubscribe(subscription);
+      subscription.dispose();
+    }
+  };
+};
+
+export const subscribeAgentRunEvents = (options: {
+  sessionId?: string | null;
+  onSubscribed?: () => void;
+  onEvent: (event: AgentRunUpdateEvent) => void;
+  onError?: (error: Error) => void;
+  onClose?: (event: CloseEvent) => void;
+}): WebSocketSubscription => {
+  const topic = 'agents.run';
+  let subscribed = false;
+  let disposed = false;
+  let readyNotified = false;
+
+  const sendSubscribe = (handle: WebSocketSubscription) => {
+    if (!subscribed && handle.send({ action: 'subscribe', topics: [topic] })) {
+      subscribed = true;
+    }
+  };
+
+  const sendUnsubscribe = (handle: WebSocketSubscription) => {
+    if (!subscribed) {
+      return;
+    }
+    handle.send({ action: 'unsubscribe', topics: [topic] });
+    subscribed = false;
+  };
+
+  const subscription = subscribeWebSocket({
+    name: 'studio-agents-run-events',
+    path: '/ws/events',
+    onOpen: () => {
+      subscribed = false;
+      sendSubscribe(subscription);
+    },
+    onMessage: (raw) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return;
+      }
+      const envelope = parsed as Record<string, unknown>;
+      if (envelope.type === 'ack' && envelope.action === 'subscribe') {
+        const topics = Array.isArray(envelope.topics) ? envelope.topics : [];
+        if (!readyNotified && topics.includes(topic)) {
+          readyNotified = true;
+          options.onSubscribed?.();
+        }
+        return;
+      }
+      const payload = envelope.type === 'event' && envelope.event === topic ? toAgentRunUpdateEvent(envelope.payload) : null;
+      if (!payload) {
+        return;
+      }
+      if (options.sessionId && payload.sessionId !== options.sessionId) {
+        return;
+      }
+      options.onEvent(payload);
+    },
+    onError: () => options.onError?.(new Error('Strategy Studio agent run realtime channel error')),
+    onClose: (event) => {
+      subscribed = false;
+      options.onClose?.(event);
+    }
+  });
+
+  sendSubscribe(subscription);
+
+  return {
+    send: subscription.send,
+    isOpen: subscription.isOpen,
+    dispose: () => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      sendUnsubscribe(subscription);
+      subscription.dispose();
+    }
+  };
+};

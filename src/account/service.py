@@ -483,7 +483,7 @@ class AccountDataService:
         self._resubscription_registered = False
         self._refresh_lock = asyncio.Lock()
         self._subscription_lock = asyncio.Lock()
-        self._subscription_count = 0
+        self._subscription_clients: set[str] = set()
         self._publisher_task: asyncio.Task[None] | None = None
         self._ib_startup_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
@@ -537,7 +537,7 @@ class AccountDataService:
 
     @property
     def active_subscriptions(self) -> int:
-        return self._subscription_count
+        return len(self._subscription_clients)
 
     @property
     def is_publishing(self) -> bool:
@@ -1320,7 +1320,7 @@ class AccountDataService:
         except Exception:
             LOGGER.debug("Suppressed error while cancelling pending account refresh task", exc_info=True)
 
-    async def subscribe(self) -> dict[str, Any]:
+    async def subscribe(self, *, client_id: str) -> dict[str, Any]:
         snapshot: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
         refresh_error: AccountDataUnavailable | None = None
         try:
@@ -1339,8 +1339,11 @@ class AccountDataService:
         scheduler_to_start: _SubscriptionScheduler | None = None
         start_publisher_loop = False
         async with self._subscription_lock:
-            self._subscription_count += 1
-            current_subscriptions = self._subscription_count
+            normalized_client_id = client_id.strip()
+            if not normalized_client_id:
+                raise AccountServiceError("client_id is required")
+            self._subscription_clients.add(normalized_client_id)
+            current_subscriptions = len(self._subscription_clients)
             if self._scheduler is not None:
                 if not self._scheduler.is_running:
                     scheduler_to_start = self._scheduler
@@ -1378,13 +1381,14 @@ class AccountDataService:
             "subscriptions": current_subscriptions,
         }
 
-    async def unsubscribe(self) -> dict[str, Any]:
+    async def unsubscribe(self, *, client_id: str) -> dict[str, Any]:
         scheduler_to_stop: _SubscriptionScheduler | None = None
         stop_loop = False
         async with self._subscription_lock:
-            if self._subscription_count > 0:
-                self._subscription_count -= 1
-            remaining = self._subscription_count
+            normalized_client_id = client_id.strip()
+            if normalized_client_id:
+                self._subscription_clients.discard(normalized_client_id)
+            remaining = len(self._subscription_clients)
             should_stop = remaining == 0
             if should_stop:
                 if self._scheduler is not None:

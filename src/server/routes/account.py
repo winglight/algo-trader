@@ -16,6 +16,7 @@ from src.server.account import (
     AccountServiceClient,
     AccountServiceResponseError,
     AccountServiceUnavailable,
+    AccountSubscriptionRequest,
     AccountSubscriptionStatus,
     AccountSummaryResponse,
 )
@@ -241,6 +242,7 @@ async def _subscribe_to_account_updates(
     request: Request,
     response: Response,
     *,
+    payload: AccountSubscriptionRequest,
     user: AuthenticatedUser,
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
@@ -254,7 +256,7 @@ async def _subscribe_to_account_updates(
         _apply_warning(response, warning)
         return _fallback_subscription_status("offline")
     try:
-        status_payload = await client.subscribe()
+        status_payload = await client.subscribe(client_id=payload.client_id)
     except AccountServiceUnavailable as exc:
         LOGGER.info(
             "Account service unavailable during subscription request",
@@ -287,6 +289,7 @@ async def _unsubscribe_from_account_updates(
     request: Request,
     response: Response,
     *,
+    payload: AccountSubscriptionRequest,
     user: AuthenticatedUser,
 ) -> AccountSubscriptionStatus:
     client, warning = await _get_account_client(request)
@@ -300,7 +303,7 @@ async def _unsubscribe_from_account_updates(
         _apply_warning(response, warning)
         return _fallback_subscription_status("offline")
     try:
-        status_payload = await client.unsubscribe()
+        status_payload = await client.unsubscribe(client_id=payload.client_id)
     except AccountServiceUnavailable as exc:
         LOGGER.info(
             "Account service unavailable during unsubscribe request",
@@ -469,11 +472,13 @@ async def get_account_positions(
 async def subscribe_account_updates(
     request: Request,
     response: Response,
+    payload: AccountSubscriptionRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSubscriptionStatus:
     return await _subscribe_to_account_updates(
         request,
         response,
+        payload=payload,
         user=user,
     )
 
@@ -486,11 +491,13 @@ async def subscribe_account_updates(
 async def unsubscribe_account_updates(
     request: Request,
     response: Response,
+    payload: AccountSubscriptionRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> AccountSubscriptionStatus:
     return await _unsubscribe_from_account_updates(
         request,
         response,
+        payload=payload,
         user=user,
     )
 

@@ -665,6 +665,19 @@
   font: 12px/1.5 "SFMono-Regular", "Menlo", monospace;
 }
 
+.field {
+  display: grid;
+  gap: 8px;
+}
+
+.label {
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .edgeEditor {
   margin-top: 14px;
   display: flex;
@@ -683,6 +696,20 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.agentDialogLayout {
+  display: grid;
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.agentDialogSidebar,
+.agentDialogMain {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .summaryCardGrid {
@@ -726,6 +753,33 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-size: 12px;
+}
+
+.snapshotPreviewBlock {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.agentMessageList,
+.agentArtifactsBlock {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.agentMessageList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agentMessageCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: linear-gradient(180deg, rgba(248, 251, 255, 0.96), rgba(255, 255, 255, 0.98));
 }
 
 .chartPanel {
@@ -804,6 +858,14 @@
   gap: 16px;
 }
 
+.agentModalCard {
+  width: min(1200px, 100%);
+}
+
+.publishModalCard {
+  width: min(720px, 100%);
+}
+
 @media (max-width: 1600px) {
   .configStrip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -823,6 +885,7 @@
   .detailGrid,
   .stageGrid,
   .agentDialogGrid,
+  .agentDialogLayout,
   .canvasLayout,
   .configStrip {
     grid-template-columns: 1fr;

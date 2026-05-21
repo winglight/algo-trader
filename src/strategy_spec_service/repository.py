@@ -66,7 +66,10 @@ class StrategySpecRepository(BaseRepository):
                 filled_matches.append("COALESCE(filled_quantity, 0) > 0")
             if "raw_payload" in available:
                 filled_matches.append("LOWER(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.status'))) = 'filled'")
-                filled_matches.append("COALESCE(JSON_EXTRACT(raw_payload, '$.filled_quantity'), JSON_EXTRACT(raw_payload, '$.filledQuantity'), 0) > 0")
+                filled_matches.append(
+                    "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.filled_quantity')) AS DECIMAL(20,8)), "
+                    "CAST(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.filledQuantity')) AS DECIMAL(20,8)), 0) > 0"
+                )
             if filled_matches:
                 conditions.append(f"({' OR '.join(filled_matches)})")
         return available, conditions, params
@@ -834,14 +837,15 @@ class StrategySpecRepository(BaseRepository):
         correlation_id: str | None = None,
         severity: str,
         payload: dict[str, Any] | None = None,
+        occurred_at: str | None = None,
     ) -> None:
         await self.execute(
             """
             INSERT INTO spec_runtime_events (
                 package_id, version_id, deployment_id, simulation_run_id, run_id,
                 event_scope, event_type, event_name, trace_type, trace_id, node_id,
-                order_id, position_group_id, correlation_id, severity, payload_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                order_id, position_group_id, correlation_id, severity, payload_json, occurred_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 package_id,
@@ -860,6 +864,7 @@ class StrategySpecRepository(BaseRepository):
                 correlation_id,
                 severity,
                 self._dump_json(payload or {}),
+                occurred_at,
             ),
         )
 

@@ -264,7 +264,38 @@ def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_ow
         identifier="504",
     )
 
-    assert reason == "terminal_order_id_recycled"
+    assert reason == "cross_symbol_terminal_order_id_recycled"
+
+
+def test_reuse_reason_allows_cross_symbol_recycle_for_stale_filled_active_target() -> None:
+    service = _service()
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=211,
+        symbol="M2K",
+        ib_order_id="5134",
+        ib_perm_id="old-perm-211",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(hours=2),
+        executed_at=now - timedelta(hours=2),
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+    )
+    target = _order(
+        id=212,
+        symbol="MNQ",
+        ib_perm_id="new-perm-212",
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+
+    reason = service._reuse_reassignment_reason(
+        existing=existing,
+        target=target,
+        identifier="5134",
+    )
+
+    assert reason == "cross_symbol_terminal_order_id_recycled_active_target"
 
 
 @pytest.mark.asyncio

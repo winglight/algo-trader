@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from pydantic import BaseModel, ConfigDict, Field
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
 from src.account.service import AccountDataUnavailable, AccountDataService
 
 router = APIRouter(tags=["account"])
+
+
+class AccountSubscriptionRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    client_id: str = Field(..., min_length=1)
 
 
 def _get_service(request: Request) -> AccountDataService:
@@ -104,10 +111,14 @@ async def get_account_positions(
 
 
 @router.post("/account/subscribe", summary="Start account update publishing")
-async def subscribe(request: Request, response: Response) -> dict[str, object]:
+async def subscribe(
+    request: Request,
+    response: Response,
+    payload: AccountSubscriptionRequest,
+) -> dict[str, object]:
     service = _get_service(request)
     try:
-        payload = await service.subscribe()
+        result = await service.subscribe(client_id=payload.client_id)
     except AccountDataUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -116,13 +127,16 @@ async def subscribe(request: Request, response: Response) -> dict[str, object]:
     warning = service.pop_refresh_warning()
     if warning:
         response.headers["X-Account-Refresh-Warning"] = warning
-    return payload
+    return result
 
 
 @router.post("/account/unsubscribe", summary="Stop account update publishing")
-async def unsubscribe(request: Request) -> dict[str, object]:
+async def unsubscribe(
+    request: Request,
+    payload: AccountSubscriptionRequest,
+) -> dict[str, object]:
     service = _get_service(request)
-    return await service.unsubscribe()
+    return await service.unsubscribe(client_id=payload.client_id)
 
 
 @router.get(

@@ -51,7 +51,6 @@ else:  # pragma: no cover - fallback when executed as part of the src package
 
 from .account import AccountServiceClient
 from .orders import OrderServiceClient
-from .orders_stream import OrdersSnapshotBroadcaster
 from .risk import RiskServiceClient
 from .simulation import SimulationServiceClient
 from .strategy import StrategyServiceClient
@@ -981,7 +980,7 @@ def create_app(
         redis_forward_status: RedisForwarderStatus | None = None
         strategy_push_task: asyncio.Task | None = None
         strategy_push_stop: asyncio.Event | None = None
-        orders_snapshot_broadcaster: OrdersSnapshotBroadcaster | None = None
+        orders_snapshot_broadcaster = None
         predictive_listeners: list[Any] = []
         predictive_listener_tasks: list[asyncio.Task] = []
         if resources.database_factory is not None:
@@ -1217,22 +1216,6 @@ def create_app(
         _ensure_runtime_dependencies()
 
         if resources.redis_manager is not None:
-            hub = getattr(app.state, "websocket_hub", None)
-            orders_client = getattr(app.state, "orders_client", None)
-            if hub is not None and orders_client is not None:
-                channels = {"orders.status", "orders.fill"}
-                prefix = settings.websocket_channel_prefix or ""
-                if prefix:
-                    channels.add(f"{prefix}orders.status")
-                    channels.add(f"{prefix}orders.fill")
-                orders_snapshot_broadcaster = OrdersSnapshotBroadcaster(
-                    resources.redis_manager,
-                    hub,
-                    orders_client,
-                    channels=tuple(sorted(channels)),
-                )
-                await orders_snapshot_broadcaster.start()
-                app.state.orders_snapshot_broadcaster = orders_snapshot_broadcaster
             predictive_repo = resources.predictive_model_repository
             if predictive_repo is None:
                 predictive_repo = PredictiveModelRepository()
