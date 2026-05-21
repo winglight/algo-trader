@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -222,6 +223,7 @@ def create_app(
         app.state.redis_publisher = None
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
+        app.state.resume_running_deployments_task = None
 
         if audit_reporter is not None:
             await audit_reporter.start()
@@ -369,9 +371,28 @@ def create_app(
             require_bundle_signature=settings.require_bundle_signature,
         )
         if repository is not None:
-            await app.state.strategy_spec_service.resume_running_deployments()
+            async def _resume_running_deployments() -> None:
+                try:
+                    await app.state.strategy_spec_service.resume_running_deployments()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Failed to resume Strategy Spec running deployments")
+
+            app.state.resume_running_deployments_task = asyncio.create_task(
+                _resume_running_deployments()
+            )
 
         yield
+
+        resume_task = getattr(app.state, "resume_running_deployments_task", None)
+        if isinstance(resume_task, asyncio.Task):
+            if not resume_task.done():
+                resume_task.cancel()
+            try:
+                await resume_task
+            except asyncio.CancelledError:
+                pass
 
         if registrar is not None:
             try:
