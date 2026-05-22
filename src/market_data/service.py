@@ -1443,6 +1443,14 @@ class _SubscriptionHandle:
     async def _run_bar_stream(self) -> None:
         competing_session_failures = 0
         try:
+            LOGGER.info(
+                "Live bar stream task entered",
+                extra={
+                    "event": "market.subscription.bar_stream.task_entered",
+                    "subscription_id": self.config.subscription_id,
+                    "symbol": self.config.symbol,
+                },
+            )
             while True:
                 self.bar_request_id = None
                 try:
@@ -1495,9 +1503,7 @@ class _SubscriptionHandle:
                                 client.stream_historical_bars(
                                     contract,
                                     end_datetime="",
-                                    duration=self.config.resolved_bar_duration(
-                                        self.service.settings
-                                    ),
+                                    duration=_live_bar_stream_duration(timeframe),
                                     bar_size=self.config.resolved_bar_size(
                                         self.service.settings
                                     ),
@@ -1510,6 +1516,16 @@ class _SubscriptionHandle:
                                     keep_up_to_date=self.config.keep_up_to_date,
                                     emit_history=False,
                                 )
+                        )
+                        LOGGER.info(
+                            "Live bar stream subscribed",
+                            extra={
+                                "event": "market.subscription.bar_stream.subscribed",
+                                "subscription_id": self.config.subscription_id,
+                                "symbol": self.config.symbol,
+                                "timeframe": timeframe,
+                                "duration": _live_bar_stream_duration(timeframe),
+                            },
                         )
                         try:
                             self.bar_request_id = getattr(stream, "req_id", None)
@@ -2768,7 +2784,7 @@ class MarketDataService:
                     upgrade_handle,
                     reason="subscription_restart",
                 )
-            await upgrade_handle.start(start_bars=not upgrade_handle.config.enable_bars)
+            await upgrade_handle.start(start_bars=True)
             self._ensure_stream_watchdog()
             return SubscriptionUpsertResult(
                 subscription_id=subscription_id,
@@ -2835,7 +2851,7 @@ class MarketDataService:
                 handle_to_start,
                 reason="subscription_start",
             )
-            await handle_to_start.start(start_bars=not handle_to_start.config.enable_bars)
+            await handle_to_start.start(start_bars=True)
             self._ensure_stream_watchdog()
             created_new_stream = True
 
@@ -3570,12 +3586,44 @@ class MarketDataService:
         handle: _SubscriptionHandle,
     ) -> None:
         if not handle.config.enable_bars:
+            LOGGER.info(
+                "Skipping live bar stream start because bars are disabled",
+                extra={
+                    "event": "market.subscription.bar_stream.skip_disabled",
+                    "subscription_id": handle.config.subscription_id,
+                    "symbol": handle.config.symbol,
+                },
+            )
             return
         current = self._subscriptions.get(handle.config.subscription_id)
         if current is not handle:
+            LOGGER.info(
+                "Skipping live bar stream start because handle is no longer active",
+                extra={
+                    "event": "market.subscription.bar_stream.skip_inactive",
+                    "subscription_id": handle.config.subscription_id,
+                    "symbol": handle.config.symbol,
+                },
+            )
             return
         if handle.bar_task is not None:
+            LOGGER.info(
+                "Live bar stream already running",
+                extra={
+                    "event": "market.subscription.bar_stream.already_running",
+                    "subscription_id": handle.config.subscription_id,
+                    "symbol": handle.config.symbol,
+                },
+            )
             return
+        LOGGER.info(
+            "Starting live bar stream",
+            extra={
+                "event": "market.subscription.bar_stream.starting",
+                "subscription_id": handle.config.subscription_id,
+                "symbol": handle.config.symbol,
+            },
+        )
         handle.ensure_bar_stream_started()
         self._ensure_stream_watchdog()
 
@@ -3614,12 +3662,13 @@ class MarketDataService:
                         or 15.0
                     ),
                 )
-                bar_stream_started = False
+                # Live bar streaming must not wait on historical bootstrap.
+                # When IB historical requests stall, delaying the stream startup
+                # leaves every bars subscriber with a registered attachment but
+                # no pushed data.
+                self._maybe_start_bar_stream_after_bootstrap(handle)
                 while True:
                     should_retry = await self._bootstrap_subscription(handle)
-                    if not bar_stream_started:
-                        self._maybe_start_bar_stream_after_bootstrap(handle)
-                        bar_stream_started = True
                     if not should_retry or self._subscription_has_bar_data(
                         handle.config.subscription_id
                     ):
@@ -7147,6 +7196,21 @@ def _timeframe_interval(timeframe: str) -> timedelta:
     }
     seconds = factors.get(unit, 1) * max(1, value)
     return timedelta(seconds=seconds)
+
+
+def _live_bar_stream_duration(timeframe: str) -> str:
+    interval = _timeframe_interval(timeframe)
+    if interval <= timedelta(hours=1):
+        window = max(interval * 3, timedelta(days=1))
+    elif interval <= timedelta(days=1):
+        window = max(interval * 3, timedelta(days=14))
+    elif interval <= timedelta(weeks=1):
+        window = max(interval * 3, timedelta(days=90))
+    else:
+        window = max(interval * 3, timedelta(days=365))
+    end = datetime.now(UTC)
+    start = end - window
+    return _duration_from_bounds(start, end)
 
 
 def _bars_require_backfill(
