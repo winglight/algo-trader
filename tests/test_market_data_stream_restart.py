@@ -14,6 +14,7 @@ from src.market_data.service import (
     MarketDataService,
     SubscriptionFeatureState,
     _SubscriptionHandle,
+    _live_bar_stream_duration,
 )
 
 
@@ -26,6 +27,13 @@ def test_bootstrap_history_timeout_prefers_historical_timeout_over_watchdog() ->
     )
 
     assert service._bootstrap_history_timeout_seconds() == 180.0
+
+
+def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
+    assert _live_bar_stream_duration("bar_1m") == "86400 S"
+    assert _live_bar_stream_duration("bar_5m") == "86400 S"
+    assert _live_bar_stream_duration("bar_1h") == "86400 S"
+    assert _live_bar_stream_duration("bar_1d") == "2 W"
 
 
 @pytest.mark.asyncio
@@ -394,6 +402,43 @@ async def test_upsert_subscription_does_not_block_on_bar_bootstrap(monkeypatch) 
     await service.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_upsert_subscription_starts_live_bars_immediately(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_1m",
+    )
+
+    start_bars_values: list[bool] = []
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        start_bars_values.append(start_bars)
+        self.started_at = monotonic()
+
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(
+        service,
+        "_ensure_bootstrap_task",
+        Mock(),
+    )
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+
+    result = await asyncio.wait_for(service.upsert_subscription(config), timeout=0.2)
+
+    assert result.subscription_id == "MES"
+    assert result.created_new_stream is True
+    assert start_bars_values == [True]
+
+
 def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_source() -> None:
     state = SubscriptionFeatureState()
 
@@ -464,6 +509,51 @@ async def test_bootstrap_retries_until_bar_data_is_available(monkeypatch) -> Non
     await asyncio.wait_for(service._bootstrap_tasks[subscription_id], timeout=0.2)
     assert attempts == 3
     assert subscription_id not in service._bootstrap_tasks
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_starts_live_bar_stream_before_historical_completes(monkeypatch) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(bootstrap_retry_delay_seconds=0.01)
+    )
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+    )
+
+    bootstrap_started = asyncio.Event()
+    release_bootstrap = asyncio.Event()
+    live_bar_started = asyncio.Event()
+
+    async def _fake_bootstrap(_handle) -> bool:
+        bootstrap_started.set()
+        await release_bootstrap.wait()
+        return False
+
+    def _fake_start_bar_stream(_handle) -> None:
+        live_bar_started.set()
+
+    monkeypatch.setattr(service, "_bootstrap_subscription", _fake_bootstrap)
+    monkeypatch.setattr(
+        service,
+        "_maybe_start_bar_stream_after_bootstrap",
+        _fake_start_bar_stream,
+    )
+
+    handle = SimpleNamespace(config=config)
+    service._ensure_bootstrap_task(handle, reason="test")
+
+    await asyncio.wait_for(bootstrap_started.wait(), timeout=0.2)
+    await asyncio.wait_for(live_bar_started.wait(), timeout=0.2)
+
+    release_bootstrap.set()
+    await asyncio.wait_for(service._bootstrap_tasks[config.subscription_id], timeout=0.2)
+    assert config.subscription_id not in service._bootstrap_tasks
 
 
 @pytest.mark.asyncio
