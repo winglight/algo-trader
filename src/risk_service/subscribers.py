@@ -191,12 +191,30 @@ class RiskDataMonitor:
             return
         matched_price = price
         if not _price_matches_position(price, position):
+            LOGGER.warning(
+                "Risk price/position mismatch detected; attempting cached lookup | price_symbol=%s position_symbol=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
+                price.symbol,
+                position.symbol,
+                price.local_symbol,
+                position.local_symbol,
+                price.contract_id,
+                position.contract_id,
+            )
             matched_price = await self._state.get_price(
                 position.symbol,
                 local_symbol=position.local_symbol,
                 contract_id=position.contract_id,
             )
         if matched_price is None or not _price_matches_position(matched_price, position):
+            LOGGER.warning(
+                "Skipping risk evaluation because no matching price snapshot was found | symbol=%s position_local_symbol=%s position_contract_id=%s cached_price_present=%s cached_price_local_symbol=%s cached_price_contract_id=%s",
+                position.symbol,
+                position.local_symbol,
+                position.contract_id,
+                matched_price is not None,
+                matched_price.local_symbol if matched_price is not None else None,
+                matched_price.contract_id if matched_price is not None else None,
+            )
             return
         await self._evaluate_position(position, matched_price)
 
@@ -231,6 +249,42 @@ class RiskDataMonitor:
             )
             return
         market_price = self._resolve_market_price(price)
+        price_diagnostics = self._describe_price_diagnostics(price)
+        if market_price is None:
+            LOGGER.warning(
+                "Risk evaluation has no live ticker price | symbol=%s avg_cost=%s quantity=%s ticker_price=%s ticker_timestamp=%s ticker_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
+                position.symbol,
+                position.avg_cost,
+                position.quantity,
+                price_diagnostics["ticker_price"],
+                price_diagnostics["ticker_timestamp"],
+                price_diagnostics["ticker_is_fresh"],
+                price_diagnostics["account_price"],
+                price_diagnostics["account_timestamp"],
+                price_diagnostics["account_is_fresh"],
+                price_diagnostics["fallback_price"],
+                price.local_symbol if price is not None else None,
+                position.local_symbol,
+                price.contract_id if price is not None else None,
+                position.contract_id,
+            )
+        elif LOGGER.isEnabledFor(logging.DEBUG):
+            LOGGER.debug(
+                "Risk price diagnostics | symbol=%s market_price=%s ticker_price=%s ticker_timestamp=%s ticker_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
+                position.symbol,
+                market_price,
+                price_diagnostics["ticker_price"],
+                price_diagnostics["ticker_timestamp"],
+                price_diagnostics["ticker_is_fresh"],
+                price_diagnostics["account_price"],
+                price_diagnostics["account_timestamp"],
+                price_diagnostics["account_is_fresh"],
+                price_diagnostics["fallback_price"],
+                price.local_symbol if price is not None else None,
+                position.local_symbol,
+                price.contract_id if price is not None else None,
+                position.contract_id,
+            )
         unrealized = compute_unrealized_pnl(
             position.quantity,
             position.avg_cost,
@@ -323,6 +377,54 @@ class RiskDataMonitor:
             now=now,
             stale_seconds=self._settings.price_ticker_stale_seconds,
         )
+
+    def _describe_price_diagnostics(
+        self,
+        price: PriceState | None,
+    ) -> dict[str, object]:
+        if price is None:
+            return {
+                "ticker_price": None,
+                "ticker_timestamp": None,
+                "ticker_is_fresh": False,
+                "account_price": None,
+                "account_timestamp": None,
+                "account_is_fresh": False,
+                "fallback_price": None,
+            }
+        now = datetime.now(timezone.utc)
+        ticker_price = price.best_ticker_price()
+        ticker_is_fresh = _is_fresh_timestamp(
+            price.timestamp,
+            now,
+            self._settings.price_ticker_stale_seconds,
+        )
+        account_price = price.account_price
+        account_is_fresh = _is_fresh_timestamp(
+            price.account_timestamp,
+            now,
+            self._settings.price_account_stale_seconds,
+        )
+        fallback_price = price.best_price_with_fallback(
+            now=now,
+            ticker_stale_seconds=self._settings.price_ticker_stale_seconds,
+            account_stale_seconds=self._settings.price_account_stale_seconds,
+        )
+        return {
+            "ticker_price": ticker_price,
+            "ticker_timestamp": (
+                price.timestamp.isoformat() if price.timestamp is not None else None
+            ),
+            "ticker_is_fresh": ticker_is_fresh,
+            "account_price": account_price,
+            "account_timestamp": (
+                price.account_timestamp.isoformat()
+                if price.account_timestamp is not None
+                else None
+            ),
+            "account_is_fresh": account_is_fresh,
+            "fallback_price": fallback_price,
+        }
 
     async def wait_stopped(self) -> None:
         await self._shutdown.wait()
@@ -432,3 +534,15 @@ def _normalize_local_symbol(value: str | None) -> str | None:
         return None
     token = value.strip().upper().replace(" ", "")
     return token or None
+
+
+def _is_fresh_timestamp(
+    timestamp: datetime | None,
+    now: datetime,
+    stale_seconds: float | None,
+) -> bool:
+    if timestamp is None:
+        return False
+    if stale_seconds is None:
+        return True
+    return (now - timestamp).total_seconds() <= stale_seconds

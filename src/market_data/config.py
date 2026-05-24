@@ -142,7 +142,10 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "ib_healthcheck_failure_threshold": 3,
     "ib_healthcheck_alert_cooldown_seconds": 3600.0,
     "ib_restart_url": None,
+    "ib_restart_docker_container": "ib-gateway",
+    "ib_restart_docker_host": None,
     "ib_restart_timeout_seconds": 10.0,
+    "ib_restart_post_restart_grace_seconds": 20.0,
     "passive_config_ttl_seconds": 3600.0,
 }
 
@@ -238,7 +241,10 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_IB_HEALTHCHECK_FAILURE_THRESHOLD": "3",
         "MARKET_DATA_IB_HEALTHCHECK_ALERT_COOLDOWN_SECONDS": "3600.0",
         "MARKET_DATA_IB_RESTART_URL": "",
+        "MARKET_DATA_IB_RESTART_DOCKER_CONTAINER": "ib-gateway",
+        "MARKET_DATA_IB_RESTART_DOCKER_HOST": "",
         "MARKET_DATA_IB_RESTART_TIMEOUT_SECONDS": "10.0",
+        "MARKET_DATA_IB_RESTART_POST_RESTART_GRACE_SECONDS": "20.0",
         "MARKET_DATA_PASSIVE_CONFIG_TTL_SECONDS": "3600.0",
     }
 
@@ -396,9 +402,32 @@ def _resolve_market_data_api_settings(
         ib_restart_url = ib_restart_url.strip()
     else:
         ib_restart_url = None
+    ib_restart_docker_container = env.get(
+        "MARKET_DATA_IB_RESTART_DOCKER_CONTAINER",
+        env.get(
+            "SERVICE_WATCHDOG_IB_GATEWAY_CONTAINER",
+            defaults.get("ib_restart_docker_container"),
+        ),
+    )
+    if ib_restart_docker_container:
+        ib_restart_docker_container = ib_restart_docker_container.strip()
+    else:
+        ib_restart_docker_container = None
+    ib_restart_docker_host = env.get(
+        "MARKET_DATA_IB_RESTART_DOCKER_HOST",
+        defaults.get("ib_restart_docker_host"),
+    )
+    if ib_restart_docker_host:
+        ib_restart_docker_host = ib_restart_docker_host.strip()
+    else:
+        ib_restart_docker_host = None
     ib_restart_timeout_seconds = _coerce_float(
         env.get("MARKET_DATA_IB_RESTART_TIMEOUT_SECONDS"),
         default=float(defaults.get("ib_restart_timeout_seconds", 10.0)),
+    )
+    ib_restart_post_restart_grace_seconds = _coerce_float(
+        env.get("MARKET_DATA_IB_RESTART_POST_RESTART_GRACE_SECONDS"),
+        default=float(defaults.get("ib_restart_post_restart_grace_seconds", 20.0)),
     )
 
     # IB connection settings
@@ -469,7 +498,10 @@ def _resolve_market_data_api_settings(
         "ib_healthcheck_failure_threshold": ib_healthcheck_failure_threshold,
         "ib_healthcheck_alert_cooldown_seconds": ib_healthcheck_alert_cooldown_seconds,
         "ib_restart_url": ib_restart_url,
+        "ib_restart_docker_container": ib_restart_docker_container,
+        "ib_restart_docker_host": ib_restart_docker_host,
         "ib_restart_timeout_seconds": ib_restart_timeout_seconds,
+        "ib_restart_post_restart_grace_seconds": ib_restart_post_restart_grace_seconds,
     }
 
 
@@ -752,9 +784,32 @@ def _resolve_market_data_service_settings(
         ib_restart_url = ib_restart_url.strip()
     else:
         ib_restart_url = None
+    ib_restart_docker_container = env.get(
+        "MARKET_DATA_IB_RESTART_DOCKER_CONTAINER",
+        env.get(
+            "SERVICE_WATCHDOG_IB_GATEWAY_CONTAINER",
+            defaults.get("ib_restart_docker_container"),
+        ),
+    )
+    if ib_restart_docker_container:
+        ib_restart_docker_container = ib_restart_docker_container.strip()
+    else:
+        ib_restart_docker_container = None
+    ib_restart_docker_host = env.get(
+        "MARKET_DATA_IB_RESTART_DOCKER_HOST",
+        defaults.get("ib_restart_docker_host"),
+    )
+    if ib_restart_docker_host:
+        ib_restart_docker_host = ib_restart_docker_host.strip()
+    else:
+        ib_restart_docker_host = None
     ib_restart_timeout_seconds = _coerce_float(
         env.get("MARKET_DATA_IB_RESTART_TIMEOUT_SECONDS"),
         default=float(defaults.get("ib_restart_timeout_seconds", 10.0)),
+    )
+    ib_restart_post_restart_grace_seconds = _coerce_float(
+        env.get("MARKET_DATA_IB_RESTART_POST_RESTART_GRACE_SECONDS"),
+        default=float(defaults.get("ib_restart_post_restart_grace_seconds", 20.0)),
     )
 
     # IB connection settings
@@ -833,7 +888,10 @@ def _resolve_market_data_service_settings(
         "ib_healthcheck_failure_threshold": ib_healthcheck_failure_threshold,
         "ib_healthcheck_alert_cooldown_seconds": ib_healthcheck_alert_cooldown_seconds,
         "ib_restart_url": ib_restart_url,
+        "ib_restart_docker_container": ib_restart_docker_container,
+        "ib_restart_docker_host": ib_restart_docker_host,
         "ib_restart_timeout_seconds": ib_restart_timeout_seconds,
+        "ib_restart_post_restart_grace_seconds": ib_restart_post_restart_grace_seconds,
         "ib_connection_required": ib_connection_required,
         "ib_connection_timeout": ib_connection_timeout,
         "ib_connection_retry_attempts": ib_connection_retry_attempts,
@@ -1052,9 +1110,26 @@ class MarketDataApiSettings:
     ib_restart_url: str | None = field(
         default_factory=lambda: _market_data_api_defaults().get("ib_restart_url")
     )
+    ib_restart_docker_container: str | None = field(
+        default_factory=lambda: _market_data_api_defaults().get(
+            "ib_restart_docker_container"
+        )
+    )
+    ib_restart_docker_host: str | None = field(
+        default_factory=lambda: _market_data_api_defaults().get(
+            "ib_restart_docker_host"
+        )
+    )
     ib_restart_timeout_seconds: float = field(
         default_factory=lambda: float(
             _market_data_api_defaults().get("ib_restart_timeout_seconds", 10.0)
+        )
+    )
+    ib_restart_post_restart_grace_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_api_defaults().get(
+                "ib_restart_post_restart_grace_seconds", 20.0
+            )
         )
     )
 
@@ -1364,9 +1439,26 @@ class MarketDataServiceSettings:
     ib_restart_url: str | None = field(
         default_factory=lambda: _market_data_service_defaults().get("ib_restart_url")
     )
+    ib_restart_docker_container: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "ib_restart_docker_container"
+        )
+    )
+    ib_restart_docker_host: str | None = field(
+        default_factory=lambda: _market_data_service_defaults().get(
+            "ib_restart_docker_host"
+        )
+    )
     ib_restart_timeout_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults()["ib_restart_timeout_seconds"]
+        )
+    )
+    ib_restart_post_restart_grace_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults()[
+                "ib_restart_post_restart_grace_seconds"
+            ]
         )
     )
     passive_config_ttl_seconds: float = field(
