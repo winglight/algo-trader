@@ -2435,6 +2435,68 @@
       "finishedAt": "2026-05-21T11:18:45.963933+00:00",
       "estimatedDurationMs": 24000,
       "error": "Request timed out"
+    },
+    {
+      "runId": "agent-run-416bf5043fcf",
+      "sessionId": "agent-session-2ae75a345f95",
+      "agentId": "strategy_studio_agent",
+      "actionId": "modify_workflow",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_context",
+          "title": "Load current workflow context",
+          "status": "completed"
+        },
+        {
+          "stepId": "revise_workflow",
+          "title": "Generate revised workflow",
+          "status": "running"
+        },
+        {
+          "stepId": "validate_workflow",
+          "title": "Validate revised workflow",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-22T12:25:10.778172+00:00",
+      "updatedAt": "2026-05-22T12:26:26.393356+00:00",
+      "startedAt": "2026-05-22T12:25:10.829392+00:00",
+      "finishedAt": "2026-05-22T12:26:26.393356+00:00",
+      "estimatedDurationMs": 24000,
+      "error": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled"
+    },
+    {
+      "runId": "agent-run-c973f13433e7",
+      "sessionId": "agent-session-bb398e56c67c",
+      "agentId": "strategy_studio_agent",
+      "actionId": "modify_workflow",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_context",
+          "title": "Load current workflow context",
+          "status": "completed"
+        },
+        {
+          "stepId": "revise_workflow",
+          "title": "Generate revised workflow",
+          "status": "running"
+        },
+        {
+          "stepId": "validate_workflow",
+          "title": "Validate revised workflow",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-22T12:25:51.249947+00:00",
+      "updatedAt": "2026-05-22T12:27:05.709083+00:00",
+      "startedAt": "2026-05-22T12:25:51.257781+00:00",
+      "finishedAt": "2026-05-22T12:27:05.709083+00:00",
+      "estimatedDurationMs": 24000,
+      "error": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled"
     }
   ],
   "events": {
@@ -6204,7 +6266,107 @@
         },
         "createdAt": "2026-05-21T11:18:45.963933+00:00"
       }
+    ],
+    "agent-run-416bf5043fcf": [
+      {
+        "eventId": "evt-0e4a2c2698",
+        "runId": "agent-run-416bf5043fcf",
+        "kind": "run.created",
+        "message": "Queued action modify_workflow for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-2ae75a345f95",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-22T12:25:10.778172+00:00"
+      },
+      {
+        "eventId": "evt-6b9fe00e60",
+        "runId": "agent-run-416bf5043fcf",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-22T12:25:10.829392+00:00"
+      },
+      {
+        "eventId": "evt-3b726be470",
+        "runId": "agent-run-416bf5043fcf",
+        "kind": "llm.requested",
+        "message": "Generating workflow revision",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-22T12:25:11.162917+00:00"
+      },
+      {
+        "eventId": "evt-837c7b0c9a",
+        "runId": "agent-run-416bf5043fcf",
+        "kind": "run.failed",
+        "message": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled"
+        },
+        "createdAt": "2026-05-22T12:26:26.393356+00:00"
+      }
+    ],
+    "agent-run-c973f13433e7": [
+      {
+        "eventId": "evt-a119a2056e",
+        "runId": "agent-run-c973f13433e7",
+        "kind": "run.created",
+        "message": "Queued action modify_workflow for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-bb398e56c67c",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-22T12:25:51.249947+00:00"
+      },
+      {
+        "eventId": "evt-8aaa8b6764",
+        "runId": "agent-run-c973f13433e7",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-22T12:25:51.257781+00:00"
+      },
+      {
+        "eventId": "evt-d4ed3bb1da",
+        "runId": "agent-run-c973f13433e7",
+        "kind": "llm.requested",
+        "message": "Generating workflow revision",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-22T12:25:51.558462+00:00"
+      },
+      {
+        "eventId": "evt-6878a86a70",
+        "runId": "agent-run-c973f13433e7",
+        "kind": "run.failed",
+        "message": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "Send button remained disabled after waiting: button#composer-submit-button.composer-submit-btn.composer-submit-button-color.h-9.w-9 testid=send-button aria=发送提示 placeholder= name= type= disabled"
+        },
+        "createdAt": "2026-05-22T12:27:05.709083+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-21T11:18:45.972129+00:00"
+  "updatedAt": "2026-05-22T12:27:05.717781+00:00"
 }

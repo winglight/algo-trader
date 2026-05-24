@@ -1736,8 +1736,11 @@ class StrategyStudioWorkflowEngine:
         context: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         features = inputs.get("features")
+        bars = self._extract_bars_rows(features)
         latest = self._extract_feature_latest(features)
-        signal_type = str(node.config.get("strategyType") or "").strip().lower()
+        signal_type = str(
+            node.config.get("strategyType") or node.config.get("strategy") or ""
+        ).strip().lower()
         direction = str(node.config.get("direction") or "long_short").strip().lower()
         close = _coerce_float(latest.get("close"))
         hma = _coerce_float(latest.get("hma"))
@@ -1755,7 +1758,13 @@ class StrategyStudioWorkflowEngine:
         confidence = 0.4
         reason = "signal_rule_engine"
 
-        if signal_type == "mnq_5m_buy_the_dip_mean_reversion":
+        if signal_type == "trendtracker_2_pro":
+            decision = self._evaluate_trendtracker_rule(node=node, bars=bars, latest=latest)
+            action = decision["action"]
+            confidence = decision["confidence"]
+            reason = decision["reason"]
+            latest = {**latest, **decision["latest"]}
+        elif signal_type == "mnq_5m_buy_the_dip_mean_reversion":
             if close is not None and hma is not None and rsi is not None:
                 atr_threshold = (atr or 0.0) * 0.15
                 if rsi <= 35.0 and close <= (hma - atr_threshold):
@@ -1763,15 +1772,15 @@ class StrategyStudioWorkflowEngine:
                     confidence = 0.72
                     reason = "buy_the_dip_mean_reversion_setup"
         elif signal_type == "combined_rsi_pivot_reversal":
-            if close is not None and hma is not None and rsi is not None:
-                if rsi <= 32.0 and close >= hma:
-                    action = "BUY"
-                    confidence = 0.7
-                    reason = "rsi_pivot_reversal_long_setup"
-                elif rsi >= 68.0 and close <= hma:
-                    action = "SELL"
-                    confidence = 0.7
-                    reason = "rsi_pivot_reversal_short_setup"
+            decision = self._evaluate_combined_rsi_pivot_reversal_rule(
+                node=node,
+                bars=bars,
+                latest=latest,
+            )
+            action = decision["action"]
+            confidence = decision["confidence"]
+            reason = decision["reason"]
+            latest = {**latest, **decision["latest"]}
         elif signal_type == "stock_swing_trend_breakout_research":
             if close is not None and hma is not None and rsi is not None:
                 if close > hma and rsi >= 55.0 and (adx is None or adx >= 18.0):
@@ -1796,6 +1805,259 @@ class StrategyStudioWorkflowEngine:
             reason = "direction_filter_blocked_long"
             confidence = 0.25
         return self._decision_result(action=action, confidence=confidence, latest=latest, reason=reason)
+
+    def _evaluate_combined_rsi_pivot_reversal_rule(
+        self,
+        *,
+        node: StrategyStudioWorkflowNode,
+        bars: Sequence[Mapping[str, Any]],
+        latest: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if len(bars) < 8:
+            return {
+                "action": "HOLD",
+                "confidence": 0.25,
+                "reason": "rsi_pivot_reversal_insufficient_bars",
+                "latest": dict(latest),
+            }
+
+        closes = [_coerce_float(bar.get("close")) for bar in bars]
+        highs = [_coerce_float(bar.get("high")) for bar in bars]
+        lows = [_coerce_float(bar.get("low")) for bar in bars]
+        rsi_values = _rsi_series(closes, max(_coerce_int(node.config.get("rsiLen"), default=14), 1))
+        left_bars = 3
+        right_bars = 3
+        pivot_index = len(bars) - 1 - right_bars
+        latest_index = len(bars) - 1
+        if pivot_index < left_bars or pivot_index <= 0:
+            return {
+                "action": "HOLD",
+                "confidence": 0.25,
+                "reason": "rsi_pivot_reversal_waiting_for_confirmation",
+                "latest": dict(latest),
+            }
+
+        pivot_high = highs[pivot_index]
+        pivot_low = lows[pivot_index]
+        pivot_rsi = rsi_values[pivot_index]
+        latest_close = closes[latest_index]
+        previous_close = closes[latest_index - 1] if latest_index > 0 else None
+        if None in {pivot_high, pivot_low, pivot_rsi, latest_close}:
+            return {
+                "action": "HOLD",
+                "confidence": 0.25,
+                "reason": "rsi_pivot_reversal_missing_values",
+                "latest": dict(latest),
+            }
+
+        low_window = [lows[i] for i in range(pivot_index - left_bars, pivot_index + right_bars + 1)]
+        high_window = [highs[i] for i in range(pivot_index - left_bars, pivot_index + right_bars + 1)]
+        has_confirmed_pivot_low = all(value is not None and pivot_low <= value for value in low_window)
+        has_confirmed_pivot_high = all(value is not None and pivot_high >= value for value in high_window)
+
+        long_trigger = (
+            has_confirmed_pivot_low
+            and float(pivot_rsi) <= 30.0
+            and float(latest_close) > float(pivot_high)
+            and (previous_close is None or float(previous_close) <= float(pivot_high))
+        )
+        short_trigger = (
+            has_confirmed_pivot_high
+            and float(pivot_rsi) >= 70.0
+            and float(latest_close) < float(pivot_low)
+            and (previous_close is None or float(previous_close) >= float(pivot_low))
+        )
+
+        merged_latest = dict(latest)
+        merged_latest["close"] = latest_close
+        merged_latest["timestamp"] = (
+            _timestamp_to_iso(bars[latest_index].get("time"))
+            or _timestamp_to_iso(bars[latest_index].get("timestamp"))
+            or merged_latest.get("timestamp")
+        )
+        if long_trigger:
+            return {
+                "action": "BUY",
+                "confidence": 0.82,
+                "reason": "rsi_pivot_reversal_long_confirmed",
+                "latest": merged_latest,
+            }
+        if short_trigger:
+            return {
+                "action": "SELL",
+                "confidence": 0.82,
+                "reason": "rsi_pivot_reversal_short_confirmed",
+                "latest": merged_latest,
+            }
+        return {
+            "action": "HOLD",
+            "confidence": 0.3,
+            "reason": "rsi_pivot_reversal_no_confirmed_breakout",
+            "latest": merged_latest,
+        }
+
+    def _evaluate_trendtracker_rule(
+        self,
+        *,
+        node: StrategyStudioWorkflowNode,
+        bars: Sequence[Mapping[str, Any]],
+        latest: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if len(bars) < 80:
+            return {
+                "action": "HOLD",
+                "confidence": 0.25,
+                "reason": "trendtracker_insufficient_bars",
+                "latest": dict(latest),
+            }
+
+        closes = [_coerce_float(bar.get("close")) for bar in bars]
+        highs = [_coerce_float(bar.get("high")) for bar in bars]
+        lows = [_coerce_float(bar.get("low")) for bar in bars]
+        hma_len = max(_coerce_int(node.config.get("hmaLen"), default=55), 1)
+        rsi_len = max(_coerce_int(node.config.get("rsiLen"), default=14), 1)
+        adx_len = max(_coerce_int(node.config.get("adxLen"), default=14), 1)
+        adx_smooth = max(_coerce_int(node.config.get("adxSmooth"), default=14), 1)
+        slope_lookback = 4
+        slope_filter_cfg = dict(node.config.get("slopeFilter") or {})
+        auto_window = max(
+            _coerce_int(slope_filter_cfg.get("autoWindowBars"), default=600),
+            50,
+        )
+        slope_percentile = _coerce_float(slope_filter_cfg.get("percentile")) or 75.0
+        cap_floor = _coerce_float(slope_filter_cfg.get("capFloor")) or 6.0
+        cap_multiplier = _coerce_float(slope_filter_cfg.get("capMultiplier")) or 1.8
+        min_stars = max(
+            _coerce_int(
+                dict(node.config.get("signalPolicy") or {}).get("minStars"),
+                default=4,
+            ),
+            1,
+        )
+        spacing_cfg = dict(node.config.get("signalSpacing") or {})
+        min_bars_between = max(
+            _coerce_int(spacing_cfg.get("minBarsBetweenSignals"), default=8),
+            1,
+        )
+        cooldown_bars = max(_coerce_int(spacing_cfg.get("cooldownBars"), default=24), 1)
+        max_signals_per_day = max(_coerce_int(spacing_cfg.get("maxSignalsPerDay"), default=3), 1)
+        reentry_enabled = _coerce_bool(
+            dict(node.config.get("signalPolicy") or {}).get("reEntryEnabled"),
+            default=False,
+        )
+
+        hma_values = _hma_series(closes, hma_len)
+        rsi_values = _rsi_series(closes, rsi_len)
+        atr_values = _atr_series(highs, lows, closes, 14)
+        _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
+
+        accepted_signals: list[tuple[int, str]] = []
+        signals_by_day: dict[str, int] = {}
+
+        for index in range(len(bars)):
+            close = closes[index]
+            hma_value = hma_values[index]
+            rsi_value = rsi_values[index]
+            adx_value = adx_values[index]
+            atr_value = atr_values[index]
+            if None in {close, hma_value, rsi_value, adx_value}:
+                continue
+            if index < slope_lookback or hma_values[index - slope_lookback] is None:
+                continue
+
+            raw_slope = float(hma_value) - float(hma_values[index - slope_lookback])
+            hma_slope_pct = 0.0
+            if atr_value not in (None, 0):
+                hma_slope_pct = (raw_slope / float(atr_value)) * 100.0
+
+            history: list[float] = []
+            history_start = max(0, index - auto_window + 1)
+            for offset in range(history_start, index + 1):
+                if offset < slope_lookback or hma_values[offset] is None or hma_values[offset - slope_lookback] is None:
+                    continue
+                atr_hist = atr_values[offset]
+                if atr_hist in (None, 0):
+                    continue
+                hist_slope = float(hma_values[offset]) - float(hma_values[offset - slope_lookback])
+                history.append(abs((hist_slope / float(atr_hist)) * 100.0))
+            auto_threshold = _percentile_linear(history, slope_percentile) if history else cap_floor
+            median_abs_slope = _percentile_linear(history, 50.0) if history else 0.0
+            slope_threshold = min(auto_threshold, max(cap_floor, median_abs_slope * cap_multiplier))
+
+            long_stars = 0
+            short_stars = 0
+            if hma_slope_pct > 0:
+                long_stars += 1
+            if hma_slope_pct < 0:
+                short_stars += 1
+            if float(close) >= float(hma_value):
+                long_stars += 1
+            if float(close) <= float(hma_value):
+                short_stars += 1
+            if hma_slope_pct > slope_threshold:
+                long_stars += 1
+            if hma_slope_pct < -slope_threshold:
+                short_stars += 1
+            if float(rsi_value) >= 50.0:
+                long_stars += 1
+            if float(rsi_value) <= 50.0:
+                short_stars += 1
+            if float(adx_value) >= 15.0:
+                long_stars += 1
+                short_stars += 1
+
+            candidate_side: str | None = None
+            if long_stars >= min_stars and long_stars >= short_stars + 1:
+                candidate_side = "BUY"
+            elif short_stars >= min_stars and short_stars >= long_stars + 1:
+                candidate_side = "SELL"
+            if candidate_side is None:
+                continue
+
+            timestamp = (
+                _timestamp_to_iso(bars[index].get("time"))
+                or _timestamp_to_iso(bars[index].get("timestamp"))
+                or ""
+            )
+            day_key = timestamp.split("T", 1)[0] if "T" in timestamp else timestamp[:10]
+            if day_key and signals_by_day.get(day_key, 0) >= max_signals_per_day:
+                continue
+            if accepted_signals:
+                last_index, last_side = accepted_signals[-1]
+                if index - last_index < cooldown_bars:
+                    continue
+                if index - last_index < min_bars_between:
+                    continue
+                if not reentry_enabled and last_side == candidate_side:
+                    continue
+
+            accepted_signals.append((index, candidate_side))
+            if day_key:
+                signals_by_day[day_key] = signals_by_day.get(day_key, 0) + 1
+
+        merged_latest = dict(latest)
+        last_bar = bars[-1]
+        merged_latest["close"] = closes[-1]
+        merged_latest["timestamp"] = (
+            _timestamp_to_iso(last_bar.get("time"))
+            or _timestamp_to_iso(last_bar.get("timestamp"))
+            or merged_latest.get("timestamp")
+        )
+        if not accepted_signals or accepted_signals[-1][0] != len(bars) - 1:
+            return {
+                "action": "HOLD",
+                "confidence": 0.32,
+                "reason": "trendtracker_spacing_or_threshold_blocked",
+                "latest": merged_latest,
+            }
+
+        side = accepted_signals[-1][1]
+        return {
+            "action": side,
+            "confidence": 0.79,
+            "reason": f"trendtracker_{side.lower()}_qualified",
+            "latest": merged_latest,
+        }
 
     async def _execute_coded_signal(
         self,
@@ -2078,6 +2340,11 @@ class StrategyStudioWorkflowEngine:
                 rows = data.get("rows")
                 if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
                     return [dict(item) for item in rows if isinstance(item, Mapping)]
+            artifacts = payload.get("artifacts")
+            if isinstance(artifacts, Mapping):
+                bars = artifacts.get("bars")
+                if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
+                    return [dict(item) for item in bars if isinstance(item, Mapping)]
             rows = payload.get("bars")
             if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
                 return [dict(item) for item in rows if isinstance(item, Mapping)]

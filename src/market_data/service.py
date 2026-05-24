@@ -6180,7 +6180,7 @@ class MarketDataService:
         LOGGER.error(
             "ib.market_data_session.reconnect_requested",
             extra={
-                "event": "ib.market_data_session.reconnect_requested",
+                "event": "ib.market_data_session.recovery_requested",
                 "symbol": snapshot.get("symbol"),
                 "stream": snapshot.get("stream"),
                 "error_count": snapshot.get("error_count"),
@@ -6188,10 +6188,17 @@ class MarketDataService:
                 "last_error": snapshot.get("last_error"),
             },
         )
-        try:
-            await client.reconnect(reason="ib_competing_live_session")
-        except Exception:
-            LOGGER.exception("Failed to reconnect IB after competing live session errors")
+        await self._restart_ib_gateway(
+            reason="ib_competing_live_session",
+            details={
+                "symbol": snapshot.get("symbol"),
+                "stream": snapshot.get("stream"),
+                "error_count": snapshot.get("error_count"),
+                "active_seconds": round(float(snapshot.get("active_seconds", 0.0)), 3),
+                "last_error": snapshot.get("last_error"),
+            },
+            reconnect_client=True,
+        )
 
     def _should_publish(self, handle: _SubscriptionHandle, kind: str, throttle: float) -> bool:
         if throttle <= 0:
@@ -6449,9 +6456,14 @@ class MarketDataService:
             if restart_requested:
                 return
 
-        restart_url = (self.settings.ib_restart_url or "").strip()
-        if restart_url:
-            await self._invoke_ib_restart(restart_url)
+        await self._restart_ib_gateway(
+            reason="ib_market_data_recovery",
+            details={
+                "failure_count": self._ib_health_failures,
+                "error": str(exc),
+            },
+            reconnect_client=True,
+        )
 
     async def _request_service_restart(
         self,
@@ -6596,32 +6608,90 @@ class MarketDataService:
             LOGGER.error("market.service.restart_failed", extra=payload)
             return False
 
-    async def _invoke_ib_restart(self, restart_url: str) -> None:
-        timeout = float(self.settings.ib_restart_timeout_seconds)
+    async def _restart_ib_gateway(
+        self,
+        *,
+        reason: str,
+        details: Mapping[str, Any] | None = None,
+        reconnect_client: bool,
+    ) -> bool:
+        timeout = max(1.0, float(self.settings.ib_restart_timeout_seconds))
+        grace_seconds = max(
+            1.0,
+            float(getattr(self.settings, "ib_restart_post_restart_grace_seconds", 20.0) or 20.0),
+        )
+        restart_url = (self.settings.ib_restart_url or "").strip()
+        docker_container = _normalise_string(
+            getattr(self.settings, "ib_restart_docker_container", None)
+        )
+        docker_host = _normalise_string(
+            getattr(self.settings, "ib_restart_docker_host", None)
+        ) or _normalise_string(getattr(self.settings, "service_registry_docker_host", None)) or ""
+
         try:
-            result = await invoke_runtime_action(
-                restart_url,
-                timeout=timeout,
-                payload={
-                    "reason": "ib_market_data_recovery",
-                    "source": "market-data:auto-recovery",
-                },
-            )
+            if restart_url:
+                result = await invoke_runtime_action(
+                    restart_url,
+                    timeout=timeout,
+                    payload={
+                        "reason": reason,
+                        "source": "market-data:auto-recovery",
+                    },
+                )
+            elif docker_container:
+                controller = DockerRuntimeController(host=docker_host, timeout=timeout)
+                result = await controller.container_action(docker_container, "restart")
+            else:
+                raise RuntimeError("IB restart is not configured")
             if not result["succeeded"]:
                 raise RuntimeError(
                     f"status={result['status_code']} detail={result['detail']}"
                 )
-        except Exception as exc:  # pragma: no cover - network errors
-            LOGGER.error(
-                "ib.healthcheck.restart_failed",
-                extra={"event": "ib.healthcheck.restart_failed", "error": str(exc)},
+        except Exception as exc:  # pragma: no cover - network/runtime errors
+            payload: dict[str, Any] = {
+                "event": "ib.healthcheck.restart_failed",
+                "error": str(exc),
+                "reason": reason,
+            }
+            if restart_url:
+                payload["url"] = restart_url
+            if docker_container:
+                payload["docker_container"] = docker_container
+            if details:
+                payload["details"] = dict(details)
+            LOGGER.error("ib.healthcheck.restart_failed", extra=payload)
+            return False
+
+        await self._record_ib_restart_attempt(reason=reason)
+        payload = {
+            "event": "ib.healthcheck.restart_triggered",
+            "reason": reason,
+            "grace_seconds": grace_seconds,
+        }
+        if restart_url:
+            payload["url"] = restart_url
+        if docker_container:
+            payload["docker_container"] = docker_container
+        if details:
+            payload["details"] = dict(details)
+        LOGGER.info("ib.healthcheck.restart_triggered", extra=payload)
+
+        if not reconnect_client:
+            return True
+
+        await asyncio.sleep(grace_seconds)
+        client = self._ib_client
+        if client is None:
+            return True
+        try:
+            await client.reconnect(reason=f"{reason}_post_restart")
+        except Exception:
+            LOGGER.exception(
+                "Failed to reconnect IB client after gateway restart",
+                extra={"event": "ib.healthcheck.client_reconnect_failed", "reason": reason},
             )
-        else:
-            await self._record_ib_restart_attempt(reason="ib_market_data_recovery")
-            LOGGER.info(
-                "ib.healthcheck.restart_triggered",
-                extra={"event": "ib.healthcheck.restart_triggered", "url": restart_url},
-            )
+            return False
+        return True
 
     async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
         subscription_id = handle.config.subscription_id
@@ -6641,6 +6711,19 @@ class MarketDataService:
             0, int(getattr(self.settings, "stream_watchdog_restart_threshold", 0) or 0)
         )
         if threshold and attempt_number >= threshold:
+            competing_session = self._competing_live_session_snapshot()
+            if competing_session is not None:
+                await self._restart_ib_gateway(
+                    reason="stream_restart_exhausted_competing_session",
+                    details={
+                        "subscription_id": subscription_id,
+                        "stream": stream,
+                        "attempts": attempt_number,
+                        "competing_symbol": competing_session.get("symbol"),
+                    },
+                    reconnect_client=True,
+                )
+                return
             invoked = await self._request_service_restart(
                 reason="stream_restart_exhausted",
                 details={
