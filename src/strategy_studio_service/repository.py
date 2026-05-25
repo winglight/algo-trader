@@ -40,6 +40,11 @@ _DB_PRESET_DESCRIPTION = "Strategy Studio workflow presets"
 
 
 class StrategyStudioWorkspaceRepository(BaseRepository):
+    async def ensure_schema(self) -> None:
+        await self.execute(
+            "ALTER TABLE config MODIFY COLUMN config_value LONGTEXT NULL"
+        )
+
     async def load(self) -> tuple[dict[str, StrategyStudioWorkspace], str | None, str | None] | None:
         row = await self.fetch_one(
             "SELECT config_value, updated_at FROM config WHERE config_key = ?",
@@ -660,6 +665,7 @@ class StrategyStudioWorkspaceStore:
     async def initialize(self) -> None:
         if self._repository is None:
             raise RuntimeError("StrategyStudioWorkspaceStore requires a repository-backed database")
+        await self._repository.ensure_schema()
         loaded = await self._repository.load()
         if loaded is not None:
             self._workspaces, self._selected_workspace_id, self._updated_at = loaded

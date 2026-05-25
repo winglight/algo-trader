@@ -45,6 +45,11 @@ def _normalize_timestamp(value: Any) -> str | None:
 
 
 class AgentsRegistryRepository(BaseRepository):
+    async def ensure_schema(self) -> None:
+        await self.execute(
+            "ALTER TABLE config MODIFY COLUMN config_value LONGTEXT NULL"
+        )
+
     async def load(self) -> tuple[list[AgentDefinition], str | None] | None:
         row = await self.fetch_one(
             "SELECT config_value, updated_at FROM config WHERE config_key = ?",
@@ -367,6 +372,7 @@ class AgentsRegistryStore:
     async def initialize(self) -> None:
         loaded = None
         if self._repository is not None:
+            await self._repository.ensure_schema()
             loaded = await self._repository.load()
             if loaded is not None:
                 items, self._updated_at = loaded

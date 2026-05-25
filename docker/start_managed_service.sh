@@ -34,6 +34,11 @@ fi
 
 if [[ -f "${ENV_PATH}" ]]; then
   set -a
+  if [[ -f ".env" ]]; then
+    # Keep container startup aligned with backend.sh: load shared env first, then service overrides.
+    # shellcheck disable=SC1091
+    source ".env"
+  fi
   # shellcheck disable=SC1090
   source "${ENV_PATH}"
   set +a

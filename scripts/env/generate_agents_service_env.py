@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from pathlib import Path
 
@@ -13,13 +12,13 @@ if str(ROOT_DIR) not in sys.path:
 
 from scripts.env._env_shared import (  # noqa: E402
     apply_overrides,
+    apply_docker_connection_overrides,
     apply_root_env_overrides,
     load_env_file,
     load_shared_env_values,
-    normalize_redis_url,
     render_env_template,
-    resolve_service_registry_host,
     set_value_from_template,
+    resolve_service_registry_host,
 )
 from src.agents_service.config import AgentsServiceSettings  # noqa: E402
 
@@ -65,21 +64,20 @@ def _default_content() -> str:
     }
     for key, value in computed.items():
         set_value_from_template(config, template_values, key, value)
-    shared_env = load_shared_env_values(("LOG_DIR", "LOG_LEVEL", "LOG_STREAM", "REDIS_URL"), keep_quotes=True, prefer_env=False)
+    shared_env = load_shared_env_values(
+        ("LOG_DIR", "LOG_LEVEL", "LOG_STREAM", "REDIS_URL", "MARIADB_URL"),
+        keep_quotes=True,
+        prefer_env=False,
+    )
     apply_overrides(config, shared_env)
     apply_root_env_overrides(config)
-    content = render_env_template(TEMPLATE_PATH, config)
-    base_env = load_env_file(ROOT_DIR / ".env", keep_quotes=True)
-    redis_url = base_env.get("REDIS_URL") or config.get("REDIS_URL")
-    normalized_redis_url = normalize_redis_url(redis_url)
-    if normalized_redis_url:
-        content = re.sub(
-            r"^REDIS_URL=.*$",
-            f'REDIS_URL="{normalized_redis_url}"',
-            content,
-            flags=re.MULTILINE,
-        )
-    return content
+    apply_docker_connection_overrides(
+        config,
+        template_values,
+        redis_keys=("REDIS_URL",),
+        mariadb_keys=("MARIADB_URL",),
+    )
+    return render_env_template(TEMPLATE_PATH, config)
 
 
 def generate_agents_service_env(path: Path, *, overwrite: bool = False) -> Path:
