@@ -32,7 +32,9 @@ from src.redis_client.service_registry import (
 from src.redis_client.settings import RedisSettings
 from src.llm import (
     LlmLogStore,
+    LlmPromptTemplateRepository,
     LlmPromptTemplateStore,
+    LlmProviderConfigRepository,
     LlmProviderConfigStore,
     LlmService,
     default_prompt_templates,
@@ -202,11 +204,15 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
         _resolve_path(settings.action_run_path),
         repository=run_repository,
     )
+    llm_config_repository = LlmProviderConfigRepository(database_engine.session_factory())
+    llm_template_repository = LlmPromptTemplateRepository(database_engine.session_factory())
     llm_config_store = LlmProviderConfigStore(
-        resolve_llm_provider_config_path(settings.llm_provider_config_path)
+        resolve_llm_provider_config_path(settings.llm_provider_config_path),
+        repository=llm_config_repository,
     )
     llm_template_store = LlmPromptTemplateStore(
         resolve_llm_prompt_templates_path(settings.prompt_templates_path),
+        repository=llm_template_repository,
         defaults=default_prompt_templates(),
     )
     llm_log_store = LlmLogStore(resolve_llm_log_path(f"{settings.log_dir}/llm_requests.log"))
