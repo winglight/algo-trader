@@ -120,6 +120,7 @@ from .websocket import (
     MARKET_DATA_BACKFILL_TOPIC_PREFIX,
 )
 from .audit_signal_monitor import AuditSignalMonitor
+from .orders_stream import OrdersSnapshotBroadcaster
 from .telemetry import track_server_start
 from .routes import include_routes
 from src.strategies.predictive_strategy import (
@@ -1146,6 +1147,19 @@ def create_app(
 
             strategy_push_stop = asyncio.Event()
             strategy_push_task = asyncio.create_task(_strategy_push_worker())
+
+        if (
+            resources.redis_manager is not None
+            and getattr(app.state, "orders_client", None) is not None
+            and getattr(app.state, "websocket_hub", None) is not None
+        ):
+            orders_snapshot_broadcaster = OrdersSnapshotBroadcaster(
+                resources.redis_manager,
+                app.state.websocket_hub,
+                app.state.orders_client,
+            )
+            await orders_snapshot_broadcaster.start()
+            app.state.orders_snapshot_broadcaster = orders_snapshot_broadcaster
 
         if pending_discovery_task is None and resolve_required_fn is not None:
             pending_discovery_task = asyncio.create_task(resolve_required_fn())
