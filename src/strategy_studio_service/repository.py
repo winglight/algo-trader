@@ -648,8 +648,6 @@ class StrategyStudioWorkspaceStore:
         }
         self._selected_workspace_id = default_workspace.workspace_id
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -661,22 +659,16 @@ class StrategyStudioWorkspaceStore:
 
     async def initialize(self) -> None:
         if self._repository is None:
-            return
+            raise RuntimeError("StrategyStudioWorkspaceStore requires a repository-backed database")
         loaded = await self._repository.load()
         if loaded is not None:
             self._workspaces, self._selected_workspace_id, self._updated_at = loaded
-            self._loaded_from_file = False
             self._ensure_selected_workspace()
             return
-        if self._loaded_from_file:
-            try:
-                self._updated_at = await self._repository.save(
-                    self._workspaces,
-                    selected_workspace_id=self._selected_workspace_id,
-                )
-                self._loaded_from_file = False
-            except Exception:
-                LOGGER.exception("Failed to migrate Strategy Studio workspaces")
+        self._updated_at = await self._repository.save(
+            self._workspaces,
+            selected_workspace_id=self._selected_workspace_id,
+        )
 
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         items = [
@@ -815,42 +807,13 @@ class StrategyStudioWorkspaceStore:
     async def _persist(self) -> str:
         self._ensure_selected_workspace()
         self._updated_at = datetime.now(UTC).isoformat()
-        if self._repository is not None:
-            self._updated_at = await self._repository.save(
-                self._workspaces,
-                selected_workspace_id=self._selected_workspace_id,
-            )
-        self._persist_to_file()
+        if self._repository is None:
+            raise RuntimeError("StrategyStudioWorkspaceStore requires a repository-backed database")
+        self._updated_at = await self._repository.save(
+            self._workspaces,
+            selected_workspace_id=self._selected_workspace_id,
+        )
         return self._updated_at
-
-    def _persist_to_file(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "selectedWorkspaceId": self._selected_workspace_id,
-            "items": [workspace.model_dump(by_alias=True) for workspace in self._workspaces.values()],
-            "updatedAt": self._updated_at,
-        }
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            LOGGER.warning("Failed to load Strategy Studio workspaces from %s", self._path)
-            return
-        if not isinstance(payload, Mapping):
-            return
-        workspaces, selected_workspace_id = _decode_workspace_payload(payload)
-        if workspaces:
-            self._workspaces = workspaces
-            self._selected_workspace_id = selected_workspace_id
-            self._ensure_selected_workspace()
-            self._loaded_from_file = True
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
 
 
 class StrategyStudioWorkflowDefinitionStore:
@@ -867,9 +830,6 @@ class StrategyStudioWorkflowDefinitionStore:
         self._items: dict[str, tuple[StrategyStudioWorkflowDefinition, str]] = {}
         self._selected_workflow_id: str | None = None
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        if self._workspace_store is None:
-            self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -890,14 +850,6 @@ class StrategyStudioWorkflowDefinitionStore:
                         for workflow, source_workspace_id in items
                     }
                     self._selected_workflow_id = selected_workflow_id
-                    self._updated_at = updated_at
-                    if self._items:
-                        return
-            else:
-                loaded = await self._repository.load()
-                if loaded is not None:
-                    items, updated_at = loaded
-                    self._decode_payload(items)
                     self._updated_at = updated_at
                     if self._items:
                         return
@@ -1065,26 +1017,7 @@ class StrategyStudioWorkflowDefinitionStore:
             else:
                 self._updated_at = await self._repository.save(payload)
             payload["updatedAt"] = self._updated_at
-        if self._workspace_store is None:
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return self._updated_at
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            LOGGER.warning("Failed to load Strategy Studio workflows from %s", self._path)
-            return
-        if not isinstance(payload, Mapping):
-            return
-        self._decode_payload(payload)
-        self._loaded_from_file = True
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
 
 
 class StrategyStudioBindingStore:
@@ -1100,13 +1033,13 @@ class StrategyStudioBindingStore:
         self._workspace_store = workspace_store
         self._bindings: dict[str, StrategyStudioBinding] = {}
         self._updated_at: str | None = None
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
         return self._updated_at
 
     async def initialize(self, workflow_store: StrategyStudioWorkflowDefinitionStore) -> None:
+        loaded = None
         if self._repository is not None:
             if isinstance(self._repository, StrategyStudioBindingRepository):
                 loaded = await self._repository.load()
@@ -1114,17 +1047,12 @@ class StrategyStudioBindingStore:
                     items, updated_at = loaded
                     self._bindings = items
                     self._updated_at = updated_at
-            else:
-                loaded = await self._repository.load()
-                if loaded is not None:
-                    payload, updated_at = loaded
-                    self._decode_payload(payload)
-                    self._updated_at = updated_at
         if not self._bindings and self._workspace_store is not None:
             for workflow, source_workspace_id in workflow_store.list_items():
                 workspace = self._workspace_store.get_workspace(source_workspace_id)
                 self._bindings[workflow.workflow_id] = workspace.binding
-        await self._persist()
+        if loaded is None and self._bindings:
+            await self._persist()
 
     def get_binding(self, workflow_id: str) -> StrategyStudioBinding:
         return self._bindings.get(workflow_id, StrategyStudioBinding()).model_copy(deep=True)
@@ -1178,24 +1106,7 @@ class StrategyStudioBindingStore:
             else:
                 self._updated_at = await self._repository.save(payload)
             payload["updatedAt"] = self._updated_at
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return self._updated_at
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            LOGGER.warning("Failed to load Strategy Studio bindings from %s", self._path)
-            return
-        if not isinstance(payload, Mapping):
-            return
-        self._decode_payload(payload)
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
 
 
 class StrategyStudioWorkflowRunStore:
@@ -1211,13 +1122,13 @@ class StrategyStudioWorkflowRunStore:
         self._workspace_store = workspace_store
         self._runs: dict[str, StrategyStudioWorkflowRunState] = {}
         self._updated_at: str | None = None
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
         return self._updated_at
 
     async def initialize(self) -> None:
+        loaded = None
         if self._repository is not None:
             if isinstance(self._repository, StrategyStudioWorkflowRunRepository):
                 loaded = await self._repository.load()
@@ -1227,19 +1138,12 @@ class StrategyStudioWorkflowRunStore:
                     self._updated_at = updated_at
                     if self._runs:
                         return
-            else:
-                loaded = await self._repository.load()
-                if loaded is not None:
-                    payload, updated_at = loaded
-                    self._decode_payload(payload)
-                    self._updated_at = updated_at
-                    if self._runs:
-                        return
         if not self._runs and self._workspace_store is not None:
             for workspace in self._workspace_store.list_workspace_models():
                 for run_id, run in workspace.workflow_runs.items():
                     self._runs[run_id] = run
-        await self._persist()
+        if loaded is None and self._runs:
+            await self._persist()
 
     def list_runs(self, workflow_id: str | None = None) -> dict[str, StrategyStudioWorkflowRunState]:
         return {
@@ -1292,24 +1196,7 @@ class StrategyStudioWorkflowRunStore:
             else:
                 self._updated_at = await self._repository.save(payload)
             payload["updatedAt"] = self._updated_at
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         return self._updated_at
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            LOGGER.warning("Failed to load Strategy Studio workflow runs from %s", self._path)
-            return
-        if not isinstance(payload, Mapping):
-            return
-        self._decode_payload(payload)
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
 
 
 class StrategyStudioPresetStore:
@@ -1322,23 +1209,23 @@ class StrategyStudioPresetStore:
         self._path = path
         self._repository = repository
         self._presets: dict[str, StrategyStudioPreset] = {}
+        self._preset_versions: dict[str, dict[int, StrategyStudioPreset]] = {}
         self._updated_at: str | None = None
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
         return self._updated_at
 
     async def initialize(self) -> None:
+        loaded = None
         if self._repository is not None:
             loaded = await self._repository.load()
             if loaded is not None:
                 payload, updated_at = loaded
                 self._decode_payload(payload)
                 self._updated_at = updated_at
-        if not self._presets:
-            self._seed_default_presets_from_json()
-        await self._persist()
+        if loaded is None and self._presets:
+            await self._persist()
 
     def list_presets(self) -> list[StrategyStudioPreset]:
         return [item.model_copy(deep=True) for item in self._presets.values()]
@@ -1348,8 +1235,33 @@ class StrategyStudioPresetStore:
             raise KeyError(preset_id)
         return self._presets[preset_id].model_copy(deep=True)
 
-    async def save_preset(self, preset: StrategyStudioPreset) -> str:
+    def get_preset_version(self, preset_id: str, revision_number: int) -> StrategyStudioPreset:
+        versions = self._preset_versions.get(preset_id) or {}
+        if revision_number not in versions:
+            raise KeyError(preset_id)
+        return versions[revision_number].model_copy(deep=True)
+
+    def list_preset_versions(self, preset_id: str) -> list[StrategyStudioPreset]:
+        versions = self._preset_versions.get(preset_id) or {}
+        return [versions[key].model_copy(deep=True) for key in sorted(versions.keys(), reverse=True)]
+
+    async def save_preset(
+        self,
+        preset: StrategyStudioPreset,
+        *,
+        force_new_version: bool = False,
+    ) -> str:
         preset.updated_at = datetime.now(UTC).isoformat()
+        existing = self._presets.get(preset.preset_id)
+        existing_versions = self._preset_versions.setdefault(preset.preset_id, {})
+        if existing is None:
+            revision_number = max(1, int(getattr(preset, "revision_number", 1) or 1))
+        else:
+            revision_number = existing.revision_number + 1 if force_new_version else max(existing.revision_number, int(getattr(preset, "revision_number", existing.revision_number) or existing.revision_number))
+            if existing.revision_number not in existing_versions:
+                existing_versions[existing.revision_number] = existing.model_copy(deep=True)
+        preset.revision_number = revision_number
+        existing_versions[revision_number] = preset.model_copy(deep=True)
         self._presets[preset.preset_id] = preset.model_copy(deep=True)
         return await self._persist()
 
@@ -1357,6 +1269,7 @@ class StrategyStudioPresetStore:
         if preset_id not in self._presets:
             return False
         self._presets.pop(preset_id, None)
+        self._preset_versions.pop(preset_id, None)
         await self._persist()
         return True
 
@@ -1367,27 +1280,12 @@ class StrategyStudioPresetStore:
         self._presets[preset_id] = preset
         await self._persist()
 
-    def _seed_default_presets_from_json(self) -> None:
-        default_path = resolve_strategy_studio_preset_path()
-        if not default_path.exists() or default_path == self._path:
-            return
-        try:
-            payload = json.loads(default_path.read_text(encoding="utf-8"))
-        except Exception:
-            LOGGER.warning("Failed to load Strategy Studio default presets from %s", default_path)
-            return
-        if not isinstance(payload, Mapping):
-            return
-        self._decode_payload(payload)
-        for preset in self._presets.values():
-            if not preset.updated_at:
-                preset.updated_at = datetime.now(UTC).isoformat()
-
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:
         self._presets = {}
+        self._preset_versions = {}
         items = payload.get("items")
         if not isinstance(items, list):
-            return
+            items = []
         for item in items:
             if not isinstance(item, Mapping):
                 continue
@@ -1396,34 +1294,33 @@ class StrategyStudioPresetStore:
             except Exception:
                 continue
             self._presets[preset.preset_id] = preset
+            self._preset_versions.setdefault(preset.preset_id, {})[preset.revision_number] = preset.model_copy(deep=True)
+        version_items = payload.get("versionItems")
+        if isinstance(version_items, list):
+            for item in version_items:
+                if not isinstance(item, Mapping):
+                    continue
+                try:
+                    preset = _preset_from_payload(item)
+                except Exception:
+                    continue
+                self._preset_versions.setdefault(preset.preset_id, {})[preset.revision_number] = preset.model_copy(deep=True)
 
     async def _persist(self) -> str:
         self._updated_at = datetime.now(UTC).isoformat()
         payload = {
             "items": [item.model_dump(by_alias=True) for item in self._presets.values()],
+            "versionItems": [
+                preset.model_dump(by_alias=True)
+                for versions in self._preset_versions.values()
+                for _, preset in sorted(versions.items(), key=lambda item: item[0], reverse=True)
+            ],
             "updatedAt": self._updated_at,
         }
-        if self._repository is not None:
-            self._updated_at = await self._repository.save(payload)
-            payload["updatedAt"] = self._updated_at
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if self._repository is None:
+            raise RuntimeError("StrategyStudioPresetStore requires a repository-backed database")
+        self._updated_at = await self._repository.save(payload)
         return self._updated_at
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            LOGGER.warning("Failed to load Strategy Studio presets from %s", self._path)
-            return
-        if not isinstance(payload, Mapping):
-            return
-        self._decode_payload(payload)
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
 
 
 def resolve_strategy_studio_workspace_path(path_value: str | None = None) -> Path:
@@ -1522,6 +1419,27 @@ def _preset_from_payload(payload: Mapping[str, Any]) -> StrategyStudioPreset:
         raw_id = normalized.get("id")
         if raw_id is not None:
             normalized["presetId"] = raw_id
+    base_name = str(normalized.get("baseName") or "").strip()
+    version = str(normalized.get("version") or "").strip()
+    revision_number = normalized.get("revisionNumber")
+    if not isinstance(revision_number, int):
+        if version.lower().startswith("v") and version[1:].isdigit():
+            revision_number = int(version[1:])
+        else:
+            revision_number = 1
+        normalized["revisionNumber"] = revision_number
+    if not base_name:
+        name = str(normalized.get("name") or normalized.get("presetId") or "Preset").strip()
+        if name.endswith("]") and " [v" in name.lower():
+            marker = name.lower().rfind(" [v")
+            candidate = name[marker + 3 : -1]
+            if candidate.isdigit():
+                base_name = name[:marker].strip()
+        if not base_name:
+            base_name = name
+        normalized["baseName"] = base_name
+    if not version:
+        normalized["version"] = f"v{revision_number}"
     return StrategyStudioPreset.model_validate(normalized)
 
 

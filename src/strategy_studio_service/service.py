@@ -106,6 +106,8 @@ from .schemas import (
     StrategyStudioPresetInstallRequest,
     StrategyStudioPresetListResponse,
     StrategyStudioPresetSummary,
+    StrategyStudioPresetVersionListResponse,
+    StrategyStudioPresetVersionSummary,
     StrategyStudioPresetValidateRequest,
     StrategyStudioPresetValidateResponse,
     StrategyStudioWorkflowFromPresetRequest,
@@ -189,6 +191,19 @@ def _workflow_version_payload(workflow: StrategyStudioWorkflowDefinition) -> dic
         "edges": [edge.model_dump(by_alias=True, mode="json") for edge in workflow.edges],
         "outputNodeId": workflow.output_node_id,
         "settings": workflow.settings,
+    }
+
+
+def _preset_version_payload(preset: StrategyStudioPreset) -> dict[str, Any]:
+    return {
+        "baseName": preset.base_name,
+        "category": preset.category,
+        "description": preset.description,
+        "lifecycle": preset.lifecycle,
+        "tags": preset.tags,
+        "parameters": preset.parameters,
+        "workflow": preset.workflow.model_dump(by_alias=True, mode="json"),
+        "source": preset.source,
     }
 
 
@@ -388,6 +403,28 @@ def _increment_semver_patch(version: str | None) -> str:
         return "1.0.1"
     major, minor, patch = [int(part) for part in parts]
     return f"{major}.{minor}.{patch + 1}"
+
+
+def _preset_version_label(revision_number: int) -> str:
+    return f"v{max(1, int(revision_number))}"
+
+
+def _strip_preset_version_suffix(name: str | None) -> str:
+    text = str(name or "").strip()
+    if not text:
+        return ""
+    for marker in (" [v", " [V"):
+        index = text.rfind(marker)
+        if index > 0 and text.endswith("]"):
+            candidate = text[index + 3 : -1]
+            if candidate.isdigit():
+                return text[:index].strip()
+    return text
+
+
+def _preset_display_name(base_name: str, revision_number: int) -> str:
+    normalized_base = _strip_preset_version_suffix(base_name) or "Preset"
+    return f"{normalized_base} [{_preset_version_label(revision_number)}]"
 
 
 def _default_scanner_scan_code(instrument: str) -> str:
@@ -806,6 +843,40 @@ class StrategyStudioService:
     def get_workflow_binding(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
         return self.get_workflow(workflow_id)
 
+    @staticmethod
+    def _normalize_preset_identity(
+        preset: StrategyStudioPreset,
+        *,
+        existing: StrategyStudioPreset | None = None,
+        force_new_version: bool = False,
+    ) -> StrategyStudioPreset:
+        normalized = preset.model_copy(deep=True)
+        existing_base_name = _strip_preset_version_suffix(existing.base_name if existing is not None else None)
+        requested_base_name = _strip_preset_version_suffix(normalized.base_name or normalized.name or normalized.preset_id)
+        base_name = requested_base_name or existing_base_name or normalized.preset_id or "Preset"
+        if existing is None:
+            revision_number = max(1, int(normalized.revision_number or 1))
+        elif force_new_version:
+            revision_number = max(1, int(existing.revision_number) + 1)
+        else:
+            revision_number = max(1, int(normalized.revision_number or existing.revision_number))
+        normalized.base_name = base_name
+        normalized.revision_number = revision_number
+        normalized.version = _preset_version_label(revision_number)
+        normalized.name = _preset_display_name(base_name, revision_number)
+        normalized.workflow.origin.preset_id = normalized.preset_id
+        normalized.workflow.origin.preset_version = normalized.version
+        normalized.workflow.origin.preset_name = normalized.name
+        normalized.workflow.metadata = {
+            **(normalized.workflow.metadata or {}),
+            "presetId": normalized.preset_id,
+            "presetVersion": normalized.version,
+            "presetRevisionNumber": normalized.revision_number,
+            "presetName": normalized.name,
+            "presetBaseName": normalized.base_name,
+        }
+        return normalized
+
     def list_presets(self) -> StrategyStudioPresetListResponse:
         if self._preset_store is None:
             return StrategyStudioPresetListResponse(items=[])
@@ -813,6 +884,8 @@ class StrategyStudioService:
             StrategyStudioPresetSummary(
                 presetId=preset.preset_id,
                 version=preset.version,
+                revisionNumber=preset.revision_number,
+                baseName=preset.base_name,
                 name=preset.name,
                 category=preset.category,
                 description=preset.description,
@@ -835,12 +908,58 @@ class StrategyStudioService:
         return StrategyStudioPresetDetailResponse(
             preset=preset,
             presetYaml=self._serialize_preset_yaml(preset),
+            isLatestVersion=True,
             updatedAt=self._preset_store.updated_at,
+        )
+
+    def get_preset_version(self, preset_id: str, revision_number: int) -> StrategyStudioPresetDetailResponse:
+        if self._preset_store is None:
+            raise KeyError(preset_id)
+        preset = self._preset_store.get_preset_version(preset_id, revision_number)
+        latest = self._preset_store.get_preset(preset_id)
+        return StrategyStudioPresetDetailResponse(
+            preset=preset,
+            presetYaml=self._serialize_preset_yaml(preset),
+            isLatestVersion=latest.revision_number == preset.revision_number,
+            updatedAt=preset.updated_at,
+        )
+
+    def list_preset_versions(
+        self,
+        preset_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> StrategyStudioPresetVersionListResponse:
+        if self._preset_store is None:
+            raise KeyError(preset_id)
+        latest = self._preset_store.get_preset(preset_id)
+        items = self._preset_store.list_preset_versions(preset_id)
+        total = len(items)
+        start = max(page - 1, 0) * page_size
+        window = items[start : start + page_size]
+        return StrategyStudioPresetVersionListResponse(
+            presetId=preset_id,
+            page=page,
+            pageSize=page_size,
+            total=total,
+            items=[
+                StrategyStudioPresetVersionSummary(
+                    presetId=item.preset_id,
+                    version=item.version,
+                    revisionNumber=item.revision_number,
+                    name=item.name,
+                    baseName=item.base_name,
+                    isLatestVersion=item.revision_number == latest.revision_number,
+                    updatedAt=item.updated_at,
+                )
+                for item in window
+            ],
         )
 
     def validate_preset(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPresetValidateResponse:
         try:
-            preset = self._parse_preset_request(request)
+            preset = self._normalize_preset_identity(self._parse_preset_request(request))
         except Exception as exc:
             return StrategyStudioPresetValidateResponse(
                 ok=False,
@@ -864,6 +983,7 @@ class StrategyStudioService:
             raise ValueError("preset validation failed")
         preset = validation.normalized_preset
         created = True
+        existing: StrategyStudioPreset | None = None
         if request.conflict_policy == "reject":
             try:
                 self._preset_store.get_preset(preset.preset_id)
@@ -871,16 +991,16 @@ class StrategyStudioService:
                 pass
             else:
                 raise ValueError(f"preset already exists: {preset.preset_id}")
-        elif request.conflict_policy == "version":
-            preset.version = _increment_semver_patch(preset.version)
         else:
             try:
-                self._preset_store.get_preset(preset.preset_id)
+                existing = self._preset_store.get_preset(preset.preset_id)
             except KeyError:
                 created = True
             else:
                 created = False
-        updated_at = await self._preset_store.save_preset(preset)
+        force_new_version = request.conflict_policy == "version"
+        preset = self._normalize_preset_identity(preset, existing=existing, force_new_version=force_new_version)
+        updated_at = await self._preset_store.save_preset(preset, force_new_version=force_new_version)
         return StrategyStudioPresetImportResponse(
             preset=preset,
             created=created,
@@ -911,9 +1031,17 @@ class StrategyStudioService:
             raise KeyError(preset_id) from exc
         if not preset.created_by:
             preset.created_by = existing.created_by
-        updated_at = await self._preset_store.save_preset(preset)
+        next_preset = self._normalize_preset_identity(
+            preset,
+            existing=existing,
+            force_new_version=_preset_version_payload(existing) != _preset_version_payload(preset),
+        )
+        updated_at = await self._preset_store.save_preset(
+            next_preset,
+            force_new_version=_preset_version_payload(existing) != _preset_version_payload(preset),
+        )
         return StrategyStudioPresetImportResponse(
-            preset=preset,
+            preset=next_preset,
             created=False,
             updatedAt=updated_at,
         )
@@ -939,7 +1067,11 @@ class StrategyStudioService:
     ) -> StrategyStudioWorkflowFromPresetResponse:
         if self._preset_store is None:
             raise KeyError(request.preset_id)
-        preset = self._preset_store.get_preset(request.preset_id)
+        preset = (
+            self._preset_store.get_preset_version(request.preset_id, int(str(request.version or "0").lstrip("vV") or "0"))
+            if request.version
+            else self._preset_store.get_preset(request.preset_id)
+        )
         resolved_parameters = _merge_preset_default_parameters(
             preset,
             request.parameters,
@@ -955,6 +1087,14 @@ class StrategyStudioService:
         workflow.origin.preset_id = preset.preset_id
         workflow.origin.preset_version = preset.version
         workflow.origin.preset_name = preset.name
+        workflow.metadata = {
+            **(workflow.metadata or {}),
+            "presetId": preset.preset_id,
+            "presetVersion": preset.version,
+            "presetRevisionNumber": preset.revision_number,
+            "presetName": preset.name,
+            "presetBaseName": preset.base_name,
+        }
         self._sync_execution_profile_from_preset_parameters(workflow, resolved_parameters)
         workspace_id = request.workspace_id or self._workspace_store.selected_workspace_id
         if workspace_id is None:
@@ -1031,11 +1171,22 @@ class StrategyStudioService:
             skipped_sections.append("simulationSpec")
 
         updated_workflow.origin.preset_id = preset_id
-        updated_workflow.origin.preset_version = preset.version
-        updated_workflow.origin.preset_name = preset.name
+        updated_preset = self._normalize_preset_identity(updated_preset, existing=preset, force_new_version=True)
+        updated_workflow.origin.preset_version = updated_preset.version
+        updated_workflow.origin.preset_name = updated_preset.name
+        updated_workflow.metadata = {
+            **(updated_workflow.metadata or {}),
+            "presetId": updated_preset.preset_id,
+            "presetVersion": updated_preset.version,
+            "presetRevisionNumber": updated_preset.revision_number,
+            "presetName": updated_preset.name,
+            "presetBaseName": updated_preset.base_name,
+            "sourceWorkflowId": workflow.workflow_id,
+            "sourceWorkflowVersion": workflow_detail.version_number,
+        }
         updated_preset.workflow = self._normalize_workflow_definition(updated_workflow)
         updated_preset.updated_at = datetime.now(UTC).isoformat()
-        updated_at = await self._preset_store.save_preset(updated_preset)
+        updated_at = await self._preset_store.save_preset(updated_preset, force_new_version=True)
         if self._workflow_store is not None:
             current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
             if current_version is not None:
@@ -1721,10 +1872,21 @@ class StrategyStudioService:
         strategy_spec = StrategySpecDocument(
             metadata=StrategySpecMetadata(
                 workflowId=workflow.workflow_id,
-                name=workflow.name,
+                name=(
+                    workflow.name
+                    if not workflow.origin.preset_version or workflow.origin.preset_version in workflow.name
+                    else f"{workflow.name} [{workflow.origin.preset_version}]"
+                ),
                 sourceWorkspaceId=workspace.workspace_id,
                 owner="strategy_studio",
-                tags=workflow.tags,
+                tags=[
+                    *workflow.tags,
+                    *(
+                        [f"preset:{workflow.origin.preset_id}", f"preset-version:{workflow.origin.preset_version}"]
+                        if workflow.origin.preset_id and workflow.origin.preset_version
+                        else []
+                    ),
+                ],
                 generatedAt=datetime.now(UTC).isoformat(),
             ),
             dataSubscriptionSpec=DataSubscriptionSpec(subscriptions=subscriptions),

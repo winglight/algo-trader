@@ -840,7 +840,9 @@ class StrategyStudioPreset(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     preset_id: str = Field(alias="presetId")
-    version: str = "1.0.0"
+    version: str = "v1"
+    revision_number: int = Field(default=1, alias="revisionNumber")
+    base_name: str | None = Field(default=None, alias="baseName")
     name: str
     category: str = "general"
     description: str | None = None
@@ -858,7 +860,9 @@ class StrategyStudioPresetSummary(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     preset_id: str = Field(alias="presetId")
-    version: str = "1.0.0"
+    version: str = "v1"
+    revision_number: int = Field(default=1, alias="revisionNumber")
+    base_name: str | None = Field(default=None, alias="baseName")
     name: str
     category: str = "general"
     description: str | None = None
@@ -881,7 +885,30 @@ class StrategyStudioPresetDetailResponse(BaseModel):
 
     preset: StrategyStudioPreset
     preset_yaml: str | None = Field(default=None, alias="presetYaml")
+    is_latest_version: bool = Field(default=True, alias="isLatestVersion")
     updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioPresetVersionSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    preset_id: str = Field(alias="presetId")
+    version: str = "v1"
+    revision_number: int = Field(default=1, alias="revisionNumber")
+    name: str
+    base_name: str | None = Field(default=None, alias="baseName")
+    is_latest_version: bool = Field(default=False, alias="isLatestVersion")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioPresetVersionListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    preset_id: str = Field(alias="presetId")
+    page: int = 1
+    page_size: int = Field(default=10, alias="pageSize")
+    total: int = 0
+    items: list[StrategyStudioPresetVersionSummary] = Field(default_factory=list)
 
 
 class StrategyStudioPresetValidateRequest(BaseModel):

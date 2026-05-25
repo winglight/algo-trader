@@ -301,8 +301,6 @@ class LlmProviderConfigStore:
         self._repository = repository
         self._registry = LlmProviderRegistry(providers=(LlmProviderConfig(),), active_provider_id="web-ai")
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -335,15 +333,9 @@ class LlmProviderConfigStore:
         self._updated_at = datetime.now(UTC).isoformat()
         payload = self._registry_to_payload()
         if self._repository is not None:
-            try:
-                self._updated_at = await self._repository.save(payload)
-                self._loaded_from_file = False
-                self._persist_file()
-                return list(self._registry.providers), self._updated_at
-            except Exception:
-                LOGGER.exception("Failed to persist LLM provider registry")
-        self._persist_file()
-        return list(self._registry.providers), self._updated_at
+            self._updated_at = await self._repository.save(payload)
+            return list(self._registry.providers), self._updated_at
+        raise RuntimeError("LlmProviderConfigStore requires a repository-backed database")
 
     async def save_provider(
         self,
@@ -380,20 +372,14 @@ class LlmProviderConfigStore:
 
     async def initialize(self) -> None:
         if self._repository is None:
-            return
+            raise RuntimeError("LlmProviderConfigStore requires a repository-backed database")
         loaded = await self._repository.load()
         if loaded is not None:
             payload, updated_at = loaded
             self._registry = self._registry_from_payload(payload)
             self._updated_at = updated_at
-            self._loaded_from_file = False
             return
-        if self._loaded_from_file:
-            try:
-                self._updated_at = await self._repository.save(self._registry_to_payload())
-                self._loaded_from_file = False
-            except Exception:
-                LOGGER.exception("Failed to migrate LLM provider config")
+        self._updated_at = await self._repository.save(self._registry_to_payload())
 
     async def save_config(self, config: LlmProviderConfig) -> tuple[LlmProviderConfig, str]:
         target_provider_id = config.provider_id.strip() or self.get_active_provider_id() or "web-ai"
@@ -418,28 +404,7 @@ class LlmProviderConfigStore:
                 payload, updated_at = loaded
                 self._registry = self._registry_from_payload(payload)
                 self._updated_at = updated_at
-                self._loaded_from_file = False
                 return
-        self._load_from_file()
-
-    def _persist_file(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {**self._registry_to_payload(), "updatedAt": self._updated_at}
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        self._loaded_from_file = True
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        if not isinstance(payload, Mapping):
-            return
-        self._registry = self._registry_from_payload(payload)
-        self._updated_at = _string_or_none(payload.get("updatedAt"))
-        self._loaded_from_file = True
 
     def _registry_to_payload(self) -> dict[str, Any]:
         registry = self._registry.normalized()
@@ -483,8 +448,6 @@ class LlmPromptTemplateStore:
         self._defaults: list[LlmPromptTemplate] = list(defaults or ())
         self._templates: list[LlmPromptTemplate] = list(self._defaults)
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -495,19 +458,14 @@ class LlmPromptTemplateStore:
 
     async def initialize(self) -> None:
         if self._repository is None:
-            return
+            raise RuntimeError("LlmPromptTemplateStore requires a repository-backed database")
         loaded = await self._repository.load()
         if loaded is not None and loaded[0]:
             self._templates = self._merge_defaults(list(loaded[0]))
             self._updated_at = loaded[1]
-            self._loaded_from_file = False
             return
-        if self._loaded_from_file and self._templates:
-            try:
-                self._updated_at = await self._repository.save(self._templates)
-                self._loaded_from_file = False
-            except Exception:
-                LOGGER.exception("Failed to migrate LLM prompt templates")
+        if self._templates:
+            self._updated_at = await self._repository.save(self._templates)
 
     def find_template(self, module: str, template_id: str | None = None) -> LlmPromptTemplate | None:
         normalized_module = (module or "").strip().lower()
@@ -534,15 +492,9 @@ class LlmPromptTemplateStore:
         self._templates = self._normalize_templates(list(templates))
         self._updated_at = datetime.now(UTC).isoformat()
         if self._repository is not None:
-            try:
-                self._updated_at = await self._repository.save(self._templates)
-                self._loaded_from_file = False
-                self._persist_file()
-                return self.list_templates(), self._updated_at
-            except Exception:
-                LOGGER.exception("Failed to persist LLM prompt templates")
-        self._persist_file()
-        return self.list_templates(), self._updated_at
+            self._updated_at = await self._repository.save(self._templates)
+            return self.list_templates(), self._updated_at
+        raise RuntimeError("LlmPromptTemplateStore requires a repository-backed database")
 
     async def refresh(self) -> None:
         if self._repository is not None:
@@ -550,18 +502,7 @@ class LlmPromptTemplateStore:
             if loaded is not None and loaded[0]:
                 self._templates = self._merge_defaults(list(loaded[0]))
                 self._updated_at = loaded[1]
-                self._loaded_from_file = False
                 return
-        self._load_from_file()
-
-    def _persist_file(self) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "templates": [item.to_payload() for item in self._templates],
-            "updatedAt": self._updated_at,
-        }
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        self._loaded_from_file = True
 
     def _merge_defaults(self, templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
         merged = self._normalize_templates(templates)
@@ -600,26 +541,6 @@ class LlmPromptTemplateStore:
                 normalized.append(template)
         return normalized
 
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        if not isinstance(payload, Mapping):
-            return
-        raw_templates = payload.get("templates")
-        loaded_templates: list[LlmPromptTemplate] = []
-        if isinstance(raw_templates, Sequence):
-            for item in raw_templates:
-                candidate = LlmPromptTemplate.from_payload(item if isinstance(item, Mapping) else None)
-                if candidate is not None:
-                    loaded_templates.append(candidate)
-        if loaded_templates:
-            self._templates = self._merge_defaults(loaded_templates)
-            self._updated_at = _string_or_none(payload.get("updatedAt"))
-            self._loaded_from_file = True
 
 
 class LlmLogStore:

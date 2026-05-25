@@ -168,6 +168,13 @@ def _should_auto_configure_database(env: dict[str, str]) -> bool:
     return "MARIADB_URL" in env
 
 
+def _require_database_engine(env: dict[str, str]) -> AsyncEngine:
+    if not _should_auto_configure_database(env):
+        raise RuntimeError("Agents service requires MARIADB_URL; JSON fallback has been removed")
+    db_settings = DatabaseSettings.from_env(env=env)
+    return create_async_engine(db_settings)
+
+
 def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
     env_map = dict(os.environ)
     settings = settings or load_agents_service_settings(env_map)
@@ -178,19 +185,10 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
     )
     audit_reporter = build_audit_reporter_from_env(env_map, service="agents")
 
-    database_engine: AsyncEngine | None = None
-    registry_repository: AgentsRegistryRepository | None = None
-    session_repository: AgentChatSessionRepository | None = None
-    run_repository: AgentRunRepository | None = None
-    if _should_auto_configure_database(env_map):
-        try:
-            db_settings = DatabaseSettings.from_env(env=env_map)
-            database_engine = create_async_engine(db_settings)
-            registry_repository = AgentsRegistryRepository(database_engine.session_factory())
-            session_repository = AgentChatSessionRepository(database_engine.session_factory())
-            run_repository = AgentRunRepository(database_engine.session_factory())
-        except Exception:
-            LOGGER.exception("Failed to initialize Agents database")
+    database_engine = _require_database_engine(env_map)
+    registry_repository = AgentsRegistryRepository(database_engine.session_factory())
+    session_repository = AgentChatSessionRepository(database_engine.session_factory())
+    run_repository = AgentRunRepository(database_engine.session_factory())
 
     registry_store = AgentsRegistryStore(
         _resolve_path(settings.agent_registry_path),

@@ -42,6 +42,8 @@ import {
   fetchActiveWorkspace,
   fetchNodeRegistry,
   fetchPresetDetail,
+  fetchPresetVersionDetail,
+  fetchPresetVersions,
   fetchPresets,
   fetchReleaseBundle,
   fetchReleasePackageDetail,
@@ -79,6 +81,7 @@ import {
   type StudioPresetImportResponse,
   type StudioPresetSummary,
   type StudioPresetValidateResponse,
+  type StudioPresetVersionListResponse,
   type StudioReleaseCompareResponse,
   type StudioReleaseBundle,
   type StudioReleasePackageDetailResponse,
@@ -703,6 +706,11 @@ function StudioWorkbenchPage() {
   const [presetYamlText, setPresetYamlText] = useState('');
   const [presetValidation, setPresetValidation] = useState<StudioPresetValidateResponse | null>(null);
   const [presetConflictPolicy, setPresetConflictPolicy] = useState<'reject' | 'overwrite' | 'version'>('overwrite');
+  const [isPresetVersionsModalOpen, setIsPresetVersionsModalOpen] = useState(false);
+  const [presetVersionPage, setPresetVersionPage] = useState(1);
+  const [presetVersions, setPresetVersions] = useState<StudioPresetVersionListResponse | null>(null);
+  const [loadingPresetVersions, setLoadingPresetVersions] = useState(false);
+  const [loadingPresetRevisionNumber, setLoadingPresetRevisionNumber] = useState<number | null>(null);
 
   const [releasePackages, setReleasePackages] = useState<StudioReleasePackageSummary[]>([]);
   const [selectedPackageKey, setSelectedPackageKey] = useState<string | null>(null);
@@ -1255,6 +1263,7 @@ function StudioWorkbenchPage() {
         setPresetDetail(null);
         setPresetYamlText('');
         setPresetValidation(null);
+        setPresetVersions(null);
         return;
       }
       try {
@@ -1276,6 +1285,42 @@ function StudioWorkbenchPage() {
       cancelled = true;
     };
   }, [selectedPresetId]);
+
+  useEffect(() => {
+    if (!selectedPresetId) {
+      setPresetVersionPage(1);
+      setPresetVersions(null);
+      setIsPresetVersionsModalOpen(false);
+    }
+  }, [selectedPresetId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadPresetVersions = async () => {
+      if (!isPresetVersionsModalOpen || !selectedPresetId) {
+        return;
+      }
+      setLoadingPresetVersions(true);
+      try {
+        const response = await fetchPresetVersions(selectedPresetId, { page: presetVersionPage, pageSize: 10 });
+        if (!cancelled) {
+          setPresetVersions(response);
+        }
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load preset versions');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingPresetVersions(false);
+        }
+      }
+    };
+    void loadPresetVersions();
+    return () => {
+      cancelled = true;
+    };
+  }, [isPresetVersionsModalOpen, presetVersionPage, selectedPresetId]);
 
   useEffect(() => {
     setCompatibilityResult(null);
@@ -2077,6 +2122,38 @@ function StudioWorkbenchPage() {
       setInstallingPresetId(null);
     }
   };
+
+  const openPresetVersionsModal = useCallback(() => {
+    setPresetVersionPage(1);
+    setPresetVersions(null);
+    setIsPresetVersionsModalOpen(true);
+  }, []);
+
+  const closePresetVersionsModal = useCallback(() => {
+    setIsPresetVersionsModalOpen(false);
+  }, []);
+
+  const handleLoadPresetVersion = useCallback(
+    async (revisionNumber: number) => {
+      if (!selectedPresetId) {
+        return;
+      }
+      setLoadingPresetRevisionNumber(revisionNumber);
+      setError(null);
+      try {
+        const response = await fetchPresetVersionDetail(selectedPresetId, revisionNumber);
+        setPresetDetail(response);
+        setPresetYamlText(response.presetYaml ?? '');
+        setPresetValidation(null);
+        setIsPresetVersionsModalOpen(false);
+      } catch (loadError) {
+        setError(loadError instanceof Error ? loadError.message : 'Failed to load preset version');
+      } finally {
+        setLoadingPresetRevisionNumber(null);
+      }
+    },
+    [selectedPresetId]
+  );
 
   const handleValidatePreset = async () => {
     if (!presetYamlText.trim()) {
@@ -3266,6 +3343,68 @@ function StudioWorkbenchPage() {
       </div>
     );
 
+  const presetVersionsModal =
+    !isPresetVersionsModalOpen || !selectedPresetId ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={closePresetVersionsModal}>
+        <div className={clsx(styles.modalCard, styles.workflowVersionsModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Preset Versions</div>
+              <h3 className={styles.sectionTitle}>Preset History</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closePresetVersionsModal}>
+              Close
+            </button>
+          </div>
+          {loadingPresetVersions ? (
+            <div className={styles.loadingState}>Loading versions...</div>
+          ) : presetVersions?.items.length ? (
+            <div className={styles.workflowList}>
+              {presetVersions.items.map((item) => (
+                <button
+                  key={`${item.presetId}-${item.revisionNumber}`}
+                  type="button"
+                  className={clsx(styles.workflowItem, presetDetail?.preset.revisionNumber === item.revisionNumber && styles.workflowItemActive)}
+                  onClick={() => void handleLoadPresetVersion(item.revisionNumber)}
+                  disabled={loadingPresetRevisionNumber === item.revisionNumber}
+                >
+                  <strong>{item.name}</strong>
+                  <span>{item.version}</span>
+                  <span>{formatTime(item.updatedAt)}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className={styles.empty}>No preset versions.</div>
+          )}
+          <div className={styles.versionPager}>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => setPresetVersionPage((current) => Math.max(1, current - 1))}
+              disabled={loadingPresetVersions || presetVersionPage <= 1}
+            >
+              Previous
+            </button>
+            <span>
+              Page {presetVersions?.page ?? presetVersionPage} / {Math.max(1, Math.ceil((presetVersions?.total ?? 0) / (presetVersions?.pageSize ?? 10)))}
+            </span>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => setPresetVersionPage((current) => current + 1)}
+              disabled={
+                loadingPresetVersions ||
+                ((presetVersions?.page ?? presetVersionPage) * (presetVersions?.pageSize ?? 10) >= (presetVersions?.total ?? 0))
+              }
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
   const designerCanvas = workflowDraft ? (
     <div className={styles.canvasCard}>
       <div className={styles.sectionHeader}>
@@ -4276,9 +4415,19 @@ function StudioWorkbenchPage() {
         {selectedPreset ? (
           <div className={styles.detailGrid}>
             <div className={styles.card}>
+              <div className={styles.cardActions}>
+                <button type="button" className={styles.secondaryButton} onClick={openPresetVersionsModal}>
+                  Versions
+                </button>
+                <div className={styles.versionStatus}>
+                  <strong>{presetDetail?.preset.version ?? selectedPreset.version}</strong>
+                  <span>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</span>
+                </div>
+              </div>
               <div className={styles.dataList}>
                 <div className={styles.dataRow}><span>Preset ID</span><strong>{selectedPreset.presetId}</strong></div>
                 <div className={styles.dataRow}><span>Version</span><strong>{presetDetail?.preset.version ?? selectedPreset.version}</strong></div>
+                <div className={styles.dataRow}><span>Revision</span><strong>{presetDetail?.preset.revisionNumber ?? selectedPreset.revisionNumber}</strong></div>
                 <div className={styles.dataRow}><span>Status</span><strong>{selectedPreset.status}</strong></div>
                 <div className={styles.dataRow}><span>Installs</span><strong>{selectedPreset.installCount}</strong></div>
                 <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</strong></div>
@@ -4931,6 +5080,7 @@ function StudioWorkbenchPage() {
       </main>
       {workflowSourceModal}
       {workflowVersionsModal}
+      {presetVersionsModal}
       {agentDialogModal}
       {publishModal}
     </div>

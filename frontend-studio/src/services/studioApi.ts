@@ -551,6 +551,8 @@ export interface StudioDeployResponse {
 export interface StudioPresetSummary {
   presetId: string;
   version: string;
+  revisionNumber: number;
+  baseName?: string | null;
   name: string;
   category?: string;
   description?: string | null;
@@ -569,6 +571,8 @@ export interface StudioPresetListResponse {
 export interface StudioPresetDefinition {
   presetId: string;
   version: string;
+  revisionNumber: number;
+  baseName?: string | null;
   name: string;
   category: string;
   description?: string | null;
@@ -585,7 +589,26 @@ export interface StudioPresetDefinition {
 export interface StudioPresetDetailResponse {
   preset: StudioPresetDefinition;
   presetYaml?: string | null;
+  isLatestVersion?: boolean;
   updatedAt?: string | null;
+}
+
+export interface StudioPresetVersionSummary {
+  presetId: string;
+  version: string;
+  revisionNumber: number;
+  name: string;
+  baseName?: string | null;
+  isLatestVersion: boolean;
+  updatedAt?: string | null;
+}
+
+export interface StudioPresetVersionListResponse {
+  presetId: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  items: StudioPresetVersionSummary[];
 }
 
 export interface StudioPresetValidateIssue {
@@ -875,6 +898,21 @@ export function fetchPresets() {
 
 export function fetchPresetDetail(presetId: string) {
   return requestJson<StudioPresetDetailResponse>(`/strategy-studio/presets/${encodeURIComponent(presetId)}`);
+}
+
+export function fetchPresetVersions(presetId: string, params: { page?: number; pageSize?: number } = {}) {
+  return requestJson<StudioPresetVersionListResponse>(
+    `/strategy-studio/presets/${encodeURIComponent(presetId)}/versions${buildQuery({
+      page: String(params.page ?? 1),
+      page_size: String(params.pageSize ?? 10)
+    })}`
+  );
+}
+
+export function fetchPresetVersionDetail(presetId: string, revisionNumber: number) {
+  return requestJson<StudioPresetDetailResponse>(
+    `/strategy-studio/presets/${encodeURIComponent(presetId)}/versions/${encodeURIComponent(String(revisionNumber))}`
+  );
 }
 
 export function validatePreset(payload: {

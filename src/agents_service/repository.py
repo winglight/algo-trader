@@ -359,22 +359,18 @@ class AgentsRegistryStore:
         self._repository = repository
         self._items: dict[str, AgentDefinition] = {}
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
         return self._updated_at
 
     async def initialize(self) -> None:
+        loaded = None
         if self._repository is not None:
             loaded = await self._repository.load()
             if loaded is not None:
                 items, self._updated_at = loaded
                 self._items = {item.agent_id: item for item in items}
-            elif self._loaded_from_file and self._items:
-                self._updated_at = await self._repository.save(self._items)
-                self._loaded_from_file = False
         if not self._items:
             now = _now()
             self._items = {
@@ -400,10 +396,8 @@ class AgentsRegistryStore:
                     updatedAt=now,
                 )
             }
-        if self._repository is not None:
+        if self._repository is not None and loaded is None:
             self._updated_at = await self._repository.save(self._items)
-        else:
-            await self._persist_file()
 
     def list_agents(self) -> list[AgentDefinition]:
         return [item.model_copy(deep=True) for item in self._items.values()]
@@ -413,36 +407,6 @@ class AgentsRegistryStore:
             raise KeyError(agent_id)
         return self._items[agent_id].model_copy(deep=True)
 
-    async def _persist_file(self) -> str:
-        self._updated_at = _now()
-        payload = {
-            "items": [item.model_dump(by_alias=True) for item in self._items.values()],
-            "updatedAt": self._updated_at,
-        }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self._updated_at
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        self._loaded_from_file = True
-        items = payload.get("items")
-        if isinstance(items, list):
-            for item in items:
-                try:
-                    agent = AgentDefinition.model_validate(item)
-                except Exception:
-                    continue
-                self._items[agent.agent_id] = agent
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
-
 
 class AgentChatSessionStore:
     def __init__(self, path: Path, *, repository: AgentChatSessionRepository | None = None) -> None:
@@ -450,8 +414,6 @@ class AgentChatSessionStore:
         self._repository = repository
         self._items: dict[str, AgentChatSession] = {}
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -465,12 +427,7 @@ class AgentChatSessionStore:
         if loaded is not None:
             items, self._updated_at = loaded
             self._items = {item.session_id: item for item in items}
-            self._loaded_from_file = False
             return
-        if self._loaded_from_file:
-            for session in self._items.values():
-                self._updated_at = await self._repository.save_session(session)
-            self._loaded_from_file = False
 
     def list_sessions(self) -> list[AgentChatSession]:
         return sorted(
@@ -535,34 +492,7 @@ class AgentChatSessionStore:
         if self._repository is not None:
             self._updated_at = await self._repository.save_session(session)
             return self._updated_at
-        self._updated_at = _now()
-        payload = {
-            "items": [item.model_dump(by_alias=True) for item in self._items.values()],
-            "updatedAt": self._updated_at,
-        }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self._updated_at
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        self._loaded_from_file = True
-        items = payload.get("items")
-        if isinstance(items, list):
-            for item in items:
-                try:
-                    session = AgentChatSession.model_validate(item)
-                except Exception:
-                    continue
-                self._items[session.session_id] = session
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()
+        raise RuntimeError("AgentChatSessionStore requires a repository-backed database")
 
 
 class AgentRunStore:
@@ -572,8 +502,6 @@ class AgentRunStore:
         self._runs: dict[str, AgentActionRun] = {}
         self._events: dict[str, list[AgentRunEvent]] = {}
         self._updated_at: str | None = None
-        self._loaded_from_file = False
-        self._load_from_file()
 
     @property
     def updated_at(self) -> str | None:
@@ -588,12 +516,7 @@ class AgentRunStore:
             runs, events, self._updated_at = loaded
             self._runs = {item.run_id: item for item in runs}
             self._events = {run_id: [event.model_copy(deep=True) for event in items] for run_id, items in events.items()}
-            self._loaded_from_file = False
             return
-        if self._loaded_from_file:
-            for run_id, run in self._runs.items():
-                self._updated_at = await self._repository.save_run(run, self._events.get(run_id, []))
-            self._loaded_from_file = False
 
     def list_runs(self) -> list[AgentActionRun]:
         return sorted(
@@ -631,53 +554,10 @@ class AgentRunStore:
         if self._repository is not None:
             self._updated_at = await self._repository.save_run(run, self._events.get(run_id, []))
             return self._updated_at
-        self._updated_at = _now()
-        payload = {
-            "runs": [item.model_dump(by_alias=True) for item in self._runs.values()],
-            "events": {
-                key: [event.model_dump(by_alias=True) for event in value]
-                for key, value in self._events.items()
-            },
-            "updatedAt": self._updated_at,
-        }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        return self._updated_at
+        raise RuntimeError("AgentRunStore requires a repository-backed database")
 
     async def _persist_event(self, run_id: str, event: AgentRunEvent) -> str:
         if self._repository is not None:
             self._updated_at = await self._repository.append_event(event)
             return self._updated_at
         return await self._persist_run(run_id)
-
-    def _load_from_file(self) -> None:
-        if not self._path.exists():
-            return
-        try:
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        self._loaded_from_file = True
-        runs = payload.get("runs")
-        if isinstance(runs, list):
-            for item in runs:
-                try:
-                    run = AgentActionRun.model_validate(item)
-                except Exception:
-                    continue
-                self._runs[run.run_id] = run
-        events = payload.get("events")
-        if isinstance(events, dict):
-            for run_id, items in events.items():
-                if not isinstance(items, list):
-                    continue
-                normalized: list[AgentRunEvent] = []
-                for item in items:
-                    try:
-                        normalized.append(AgentRunEvent.model_validate(item))
-                    except Exception:
-                        continue
-                self._events[run_id] = normalized
-        updated_at = payload.get("updatedAt")
-        if isinstance(updated_at, str) and updated_at.strip():
-            self._updated_at = updated_at.strip()

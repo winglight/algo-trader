@@ -163,9 +163,11 @@ class AppSettings:
         websocket_channels.add("orders.status")
         websocket_channels.add("orders.fill")
         websocket_channels.add("orders.sync")
+        websocket_channels.add("orders.snapshot")
         channel_mappings.setdefault("orders.status", "orders.status")
         channel_mappings.setdefault("orders.fill", "orders.fill")
         channel_mappings.setdefault("orders.sync", "orders.sync")
+        channel_mappings.setdefault("orders.snapshot", "orders.snapshot")
 
         if self.market_data_service_url:
             base_url = self.market_data_service_url.rstrip("/")

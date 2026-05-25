@@ -100,6 +100,13 @@ def _should_auto_configure_database(env: Mapping[str, str]) -> bool:
     return "MARIADB_URL" in env
 
 
+def _require_database_engine(env: Mapping[str, str]) -> AsyncEngine:
+    if not _should_auto_configure_database(env):
+        raise RuntimeError("Strategy Studio service requires MARIADB_URL; JSON fallback has been removed")
+    db_settings = DatabaseSettings.from_env(env=env)
+    return create_async_engine(db_settings)
+
+
 def _should_auto_configure_redis(env: Mapping[str, str]) -> bool:
     raw = env.get("STRATEGY_STUDIO_AUTO_CONFIGURE_REDIS")
     if raw is not None:
@@ -258,27 +265,22 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         service_discovery: RedisServiceDiscovery | None = None
         try:
-            if _should_auto_configure_database(env_map):
-                try:
-                    db_settings = DatabaseSettings.from_env(env=env_map)
-                    database_engine = create_async_engine(db_settings)
-                    workspace_repository = StrategyStudioWorkspaceRepository(
-                        database_engine.session_factory()
-                    )
-                    workflow_repository = StrategyStudioWorkflowDefinitionRepository(
-                        database_engine.session_factory()
-                    )
-                    binding_repository = StrategyStudioBindingRepository(
-                        database_engine.session_factory()
-                    )
-                    run_repository = StrategyStudioWorkflowRunRepository(
-                        database_engine.session_factory()
-                    )
-                    preset_repository = StrategyStudioPresetRepository(
-                        database_engine.session_factory()
-                    )
-                except Exception:
-                    LOGGER.exception("Failed to initialize Strategy Studio database")
+            database_engine = _require_database_engine(env_map)
+            workspace_repository = StrategyStudioWorkspaceRepository(
+                database_engine.session_factory()
+            )
+            workflow_repository = StrategyStudioWorkflowDefinitionRepository(
+                database_engine.session_factory()
+            )
+            binding_repository = StrategyStudioBindingRepository(
+                database_engine.session_factory()
+            )
+            run_repository = StrategyStudioWorkflowRunRepository(
+                database_engine.session_factory()
+            )
+            preset_repository = StrategyStudioPresetRepository(
+                database_engine.session_factory()
+            )
 
             workspace_store = StrategyStudioWorkspaceStore(
                 resolve_strategy_studio_workspace_path(settings.workspace_path),

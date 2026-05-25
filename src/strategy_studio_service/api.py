@@ -64,6 +64,7 @@ from .schemas import (
     StrategyStudioPresetImportResponse,
     StrategyStudioPresetInstallRequest,
     StrategyStudioPresetListResponse,
+    StrategyStudioPresetVersionListResponse,
     StrategyStudioPresetValidateRequest,
     StrategyStudioPresetValidateResponse,
     StrategyStudioWorkflowFromPresetRequest,
@@ -970,6 +971,37 @@ async def get_preset(
         return _get_service(request).get_preset(preset_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
+
+
+@router.get(
+    "/strategy-studio/presets/{preset_id}/versions",
+    response_model=StrategyStudioPresetVersionListResponse,
+)
+async def list_preset_versions(
+    preset_id: str,
+    request: Request,
+    page: int = 1,
+    page_size: int = 10,
+) -> StrategyStudioPresetVersionListResponse:
+    try:
+        return _get_service(request).list_preset_versions(preset_id, page=page, page_size=page_size)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
+
+
+@router.get(
+    "/strategy-studio/presets/{preset_id}/versions/{revision_number}",
+    response_model=StrategyStudioPresetDetailResponse,
+)
+async def get_preset_version(
+    preset_id: str,
+    revision_number: int,
+    request: Request,
+) -> StrategyStudioPresetDetailResponse:
+    try:
+        return _get_service(request).get_preset_version(preset_id, revision_number)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset version not found") from exc
 
 
 @router.post(
