@@ -1436,13 +1436,13 @@
             "fromNodeId": "indicator_pack",
             "toNodeId": "swing_signal_rules",
             "toInputKey": "features",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "swing_signal_rules",
             "toNodeId": "signal_guardrails",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "market_quote",
@@ -1460,7 +1460,7 @@
             "fromNodeId": "signal_guardrails",
             "toNodeId": "trade_signal_batch",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           }
         ],
         "outputNodeId": "trade_signal_batch",
@@ -1860,13 +1860,13 @@
             "fromNodeId": "intraday_indicator_features",
             "toNodeId": "rsi_pivot_reversal_rules",
             "toInputKey": "features",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "rsi_pivot_reversal_rules",
             "toNodeId": "signal_guardrails",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "mnq_quote_snapshot",
@@ -1884,7 +1884,7 @@
             "fromNodeId": "signal_guardrails",
             "toNodeId": "trade_signal_batch",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           }
         ],
         "outputNodeId": "trade_signal_batch",
@@ -2348,13 +2348,13 @@
             "fromNodeId": "intraday_indicator_features",
             "toNodeId": "buy_the_dip_signal_rules",
             "toInputKey": "features",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "buy_the_dip_signal_rules",
             "toNodeId": "signal_guardrails",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "mnq_quote_snapshot",
@@ -2372,7 +2372,7 @@
             "fromNodeId": "signal_guardrails",
             "toNodeId": "trade_signal_batch",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           }
         ],
         "outputNodeId": "trade_signal_batch",
@@ -2696,25 +2696,25 @@
             "fromNodeId": "trend_features",
             "toNodeId": "star_filtered_signal",
             "toInputKey": "features",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "star_filtered_signal",
             "toNodeId": "trend_guardrails",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "trend_features",
             "toNodeId": "trend_guardrails",
             "toInputKey": "features",
-            "fromPath": "$.data"
+            "fromPath": "$"
           },
           {
             "fromNodeId": "trend_guardrails",
             "toNodeId": "trade_signal_batch",
             "toInputKey": "decision",
-            "fromPath": "$.data"
+            "fromPath": "$"
           }
         ],
         "outputNodeId": "trade_signal_batch",
@@ -2732,5 +2732,5 @@
       "installCount": 2
     }
   ],
-  "updatedAt": "2026-05-24T10:18:31.333836+00:00"
+  "updatedAt": "2026-05-25T00:13:57.862917+00:00"
 }

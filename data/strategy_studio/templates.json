@@ -118,7 +118,7 @@
             "fromNodeId": "bars-source",
             "toNodeId": "trend-tracker",
             "toInputKey": "bars",
-            "fromPath": "$.bars"
+            "fromPath": "$.data.bars"
           },
           {
             "fromNodeId": "trend-tracker",

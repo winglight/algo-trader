@@ -35,9 +35,23 @@ preset:
 
 - `workflow.nodes[].type` must exist in `GET /strategy-studio/node-registry`.
 - `workflow.edges[].fromPath` must always be explicit.
+- When choosing `fromPath`, treat `GET /strategy-studio/node-registry` as source of truth:
+  - use each source node's `outputContract.primaryFromPath` as the canonical default;
+  - only use paths listed in `outputContract.compatibleFromPaths`;
+  - when a target node exposes `inputContracts`, its `preferredFromPaths` must agree with the source path you choose.
 - `workflow.executionProfile.subscriptionTargets` must match the real source nodes.
 - Presets must only produce draft or paper workflows; no live deployment defaults.
 - Historical query and realtime subscription timeframes must match the preset's actual requested interval.
+
+## Canonical Edge Path Defaults
+
+- `input.market_bars` / `source.market_bars`:
+  Canonical `fromPath` is `$.data.bars`.
+- `source.market_quote` / `source.option_chain` / `source.realtime_subscription` / `source.account_positions` / `content.news_fetch`:
+  Canonical `fromPath` is `$.data`.
+- `feature.indicator_pack` / `analysis.*` / `selector.*` / `decision.*` / `risk.*` / `execution.trade_signal_batch` / `strategy.trend_tracker` / `signal.trade_plan`:
+  Canonical `fromPath` is `$`.
+- Legacy `$.data` remains runtime-compatible for `decision_result` and `trade_signal_batch`, but new presets should prefer `$` so downstream nodes preserve envelope metadata such as `latestSignal`, `signals`, `summary`, and artifacts.
 
 ## Parameter Fields
 

@@ -14,13 +14,7 @@ export const getApiBaseUrl = (): string => {
     return configured;
   }
   if (typeof window !== 'undefined' && window.location) {
-    const { hostname, protocol, origin, port } = window.location;
-    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0') {
-      if (port === '5174' || port === '4174') {
-        return `${protocol === 'https:' ? 'https:' : 'http:'}//${hostname}:8112`;
-      }
-    }
-    return origin;
+    return window.location.origin;
   }
   return '';
 };

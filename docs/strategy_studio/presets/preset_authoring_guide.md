@@ -13,6 +13,10 @@
 
 - Do not hardcode live trading intent into presets.
 - Do not depend on implicit edge paths or hidden defaults.
+- Use node-registry contract metadata as the only authoritative explanation of node IO:
+  - source node default path: `outputContract.primaryFromPath`
+  - allowed source paths: `outputContract.compatibleFromPaths`
+  - target expectations: `inputContracts`
 - Do not aggregate lower timeframe candles inside the strategy if the workflow can subscribe to the target timeframe directly.
 - Do not add fallback logic that changes business semantics without explicit approval.
 - Keep `workflow.metadata` small and operationally meaningful.
@@ -24,6 +28,7 @@
 - `parameters.fields` covers all expected user inputs.
 - `executionProfile.symbol`, `timeframe`, and `duration` are either explicit or parameterized.
 - `subscriptionTargets` and source nodes stay aligned.
+- Bars edges use `$.data.bars`; snapshot/content source edges use `$.data`; decision/trade-signal style edges prefer `$`.
 - All node configs are JSON-serializable and compatible with the Strategy Studio sandbox.
 
 ## Example Validation Request

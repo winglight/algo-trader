@@ -70,6 +70,9 @@ class AgentsService:
         self._preset_authoring_guide = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "presets" / "preset_authoring_guide.md"
         )
+        self._ai_preset_generation_guide = self._read_reference_doc(
+            self._repo_root / "docs" / "strategy_studio" / "presets" / "ai_preset_generation_guide.md"
+        )
         self._upgrade3_doc = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "strategy_studio_upgrade3.md"
         )
@@ -1244,8 +1247,9 @@ class AgentsService:
         variables: dict[str, Any] = {
             "preset_generation_hint": (
                 "请依据附件 `strategy_intent.json`、`preset_schema.md`、"
-                "`preset_authoring_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
+                "`preset_authoring_guide.md`、`ai_preset_generation_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
                 "不要沿用任何 V1 workflow / V1 strategy 语义；"
+                "严格遵循 node_registry 里的 `outputContract` / `inputContracts` 约定来选择 edge 的 `fromPath`；"
                 "不要复述历史对话，也不要把原始策略描述再次展开到正文中。"
             ),
             "files": [],
@@ -1273,6 +1277,14 @@ class AgentsService:
                 {
                     "name": "preset_authoring_guide.md",
                     "content": self._preset_authoring_guide,
+                    "mime_type": "text/markdown",
+                }
+            )
+        if self._ai_preset_generation_guide.strip():
+            files.append(
+                {
+                    "name": "ai_preset_generation_guide.md",
+                    "content": self._ai_preset_generation_guide,
                     "mime_type": "text/markdown",
                 }
             )
@@ -1540,7 +1552,7 @@ class AgentsService:
 
         node_ids = {node["nodeId"] for node in nodes}
 
-        def add_edge(from_node: str, to_node: str, to_key: str, from_path: str = "data") -> None:
+        def add_edge(from_node: str, to_node: str, to_key: str, from_path: str = "$") -> None:
             if from_node not in node_ids or to_node not in node_ids:
                 return
             edges.append(

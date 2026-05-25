@@ -32,6 +32,24 @@ def _coerce_non_empty_str(value: Any) -> str | None:
     return text or None
 
 
+def _extract_signal_entries(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    candidates: list[Any] = [payload]
+    data = payload.get("data")
+    if isinstance(data, Mapping):
+        candidates.append(data)
+    signals: list[dict[str, Any]] = []
+    for candidate in candidates:
+        raw_signals = candidate.get("signals")
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes, bytearray)):
+            for item in raw_signals:
+                if isinstance(item, Mapping):
+                    signals.append(dict(item))
+        latest_signal = candidate.get("latestSignal")
+        if not signals and isinstance(latest_signal, Mapping):
+            signals.append(dict(latest_signal))
+    return signals
+
+
 def _coerce_positive_float(value: Any) -> float | None:
     try:
         if value is None:
@@ -423,14 +441,12 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         *,
         candle: Mapping[str, Any],
     ) -> None:
-        signals = output.get("signals")
-        if not isinstance(signals, Sequence) or isinstance(signals, (str, bytes, bytearray)):
+        signals = _extract_signal_entries(output)
+        if not signals:
             return
         candle_end = candle.get("end")
         candle_end_iso = candle_end.astimezone(UTC).isoformat() if isinstance(candle_end, datetime) else ""
         for signal in signals:
-            if not isinstance(signal, Mapping):
-                continue
             action = _coerce_non_empty_str(signal.get("action"))
             if action is None:
                 continue

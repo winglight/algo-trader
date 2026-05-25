@@ -24,6 +24,10 @@ The first-stage agent flow is:
 - Ask the model for structure first, prose second.
 - Require explicit `symbol`, `timeframe`, `duration`, and output contract choices.
 - Require explicit edges and `fromPath` values.
+- Require the model to read `node_registry.json` contract metadata instead of guessing:
+  - use source `outputContract.primaryFromPath` as the canonical edge path;
+  - only use values in `outputContract.compatibleFromPaths`;
+  - cross-check target `inputContracts` before emitting an edge.
 - Require the model to explain any non-default risk or guardrail node.
 
 ## Repair Loop

@@ -264,7 +264,7 @@ class ExecutionTradeSignalBatchNode(_RunnerBackedNode):
         inputKeys=["decision"],
         configSchema={"required": []},
         uiSchema={"fields": []},
-        outputSchema={"type": "object", "required": ["type", "data"]},
+        outputSchema={"type": "object", "required": ["type", "data"], "properties": {"latestSignal": {"type": ["object", "null"]}}},
     )
 
 

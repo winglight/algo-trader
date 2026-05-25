@@ -20,6 +20,18 @@ export default defineConfig({
     port: 5174,
     host: '0.0.0.0',
     proxy: {
+      '/agents': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/risk': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
+      '/sim': {
+        target: devProxyTarget,
+        changeOrigin: true
+      },
       '/strategy-studio': {
         target: devProxyTarget,
         changeOrigin: true
@@ -27,6 +39,11 @@ export default defineConfig({
       '/studio': {
         target: devProxyTarget,
         changeOrigin: true
+      },
+      '/ws/events': {
+        target: devProxyTarget,
+        changeOrigin: true,
+        ws: true
       }
     }
   }

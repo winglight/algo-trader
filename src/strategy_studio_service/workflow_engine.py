@@ -44,6 +44,10 @@ from .schemas import (
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowRunState,
     StrategyStudioWorkflowValidationIssue,
+    strategy_studio_node_compatible_from_paths,
+    strategy_studio_node_input_contracts,
+    strategy_studio_node_output_contract,
+    strategy_studio_node_primary_from_path,
 )
 
 _US_EASTERN = ZoneInfo("America/New_York")
@@ -208,9 +212,24 @@ def _unwrap_node_output_data(payload: Any) -> Mapping[str, Any] | None:
     return payload
 
 
-def _is_data_source_node_type(node_type: str) -> bool:
-    normalized = (node_type or "").strip().lower()
-    return normalized.startswith("source.") or normalized.startswith("input.")
+def _extract_signal_rows(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        return []
+    candidates: list[Any] = [payload]
+    data = payload.get("data")
+    if isinstance(data, Mapping):
+        candidates.append(data)
+    signals: list[dict[str, Any]] = []
+    for candidate in candidates:
+        raw_signals = candidate.get("signals")
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes)):
+            for item in raw_signals:
+                if isinstance(item, Mapping):
+                    signals.append(dict(item))
+        latest_signal = candidate.get("latestSignal")
+        if not signals and isinstance(latest_signal, Mapping):
+            signals.append(dict(latest_signal))
+    return signals
 
 
 def _wma_series(values: Sequence[float | None], period: int) -> list[float | None]:
@@ -596,7 +615,7 @@ class StrategyStudioWorkflowEngine:
                 description="将 decision_result 标准化为 trade_signal_batch。",
                 inputKeys=["decision"],
                 configSchema={"required": []},
-                outputSchema={"type": "object", "required": ["type", "data"]},
+                outputSchema={"type": "object", "required": ["type", "data"], "properties": {"latestSignal": {"type": ["object", "null"]}}},
             ),
             "source.account_positions": StrategyStudioNodeDefinition(
                 nodeType="source.account_positions",
@@ -620,7 +639,7 @@ class StrategyStudioWorkflowEngine:
                     {"name": "autoLen", "component": "number"},
                     {"name": "useAdxFilter", "component": "boolean"},
                 ]},
-                outputSchema={"type": "object", "required": ["signals", "summary"]},
+                outputSchema={"type": "object", "required": ["signals", "latestSignal", "summary"]},
             ),
             "signal.trade_plan": StrategyStudioNodeDefinition(
                 nodeType="signal.trade_plan",
@@ -629,7 +648,7 @@ class StrategyStudioWorkflowEngine:
                 description="将策略运行结果整理为标准化交易计划。",
                 inputKeys=["strategy"],
                 configSchema={"required": []},
-                outputSchema={"type": "object", "required": ["status", "latestSignal"]},
+                outputSchema={"type": "object", "required": ["status", "latestSignal", "summary"]},
             ),
             "workflow.subflow": StrategyStudioNodeDefinition(
                 nodeType="workflow.subflow",
@@ -668,10 +687,23 @@ class StrategyStudioWorkflowEngine:
         self._local_bar_provider: HistoricalDataProvider | None = None
 
     def list_node_definitions(self) -> list[StrategyStudioNodeDefinition]:
-        return [self._definitions[item] for item in sorted(self._definitions.keys())]
+        return [self._decorate_node_definition(self._definitions[item]) for item in sorted(self._definitions.keys())]
 
     def get_node_definition(self, node_type: str) -> StrategyStudioNodeDefinition:
-        return self._definitions[node_type]
+        return self._decorate_node_definition(self._definitions[node_type])
+
+    def _decorate_node_definition(self, definition: StrategyStudioNodeDefinition) -> StrategyStudioNodeDefinition:
+        return definition.model_copy(
+            update={
+                "input_contracts": strategy_studio_node_input_contracts(
+                    definition.node_type,
+                    definition.input_keys,
+                    definition.optional_input_keys,
+                ),
+                "output_contract": strategy_studio_node_output_contract(definition.node_type),
+            },
+            deep=True,
+        )
 
     def _register_framework_nodes(self) -> None:
         self._framework_nodes["source.market_bars"] = SourceMarketBarsNode(
@@ -868,19 +900,20 @@ class StrategyStudioWorkflowEngine:
             incoming[edge.to_node_id].append(edge.to_input_key)
             outgoing[edge.from_node_id].append(edge.to_node_id)
             source_node = nodes_by_id[edge.from_node_id]
-            if _is_data_source_node_type(source_node.type):
-                normalized_from_path = str(edge.from_path or "$").strip() or "$"
-                if normalized_from_path != "$.data" and not normalized_from_path.startswith("$.data."):
-                    issues.append(
-                        StrategyStudioWorkflowValidationIssue(
-                            severity="error",
-                            path=f"edges[{index}].fromPath",
-                            message=(
-                                f"Edge from data source node `{edge.from_node_id}` must use `$.data` "
-                                f"or a child path under `$.data`; received `{edge.from_path}`."
-                            ),
-                        )
+            normalized_from_path = str(edge.from_path or "$").strip() or "$"
+            compatible_paths = strategy_studio_node_compatible_from_paths(source_node.type)
+            preferred_path = strategy_studio_node_primary_from_path(source_node.type)
+            if normalized_from_path not in compatible_paths:
+                issues.append(
+                    StrategyStudioWorkflowValidationIssue(
+                        severity="error",
+                        path=f"edges[{index}].fromPath",
+                        message=(
+                            f"Edge from `{edge.from_node_id}` (`{source_node.type}`) uses unsupported fromPath "
+                            f"`{edge.from_path}`. Preferred path is `{preferred_path}`; allowed paths: {', '.join(compatible_paths)}."
+                        ),
                     )
+                )
 
         if workflow.output_node_id and workflow.output_node_id not in nodes_by_id:
             issues.append(
@@ -1247,13 +1280,21 @@ class StrategyStudioWorkflowEngine:
 
     def _build_explain_summary(self, output: Any) -> dict[str, Any]:
         if isinstance(output, Mapping):
-            signals = output.get("signals")
-            latest_signal = output.get("latestSignal")
+            signals = _extract_signal_rows(output)
+            latest_signal = (
+                output.get("latestSignal")
+                if isinstance(output.get("latestSignal"), Mapping)
+                else (
+                    output.get("data", {}).get("latestSignal")
+                    if isinstance(output.get("data"), Mapping) and isinstance(output.get("data", {}).get("latestSignal"), Mapping)
+                    else (signals[-1] if signals else None)
+                )
+            )
             summary = output.get("summary")
             return {
                 "shape": "object",
                 "keys": sorted(str(key) for key in output.keys()),
-                "signals": len(signals) if isinstance(signals, Sequence) and not isinstance(signals, (str, bytes)) else 0,
+                "signals": len(signals),
                 "latestSignalAction": latest_signal.get("action") if isinstance(latest_signal, Mapping) else None,
                 "summary": dict(summary) if isinstance(summary, Mapping) else None,
             }
@@ -2300,14 +2341,16 @@ class StrategyStudioWorkflowEngine:
             if key in data:
                 signal[key] = data.get(key)
         signals = [] if action == "HOLD" else [signal]
+        latest_signal = signals[-1] if signals else None
         return {
             "type": "trade_signal_batch",
-            "data": {"signals": signals},
+            "data": {"signals": signals, "latestSignal": latest_signal},
             "meta": {"count": len(signals)},
             "trace": {},
             "artifacts": {},
             "stats": {"signals": len(signals)},
             "signals": signals,
+            "latestSignal": latest_signal,
         }
 
     async def _execute_account_positions(
@@ -2723,6 +2766,13 @@ class StrategyStudioWorkflowEngine:
         if not isinstance(strategy_payload, Mapping):
             raise RuntimeError("Trade plan node requires strategy input.")
         latest_signal = strategy_payload.get("latestSignal")
+        if not isinstance(latest_signal, Mapping):
+            data = strategy_payload.get("data")
+            if isinstance(data, Mapping):
+                latest_signal = data.get("latestSignal")
+        if not isinstance(latest_signal, Mapping):
+            signal_rows = _extract_signal_rows(strategy_payload)
+            latest_signal = signal_rows[-1] if signal_rows else None
         if not isinstance(latest_signal, Mapping):
             return {
                 "status": "no_signal",

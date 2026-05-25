@@ -635,6 +635,7 @@ function StudioWorkbenchPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [agentDialogError, setAgentDialogError] = useState<string | null>(null);
 
   const [workspace, setWorkspace] = useState<StudioWorkspaceDetail | null>(null);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
@@ -1188,6 +1189,9 @@ function StudioWorkbenchPage() {
     }
     const subscription = subscribeAgentSessionEvents({
       sessionId: agentSession.sessionId,
+      onSubscribed: () => {
+        setAgentDialogError(null);
+      },
       onEvent: (event) => {
         setAgentSession(event.session);
         setAgentSessions((current) => {
@@ -1201,7 +1205,7 @@ function StudioWorkbenchPage() {
         });
       },
       onError: (subscriptionError) => {
-        setError(subscriptionError.message);
+        setAgentDialogError(subscriptionError.message);
       }
     });
     return () => {
@@ -1215,6 +1219,9 @@ function StudioWorkbenchPage() {
     }
     const subscription = subscribeAgentRunEvents({
       sessionId: agentSession.sessionId,
+      onSubscribed: () => {
+        setAgentDialogError(null);
+      },
       onEvent: () => {
         void fetchAgentSession(agentSession.sessionId)
           .then((session) => {
@@ -1234,7 +1241,7 @@ function StudioWorkbenchPage() {
           });
       },
       onError: (subscriptionError) => {
-        setError(subscriptionError.message);
+        setAgentDialogError(subscriptionError.message);
       }
     });
     return () => {
@@ -1951,12 +1958,13 @@ function StudioWorkbenchPage() {
     setAgentDialogMode(mode);
     setAgentPrompt('');
     setAgentSession(null);
-    setError(null);
+    setAgentDialogError(null);
   };
 
   const closeAgentDialog = () => {
     setAgentDialogMode(null);
     setAgentBusy(false);
+    setAgentDialogError(null);
   };
 
   const openPublishModal = () => {
@@ -1974,11 +1982,11 @@ function StudioWorkbenchPage() {
   const handleRunAgent = async (mode: AgentDialogMode) => {
     const prompt = agentPrompt.trim();
     if (!prompt) {
-      setError('Agent prompt is empty');
+      setAgentDialogError('Agent prompt is empty');
       return;
     }
     setAgentBusy(true);
-    setError(null);
+    setAgentDialogError(null);
     try {
       const session = await createStrategyStudioAgentSession(
         `${prompt}\n\nMode: ${mode}.`,
@@ -1995,7 +2003,7 @@ function StudioWorkbenchPage() {
       const refreshed = await fetchAgentSession(session.sessionId);
       setAgentSession(refreshed);
     } catch (agentError) {
-      setError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
+      setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
     } finally {
       setAgentBusy(false);
     }
@@ -2006,13 +2014,13 @@ function StudioWorkbenchPage() {
       return;
     }
     setAgentBusy(true);
-    setError(null);
+    setAgentDialogError(null);
     try {
       const session = await appendAgentSessionMessage(agentSession.sessionId, agentPrompt.trim());
       setAgentSession(session);
       setAgentPrompt('');
     } catch (agentError) {
-      setError(agentError instanceof Error ? agentError.message : 'Failed to send agent message');
+      setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to send agent message');
     } finally {
       setAgentBusy(false);
     }
@@ -2023,14 +2031,14 @@ function StudioWorkbenchPage() {
       return;
     }
     setAgentBusy(true);
-    setError(null);
+    setAgentDialogError(null);
     try {
       await triggerAgentSessionAction(agentSession.sessionId, actionId);
       const refreshed = await fetchAgentSession(agentSession.sessionId);
       setAgentSession(refreshed);
       await refreshBase();
     } catch (agentError) {
-      setError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
+      setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
     } finally {
       setAgentBusy(false);
     }
@@ -2180,47 +2188,48 @@ function StudioWorkbenchPage() {
             </div>
             <div className={styles.agentDialogMain}>
               <div className={styles.card}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>Prompt</div>
-                  <h3 className={styles.sectionTitle}>Natural Language Request</h3>
+                <div className={styles.sectionHeader}>
+                  <div>
+                    <div className={styles.sectionEyebrow}>Prompt</div>
+                    <h3 className={styles.sectionTitle}>Natural Language Request</h3>
+                  </div>
+                  <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
                 </div>
-                <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
-              </div>
-              <textarea
-                className={styles.configEditor}
-                value={agentPrompt}
-                onChange={(event) => setAgentPrompt(event.target.value)}
-                placeholder={
-                  agentDialogMode === 'modify-workflow'
-                    ? 'Describe the workflow change you want the agent to apply.'
-                    : agentDialogMode === 'modify-preset'
-                      ? 'Describe how the selected preset should change.'
-                      : 'Describe a new SPEC V2 preset to generate.'
-                }
-                spellCheck={false}
-              />
-              <div className={styles.verificationWarning}>
-                Revision mode binds the current preset/workflow as session context, generates a full reviewed revision, and emits a changed-path diff summary before any apply step.
-              </div>
-              <div className={styles.cardActions}>
-                <button
-                  type="button"
-                  className={styles.primaryButton}
-                  onClick={() => void handleRunAgent(agentDialogMode)}
-                  disabled={agentBusy}
-                >
-                  {agentBusy ? 'Running...' : agentPrimaryActionLabel}
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => void handleSendAgentFollowup()}
-                  disabled={agentBusy || !agentSession}
-                >
-                  Send Follow-up
-                </button>
-              </div>
+                {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
+                <textarea
+                  className={styles.configEditor}
+                  value={agentPrompt}
+                  onChange={(event) => setAgentPrompt(event.target.value)}
+                  placeholder={
+                    agentDialogMode === 'modify-workflow'
+                      ? 'Describe the workflow change you want the agent to apply.'
+                      : agentDialogMode === 'modify-preset'
+                        ? 'Describe how the selected preset should change.'
+                        : 'Describe a new SPEC V2 preset to generate.'
+                  }
+                  spellCheck={false}
+                />
+                <div className={styles.verificationWarning}>
+                  Revision mode binds the current preset/workflow as session context, generates a full reviewed revision, and emits a changed-path diff summary before any apply step.
+                </div>
+                <div className={styles.cardActions}>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() => void handleRunAgent(agentDialogMode)}
+                    disabled={agentBusy}
+                  >
+                    {agentBusy ? 'Running...' : agentPrimaryActionLabel}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() => void handleSendAgentFollowup()}
+                    disabled={agentBusy || !agentSession}
+                  >
+                    Send Follow-up
+                  </button>
+                </div>
               </div>
               <div className={styles.card}>
                 <div className={styles.sectionHeader}>

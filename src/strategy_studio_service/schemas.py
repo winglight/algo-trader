@@ -36,6 +36,275 @@ def normalize_workflow_edge_from_path(value: Any) -> str:
     return text
 
 
+_NODE_OUTPUT_CONTRACT_LIBRARY: dict[str, dict[str, Any]] = {
+    "market_bars": {
+        "objectType": "market_bars",
+        "envelopePath": "$",
+        "primaryFromPath": "$.data.bars",
+        "compatibleFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"],
+        "summary": "Bars nodes emit a standard envelope and downstream bars consumers should normally read `$.data.bars`.",
+    },
+    "market_snapshot": {
+        "objectType": "market_snapshot",
+        "envelopePath": "$",
+        "primaryFromPath": "$.data",
+        "compatibleFromPaths": ["$.data", "$"],
+        "summary": "Snapshot-style source nodes should usually connect via `$.data`.",
+    },
+    "content_bundle": {
+        "objectType": "content_bundle",
+        "envelopePath": "$",
+        "primaryFromPath": "$.data",
+        "compatibleFromPaths": ["$.data", "$"],
+        "summary": "Content bundles should usually connect via `$.data`.",
+    },
+    "feature_set": {
+        "objectType": "feature_set",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Feature nodes should normally pass the full envelope so downstream nodes keep both `data` and artifacts.",
+    },
+    "analysis_result": {
+        "objectType": "analysis_result",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Analysis nodes should normally pass the full envelope.",
+    },
+    "selection_result": {
+        "objectType": "selection_result",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Selection nodes should normally pass the full envelope.",
+    },
+    "decision_result": {
+        "objectType": "decision_result",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Decision nodes should normally pass the full envelope; legacy `$.data` is still accepted by runtime consumers.",
+    },
+    "trade_signal_batch": {
+        "objectType": "trade_signal_batch",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Trade signal batches should normally pass the full envelope so `signals`, `latestSignal`, and summary fields remain available.",
+    },
+    "trade_signal": {
+        "objectType": "trade_signal",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Signal-style strategy/output nodes should normally pass the full envelope.",
+    },
+    "generic_object": {
+        "objectType": "generic_object",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$"],
+        "summary": "Generic nodes should pass the full object unless the node documentation specifies a narrower child path.",
+    },
+}
+
+_NODE_OUTPUT_CONTRACT_BY_TYPE: dict[str, str] = {
+    "input.market_bars": "market_bars",
+    "source.market_bars": "market_bars",
+    "source.market_quote": "market_snapshot",
+    "source.option_chain": "market_snapshot",
+    "source.realtime_subscription": "market_snapshot",
+    "source.account_positions": "market_snapshot",
+    "content.news_fetch": "content_bundle",
+    "analysis.news_sentiment": "analysis_result",
+    "analysis.market_regime": "analysis_result",
+    "selector.symbol_ranker": "selection_result",
+    "feature.indicator_pack": "feature_set",
+    "decision.signal_rule_engine": "decision_result",
+    "decision.coded_signal": "decision_result",
+    "decision.ee_signal_engine": "decision_result",
+    "risk.signal_guardrails": "decision_result",
+    "risk.trend_guardrails": "decision_result",
+    "execution.trade_signal_batch": "trade_signal_batch",
+    "strategy.trend_tracker": "trade_signal",
+    "signal.trade_plan": "trade_signal",
+    "workflow.subflow": "generic_object",
+}
+
+_NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
+    "analysis.news_sentiment": {
+        "content": {
+            "expectedObjectTypes": ["content_bundle"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "News sentiment consumes content bundles; prefer `$.data` from content sources.",
+        }
+    },
+    "analysis.market_regime": {
+        "bars": {
+            "expectedObjectTypes": ["market_bars"],
+            "preferredFromPaths": ["$.data.bars"],
+            "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"],
+            "summary": "Market regime reads bars input; prefer `$.data.bars` from bars sources.",
+        },
+        "content": {
+            "expectedObjectTypes": ["content_bundle"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional content input should usually use `$.data`.",
+        },
+    },
+    "selector.symbol_ranker": {
+        "features": {
+            "expectedObjectTypes": ["feature_set"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Rankers should normally receive the full feature envelope.",
+        },
+        "analysis": {
+            "expectedObjectTypes": ["analysis_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Rankers should normally receive the full analysis envelope.",
+        },
+    },
+    "feature.indicator_pack": {
+        "bars": {
+            "expectedObjectTypes": ["market_bars"],
+            "preferredFromPaths": ["$.data.bars"],
+            "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"],
+            "summary": "Indicator pack reads bars arrays; prefer `$.data.bars`.",
+        }
+    },
+    "decision.signal_rule_engine": {
+        "features": {
+            "expectedObjectTypes": ["feature_set"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Signal rule engine should normally receive the full feature envelope.",
+        }
+    },
+    "decision.ee_signal_engine": {
+        "features": {
+            "expectedObjectTypes": ["feature_set"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "EE signal engine should normally receive the full feature envelope.",
+        },
+        "analysis": {
+            "expectedObjectTypes": ["analysis_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "EE signal engine should normally receive the full analysis envelope.",
+        },
+    },
+    "risk.signal_guardrails": {
+        "decision": {
+            "expectedObjectTypes": ["decision_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Guardrails should normally receive the full decision envelope.",
+        },
+        "market": {
+            "expectedObjectTypes": ["market_snapshot"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Market snapshots should usually connect via `$.data`.",
+        },
+        "account": {
+            "expectedObjectTypes": ["market_snapshot"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Account snapshots should usually connect via `$.data`.",
+        },
+    },
+    "risk.trend_guardrails": {
+        "decision": {
+            "expectedObjectTypes": ["decision_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Trend guardrails should normally receive the full decision envelope.",
+        },
+        "features": {
+            "expectedObjectTypes": ["feature_set"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Feature inputs should normally use the full feature envelope.",
+        },
+    },
+    "execution.trade_signal_batch": {
+        "decision": {
+            "expectedObjectTypes": ["decision_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Trade signal batch should normally receive the full decision envelope.",
+        }
+    },
+    "strategy.trend_tracker": {
+        "bars": {
+            "expectedObjectTypes": ["market_bars"],
+            "preferredFromPaths": ["$.data.bars"],
+            "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"],
+            "summary": "TrendTracker reads bars arrays; prefer `$.data.bars`.",
+        }
+    },
+    "signal.trade_plan": {
+        "strategy": {
+            "expectedObjectTypes": ["trade_signal_batch", "trade_signal", "generic_object"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Trade plan should normally receive the full upstream envelope so `latestSignal`, `signals`, and summary remain available.",
+        }
+    },
+}
+
+
+def strategy_studio_node_output_contract(node_type: str) -> dict[str, Any]:
+    contract_key = _NODE_OUTPUT_CONTRACT_BY_TYPE.get((node_type or "").strip(), "generic_object")
+    contract = _NODE_OUTPUT_CONTRACT_LIBRARY.get(contract_key, _NODE_OUTPUT_CONTRACT_LIBRARY["generic_object"])
+    return dict(contract)
+
+
+def strategy_studio_node_primary_from_path(node_type: str) -> str:
+    contract = strategy_studio_node_output_contract(node_type)
+    primary = contract.get("primaryFromPath")
+    return str(primary).strip() if isinstance(primary, str) and primary.strip() else "$"
+
+
+def strategy_studio_node_compatible_from_paths(node_type: str) -> tuple[str, ...]:
+    contract = strategy_studio_node_output_contract(node_type)
+    values = contract.get("compatibleFromPaths")
+    if isinstance(values, list):
+        return tuple(str(item).strip() for item in values if isinstance(item, str) and item.strip())
+    return (strategy_studio_node_primary_from_path(node_type),)
+
+
+def strategy_studio_node_input_contracts(
+    node_type: str,
+    input_keys: list[str] | tuple[str, ...],
+    optional_input_keys: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, dict[str, Any]]:
+    contracts = {
+        key: dict(value)
+        for key, value in _NODE_INPUT_CONTRACTS_BY_TYPE.get((node_type or "").strip(), {}).items()
+    }
+    optional = set(optional_input_keys or ())
+    for key in input_keys:
+        contracts.setdefault(
+            key,
+            {
+                "expectedObjectTypes": [],
+                "preferredFromPaths": ["$"],
+                "acceptedFromPaths": ["$"],
+                "required": key not in optional,
+                "summary": "This input expects a full upstream object unless node-specific documentation says otherwise.",
+            },
+        )
+        contracts[key]["required"] = key not in optional
+    return contracts
+
+
 class StrategyStudioSubscriptionTarget(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -390,15 +659,14 @@ class StrategyStudioWorkflowDefinition(BaseModel):
                     edge.from_path = "$.data.bars"
                     continue
             source_node = nodes_by_id.get(edge.from_node_id)
-            if source_node is not None and source_node.type in {
-                "source.market_quote",
-                "source.option_chain",
-                "source.realtime_subscription",
-                "source.account_positions",
-                "content.news_fetch",
-            }:
-                if normalized_path == "$":
-                    edge.from_path = "$.data"
+            if source_node is not None:
+                preferred_path = strategy_studio_node_primary_from_path(source_node.type)
+                compatible_paths = set(strategy_studio_node_compatible_from_paths(source_node.type))
+                if normalized_path not in compatible_paths:
+                    edge.from_path = preferred_path
+                    continue
+                if normalized_path != preferred_path:
+                    edge.from_path = preferred_path
                     continue
             edge.from_path = normalized_path
         if not self.output_node_id and self.nodes:
@@ -711,6 +979,8 @@ class StrategyStudioNodeDefinition(BaseModel):
     config_schema: dict[str, Any] = Field(default_factory=dict, alias="configSchema")
     ui_schema: dict[str, Any] = Field(default_factory=dict, alias="uiSchema")
     output_schema: dict[str, Any] = Field(default_factory=dict, alias="outputSchema")
+    input_contracts: dict[str, dict[str, Any]] = Field(default_factory=dict, alias="inputContracts")
+    output_contract: dict[str, Any] = Field(default_factory=dict, alias="outputContract")
 
 
 class StrategyStudioNodeRegistryResponse(BaseModel):
@@ -990,7 +1260,7 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                     fromNodeId="bars-source",
                     toNodeId="trend-tracker",
                     toInputKey="bars",
-                    fromPath="$.bars",
+                    fromPath="$.data.bars",
                 ),
                 StrategyStudioWorkflowEdge(
                     fromNodeId="trend-tracker",

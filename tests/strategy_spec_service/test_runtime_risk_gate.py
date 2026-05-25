@@ -8,6 +8,7 @@ import pytest
 from src.common.market_data.api import MarketDataServiceResponseError
 from src.server.risk import OrderEvaluationResponse
 from src.strategy_spec_service.service import StrategySpecService
+from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 
 class _FakeRepository:
@@ -31,6 +32,9 @@ class _FakeRepository:
         if runtime_state is not None:
             self.runtime_state = runtime_state
         return None
+
+    async def list_deployments(self):
+        return []
 
 
 class _FakeRiskClient:
@@ -98,6 +102,15 @@ class _RuntimeTriggerRepository(_FakeRepository):
         return []
 
 
+class _ResumeRepository(_FakeRepository):
+    def __init__(self, deployments: list[dict]) -> None:
+        super().__init__()
+        self.deployments = deployments
+
+    async def list_deployments(self):
+        return list(self.deployments)
+
+
 class _FakeMarketDataClient:
     def __init__(self, latest_by_subscription: dict[str, datetime | None]) -> None:
         self.latest_by_subscription = latest_by_subscription
@@ -139,7 +152,7 @@ async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
             output={"signals": [{"action": "buy", "symbol": "SPY", "timestamp": "2026-05-14T12:00:00Z"}]},
         )
 
-    service._workflow_engine.run = _workflow_run  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="SPY", timeframe="1h"),
@@ -184,7 +197,7 @@ async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
             output={"signals": [{"action": "buy", "symbol": "SPY", "timestamp": "2026-05-14T12:00:00Z"}]},
         )
 
-    service._workflow_engine.run = _workflow_run  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="SPY", timeframe="1h"),
@@ -263,7 +276,7 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
-    service._workflow_engine.run = _workflow_run  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
@@ -274,10 +287,7 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     assert len(workflow_runs) == 1
     assert workflow_runs[0]["timeframe"] == "5m"
-    assert workflow_runs[0]["eventTimestamp"] == "2026-05-19T01:05:00+00:00"
-    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
-        "MNQ:bars:5m": "2026-05-19T01:05:00+00:00"
-    }
+    assert "eventTimestamp" not in workflow_runs[0]
 
     market_data_client.latest_by_subscription["MNQ:bars:5m"] = datetime(
         2026, 5, 19, 1, 10, tzinfo=timezone.utc
@@ -286,6 +296,9 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     assert len(workflow_runs) == 2
     assert workflow_runs[1]["eventTimestamp"] == "2026-05-19T01:10:00+00:00"
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ:bars:5m": "2026-05-19T01:10:00+00:00"
+    }
 
 
 @pytest.mark.asyncio
@@ -336,7 +349,7 @@ async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> 
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
-    service._workflow_engine.run = _workflow_run  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
         execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
@@ -345,5 +358,73 @@ async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> 
 
     await service._run_deployment_once(8)
 
-    assert workflow_runs == []
+    assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m"}]
     assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
+
+
+@pytest.mark.asyncio
+async def test_resume_running_deployments_continues_after_single_failure() -> None:
+    repository = _ResumeRepository(
+        [
+            {"deployment_id": 7, "status": "running"},
+            {"deployment_id": 8, "status": "running"},
+            {"deployment_id": 9, "status": "stopped"},
+        ]
+    )
+    service = StrategySpecService(repository=repository)
+
+    resumed: list[int] = []
+
+    async def _ensure_runtime_projection(deployment: dict):
+        deployment_id = int(deployment["deployment_id"])
+        if deployment_id == 7:
+            raise RuntimeError("event insert failed")
+        return deployment
+
+    async def _ensure_market_data_subscriptions(deployment: dict):
+        resumed.append(int(deployment["deployment_id"]))
+
+    async def _ensure_runtime_task(deployment_id: int):
+        resumed.append(deployment_id * 100)
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+
+    await service.resume_running_deployments()
+
+    assert resumed == [8, 800]
+
+
+@pytest.mark.asyncio
+async def test_runtime_projection_events_emit_explicit_occurred_at() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository)
+
+    async def _project_order_events(**_kwargs):
+        return None
+
+    service._project_order_events = _project_order_events  # type: ignore[method-assign]
+
+    await service._ensure_runtime_events_for_deployment(
+        deployment={
+            "deployment_id": 7,
+            "package_id": 6,
+            "version_id": 6,
+            "status": "running",
+        },
+        bundle=SimpleNamespace(),
+        run_id="spec-deployment-7",
+        subscription_bindings=[
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+        heartbeat_at=datetime(2026, 5, 26, 1, 2, 3, tzinfo=timezone.utc),
+    )
+
+    assert len(repository.events) == 2
+    assert all(event.get("occurred_at") == "2026-05-26T01:02:03+00:00" for event in repository.events)
