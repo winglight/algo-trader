@@ -161,9 +161,18 @@ class StrategySpecService:
         for deployment in await self.repository.list_deployments():
             if str(deployment.get("status") or "") != "running":
                 continue
-            deployment = await self._ensure_runtime_projection(deployment)
-            await self._ensure_market_data_subscriptions(deployment)
-            await self._ensure_runtime_task(int(deployment["deployment_id"]))
+            deployment_id = int(deployment["deployment_id"])
+            try:
+                deployment = await self._ensure_runtime_projection(deployment)
+                await self._ensure_market_data_subscriptions(deployment)
+                await self._ensure_runtime_task(deployment_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception(
+                    "Failed to resume Strategy Spec deployment %s",
+                    deployment_id,
+                )
 
     async def _get_version_bundle_or_raise(self, version_id: int) -> StrategyPackageBundle:
         bundle = await self.repository.get_version_bundle(version_id)
@@ -467,10 +476,19 @@ class StrategySpecService:
     def _extract_signal_list(output: Mapping[str, Any] | None) -> list[dict[str, Any]]:
         if not isinstance(output, Mapping):
             return []
-        raw = output.get("signals")
-        if not isinstance(raw, list):
-            return []
-        return [dict(item) for item in raw if isinstance(item, dict)]
+        candidates: list[Any] = [output]
+        data = output.get("data")
+        if isinstance(data, Mapping):
+            candidates.append(data)
+        signals: list[dict[str, Any]] = []
+        for candidate in candidates:
+            raw = candidate.get("signals")
+            if isinstance(raw, list):
+                signals.extend(dict(item) for item in raw if isinstance(item, dict))
+            latest_signal = candidate.get("latestSignal")
+            if not signals and isinstance(latest_signal, dict):
+                signals.append(dict(latest_signal))
+        return signals
 
     def _resolve_runtime_quantity(
         self,
@@ -851,6 +869,7 @@ class StrategySpecService:
         run_id = str(deployment.get("run_id") or "")
         owner_id = self._deployment_owner_id(deployment_id)
         started_any = False
+        event_occurred_at = datetime.now(timezone.utc).isoformat()
         normalized_bindings = [dict(item) for item in subscription_bindings]
         updated_ids: dict[str, str] = {}
         for binding in normalized_bindings:
@@ -911,6 +930,7 @@ class StrategySpecService:
                         "tickerSubscribers": [item.model_dump(mode="json") for item in response.ticker_subscribers],
                         "domSubscribers": [item.model_dump(mode="json") for item in response.dom_subscribers],
                     },
+                    occurred_at=event_occurred_at,
                 )
                 if stream == "bars":
                     historical_bars = list(response.historical_bars or [])
@@ -954,6 +974,7 @@ class StrategySpecService:
                             "firstBarAt": first_bar_at,
                             "lastBarAt": last_bar_at,
                         },
+                        occurred_at=event_occurred_at,
                     )
             except Exception as exc:
                 await self.repository.record_event(
@@ -976,6 +997,7 @@ class StrategySpecService:
                         "timeframe": binding.get("timeframe"),
                         "message": str(exc),
                     },
+                    occurred_at=event_occurred_at,
                 )
         if started_any or updated_ids:
             runtime_state = dict(deployment.get("runtime_state") or {})
@@ -1795,6 +1817,7 @@ class StrategySpecService:
                 trace_id=trace_id,
                 severity="info",
                 payload=binding,
+                occurred_at=heartbeat_at.isoformat(),
             )
         if str(deployment["status"]) == "running":
             bucket = int(heartbeat_at.timestamp() // _RUNTIME_HEARTBEAT_BUCKET_SECONDS)
@@ -1822,6 +1845,7 @@ class StrategySpecService:
                         "heartbeatAt": heartbeat_at.isoformat(),
                         "subscriptionBindingCount": len(subscription_bindings),
                     },
+                    occurred_at=heartbeat_at.isoformat(),
                 )
         await self._project_order_events(deployment=deployment, run_id=run_id)
 
@@ -2450,6 +2474,7 @@ class StrategySpecService:
             row = await self.repository.update_deployment_status(deployment_id, status="running")
             if row is None:
                 raise KeyError("deployment not found")
+        started_at = self._string_or_none(row.get("started_at")) or datetime.now(timezone.utc).isoformat()
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
@@ -2466,6 +2491,7 @@ class StrategySpecService:
                 "status": row.get("status"),
                 "runId": row.get("run_id"),
             },
+            occurred_at=started_at,
         )
         bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
         subscription_bindings = self._build_subscription_bindings(bundle, row)
@@ -2491,6 +2517,7 @@ class StrategySpecService:
                     "deploymentId": deployment_id,
                     "message": str(exc),
                 },
+                occurred_at=started_at,
             )
         await self._ensure_runtime_task(deployment_id)
         row = await self.repository.get_deployment(deployment_id)

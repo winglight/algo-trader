@@ -178,6 +178,74 @@ async def test_stage_graph_spec_strategy_infers_futures_contract_metadata() -> N
 
 
 @pytest.mark.asyncio
+async def test_stage_graph_spec_strategy_accepts_nested_signal_output() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.identifier = 19
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-nested-signals",
+                    "name": "Nested Signals",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "10d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [],
+                    "edges": [],
+                    "outputNodeId": "trade-plan",
+                },
+            }
+        }
+    )
+
+    candle = {
+        "is_closed": True,
+        "interval": "5m",
+        "end": datetime(2024, 1, 4, 8, 55, tzinfo=timezone.utc),
+    }
+    output = {
+        "type": "trade_signal_batch",
+        "data": {
+            "signals": [
+                {
+                    "symbol": "MNQ",
+                    "action": "BUY",
+                    "reason": "nested_signal",
+                    "confidence": 0.8,
+                }
+            ],
+            "latestSignal": {
+                "symbol": "MNQ",
+                "action": "BUY",
+                "reason": "nested_signal",
+                "confidence": 0.8,
+            },
+        },
+    }
+
+    await strategy._emit_trade_signals(output, candle=candle)
+
+    orders = await strategy.generate_orders()
+
+    assert len(orders) == 1
+    assert orders[0]["symbol"] == "MNQ"
+    assert orders[0]["side"] == "BUY"
+
+
+@pytest.mark.asyncio
 async def test_stage_graph_spec_strategy_dedupes_same_closed_bar_runs() -> None:
     strategy = StageGraphSpecStrategy()
     strategy.apply_parameter_updates(

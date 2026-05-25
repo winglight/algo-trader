@@ -91,6 +91,45 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
     assert "execution.trade_signal_batch" in node_types
     assert "source.account_positions" in node_types
     assert "risk.trend_guardrails" in node_types
+    bars_definition = next(item for item in registry.items if item.node_type == "source.market_bars")
+    assert bars_definition.output_contract["primaryFromPath"] == "$.data.bars"
+    assert "$.data.bars" in bars_definition.output_contract["compatibleFromPaths"]
+    trade_plan_definition = next(item for item in registry.items if item.node_type == "signal.trade_plan")
+    assert trade_plan_definition.input_contracts["strategy"]["preferredFromPaths"] == ["$"]
+    assert "$.data" in trade_plan_definition.input_contracts["strategy"]["acceptedFromPaths"]
+
+
+def test_workflow_edge_paths_are_canonicalized_by_node_contracts() -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-contract-canonicalization",
+            "name": "Contract Canonicalization",
+            "nodes": [
+                {"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}},
+                {"nodeId": "features", "type": "feature.indicator_pack", "title": "Features", "config": {}},
+                {"nodeId": "decision", "type": "decision.signal_rule_engine", "title": "Decision", "config": {}},
+                {"nodeId": "signals", "type": "execution.trade_signal_batch", "title": "Signals", "config": {}},
+                {"nodeId": "plan", "type": "signal.trade_plan", "title": "Plan", "config": {}},
+                {"nodeId": "quote", "type": "source.market_quote", "title": "Quote", "config": {"symbol": "MNQ"}},
+                {"nodeId": "guardrails", "type": "risk.signal_guardrails", "title": "Guardrails", "config": {}},
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$.data"},
+                {"fromNodeId": "decision", "toNodeId": "signals", "toInputKey": "decision", "fromPath": "$.data"},
+                {"fromNodeId": "signals", "toNodeId": "plan", "toInputKey": "strategy", "fromPath": "$.data"},
+                {"fromNodeId": "quote", "toNodeId": "guardrails", "toInputKey": "market", "fromPath": "$"},
+            ],
+            "outputNodeId": "plan",
+        }
+    )
+
+    edges = {(edge.from_node_id, edge.to_node_id, edge.to_input_key): edge.from_path for edge in workflow.edges}
+    assert edges[("bars", "features", "bars")] == "$.data.bars"
+    assert edges[("features", "decision", "features")] == "$"
+    assert edges[("decision", "signals", "decision")] == "$"
+    assert edges[("signals", "plan", "strategy")] == "$"
+    assert edges[("quote", "guardrails", "market")] == "$.data"
 
 
 @pytest.mark.asyncio
@@ -1196,6 +1235,7 @@ def generate_signal(inputs, config, helpers):
     assert response.run.status == "completed"
     assert signals[0]["contract"]["lastTradeDateOrContractMonth"] == "20260424"
     assert signals[0]["contract"]["localSymbol"] == "SPY   260424C00520000"
+    assert response.run.output["data"]["latestSignal"]["action"] == "BUY"
 
 
 @pytest.mark.asyncio
@@ -1294,6 +1334,78 @@ def generate_signal(inputs, config, helpers):
     assert signal["symbol"] == "SPY"
     assert signal["action"] == "BUY"
     assert signal["entryPrice"] == 505.5
+
+
+@pytest.mark.asyncio
+async def test_trade_plan_accepts_unwrapped_trade_signal_batch_data(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trade-plan-unwrapped-batch",
+        name="Trade Plan Unwrapped Batch",
+        category="signal",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "sourceCode": """
+def generate_signal(inputs, config, helpers):
+    return {
+        "action": "BUY",
+        "symbol": "MNQ",
+        "confidence": 0.8,
+        "price": 20123.5,
+        "reason": "coded_signal",
+    }
+""",
+                },
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="batch",
+                type="execution.trade_signal_batch",
+                title="Batch",
+                config={},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="plan",
+                type="signal.trade_plan",
+                title="Plan",
+                config={},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="decision",
+                toNodeId="batch",
+                toInputKey="decision",
+                fromPath="$.data",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="batch",
+                toNodeId="plan",
+                toInputKey="strategy",
+                fromPath="$.data",
+            ),
+        ],
+        outputNodeId="plan",
+    )
+
+    response = await service.run_workflow(
+        StrategyStudioWorkflowRunRequest(workflow=workflow)
+    )
+
+    assert response.run.status == "completed"
+    assert response.run.output["status"] == "ready"
+    assert response.run.output["latestSignal"]["symbol"] == "MNQ"
+    assert response.run.output["latestSignal"]["action"] == "BUY"
 
 
 @pytest.mark.asyncio

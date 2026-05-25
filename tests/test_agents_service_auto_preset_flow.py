@@ -114,7 +114,7 @@ async def test_plain_user_request_auto_runs_intent_then_preset(monkeypatch: pyte
         type(
             "Payload",
             (),
-            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None},
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None, "context": None},
         )()
     )
     updated = await service.append_message(
@@ -174,7 +174,7 @@ async def test_failed_intent_run_exposes_retry_buttons_without_starting_preset(
         type(
             "Payload",
             (),
-            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None},
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None, "context": None},
         )()
     )
     await service.append_message(
@@ -283,7 +283,7 @@ async def test_failed_preset_validation_triggers_single_llm_repair_pass(
         type(
             "Payload",
             (),
-            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None},
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio Preset", "initial_message": None, "context": None},
         )()
     )
     await service.append_message(
@@ -303,6 +303,7 @@ async def test_failed_preset_validation_triggers_single_llm_repair_pass(
         "strategy_intent.json",
         "preset_schema.md",
         "preset_authoring_guide.md",
+        "ai_preset_generation_guide.md",
         "node_registry.json",
     ]
     repair_hint = repair_variables["preset_generation_hint"]
