@@ -807,6 +807,14 @@ class StrategySpecService:
                 self._market_data_client.fetch_historical(**fetch_kwargs),
                 timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
             )
+        except asyncio.TimeoutError:
+            LOGGER.warning(
+                "Timed out loading cached historical bars for %s %s after %.2fs",
+                symbol,
+                timeframe,
+                _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
+            )
+            return None
         except Exception:
             LOGGER.exception(
                 "Failed to load cached historical bars for %s %s",
