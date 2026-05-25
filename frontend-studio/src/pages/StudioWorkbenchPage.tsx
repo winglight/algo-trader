@@ -210,29 +210,41 @@ const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Recor
   return parsed as Record<string, unknown>;
 };
 
+const unwrapWorkflowEditorInput = (value: Record<string, unknown>): Record<string, unknown> => {
+  const nestedWorkflow = value.workflow;
+  if (!nestedWorkflow) {
+    return value;
+  }
+  if (typeof nestedWorkflow !== 'object' || Array.isArray(nestedWorkflow)) {
+    throw new Error('workflow must be an object when provided.');
+  }
+  return nestedWorkflow as Record<string, unknown>;
+};
+
 const normalizeWorkflowEditorDraft = (
   value: Record<string, unknown>,
   expectedWorkflowId: string
 ): StudioWorkflowDefinition => {
-  if (typeof value.workflowId !== 'string' || !value.workflowId.trim()) {
+  const workflow = unwrapWorkflowEditorInput(value);
+  if (typeof workflow.workflowId !== 'string' || !workflow.workflowId.trim()) {
     throw new Error('workflowId is required.');
   }
-  if (value.workflowId.trim() !== expectedWorkflowId) {
+  if (workflow.workflowId.trim() !== expectedWorkflowId) {
     throw new Error(`workflowId must stay aligned with the selected workflow: ${expectedWorkflowId}`);
   }
-  if (typeof value.name !== 'string' || !value.name.trim()) {
+  if (typeof workflow.name !== 'string' || !workflow.name.trim()) {
     throw new Error('name is required.');
   }
-  if (!value.executionProfile || typeof value.executionProfile !== 'object' || Array.isArray(value.executionProfile)) {
+  if (!workflow.executionProfile || typeof workflow.executionProfile !== 'object' || Array.isArray(workflow.executionProfile)) {
     throw new Error('executionProfile must be an object.');
   }
-  if (!Array.isArray(value.nodes)) {
+  if (!Array.isArray(workflow.nodes)) {
     throw new Error('nodes must be an array.');
   }
-  if (!Array.isArray(value.edges)) {
+  if (!Array.isArray(workflow.edges)) {
     throw new Error('edges must be an array.');
   }
-  return value as unknown as StudioWorkflowDefinition;
+  return workflow as unknown as StudioWorkflowDefinition;
 };
 
 const parseChartNumber = (value: unknown): number | null => {
@@ -3071,6 +3083,9 @@ function StudioWorkbenchPage() {
             >
               YAML
             </button>
+          </div>
+          <div className={styles.verificationWarning}>
+            Supports both a raw workflow object and a wrapped payload like {`{ workflow: { ... } }`}. Refresh validates and applies only the inner workflow.
           </div>
           <textarea
             className={styles.configEditor}
