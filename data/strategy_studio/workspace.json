@@ -134,7 +134,7 @@
             "symbol": "MNQ",
             "timeframe": "5m",
             "duration": "300 bars",
-            "timezone": "",
+            "timezone": "America/New_York",
             "maxConcurrency": 1,
             "subscriptionTargets": [
               {
@@ -153,6 +153,61 @@
           "outputContract": {
             "type": "trade_signal_batch",
             "publishable": true
+          },
+          "workflowConfig": {
+            "assetFamily": "NON_OPTION",
+            "runtimeMode": "research",
+            "timezone": "America/New_York",
+            "stateful": true,
+            "positionScope": "STRATEGY_DEPLOYMENT",
+            "previewSupported": true,
+            "simulationSupported": true,
+            "liveTradingEnabled": false
+          },
+          "universeSpec": {
+            "symbols": [
+              "MNQ"
+            ],
+            "instrumentType": null,
+            "exchange": null,
+            "currency": "USD",
+            "primaryTimeframe": "5m"
+          },
+          "dataSubscriptionSpec": {
+            "subscriptions": [
+              {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "execution_profile"
+                }
+              }
+            ]
+          },
+          "runtimeSpecs": {
+            "riskSpec": {},
+            "eeSpec": {},
+            "orderSpec": {}
+          },
+          "simulationSpec": {},
+          "metricsSpec": {},
+          "tradePlan": {},
+          "runtimeBindings": {},
+          "uiLayout": {},
+          "origin": {
+            "sourceType": "manual",
+            "presetId": null,
+            "presetVersion": null,
+            "presetName": null,
+            "agentId": null
+          },
+          "packageBinding": {
+            "packageKey": null,
+            "versionLabel": null
           },
           "nodes": [
             {
@@ -313,13 +368,13 @@
               "fromNodeId": "intraday_indicator_features",
               "toNodeId": "rsi_pivot_reversal_rules",
               "toInputKey": "features",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "rsi_pivot_reversal_rules",
               "toNodeId": "signal_guardrails",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "mnq_quote_snapshot",
@@ -337,7 +392,7 @@
               "fromNodeId": "signal_guardrails",
               "toNodeId": "trade_signal_batch",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             }
           ],
           "outputNodeId": "trade_signal_batch",
@@ -347,233 +402,6 @@
             "instrument": "futures",
             "style": "reversal",
             "direction": "long_short",
-            "reviewRequired": true
-          }
-        },
-        {
-          "workflowId": "wf-bdfcce0fb3",
-          "name": "TrendTracker 2.0 Pro MNQ 5m Research Workflow",
-          "category": "general",
-          "description": "基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。",
-          "tags": [],
-          "status": "draft",
-          "entryWorkflow": true,
-          "executionProfile": {
-            "mode": "research",
-            "symbol": "MNQ",
-            "timeframe": "5m",
-            "duration": "30d",
-            "timezone": "",
-            "maxConcurrency": 1,
-            "subscriptionTargets": [
-              {
-                "subscriptionId": "MNQ:bars:5m",
-                "symbol": "MNQ",
-                "stream": "bars",
-                "timeframe": "5m",
-                "historyLookback": "30d",
-                "realtimeRequired": true,
-                "metadata": {
-                  "source": "execution_profile"
-                }
-              }
-            ]
-          },
-          "outputContract": {
-            "type": "trade_signal_batch",
-            "publishable": true
-          },
-          "nodes": [
-            {
-              "nodeId": "mnq_5m_bars",
-              "type": "source.market_bars",
-              "title": "MNQ 5m Bars",
-              "description": null,
-              "enabled": true,
-              "config": {
-                "symbol": "MNQ",
-                "timeframe": "5m",
-                "lookbackBars": 300,
-                "instrument": "futures",
-                "dataMode": "historical"
-              }
-            },
-            {
-              "nodeId": "trend_features",
-              "type": "feature.indicator_pack",
-              "title": "Trend Indicator Features",
-              "description": null,
-              "enabled": true,
-              "config": {
-                "hmaLen": 55,
-                "rsiLen": 14,
-                "atrLen": 14,
-                "adxLen": 14,
-                "adxSmooth": 14,
-                "volumeSmaLen": 20
-              }
-            },
-            {
-              "nodeId": "star_filtered_signal",
-              "type": "decision.signal_rule_engine",
-              "title": "Star Filtered Trend Signal",
-              "description": null,
-              "enabled": true,
-              "config": {
-                "strategy": "trendtracker_2_pro",
-                "direction": "long_short",
-                "signalPolicy": {
-                  "allowedSignals": [
-                    "BUY",
-                    "SELL"
-                  ],
-                  "minStars": 4,
-                  "ignoreSignalsBelowStars": 4,
-                  "reEntryEnabled": false
-                },
-                "entryRules": {
-                  "long": {
-                    "trend": "positive",
-                    "priceVsHma": "close >= HMA",
-                    "hmaSlope": "hmaSlopePct > slopeThreshEff",
-                    "rsi": "RSI >= 50",
-                    "adx": "ADX >= 15",
-                    "confirmationBars": 1
-                  },
-                  "short": {
-                    "trend": "negative",
-                    "priceVsHma": "close <= HMA",
-                    "hmaSlope": "hmaSlopePct < -slopeThreshEff",
-                    "rsi": "RSI <= 50",
-                    "adx": "ADX >= 15",
-                    "confirmationBars": 1
-                  }
-                },
-                "slopeFilter": {
-                  "method": "atr_normalized_hma_slope",
-                  "autoWindowBars": 600,
-                  "percentile": 75,
-                  "capFloor": 6,
-                  "capMultiplier": 1.8
-                },
-                "signalSpacing": {
-                  "useBasicFilter": true,
-                  "minBarsBetweenSignals": 8,
-                  "cooldownBars": 24,
-                  "maxSignalsPerDay": 3
-                },
-                "reversalFilter": {
-                  "enabled": true,
-                  "slopeMultiplier": 1.2,
-                  "minAdx": 18,
-                  "percentile": 60
-                },
-                "exitTemplate": {
-                  "stopAtrMultiple": 0.6,
-                  "takeProfitAtrMultiples": [
-                    0.8,
-                    1.6,
-                    2.4
-                  ],
-                  "takeProfitFractions": [
-                    0.33,
-                    0.33,
-                    0.34
-                  ]
-                }
-              }
-            },
-            {
-              "nodeId": "trend_guardrails",
-              "type": "risk.trend_guardrails",
-              "title": "Trend Guardrails",
-              "description": null,
-              "enabled": true,
-              "config": {
-                "requireMtfAlignment": true,
-                "minAdx": 15,
-                "allowThreshold": 0.7,
-                "degradeThreshold": 0.55,
-                "degradePositionMultiplier": 0.5,
-                "degradeRequireLimitOrder": true,
-                "degradeTtlSeconds": 60
-              }
-            },
-            {
-              "nodeId": "trade_signal_batch",
-              "type": "execution.trade_signal_batch",
-              "title": "Trade Signal Batch",
-              "description": null,
-              "enabled": true,
-              "config": {
-                "publishable": true,
-                "signalSchema": "trade_signal_batch",
-                "defaultQuantity": 1,
-                "reviewRequired": true
-              }
-            }
-          ],
-          "edges": [
-            {
-              "fromNodeId": "mnq_5m_bars",
-              "toNodeId": "trend_features",
-              "toInputKey": "bars",
-              "fromPath": "$.data.bars"
-            },
-            {
-              "fromNodeId": "trend_features",
-              "toNodeId": "star_filtered_signal",
-              "toInputKey": "features",
-              "fromPath": "$.data"
-            },
-            {
-              "fromNodeId": "star_filtered_signal",
-              "toNodeId": "trend_guardrails",
-              "toInputKey": "decision",
-              "fromPath": "$.data"
-            },
-            {
-              "fromNodeId": "trend_features",
-              "toNodeId": "trend_guardrails",
-              "toInputKey": "features",
-              "fromPath": "$.data"
-            },
-            {
-              "fromNodeId": "trend_guardrails",
-              "toNodeId": "trade_signal_batch",
-              "toInputKey": "decision",
-              "fromPath": "$.data"
-            }
-          ],
-          "outputNodeId": "trade_signal_batch",
-          "layout": {
-            "nodes": {
-              "mnq_5m_bars": {
-                "x": -241.44051824532016,
-                "y": 1.4436097089756927
-              },
-              "trend_features": {
-                "x": 127.65105417097973,
-                "y": 20.247542195759877
-              },
-              "star_filtered_signal": {
-                "x": 480.2891856613435,
-                "y": 18.680547821861197
-              },
-              "trade_signal_batch": {
-                "x": 827.9863346081013,
-                "y": 209.916332283002
-              },
-              "trend_guardrails": {
-                "x": 449.48373261986217,
-                "y": 210.67215053370506
-              }
-            }
-          },
-          "settings": {},
-          "metadata": {
-            "strategyStyle": "trend",
-            "instrument": "futures",
             "reviewRequired": true
           }
         },
@@ -615,6 +443,88 @@
           "outputContract": {
             "type": "trade_signal_batch",
             "publishable": true
+          },
+          "workflowConfig": {
+            "assetFamily": "NON_OPTION",
+            "runtimeMode": "research",
+            "timezone": "America/New_York",
+            "stateful": true,
+            "positionScope": "STRATEGY_DEPLOYMENT",
+            "previewSupported": true,
+            "simulationSupported": true,
+            "liveTradingEnabled": false
+          },
+          "universeSpec": {
+            "symbols": [
+              "MNQ"
+            ],
+            "instrumentType": null,
+            "exchange": null,
+            "currency": "USD",
+            "primaryTimeframe": "5m"
+          },
+          "dataSubscriptionSpec": {
+            "subscriptions": [
+              {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "execution_profile"
+                }
+              }
+            ]
+          },
+          "runtimeSpecs": {
+            "riskSpec": {},
+            "eeSpec": {},
+            "orderSpec": {}
+          },
+          "simulationSpec": {},
+          "metricsSpec": {},
+          "tradePlan": {},
+          "runtimeBindings": {},
+          "uiLayout": {
+            "nodes": {
+              "mnq_5m_bars": {
+                "x": -268.5174819985965,
+                "y": 180.82964336229378
+              },
+              "buy_the_dip_signal_rules": {
+                "x": 338.0244836472874,
+                "y": 173.93187874645818
+              },
+              "signal_guardrails": {
+                "x": 707.800965927695,
+                "y": 164.27248501416724
+              },
+              "account_positions_snapshot": {
+                "x": 414.15539646605066,
+                "y": 475.3661723121538
+              },
+              "mnq_quote_snapshot": {
+                "x": 350.5816954992656,
+                "y": 338.1537297048258
+              },
+              "trade_signal_batch": {
+                "x": 1039.9577359645589,
+                "y": 162.27939714949053
+              }
+            }
+          },
+          "origin": {
+            "sourceType": "manual",
+            "presetId": null,
+            "presetVersion": null,
+            "presetName": null,
+            "agentId": null
+          },
+          "packageBinding": {
+            "packageKey": null,
+            "versionLabel": null
           },
           "nodes": [
             {
@@ -784,13 +694,13 @@
               "fromNodeId": "intraday_indicator_features",
               "toNodeId": "buy_the_dip_signal_rules",
               "toInputKey": "features",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "buy_the_dip_signal_rules",
               "toNodeId": "signal_guardrails",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "mnq_quote_snapshot",
@@ -808,7 +718,7 @@
               "fromNodeId": "signal_guardrails",
               "toNodeId": "trade_signal_batch",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             }
           ],
           "outputNodeId": "trade_signal_batch",
@@ -850,9 +760,511 @@
             "defaultMode": "research",
             "riskProfile": "draft_research_only"
           }
+        },
+        {
+          "workflowId": "wf-bdfcce0fb3",
+          "name": "TrendTracker 2.0 Pro MNQ 5m Research Workflow",
+          "category": "general",
+          "description": "基于 5m bars 计算趋势与动量特征，过滤 4 星及以上 BUY/SELL 信号，并输出研究模式 trade_signal_batch。",
+          "tags": [],
+          "status": "draft",
+          "entryWorkflow": true,
+          "executionProfile": {
+            "mode": "research",
+            "symbol": "MNQ",
+            "timeframe": "5m",
+            "duration": "30d",
+            "timezone": "America/New_York",
+            "maxConcurrency": 1,
+            "subscriptionTargets": [
+              {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "mnq_5m_bars"
+                }
+              },
+              {
+                "subscriptionId": "MNQ:bars:1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+                "historyLookback": "30d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "mnq_1h_bars"
+                }
+              },
+              {
+                "subscriptionId": "MNQ:bars:1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "30d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "mnq_1d_bars"
+                }
+              }
+            ]
+          },
+          "outputContract": {
+            "type": "trade_signal_batch",
+            "publishable": true
+          },
+          "workflowConfig": {
+            "assetFamily": "NON_OPTION",
+            "runtimeMode": "research",
+            "timezone": "America/New_York",
+            "stateful": true,
+            "positionScope": "STRATEGY_DEPLOYMENT",
+            "previewSupported": true,
+            "simulationSupported": true,
+            "liveTradingEnabled": false
+          },
+          "universeSpec": {
+            "symbols": [
+              "MNQ"
+            ],
+            "instrumentType": null,
+            "exchange": null,
+            "currency": "USD",
+            "primaryTimeframe": "5m"
+          },
+          "dataSubscriptionSpec": {
+            "subscriptions": [
+              {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "mnq_5m_bars"
+                }
+              },
+              {
+                "subscriptionId": "MNQ:bars:1h",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1h",
+                "historyLookback": "30d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "mnq_1h_bars"
+                }
+              },
+              {
+                "subscriptionId": "MNQ:bars:1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "30d",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "mnq_1d_bars"
+                }
+              }
+            ]
+          },
+          "runtimeSpecs": {
+            "riskSpec": {},
+            "eeSpec": {},
+            "orderSpec": {}
+          },
+          "simulationSpec": {},
+          "metricsSpec": {},
+          "tradePlan": {},
+          "runtimeBindings": {},
+          "uiLayout": {
+            "nodes": {
+              "mnq_5m_bars": {
+                "x": -241.44051824532016,
+                "y": 1.4436097089756927
+              },
+              "trend_features": {
+                "x": 127.65105417097973,
+                "y": 20.247542195759877
+              },
+              "star_filtered_signal": {
+                "x": 480.2891856613435,
+                "y": 18.680547821861197
+              },
+              "trade_signal_batch": {
+                "x": 827.9863346081013,
+                "y": 209.916332283002
+              },
+              "trend_guardrails": {
+                "x": 449.48373261986217,
+                "y": 210.67215053370506
+              },
+              "mnq_1h_bars": {
+                "x": -241.44051824532016,
+                "y": 170
+              },
+              "trend_features_1h": {
+                "x": 127.65105417097973,
+                "y": 170
+              },
+              "mnq_1d_bars": {
+                "x": -241.44051824532016,
+                "y": 338
+              },
+              "trend_features_1d": {
+                "x": 127.65105417097973,
+                "y": 338
+              }
+            }
+          },
+          "origin": {
+            "sourceType": "manual",
+            "presetId": null,
+            "presetVersion": null,
+            "presetName": null,
+            "agentId": null
+          },
+          "packageBinding": {
+            "packageKey": null,
+            "versionLabel": null
+          },
+          "nodes": [
+            {
+              "nodeId": "mnq_5m_bars",
+              "type": "source.market_bars",
+              "title": "MNQ 5m Bars",
+              "description": null,
+              "enabled": true,
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "5m",
+                "lookbackBars": 300,
+                "instrument": "futures",
+                "dataMode": "historical"
+              }
+            },
+            {
+              "nodeId": "trend_features",
+              "type": "feature.indicator_pack",
+              "title": "Trend Indicator Features",
+              "description": null,
+              "enabled": true,
+              "config": {
+                "hmaLen": 55,
+                "rsiLen": 14,
+                "atrLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "volumeSmaLen": 20
+              }
+            },
+            {
+              "nodeId": "mnq_1h_bars",
+              "type": "source.market_bars",
+              "title": "MNQ 1h Bars",
+              "description": "Higher-timeframe bars for Trend Guardrails multi-timeframe alignment.",
+              "enabled": true,
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1h",
+                "lookbackBars": 300,
+                "instrument": "futures",
+                "dataMode": "historical"
+              }
+            },
+            {
+              "nodeId": "trend_features_1h",
+              "type": "feature.indicator_pack",
+              "title": "Trend Indicator Features 1h",
+              "description": "1h trend feature set used by Trend Guardrails for MTF alignment.",
+              "enabled": true,
+              "config": {
+                "hmaLen": 55,
+                "rsiLen": 14,
+                "atrLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "volumeSmaLen": 20,
+                "timeframe": "1h"
+              }
+            },
+            {
+              "nodeId": "mnq_1d_bars",
+              "type": "source.market_bars",
+              "title": "MNQ 1d Bars",
+              "description": "Daily bars for Trend Guardrails multi-timeframe alignment.",
+              "enabled": true,
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1d",
+                "lookbackBars": 120,
+                "instrument": "futures",
+                "dataMode": "historical"
+              }
+            },
+            {
+              "nodeId": "trend_features_1d",
+              "type": "feature.indicator_pack",
+              "title": "Trend Indicator Features 1d",
+              "description": "1d trend feature set used by Trend Guardrails for MTF alignment.",
+              "enabled": true,
+              "config": {
+                "hmaLen": 55,
+                "rsiLen": 14,
+                "atrLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "volumeSmaLen": 20,
+                "timeframe": "1d"
+              }
+            },
+            {
+              "nodeId": "star_filtered_signal",
+              "type": "decision.signal_rule_engine",
+              "title": "Star Filtered Trend Signal",
+              "description": null,
+              "enabled": true,
+              "config": {
+                "strategy": "trendtracker_2_pro",
+                "direction": "long_short",
+                "signalPolicy": {
+                  "allowedSignals": [
+                    "BUY",
+                    "SELL"
+                  ],
+                  "minStars": 4,
+                  "ignoreSignalsBelowStars": 4,
+                  "reEntryEnabled": false
+                },
+                "entryRules": {
+                  "long": {
+                    "trend": "positive",
+                    "priceVsHma": "close >= HMA",
+                    "hmaSlope": "hmaSlopePct > slopeThreshEff",
+                    "rsi": "RSI >= 50",
+                    "adx": "ADX >= 15",
+                    "confirmationBars": 1
+                  },
+                  "short": {
+                    "trend": "negative",
+                    "priceVsHma": "close <= HMA",
+                    "hmaSlope": "hmaSlopePct < -slopeThreshEff",
+                    "rsi": "RSI <= 50",
+                    "adx": "ADX >= 15",
+                    "confirmationBars": 1
+                  }
+                },
+                "slopeFilter": {
+                  "method": "atr_normalized_hma_slope",
+                  "autoWindowBars": 600,
+                  "percentile": 75,
+                  "capFloor": 6,
+                  "capMultiplier": 1.8
+                },
+                "signalSpacing": {
+                  "useBasicFilter": true,
+                  "minBarsBetweenSignals": 8,
+                  "cooldownBars": 24,
+                  "maxSignalsPerDay": 3
+                },
+                "reversalFilter": {
+                  "enabled": true,
+                  "slopeMultiplier": 1.2,
+                  "minAdx": 18,
+                  "percentile": 60
+                },
+                "exitTemplate": {
+                  "stopAtrMultiple": 0.6,
+                  "takeProfitAtrMultiples": [
+                    0.8,
+                    1.6,
+                    2.4
+                  ],
+                  "takeProfitFractions": [
+                    0.33,
+                    0.33,
+                    0.34
+                  ]
+                }
+              }
+            },
+            {
+              "nodeId": "trend_guardrails",
+              "type": "risk.trend_guardrails",
+              "title": "Trend Guardrails",
+              "description": null,
+              "enabled": true,
+              "config": {
+                "requireMtfAlignment": true,
+                "minAdx": 15,
+                "allowThreshold": 0.7,
+                "degradeThreshold": 0.55,
+                "degradePositionMultiplier": 0.5,
+                "degradeRequireLimitOrder": true,
+                "degradeTtlSeconds": 60,
+                "mtfAlignment": {
+                  "primaryTimeframe": "5m",
+                  "requiredTimeframes": [
+                    "1h",
+                    "1d"
+                  ],
+                  "alignmentMode": "same_direction_as_primary",
+                  "blockOnConflict": true,
+                  "blockOnMissingTrendFeatures": true,
+                  "longRequires": {
+                    "5m": "bullish",
+                    "1h": "bullish",
+                    "1d": "bullish"
+                  },
+                  "shortRequires": {
+                    "5m": "bearish",
+                    "1h": "bearish",
+                    "1d": "bearish"
+                  },
+                  "trendFeatureRefs": [
+                    {
+                      "nodeId": "trend_features",
+                      "timeframe": "5m",
+                      "role": "primary"
+                    },
+                    {
+                      "nodeId": "trend_features_1h",
+                      "timeframe": "1h",
+                      "role": "confirmation"
+                    },
+                    {
+                      "nodeId": "trend_features_1d",
+                      "timeframe": "1d",
+                      "role": "confirmation"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "nodeId": "trade_signal_batch",
+              "type": "execution.trade_signal_batch",
+              "title": "Trade Signal Batch",
+              "description": null,
+              "enabled": true,
+              "config": {
+                "publishable": true,
+                "signalSchema": "trade_signal_batch",
+                "defaultQuantity": 1,
+                "reviewRequired": true
+              }
+            }
+          ],
+          "edges": [
+            {
+              "fromNodeId": "mnq_5m_bars",
+              "toNodeId": "trend_features",
+              "toInputKey": "bars",
+              "fromPath": "$.data.bars"
+            },
+            {
+              "fromNodeId": "mnq_1h_bars",
+              "toNodeId": "trend_features_1h",
+              "toInputKey": "bars",
+              "fromPath": "$.data.bars"
+            },
+            {
+              "fromNodeId": "mnq_1d_bars",
+              "toNodeId": "trend_features_1d",
+              "toInputKey": "bars",
+              "fromPath": "$.data.bars"
+            },
+            {
+              "fromNodeId": "trend_features",
+              "toNodeId": "star_filtered_signal",
+              "toInputKey": "features",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "star_filtered_signal",
+              "toNodeId": "trend_guardrails",
+              "toInputKey": "decision",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "trend_features",
+              "toNodeId": "trend_guardrails",
+              "toInputKey": "features",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "trend_features_1h",
+              "toNodeId": "trend_guardrails",
+              "toInputKey": "trendFeatures",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "trend_features_1d",
+              "toNodeId": "trend_guardrails",
+              "toInputKey": "trendFeatures",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "trend_guardrails",
+              "toNodeId": "trade_signal_batch",
+              "toInputKey": "decision",
+              "fromPath": "$"
+            }
+          ],
+          "outputNodeId": "trade_signal_batch",
+          "layout": {
+            "nodes": {
+              "mnq_5m_bars": {
+                "x": -241.44051824532016,
+                "y": 1.4436097089756927
+              },
+              "trend_features": {
+                "x": 127.65105417097973,
+                "y": 20.247542195759877
+              },
+              "star_filtered_signal": {
+                "x": 480.2891856613435,
+                "y": 18.680547821861197
+              },
+              "trade_signal_batch": {
+                "x": 827.9863346081013,
+                "y": 209.916332283002
+              },
+              "trend_guardrails": {
+                "x": 449.48373261986217,
+                "y": 210.67215053370506
+              },
+              "mnq_1h_bars": {
+                "x": -241.44051824532016,
+                "y": 170
+              },
+              "trend_features_1h": {
+                "x": 127.65105417097973,
+                "y": 170
+              },
+              "mnq_1d_bars": {
+                "x": -241.44051824532016,
+                "y": 338
+              },
+              "trend_features_1d": {
+                "x": 127.65105417097973,
+                "y": 338
+              }
+            }
+          },
+          "settings": {},
+          "metadata": {
+            "strategyStyle": "trend",
+            "instrument": "futures",
+            "reviewRequired": true
+          }
         }
       ],
-      "selectedWorkflowId": "wf-d8f4c8f90c",
+      "selectedWorkflowId": "wf-bdfcce0fb3",
       "workflowRuns": {
         "workflow-run-20260518130609321899-a64cce": {
           "runId": "workflow-run-20260518130609321899-a64cce",
@@ -157419,13 +157831,13 @@
         "apiVersion": "winglight.trade/v0",
         "kind": "StrategySpec",
         "metadata": {
-          "workflowId": "wf-dff7de7392",
-          "name": "TrendTracker 2.0 Pro MNQ 5m Research",
+          "workflowId": "wf-bdfcce0fb3",
+          "name": "TrendTracker 2.0 Pro MNQ 5m Research Workflow",
           "schemaVersion": "2020-12",
           "sourceWorkspaceId": "strategy-studio-20260424093842-7fbb6c",
           "owner": "strategy_studio",
           "tags": [],
-          "generatedAt": "2026-05-19T09:57:27.574238+00:00"
+          "generatedAt": "2026-05-25T05:26:20.371747+00:00"
         },
         "dataSubscriptionSpec": {
           "subscriptions": [
@@ -157434,21 +157846,10 @@
               "symbol": "MNQ",
               "stream": "bars",
               "timeframe": "5m",
-              "historyLookback": "30d",
+              "historyLookback": "300 bars",
               "realtimeRequired": true,
               "metadata": {
-                "source": "execution_profile"
-              }
-            },
-            {
-              "subscriptionId": "MNQ:bars:1d",
-              "symbol": "MNQ",
-              "stream": "bars",
-              "timeframe": "1d",
-              "historyLookback": "30d",
-              "realtimeRequired": true,
-              "metadata": {
-                "source": "technical.primary_interval"
+                "source": "mnq_5m_bars"
               }
             },
             {
@@ -157456,10 +157857,21 @@
               "symbol": "MNQ",
               "stream": "bars",
               "timeframe": "1h",
-              "historyLookback": "30d",
+              "historyLookback": "300 bars",
               "realtimeRequired": true,
               "metadata": {
-                "source": "technical.execution_interval"
+                "source": "mnq_1h_bars"
+              }
+            },
+            {
+              "subscriptionId": "MNQ:bars:1d",
+              "symbol": "MNQ",
+              "stream": "bars",
+              "timeframe": "1d",
+              "historyLookback": "120 bars",
+              "realtimeRequired": true,
+              "metadata": {
+                "source": "mnq_1d_bars"
               }
             }
           ]
@@ -157507,9 +157919,10 @@
               "outputObjectType": "GenericObject",
               "config": {
                 "symbol": "MNQ",
-                "instrument": "futures",
                 "timeframe": "5m",
-                "lookbackBars": 1200
+                "lookbackBars": 300,
+                "instrument": "futures",
+                "dataMode": "historical"
               }
             },
             {
@@ -157528,6 +157941,74 @@
                 "adxLen": 14,
                 "adxSmooth": 14,
                 "volumeSmaLen": 20
+              }
+            },
+            {
+              "nodeId": "mnq_1h_bars",
+              "type": "source.market_bars",
+              "title": "MNQ 1h Bars",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1h",
+                "lookbackBars": 300,
+                "instrument": "futures",
+                "dataMode": "historical"
+              }
+            },
+            {
+              "nodeId": "trend_features_1h",
+              "type": "feature.indicator_pack",
+              "title": "Trend Indicator Features 1h",
+              "enabled": true,
+              "inputKeys": [
+                "bars"
+              ],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "hmaLen": 55,
+                "rsiLen": 14,
+                "atrLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "volumeSmaLen": 20,
+                "timeframe": "1h"
+              }
+            },
+            {
+              "nodeId": "mnq_1d_bars",
+              "type": "source.market_bars",
+              "title": "MNQ 1d Bars",
+              "enabled": true,
+              "inputKeys": [],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "symbol": "MNQ",
+                "timeframe": "1d",
+                "lookbackBars": 120,
+                "instrument": "futures",
+                "dataMode": "historical"
+              }
+            },
+            {
+              "nodeId": "trend_features_1d",
+              "type": "feature.indicator_pack",
+              "title": "Trend Indicator Features 1d",
+              "enabled": true,
+              "inputKeys": [
+                "bars"
+              ],
+              "outputObjectType": "GenericObject",
+              "config": {
+                "hmaLen": 55,
+                "rsiLen": 14,
+                "atrLen": 14,
+                "adxLen": 14,
+                "adxSmooth": 14,
+                "volumeSmaLen": 20,
+                "timeframe": "1d"
               }
             },
             {
@@ -157610,17 +158091,56 @@
               "enabled": true,
               "inputKeys": [
                 "decision",
-                "features"
+                "features",
+                "trendFeatures",
+                "trendFeatures"
               ],
               "outputObjectType": "RiskScore",
               "config": {
-                "requireMtfAlignment": false,
+                "requireMtfAlignment": true,
                 "minAdx": 15,
                 "allowThreshold": 0.7,
                 "degradeThreshold": 0.55,
                 "degradePositionMultiplier": 0.5,
                 "degradeRequireLimitOrder": true,
-                "degradeTtlSeconds": 60
+                "degradeTtlSeconds": 60,
+                "mtfAlignment": {
+                  "primaryTimeframe": "5m",
+                  "requiredTimeframes": [
+                    "1h",
+                    "1d"
+                  ],
+                  "alignmentMode": "same_direction_as_primary",
+                  "blockOnConflict": true,
+                  "blockOnMissingTrendFeatures": true,
+                  "longRequires": {
+                    "5m": "bullish",
+                    "1h": "bullish",
+                    "1d": "bullish"
+                  },
+                  "shortRequires": {
+                    "5m": "bearish",
+                    "1h": "bearish",
+                    "1d": "bearish"
+                  },
+                  "trendFeatureRefs": [
+                    {
+                      "nodeId": "trend_features",
+                      "timeframe": "5m",
+                      "role": "primary"
+                    },
+                    {
+                      "nodeId": "trend_features_1h",
+                      "timeframe": "1h",
+                      "role": "confirmation"
+                    },
+                    {
+                      "nodeId": "trend_features_1d",
+                      "timeframe": "1d",
+                      "role": "confirmation"
+                    }
+                  ]
+                }
               }
             },
             {
@@ -157633,9 +158153,10 @@
               ],
               "outputObjectType": "OrderIntent",
               "config": {
-                "publishMode": "research_only",
-                "defaultOrderIntent": "limit",
-                "requiresReview": true
+                "publishable": true,
+                "signalSchema": "trade_signal_batch",
+                "defaultQuantity": 1,
+                "reviewRequired": true
               }
             }
           ],
@@ -157647,28 +158168,52 @@
               "fromPath": "$.data.bars"
             },
             {
+              "fromNodeId": "mnq_1h_bars",
+              "toNodeId": "trend_features_1h",
+              "toInputKey": "bars",
+              "fromPath": "$.data.bars"
+            },
+            {
+              "fromNodeId": "mnq_1d_bars",
+              "toNodeId": "trend_features_1d",
+              "toInputKey": "bars",
+              "fromPath": "$.data.bars"
+            },
+            {
               "fromNodeId": "trend_features",
               "toNodeId": "star_filtered_signal",
               "toInputKey": "features",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "star_filtered_signal",
               "toNodeId": "trend_guardrails",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "trend_features",
               "toNodeId": "trend_guardrails",
               "toInputKey": "features",
-              "fromPath": "$.data"
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "trend_features_1h",
+              "toNodeId": "trend_guardrails",
+              "toInputKey": "trendFeatures",
+              "fromPath": "$"
+            },
+            {
+              "fromNodeId": "trend_features_1d",
+              "toNodeId": "trend_guardrails",
+              "toInputKey": "trendFeatures",
+              "fromPath": "$"
             },
             {
               "fromNodeId": "trend_guardrails",
               "toNodeId": "trade_signal_batch",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             }
           ],
           "outputNodeId": "trade_signal_batch"
@@ -157693,10 +158238,10 @@
           "tickerCacheKeyTemplate": "md:ticker:{symbol}",
           "domCacheKeyTemplate": "md:dom:{symbol}"
         },
-        "specHash": "46e6d12ba04a86d61684c003b136adb04dde8fe09537eccfa9237e1b4b4b3364"
+        "specHash": "e89cd908c3ee8fdfad7ff57b4f02e3107335185161af9ec3fdc8147f99d57978"
       },
-      "strategySpecHash": "46e6d12ba04a86d61684c003b136adb04dde8fe09537eccfa9237e1b4b4b3364",
-      "strategySpecUpdatedAt": "2026-05-19T09:57:27.574484+00:00",
+      "strategySpecHash": "e89cd908c3ee8fdfad7ff57b4f02e3107335185161af9ec3fdc8147f99d57978",
+      "strategySpecUpdatedAt": "2026-05-25T05:26:20.373555+00:00",
       "specDeployments": [
         {
           "deploymentId": "spec-deploy-strategy-studio-20260424093842-7fbb6c-wf-8cc432676c-0002",
@@ -158708,7 +159253,7 @@
             "symbol": "SPY",
             "timeframe": "1d",
             "duration": "260 D",
-            "timezone": "",
+            "timezone": "America/New_York",
             "maxConcurrency": 1,
             "subscriptionTargets": [
               {
@@ -158727,6 +159272,92 @@
           "outputContract": {
             "type": "trade_signal_batch",
             "publishable": true
+          },
+          "workflowConfig": {
+            "assetFamily": "NON_OPTION",
+            "runtimeMode": "research",
+            "timezone": "America/New_York",
+            "stateful": true,
+            "positionScope": "STRATEGY_DEPLOYMENT",
+            "previewSupported": true,
+            "simulationSupported": true,
+            "liveTradingEnabled": false
+          },
+          "universeSpec": {
+            "symbols": [
+              "SPY"
+            ],
+            "instrumentType": null,
+            "exchange": null,
+            "currency": "USD",
+            "primaryTimeframe": "1d"
+          },
+          "dataSubscriptionSpec": {
+            "subscriptions": [
+              {
+                "subscriptionId": "SPY:bars:1d",
+                "symbol": "SPY",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "260 D",
+                "realtimeRequired": true,
+                "metadata": {
+                  "source": "execution_profile"
+                }
+              }
+            ]
+          },
+          "runtimeSpecs": {
+            "riskSpec": {},
+            "eeSpec": {},
+            "orderSpec": {}
+          },
+          "simulationSpec": {},
+          "metricsSpec": {},
+          "tradePlan": {},
+          "runtimeBindings": {},
+          "uiLayout": {
+            "nodes": {
+              "daily_bars": {
+                "x": -16.80158781010124,
+                "y": 7.564367400407598
+              },
+              "account_positions": {
+                "x": -4.233840081536499,
+                "y": 318.8633063200415
+              },
+              "signal_guardrails": {
+                "x": 692.43418955285,
+                "y": 246.9855451170929
+              },
+              "swing_signal_rules": {
+                "x": 676.9819992795708,
+                "y": 19.41313493614806
+              },
+              "indicator_pack": {
+                "x": 308.40020700137745,
+                "y": 22.028909765814163
+              },
+              "market_quote": {
+                "x": -4.863306320041545,
+                "y": 190.69033966640598
+              },
+              "trade_signal_batch": {
+                "x": 1013.7874860679838,
+                "y": 244.86177937190513
+              }
+            }
+          },
+          "origin": {
+            "sourceType": "manual",
+            "presetId": null,
+            "presetVersion": null,
+            "presetName": null,
+            "agentId": null
+          },
+          "packageBinding": {
+            "packageKey": null,
+            "versionLabel": null
           },
           "nodes": [
             {
@@ -158866,13 +159497,13 @@
               "fromNodeId": "indicator_pack",
               "toNodeId": "swing_signal_rules",
               "toInputKey": "features",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "swing_signal_rules",
               "toNodeId": "signal_guardrails",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             },
             {
               "fromNodeId": "market_quote",
@@ -158890,7 +159521,7 @@
               "fromNodeId": "signal_guardrails",
               "toNodeId": "trade_signal_batch",
               "toInputKey": "decision",
-              "fromPath": "$.data"
+              "fromPath": "$"
             }
           ],
           "outputNodeId": "trade_signal_batch",
@@ -184295,5 +184926,5 @@
       "specDeployments": []
     }
   ],
-  "updatedAt": "2026-05-19T09:58:08.912672+00:00"
+  "updatedAt": "2026-05-25T05:26:20.374340+00:00"
 }

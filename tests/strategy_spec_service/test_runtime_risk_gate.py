@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -126,12 +128,53 @@ class _FakeMarketDataClient:
         )
 
 
+class _SlowHistoricalMarketDataClient:
+    async def fetch_historical(self, **_kwargs):
+        await asyncio.sleep(0.05)
+        return SimpleNamespace(items=[])
+
+
+class _BrokenHistoricalMarketDataClient:
+    async def fetch_historical(self, **_kwargs):
+        raise RuntimeError("boom")
+
+
 def _bundle_stub() -> SimpleNamespace:
     return SimpleNamespace(
         normalized_spec=SimpleNamespace(
             risk_management_spec=SimpleNamespace(strategy_rules=[]),
         )
     )
+
+
+@pytest.mark.asyncio
+async def test_load_cached_history_snapshot_logs_warning_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("src.strategy_spec_service.service._MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS", 0.01)
+    service = StrategySpecService(market_data_client=_SlowHistoricalMarketDataClient())
+
+    with caplog.at_level(logging.WARNING, logger="src.strategy_spec_service.service"):
+        result = await service._load_cached_history_snapshot({"symbol": "MNQ", "timeframe": "5m"})
+
+    assert result is None
+    assert "Timed out loading cached historical bars for MNQ 5m after 0.01s" in caplog.text
+    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_load_cached_history_snapshot_logs_exception_on_unexpected_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    service = StrategySpecService(market_data_client=_BrokenHistoricalMarketDataClient())
+
+    with caplog.at_level(logging.ERROR, logger="src.strategy_spec_service.service"):
+        result = await service._load_cached_history_snapshot({"symbol": "MNQ", "timeframe": "5m"})
+
+    assert result is None
+    assert "Failed to load cached historical bars for MNQ 5m" in caplog.text
+    assert any(record.exc_info for record in caplog.records if record.levelno >= logging.ERROR)
 
 
 @pytest.mark.asyncio

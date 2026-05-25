@@ -202,12 +202,13 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
     ) -> str:
         await self._ensure_workflow_version_schema()
         existing = await self.fetch_one(
-            "SELECT id, current_version FROM studio_workflow_definitions WHERE workflow_id = ?",
+            "SELECT id, current_version, workflow_json FROM studio_workflow_definitions WHERE workflow_id = ?",
             (workflow.workflow_id,),
         )
         previous_version = int(existing.get("current_version") or 0) if existing else 0
         current_version = previous_version + 1 if record_version or previous_version <= 0 else previous_version
         workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
+        existing_workflow_json = str(existing.get("workflow_json") or "") if existing else ""
         layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
         settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
         if existing:
@@ -254,6 +255,25 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     source_workspace_id,
                 ),
             )
+        if record_version and previous_version > 0:
+            version_row = await self.fetch_one(
+                "SELECT id FROM studio_workflow_versions WHERE workflow_id = ? AND version = ?",
+                (workflow.workflow_id, previous_version),
+            )
+            if version_row is None and existing_workflow_json:
+                await self.execute(
+                    """
+                    INSERT INTO studio_workflow_versions
+                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at)
+                    VALUES (?, ?, ?, ?, NULL, 0, NULL)
+                    """,
+                    (
+                        workflow.workflow_id,
+                        previous_version,
+                        existing_workflow_json,
+                        "baseline",
+                    ),
+                )
         if record_version or previous_version <= 0:
             await self.execute(
                 """

@@ -735,10 +735,10 @@ class StrategyStudioService:
         version_number, _, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
         return detail.model_copy(
             update={
-                "versionNumber": version_number,
-                "syncedToPreset": synced_to_preset,
-                "syncedToPresetAt": synced_to_preset_at,
-                "isLatestVersion": True,
+                "version_number": version_number,
+                "synced_to_preset": synced_to_preset,
+                "synced_to_preset_at": synced_to_preset_at,
+                "is_latest_version": True,
             }
         )
 
@@ -752,18 +752,18 @@ class StrategyStudioService:
             if version != 1:
                 raise KeyError(workflow_id)
             return current_detail.model_copy(
-                update={"versionNumber": 1, "syncedToPreset": False, "syncedToPresetAt": None, "isLatestVersion": True}
+                update={"version_number": 1, "synced_to_preset": False, "synced_to_preset_at": None, "is_latest_version": True}
             )
         workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_workflow_version(workflow_id, version)
         current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
         return current_detail.model_copy(
             update={
                 "workflow": workflow,
-                "versionNumber": version,
-                "syncedToPreset": synced_to_preset,
-                "syncedToPresetAt": synced_to_preset_at,
-                "isLatestVersion": current_version == version,
-                "updatedAt": updated_at,
+                "version_number": version,
+                "synced_to_preset": synced_to_preset,
+                "synced_to_preset_at": synced_to_preset_at,
+                "is_latest_version": current_version == version,
+                "updated_at": updated_at,
             }
         )
 
