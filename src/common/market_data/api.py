@@ -189,10 +189,12 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     local_symbol: str | None = Field(None)
     enable_dom: bool = Field(True)
     enable_ticker: bool = Field(True)
+    enable_latest_price: bool = Field(False)
     enable_bars: bool = Field(True)
     depth_rows: int | None = Field(None, ge=1)
     dom_channel: str | None = Field(None)
     ticker_channel: str | None = Field(None)
+    latest_price_channel: str | None = Field(None)
     bar_channel: str | None = Field(None)
     dom_throttle_seconds: float | None = Field(None, ge=0)
     ticker_throttle_seconds: float | None = Field(None, ge=0)
@@ -219,10 +221,12 @@ class MarketDataSubscriptionStartRequest(BaseModel):
             "local_symbol",
             "enable_dom",
             "enable_ticker",
+            "enable_latest_price",
             "enable_bars",
             "depth_rows",
             "dom_channel",
             "ticker_channel",
+            "latest_price_channel",
             "bar_channel",
             "dom_throttle_seconds",
             "ticker_throttle_seconds",
@@ -269,12 +273,14 @@ class MarketDataSubscriptionResponse(BaseModel):
     symbol_state: MarketDataSymbolState | None = Field(None)
     enable_dom: bool | None = Field(None)
     enable_ticker: bool | None = Field(None)
+    enable_latest_price: bool | None = Field(None)
     enable_bars: bool | None = Field(None)
     streams: dict[str, Any] | None = Field(None)
     metadata: dict[str, Any] = Field(default_factory=dict)
     subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
+    latest_price_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     stop_allowed: bool = Field(True)
 
@@ -296,6 +302,10 @@ class MarketDataSubscriptionResponse(BaseModel):
                 if not token:
                     return None
                 mapping = {
+                    "latest_price": "latest_price",
+                    "latest-price": "latest_price",
+                    "market.price.latest": "latest_price",
+                    "market_price_latest": "latest_price",
                     "latest_ticker": "ticker",
                     "ticker": "ticker",
                     "tickers": "ticker",
@@ -360,23 +370,32 @@ class MarketDataSubscriptionResponse(BaseModel):
             subscribers_value = data.get("subscribers")
             dom_subscribers = data.get("dom_subscribers")
             ticker_subscribers = data.get("ticker_subscribers")
+            latest_price_subscribers = data.get("latest_price_subscribers")
             bar_subscribers = data.get("bar_subscribers")
 
             if not dom_subscribers and subscribers_value:
                 dom_subscribers = _filter_by_stream(subscribers_value, "dom")
             if not ticker_subscribers and subscribers_value:
                 ticker_subscribers = _filter_by_stream(subscribers_value, "ticker")
+            if not latest_price_subscribers and subscribers_value:
+                latest_price_subscribers = _filter_by_stream(
+                    subscribers_value, "latest_price"
+                )
             if not bar_subscribers and subscribers_value:
                 bar_subscribers = _filter_by_stream(subscribers_value, "bars")
 
             dom_subscribers = _finalize_subscribers(dom_subscribers, "dom")
             ticker_subscribers = _finalize_subscribers(ticker_subscribers, "ticker")
+            latest_price_subscribers = _finalize_subscribers(
+                latest_price_subscribers, "latest_price"
+            )
             bar_subscribers = _finalize_subscribers(bar_subscribers, "bars")
 
             if not subscribers_value:
                 combined_subscribers = (
                     list(dom_subscribers)
                     + list(ticker_subscribers)
+                    + list(latest_price_subscribers)
                     + list(bar_subscribers)
                 )
                 data["subscribers"] = combined_subscribers
@@ -387,6 +406,7 @@ class MarketDataSubscriptionResponse(BaseModel):
 
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
+            data["latest_price_subscribers"] = latest_price_subscribers
             data["bar_subscribers"] = bar_subscribers
 
             if not isinstance(data.get("stop_allowed"), bool):
@@ -407,12 +427,19 @@ class MarketDataSubscriptionStopRequest(BaseModel):
     source: str = Field(..., min_length=1)
     enable_dom: bool | None = Field(None)
     enable_ticker: bool | None = Field(None)
+    enable_latest_price: bool | None = Field(None)
     enable_bars: bool | None = Field(None)
 
     @model_validator(mode="after")
     def _validate_payload(self) -> "MarketDataSubscriptionStopRequest":
         if not any(
-            flag is False for flag in (self.enable_dom, self.enable_ticker, self.enable_bars)
+            flag is False
+            for flag in (
+                self.enable_dom,
+                self.enable_ticker,
+                self.enable_latest_price,
+                self.enable_bars,
+            )
         ):
             raise ValueError(
                 "At least one enable_* flag must be set to False in stop requests"
@@ -431,6 +458,7 @@ class MarketDataSubscriptionStopRequest(BaseModel):
             "source",
             "enable_dom",
             "enable_ticker",
+            "enable_latest_price",
             "enable_bars",
         }
         return self.model_dump(include=allowed_fields, exclude_none=True)
@@ -450,10 +478,12 @@ class MarketDataSubscriptionStatus(BaseModel):
     status: str | None = Field(None)
     enable_dom: bool = Field(False)
     enable_ticker: bool = Field(False)
+    enable_latest_price: bool = Field(False)
     enable_bars: bool = Field(False)
     subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(default_factory=list)
     dom_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(default_factory=list)
     ticker_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(default_factory=list)
+    latest_price_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(default_factory=list)
     bar_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(default_factory=list)
     historical_bars: list[dict[str, Any]] | None = Field(default=None)
 
@@ -463,7 +493,12 @@ class MarketDataSubscriptionStatus(BaseModel):
     ) -> "MarketDataSubscriptionStatus":
         if isinstance(obj, Mapping):
             data = dict(obj)
-            for key in ("enable_dom", "enable_ticker", "enable_bars"):
+            for key in (
+                "enable_dom",
+                "enable_ticker",
+                "enable_latest_price",
+                "enable_bars",
+            ):
                 value = data.get(key)
                 if isinstance(value, bool):
                     continue
@@ -518,6 +553,10 @@ class MarketDataSubscriptionStopResponse(BaseModel):
         return self.subscription.enable_ticker
 
     @property
+    def enable_latest_price(self) -> bool:
+        return self.subscription.enable_latest_price
+
+    @property
     def enable_bars(self) -> bool:
         return self.subscription.enable_bars
 
@@ -532,6 +571,10 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     @property
     def ticker_subscribers(self) -> list[MarketDataSubscriptionStatusSubscriber]:
         return self.subscription.ticker_subscribers
+
+    @property
+    def latest_price_subscribers(self) -> list[MarketDataSubscriptionStatusSubscriber]:
+        return self.subscription.latest_price_subscribers
 
     @property
     def bar_subscribers(self) -> list[MarketDataSubscriptionStatusSubscriber]:
@@ -671,6 +714,7 @@ class MarketDataSubscriptionConfig(BaseModel):
     timeframe: str | None = Field(None)
     enable_dom: bool = Field(False)
     enable_ticker: bool = Field(False)
+    enable_latest_price: bool = Field(False)
     enable_bars: bool = Field(False)
     symbol_state: MarketDataSymbolState | None = Field(
         None,
@@ -683,6 +727,7 @@ class MarketDataSubscriptionConfig(BaseModel):
     )
     dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
+    latest_price_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     streams: dict[str, Any] | None = Field(None)
     features: dict[str, Any] | None = Field(None)
@@ -700,6 +745,7 @@ class MarketDataSubscriptionConfig(BaseModel):
                 for key, field_name in (
                     ("dom", "enable_dom"),
                     ("ticker", "enable_ticker"),
+                    ("latest_price", "enable_latest_price"),
                     ("bars", "enable_bars"),
                 ):
                     if field_name in data:
@@ -732,6 +778,10 @@ class MarketDataSubscriptionConfig(BaseModel):
                 if not token:
                     return None
                 mapping = {
+                    "latest_price": "latest_price",
+                    "latest-price": "latest_price",
+                    "market.price.latest": "latest_price",
+                    "market_price_latest": "latest_price",
                     "latest_ticker": "ticker",
                     "ticker": "ticker",
                     "tickers": "ticker",
@@ -983,47 +1033,6 @@ class MarketDataPriceResponse(BaseModel):
     bid: float | None = Field(None)
     ask: float | None = Field(None)
     metadata: dict[str, Any] | None = Field(None)
-
-    @classmethod
-    def from_ticker(cls, ticker: MarketLatestTickerResponse) -> "MarketDataPriceResponse":
-        price, source = _derive_price_from_ticker(ticker)
-        metadata: dict[str, Any] | None = None
-        if ticker.metadata:
-            metadata = dict(ticker.metadata)
-        else:
-            metadata = {}
-        if not metadata:
-            metadata = None
-        return cls(
-            subscription_id=ticker.subscription_id,
-            symbol=ticker.symbol,
-            price=price,
-            price_source=source,
-            timestamp=ticker.timestamp,
-            bid=ticker.bid,
-            ask=ticker.ask,
-            metadata=metadata,
-        )
-
-
-def _derive_price_from_ticker(
-    ticker: MarketLatestTickerResponse,
-) -> tuple[float | None, str | None]:
-    candidates: list[tuple[float | None, str]] = [
-        (ticker.last, "last"),
-        (ticker.mid_price, "mid"),
-        (ticker.close, "close"),
-    ]
-    for value, source in candidates:
-        if value is not None:
-            return float(value), source
-    if ticker.bid is not None and ticker.ask is not None:
-        return (float(ticker.bid) + float(ticker.ask)) / 2.0, "average"
-    if ticker.bid is not None:
-        return float(ticker.bid), "bid"
-    if ticker.ask is not None:
-        return float(ticker.ask), "ask"
-    return None, None
 
 
 class MarketDataServiceError(RuntimeError):
@@ -1951,11 +1960,34 @@ class MarketDataServiceClient:
         *,
         subscription_id: str | None = None,
     ) -> MarketDataPriceResponse:
-        ticker = await self.fetch_latest_ticker(
-            symbol,
-            subscription_id=subscription_id,
+        normalized_identifier = str(subscription_id or symbol).strip()
+        params: dict[str, Any] = {}
+        if subscription_id is not None:
+            params["subscription_id"] = normalized_identifier
+        else:
+            params["symbol"] = normalized_identifier
+        payload = await self._request(
+            "GET",
+            "/market/price/latest",
+            params=params,
         )
-        return MarketDataPriceResponse.from_ticker(ticker)
+        hints = self._subscription_cache.get(normalized_identifier, {})
+        normalized = self._normalize_snapshot_payload(
+            payload,
+            normalized_identifier,
+            kind="ticker",
+            symbol_hint=hints.get("symbol"),
+            sec_type_hint=hints.get("sec_type"),
+        )
+        if isinstance(normalized, Mapping):
+            cache = self._subscription_cache.setdefault(normalized_identifier, {})
+            symbol_value = normalized.get("symbol")
+            if isinstance(symbol_value, str):
+                cache["symbol"] = symbol_value
+            sec_type_value = normalized.get("sec_type")
+            if isinstance(sec_type_value, str):
+                cache["sec_type"] = sec_type_value
+        return MarketDataPriceResponse.model_validate(normalized)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -2233,6 +2265,10 @@ class MarketDataServiceClient:
         if not token:
             return None
         mapping = {
+            "latest_price": "latest_price",
+            "latest-price": "latest_price",
+            "market.price.latest": "latest_price",
+            "market_price_latest": "latest_price",
             "latest_ticker": "ticker",
             "ticker": "ticker",
             "tickers": "ticker",

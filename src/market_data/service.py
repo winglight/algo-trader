@@ -190,11 +190,12 @@ def _merge_owner_maps(
 
 def _aggregate_feature_flags(
     owners: Mapping[str, SubscriptionFeatureState],
-) -> tuple[bool, bool, bool]:
+) -> tuple[bool, bool, bool, bool]:
     dom_required = any(state.dom > 0 for state in owners.values())
     ticker_required = any(state.ticker > 0 for state in owners.values())
+    latest_price_required = any(state.latest_price > 0 for state in owners.values())
     bars_required = any(state.bars > 0 for state in owners.values())
-    return dom_required, ticker_required, bars_required
+    return dom_required, ticker_required, latest_price_required, bars_required
 
 
 def _collect_stream_subscribers(
@@ -216,11 +217,12 @@ def _collect_stream_subscribers(
                     "source": attachment.source,
                     "subscribed_at": _serialize_datetime(attachment.subscribed_at),
                     "pushed_at": _serialize_datetime(attachment.pushed_at),
-                    "features": {
-                        "dom": bool(attachment.enable_dom),
-                        "ticker": bool(attachment.enable_ticker),
-                        "bars": bool(attachment.enable_bars),
-                    },
+                        "features": {
+                            "dom": bool(attachment.enable_dom),
+                            "ticker": bool(attachment.enable_ticker),
+                            "latest_price": bool(attachment.enable_latest_price),
+                            "bars": bool(attachment.enable_bars),
+                        },
                     "metadata": dict(attachment.metadata),
                 }
             )
@@ -244,11 +246,12 @@ def _collect_stream_subscribers(
             "reference_count": reference_count,
             "subscribed_at": latest_attachment.get("subscribed_at"),
             "pushed_at": latest_attachment.get("pushed_at"),
-            "features": {
-                "dom": bool(state.dom),
-                "ticker": bool(state.ticker),
-                "bars": bool(state.bars),
-            },
+                "features": {
+                    "dom": bool(state.dom),
+                    "ticker": bool(state.ticker),
+                    "latest_price": bool(state.latest_price),
+                    "bars": bool(state.bars),
+                },
             "attachments": stream_attachments,
         }
         if resolved_source:
@@ -289,6 +292,7 @@ def _aggregate_owner_metadata(
     stream_specs = (
         ("bars", "bar_request_id", "enable_bars"),
         ("dom", "dom_request_id", "enable_dom"),
+        ("latest_price", "ticker_request_id", "enable_latest_price"),
         ("ticker", "ticker_request_id", "enable_ticker"),
     )
     config = getattr(handle, "config", None) if handle else None
@@ -636,6 +640,60 @@ def _detect_dom_unsupported(exc: BaseException) -> str | None:
     return None
 
 
+def _derive_latest_price_from_ticker_payload(
+    payload: Mapping[str, Any],
+) -> tuple[float | None, str | None]:
+    candidates: tuple[tuple[str, str], ...] = (
+        ("last", "last"),
+        ("mid_price", "mid"),
+        ("close", "close"),
+        ("bid", "bid"),
+        ("ask", "ask"),
+    )
+    for field, source in candidates:
+        value = payload.get(field)
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            return float(value), source
+    return None, None
+
+
+def _build_latest_price_payload(
+    payload: Mapping[str, Any],
+    *,
+    observed_at: datetime | None = None,
+) -> dict[str, Any]:
+    price, price_source = _derive_latest_price_from_ticker_payload(payload)
+    metadata = payload.get("metadata")
+    metadata_dict = dict(metadata) if isinstance(metadata, Mapping) else None
+    result: dict[str, Any] = {
+        "status": payload.get("status", "ok"),
+        "reason": payload.get("reason"),
+        "subscription_id": payload.get("subscription_id"),
+        "symbol": payload.get("symbol"),
+        "sec_type": payload.get("sec_type"),
+        "exchange": payload.get("exchange"),
+        "currency": payload.get("currency"),
+        "local_symbol": payload.get("local_symbol") or payload.get("localSymbol"),
+        "contract_id": payload.get("contract_id") or payload.get("con_id"),
+        "timestamp": payload.get("timestamp"),
+        "observed_at": (observed_at or datetime.now(UTC)).isoformat(),
+        "price": price,
+        "price_source": price_source,
+        "bid": payload.get("bid"),
+        "ask": payload.get("ask"),
+        "last": payload.get("last"),
+        "close": payload.get("close"),
+        "mid_price": payload.get("mid_price"),
+        "spread": payload.get("spread"),
+        "open": payload.get("open"),
+        "high": payload.get("high"),
+        "low": payload.get("low"),
+        "volume": payload.get("volume"),
+        "metadata": metadata_dict,
+    }
+    return result
+
+
 def _normalise_error_text(value: Any) -> str:
     """Return a lowercase representation of an error message."""
 
@@ -903,6 +961,7 @@ class _OwnerAttachment:
     owner_id: str
     enable_dom: bool
     enable_ticker: bool
+    enable_latest_price: bool
     enable_bars: bool
     metadata: dict[str, Any]
     name: str
@@ -915,6 +974,7 @@ class _OwnerAttachment:
             owner_id=self.owner_id,
             enable_dom=self.enable_dom,
             enable_ticker=self.enable_ticker,
+            enable_latest_price=self.enable_latest_price,
             enable_bars=self.enable_bars,
             metadata=dict(self.metadata),
             name=self.name,
@@ -943,13 +1003,20 @@ class _OwnerAttachment:
             features.append("dom")
         if self.enable_ticker:
             features.append("ticker")
+        if self.enable_latest_price:
+            features.append("latest_price")
         if self.enable_bars:
             features.append("bars")
         return frozenset(features)
 
     @property
     def has_active_features(self) -> bool:
-        return bool(self.enable_dom or self.enable_ticker or self.enable_bars)
+        return bool(
+            self.enable_dom
+            or self.enable_ticker
+            or self.enable_latest_price
+            or self.enable_bars
+        )
 
     def disable_features(self, streams: Iterable[str]) -> bool:
         """Disable the specified feature streams on this attachment.
@@ -971,6 +1038,9 @@ class _OwnerAttachment:
             elif normalised == "ticker" and self.enable_ticker:
                 self.enable_ticker = False
                 updated = True
+            elif normalised == "latest_price" and self.enable_latest_price:
+                self.enable_latest_price = False
+                updated = True
             elif normalised == "bars" and self.enable_bars:
                 self.enable_bars = False
                 updated = True
@@ -983,6 +1053,7 @@ class SubscriptionFeatureState:
 
     dom: int = 0
     ticker: int = 0
+    latest_price: int = 0
     bars: int = 0
     _references: list[_OwnerAttachment] = field(default_factory=list)
 
@@ -991,6 +1062,7 @@ class SubscriptionFeatureState:
             return (
                 self.dom == other.dom
                 and self.ticker == other.ticker
+                and self.latest_price == other.latest_price
                 and self.bars == other.bars
                 and self._references == other._references
             )
@@ -1039,6 +1111,7 @@ class SubscriptionFeatureState:
                 owner_id=owner_id,
                 enable_dom=bool(config.enable_dom),
                 enable_ticker=bool(config.enable_ticker),
+                enable_latest_price=bool(getattr(config, "enable_latest_price", False)),
                 enable_bars=bool(config.enable_bars),
                 metadata=metadata_mapping,
                 name=name,
@@ -1050,15 +1123,19 @@ class SubscriptionFeatureState:
                 self.dom += 1
             if attachment.enable_ticker:
                 self.ticker += 1
+            if attachment.enable_latest_price:
+                self.latest_price += 1
             if attachment.enable_bars:
                 self.bars += 1
         else:
             existing = self._references[target_index]
             prev_dom = existing.enable_dom
             prev_ticker = existing.enable_ticker
+            prev_latest_price = existing.enable_latest_price
             prev_bars = existing.enable_bars
             new_dom = bool(config.enable_dom)
             new_ticker = bool(config.enable_ticker)
+            new_latest_price = bool(getattr(config, "enable_latest_price", False))
             new_bars = bool(config.enable_bars)
             if new_dom != prev_dom:
                 if new_dom:
@@ -1070,6 +1147,11 @@ class SubscriptionFeatureState:
                     self.ticker += 1
                 elif self.ticker > 0:
                     self.ticker -= 1
+            if new_latest_price != prev_latest_price:
+                if new_latest_price:
+                    self.latest_price += 1
+                elif self.latest_price > 0:
+                    self.latest_price -= 1
             if new_bars != prev_bars:
                 if new_bars:
                     self.bars += 1
@@ -1077,6 +1159,7 @@ class SubscriptionFeatureState:
                     self.bars -= 1
             existing.enable_dom = new_dom
             existing.enable_ticker = new_ticker
+            existing.enable_latest_price = new_latest_price
             existing.enable_bars = new_bars
             existing.metadata = metadata_mapping
             existing.name = name
@@ -1101,6 +1184,8 @@ class SubscriptionFeatureState:
             self.dom -= 1
         if attachment.enable_ticker and self.ticker > 0:
             self.ticker -= 1
+        if attachment.enable_latest_price and self.latest_price > 0:
+            self.latest_price -= 1
         if attachment.enable_bars and self.bars > 0:
             self.bars -= 1
         return attachment
@@ -1121,7 +1206,11 @@ class SubscriptionFeatureState:
             for token in (_normalise_string(stream) or "" for stream in streams)
             if token
         }
-        features = {key for key in ("dom", "ticker", "bars") if key in normalised_streams}
+        features = {
+            key
+            for key in ("dom", "ticker", "latest_price", "bars")
+            if key in normalised_streams
+        }
         if not features:
             return False
 
@@ -1149,6 +1238,12 @@ class SubscriptionFeatureState:
             self.dom -= 1
         if "ticker" in before_features and not attachment.enable_ticker and self.ticker > 0:
             self.ticker -= 1
+        if (
+            "latest_price" in before_features
+            and not attachment.enable_latest_price
+            and self.latest_price > 0
+        ):
+            self.latest_price -= 1
         if "bars" in before_features and not attachment.enable_bars and self.bars > 0:
             self.bars -= 1
 
@@ -1165,11 +1260,18 @@ class SubscriptionFeatureState:
                 self.dom += 1
             if clone.enable_ticker:
                 self.ticker += 1
+            if clone.enable_latest_price:
+                self.latest_price += 1
             if clone.enable_bars:
                 self.bars += 1
 
     def clone(self) -> "SubscriptionFeatureState":
-        clone = SubscriptionFeatureState(dom=self.dom, ticker=self.ticker, bars=self.bars)
+        clone = SubscriptionFeatureState(
+            dom=self.dom,
+            ticker=self.ticker,
+            latest_price=self.latest_price,
+            bars=self.bars,
+        )
         clone._references = [reference.copy() for reference in self._references]
         return clone
 
@@ -1193,6 +1295,8 @@ class SubscriptionFeatureState:
             if stream_token == "dom" and attachment.enable_dom:
                 attachment.pushed_at = activity_time
             elif stream_token == "ticker" and attachment.enable_ticker:
+                attachment.pushed_at = activity_time
+            elif stream_token == "latest_price" and attachment.enable_latest_price:
                 attachment.pushed_at = activity_time
             elif stream_token == "bars" and attachment.enable_bars:
                 attachment.pushed_at = activity_time
@@ -1269,6 +1373,8 @@ class _SubscriptionHandle:
             features.append("dom")
         if self.config.enable_ticker:
             features.append("ticker")
+        if getattr(self.config, "enable_latest_price", False):
+            features.append("latest_price")
         return features
 
     async def ensure_contract(self) -> Any:
@@ -1322,7 +1428,10 @@ class _SubscriptionHandle:
             )
 
     def ensure_ticker_stream_started(self) -> None:
-        if self.config.enable_ticker and self.ticker_task is None:
+        if (
+            (self.config.enable_ticker or getattr(self.config, "enable_latest_price", False))
+            and self.ticker_task is None
+        ):
             self._mark_stream_started("ticker")
             self.ticker_task = asyncio.create_task(
                 self._run_price_stream(), name=f"md-price-{self.config.subscription_id}"
@@ -2070,6 +2179,7 @@ class MarketDataService:
         self._subscriptions_lock = asyncio.Lock()
         self._state_lock = asyncio.Lock()
         self._latest_dom: dict[str, Mapping[str, Any]] = {}
+        self._latest_ticker: dict[str, Mapping[str, Any]] = {}
         self._latest_price: dict[str, Mapping[str, Any]] = {}
         self._latest_bar: dict[str, Mapping[str, Any]] = {}
         self._historical_bars: dict[str, deque[Mapping[str, Any]]] = {}
@@ -2682,12 +2792,16 @@ class MarketDataService:
             )
             owner_state.add_reference(owner_key, config)
 
-            dom_required, ticker_required, bars_required = _aggregate_feature_flags(
-                baseline_owners
-            )
+            (
+                dom_required,
+                ticker_required,
+                latest_price_required,
+                bars_required,
+            ) = _aggregate_feature_flags(baseline_owners)
             metadata_summary = _aggregate_owner_metadata(existing_handle, baseline_owners)
             config.enable_dom = dom_required
             config.enable_ticker = ticker_required
+            config.enable_latest_price = latest_price_required
             config.enable_bars = bars_required
             config.metadata = metadata_summary or None
 
@@ -2723,7 +2837,13 @@ class MarketDataService:
                     upgrade_features = []
                     if config.enable_dom and not existing_config.enable_dom:
                         upgrade_features.append("dom")
-                    if config.enable_ticker and not existing_config.enable_ticker:
+                    if (
+                        (config.enable_ticker or getattr(config, "enable_latest_price", False))
+                        and not (
+                            existing_config.enable_ticker
+                            or getattr(existing_config, "enable_latest_price", False)
+                        )
+                    ):
                         upgrade_features.append("ticker")
                     if config.enable_bars and not existing_config.enable_bars:
                         upgrade_features.append("bars")
@@ -2841,6 +2961,7 @@ class MarketDataService:
         if replaced_subscription_id and replaced_subscription_id != subscription_id:
             async with self._state_lock:
                 self._latest_dom.pop(replaced_subscription_id, None)
+                self._latest_ticker.pop(replaced_subscription_id, None)
                 self._latest_price.pop(replaced_subscription_id, None)
                 self._latest_bar.pop(replaced_subscription_id, None)
                 self._historical_bars.pop(replaced_subscription_id, None)
@@ -2934,11 +3055,15 @@ class MarketDataService:
                     if passive_owner_state.is_empty:
                         passive_record.owners.pop(owner_key, None)
                     if passive_record.owners:
-                        dom_required, ticker_required, bars_required = (
-                            _aggregate_feature_flags(passive_record.owners)
-                        )
+                        (
+                            dom_required,
+                            ticker_required,
+                            latest_price_required,
+                            bars_required,
+                        ) = _aggregate_feature_flags(passive_record.owners)
                         passive_record.config.enable_dom = dom_required
                         passive_record.config.enable_ticker = ticker_required
+                        passive_record.config.enable_latest_price = latest_price_required
                         passive_record.config.enable_bars = bars_required
                         proxy_handle = SimpleNamespace(
                             config=passive_record.config,
@@ -2953,6 +3078,7 @@ class MarketDataService:
                     else:
                         passive_record.config.enable_dom = False
                         passive_record.config.enable_ticker = False
+                        passive_record.config.enable_latest_price = False
                         passive_record.config.enable_bars = False
                         passive_record.config.metadata = None
                     return
@@ -2979,6 +3105,7 @@ class MarketDataService:
                     self._dom_processors.pop(subscription_id, None)
                     handle.config.enable_dom = False
                     handle.config.enable_ticker = False
+                    handle.config.enable_latest_price = False
                     handle.config.enable_bars = False
                     handle.config.metadata = None
                     self._passive_configs[subscription_id] = _PassiveSubscriptionRecord(
@@ -2988,18 +3115,26 @@ class MarketDataService:
                     handle_to_stop = handle
                     stop_reason = f"owner_release:{owner_key}"
                 else:
-                    dom_required, ticker_required, bars_required = (
-                        _aggregate_feature_flags(owners)
-                    )
+                    (
+                        dom_required,
+                        ticker_required,
+                        latest_price_required,
+                        bars_required,
+                    ) = _aggregate_feature_flags(owners)
                     metadata_summary = _aggregate_owner_metadata(handle, owners)
                     if not bars_required and handle.config.enable_bars:
                         features_to_disable.append("bars")
                     if not dom_required and handle.config.enable_dom:
                         features_to_disable.append("dom")
-                    if not ticker_required and handle.config.enable_ticker:
+                    if (
+                        not ticker_required
+                        and not latest_price_required
+                        and handle.config.enable_ticker
+                    ):
                         features_to_disable.append("ticker")
                     handle.config.enable_dom = dom_required
                     handle.config.enable_ticker = ticker_required
+                    handle.config.enable_latest_price = latest_price_required
                     handle.config.enable_bars = bars_required
                     handle.config.metadata = metadata_summary or None
                     self._subscription_owners[subscription_id] = owners
@@ -3032,11 +3167,15 @@ class MarketDataService:
                 if owner_state.is_empty:
                     passive.owners.pop(owner_key, None)
                 if passive.owners:
-                    dom_required, ticker_required, bars_required = (
-                        _aggregate_feature_flags(passive.owners)
-                    )
+                    (
+                        dom_required,
+                        ticker_required,
+                        latest_price_required,
+                        bars_required,
+                    ) = _aggregate_feature_flags(passive.owners)
                     passive.config.enable_dom = dom_required
                     passive.config.enable_ticker = ticker_required
+                    passive.config.enable_latest_price = latest_price_required
                     passive.config.enable_bars = bars_required
                     proxy_handle = SimpleNamespace(
                         config=passive.config,
@@ -3051,6 +3190,7 @@ class MarketDataService:
                 else:
                     passive.config.enable_dom = False
                     passive.config.enable_ticker = False
+                    passive.config.enable_latest_price = False
                     passive.config.enable_bars = False
                     passive.config.metadata = None
                 return
@@ -3060,6 +3200,7 @@ class MarketDataService:
             await handle_to_stop.stop(reason=stop_reason or "owner_release")
             async with self._state_lock:
                 self._latest_dom.pop(subscription_id, None)
+                self._latest_ticker.pop(subscription_id, None)
                 self._latest_price.pop(subscription_id, None)
                 self._latest_bar.pop(subscription_id, None)
                 self._historical_bars.pop(subscription_id, None)
@@ -3107,7 +3248,7 @@ class MarketDataService:
             depth_rows=depth_override,
         )
 
-    async def get_latest_price(
+    async def get_latest_ticker(
         self,
         subscription_id: str,
         *,
@@ -3116,7 +3257,7 @@ class MarketDataService:
     ) -> Mapping[str, Any] | None:
         if not force_refresh:
             async with self._state_lock:
-                return self._latest_price.get(subscription_id)
+                return self._latest_ticker.get(subscription_id)
 
         config, is_active = await self._get_subscription_config(subscription_id)
         if config is None or not config.symbol:
@@ -3136,6 +3277,26 @@ class MarketDataService:
             local_symbol=config.local_symbol,
             snapshot=snapshot_flag,
         )
+
+    async def get_latest_price(
+        self,
+        subscription_id: str,
+        *,
+        force_refresh: bool = False,
+        snapshot: bool | None = None,
+    ) -> Mapping[str, Any] | None:
+        if not force_refresh:
+            async with self._state_lock:
+                return self._latest_price.get(subscription_id)
+
+        await self.get_latest_ticker(
+            subscription_id,
+            force_refresh=True,
+            snapshot=snapshot,
+        )
+        async with self._state_lock:
+            payload = self._latest_price.get(subscription_id)
+            return dict(payload) if payload is not None else None
 
     async def get_latest_bar(
         self,
@@ -3376,13 +3537,13 @@ class MarketDataService:
                 currency=currency,
                 local_symbol=local_symbol,
                 require_active=False,
-                required_capability="ticker",
+                required_capability="latest_price",
             )
         except SymbolSubscriptionNotFoundError:
             pass
 
         if config is not None and not ensure_snapshot:
-            return await self.get_latest_price(
+            return await self.get_latest_ticker(
                 config.subscription_id,
                 force_refresh=False,
                 snapshot=snapshot,
@@ -3404,6 +3565,61 @@ class MarketDataService:
             local_symbol=local_symbol,
             snapshot=snapshot,
         )
+
+    async def get_latest_price_by_symbol(
+        self,
+        symbol: str,
+        *,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
+        ensure_snapshot: bool = True,
+        snapshot: bool = True,
+    ) -> Mapping[str, Any] | None:
+        config: MarketDataSubscription | None = None
+        try:
+            config, _is_active = await self._resolve_subscription(
+                symbol,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                local_symbol=local_symbol,
+                require_active=False,
+                required_capability="latest_price",
+            )
+        except SymbolSubscriptionNotFoundError:
+            config = None
+
+        if config is not None and not ensure_snapshot:
+            return await self.get_latest_price(
+                config.subscription_id,
+                force_refresh=False,
+                snapshot=snapshot,
+            )
+        if not ensure_snapshot:
+            return None
+        if not symbol:
+            raise RealTimeDataUnavailableError(
+                "Symbol is required to fetch latest price data",
+                reason="symbol_missing",
+            )
+        ticker = await self.get_latest_ticker_by_symbol(
+            symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            ensure_snapshot=True,
+            snapshot=snapshot,
+        )
+        if ticker is None:
+            return None
+        if config is not None:
+            async with self._state_lock:
+                payload = self._latest_price.get(config.subscription_id)
+                return dict(payload) if payload is not None else _build_latest_price_payload(ticker)
+        return _build_latest_price_payload(ticker)
 
     async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
         async with self._subscriptions_lock:
@@ -4267,10 +4483,19 @@ class MarketDataService:
         if not self._should_publish(handle, "ticker", throttle):
             return
         payload = self._serialize_price_tick(handle, tick)
+        latest_price_payload = _build_latest_price_payload(payload, observed_at=datetime.now(UTC))
         async with self._state_lock:
-            self._latest_price[handle.config.subscription_id] = payload
-        await self._publish(handle.config.ticker_channel_name(self.settings), payload)
-        await self._mark_stream_push(handle.config.subscription_id, "ticker")
+            self._latest_ticker[handle.config.subscription_id] = payload
+            self._latest_price[handle.config.subscription_id] = latest_price_payload
+        if handle.config.enable_ticker:
+            await self._publish(handle.config.ticker_channel_name(self.settings), payload)
+            await self._mark_stream_push(handle.config.subscription_id, "ticker")
+        if getattr(handle.config, "enable_latest_price", False):
+            await self._publish(
+                handle.config.latest_price_channel_name(self.settings),
+                latest_price_payload,
+            )
+            await self._mark_stream_push(handle.config.subscription_id, "latest_price")
 
     def _resolve_bar_history_limit(self, config: MarketDataSubscription) -> int | None:
         limit = int(getattr(self.settings, "max_in_memory_bars", 0) or 0)
@@ -4388,6 +4613,7 @@ class MarketDataService:
                 "bars": "enable_bars",
                 "dom": "enable_dom",
                 "ticker": "enable_ticker",
+                "latest_price": "enable_latest_price",
             }
             capability_attr = capability_map.get(capability_key)
             if capability_attr is None:
@@ -5038,8 +5264,13 @@ class MarketDataService:
                 kind="ticker",
                 reason="market_closed",
             )
+            latest_price_placeholder = _build_latest_price_payload(
+                placeholder,
+                observed_at=datetime.now(UTC),
+            )
             async with self._state_lock:
-                self._latest_price[snapshot_config.subscription_id] = dict(placeholder)
+                self._latest_ticker[snapshot_config.subscription_id] = dict(placeholder)
+                self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
             if not is_active:
                 await self._store_passive_config(snapshot_config)
             return placeholder
@@ -5088,8 +5319,13 @@ class MarketDataService:
                     kind="ticker",
                     reason="ib_unavailable",
                 )
+                latest_price_placeholder = _build_latest_price_payload(
+                    placeholder,
+                    observed_at=datetime.now(UTC),
+                )
                 async with self._state_lock:
                     self._latest_ticker[snapshot_config.subscription_id] = dict(placeholder)
+                    self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
                 if not is_active:
                     await self._store_passive_config(snapshot_config)
                 return placeholder
@@ -5178,8 +5414,13 @@ class MarketDataService:
                 kind="ticker",
                 reason="ib_no_data",
             )
+            latest_price_placeholder = _build_latest_price_payload(
+                placeholder,
+                observed_at=datetime.now(UTC),
+            )
             async with self._state_lock:
-                self._latest_price[snapshot_config.subscription_id] = dict(placeholder)
+                self._latest_ticker[snapshot_config.subscription_id] = dict(placeholder)
+                self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
             if not is_active:
                 await self._store_passive_config(snapshot_config)
             return placeholder
@@ -5188,8 +5429,17 @@ class MarketDataService:
             _SubscriptionHandle(self, snapshot_config, contract),
             tick,
         )
+        latest_price_payload = _build_latest_price_payload(
+            payload,
+            observed_at=datetime.now(UTC),
+        )
         async with self._state_lock:
-            self._latest_price[snapshot_config.subscription_id] = payload
+            self._latest_ticker[snapshot_config.subscription_id] = payload
+            self._latest_price[snapshot_config.subscription_id] = latest_price_payload
+        await self._publish(
+            snapshot_config.latest_price_channel_name(self.settings),
+            latest_price_payload,
+        )
         if not is_active:
             await self._store_passive_config(snapshot_config)
         return payload
@@ -6106,7 +6356,7 @@ class MarketDataService:
         while True:
             async with self._state_lock:
                 if payload_kind == "ticker":
-                    payload = self._latest_price.get(subscription_id)
+                    payload = self._latest_ticker.get(subscription_id)
                 elif payload_kind == "dom":
                     payload = self._latest_dom.get(subscription_id)
                 elif payload_kind == "bars":
@@ -6276,6 +6526,7 @@ class MarketDataService:
             async with self._state_lock:
                 for key in stale:
                     self._latest_dom.pop(key, None)
+                    self._latest_ticker.pop(key, None)
                     self._latest_price.pop(key, None)
                     self._latest_bar.pop(key, None)
                     self._historical_bars.pop(key, None)

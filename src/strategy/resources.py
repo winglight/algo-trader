@@ -7649,6 +7649,8 @@ def _normalise_stream_name(value: object) -> str | None:
         return "dom"
     if text in {"ticker", "tick", "ticks"}:
         return "ticker"
+    if text in {"latest_price", "latest-price", "price", "quote", "quotes"}:
+        return "latest_price"
     if text in {"news", "news_signal", "news_trade_signal", "trade_signal"}:
         return "news_signal"
     return None
@@ -7731,11 +7733,15 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
     if getattr(strategy, "use_ticker_stream", False) or getattr(
         strategy, "requires_ticker_stream", False
     ):
-        inferred.add("ticker")
+        inferred.add("latest_price")
 
     ticker_channel = getattr(strategy, "ticker_channel", None)
     if ticker_channel:
-        inferred.add("ticker")
+        channel_token = str(ticker_channel).strip().lower()
+        if "price.latest" in channel_token or "latest_price" in channel_token:
+            inferred.add("latest_price")
+        else:
+            inferred.add("ticker")
 
     dom_channel = getattr(strategy, "dom_channel", None)
     if dom_channel:
@@ -7746,6 +7752,8 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
         lowered = data_channel.lower()
         if "dom" in lowered:
             inferred.add("dom")
+        elif "price.latest" in lowered or "latest_price" in lowered:
+            inferred.add("latest_price")
         elif "ticker" in lowered:
             inferred.add("ticker")
         elif "bar" in lowered or "candle" in lowered:
@@ -7831,9 +7839,14 @@ def _resolve_strategy_channels(
         text = value.strip()
         if not text:
             continue
-        hints[stream] = _apply_channel_rules(
+        resolved_stream = stream
+        if attr == "ticker_channel":
+            lowered = text.lower()
+            if "price.latest" in lowered or "latest_price" in lowered:
+                resolved_stream = "latest_price"
+        hints[resolved_stream] = _apply_channel_rules(
             text,
-            include_symbol=(stream != "bar"),
+            include_symbol=(resolved_stream != "bar"),
         )
 
     data_layer_channel = getattr(strategy, "data_layer_channel", None)

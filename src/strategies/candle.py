@@ -170,7 +170,7 @@ class CandleSubscriptionStrategy(BaseStrategy):
     history_retry_attempts: int = 3
     history_retry_delay: float = 2.0
     history_retry_backoff: float = 2.0
-    ticker_channel: str = "market.ticker"
+    ticker_channel: str = "market.price.latest"
     redis_channel_prefix: str | None = None
     data_layer_channel: str = "market.bar"
     cooldown_seconds: float = 15.0

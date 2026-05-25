@@ -263,7 +263,7 @@ def _default_runtime_profiles() -> list[StrategySpecRuntimeProfile]:
             supportedNodeTypes=[],
             supportedOrderModes=["paper", "live", "simulation"],
             supportedRiskSpecTypes=["strategy_rules", "asset_rules", "global_rules"],
-            supportedMarketStreams=["bars", "ticker", "dom", "news", "calendar", "custom"],
+            supportedMarketStreams=["bars", "ticker", "latest_price", "dom", "news", "calendar", "custom"],
         ),
         StrategySpecRuntimeProfile(
             profileKey="algo-trader-local-default",
@@ -1760,7 +1760,7 @@ class StrategyStudioService:
                 elif node.type == "source.market_quote":
                     append_subscription(
                         symbol=node.config.get("symbol") or workflow.execution_profile.symbol,
-                        stream="ticker",
+                        stream="latest_price",
                         timeframe=None,
                         history_lookback=_coerce_non_empty_str(node.config.get("historyLookback"))
                         or workflow.execution_profile.duration,
@@ -1900,8 +1900,8 @@ class StrategyStudioService:
                         maxItems=2000,
                     ),
                     RealtimeCacheRuleSpec(
-                        stream="ticker",
-                        keyTemplate="md:ticker:{symbol}",
+                        stream="latest_price",
+                        keyTemplate="md:latest_price:{symbol}",
                         ttlSeconds=300,
                     ),
                     RealtimeCacheRuleSpec(
@@ -1944,9 +1944,11 @@ class StrategyStudioService:
                         "marketDataCacheKeyPrefix": "md",
                         "barsTopicTemplate": "md.bar.{symbol}.{timeframe}",
                         "tickerTopicTemplate": "md.ticker.{symbol}",
+                        "latestPriceTopicTemplate": "md.latest_price.{symbol}",
                         "domTopicTemplate": "md.dom.{symbol}",
                         "barsCacheKeyTemplate": "md:bars:{symbol}:{timeframe}",
                         "tickerCacheKeyTemplate": "md:ticker:{symbol}",
+                        "latestPriceCacheKeyTemplate": "md:latest_price:{symbol}",
                         "domCacheKeyTemplate": "md:dom:{symbol}",
                     }
                 )

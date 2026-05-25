@@ -2645,7 +2645,7 @@ class MarketDataSubscriptionConfig(BaseModel):
 
 
 class MarketDataPriceResponse(BaseModel):
-    """Simplified price response derived from the latest ticker snapshot."""
+    """Simplified price response returned by the market data latest-price feed."""
 
     subscription_id: str = Field(..., description="Subscription identifier")
     symbol: str = Field(..., description="Instrument symbol")
@@ -2661,47 +2661,6 @@ class MarketDataPriceResponse(BaseModel):
     metadata: dict[str, Any] | None = Field(
         None, description="Additional metadata supplied by the market data service"
     )
-
-    @classmethod
-    def from_ticker(cls, ticker: MarketLatestTickerResponse) -> "MarketDataPriceResponse":
-        price, source = _derive_price_from_ticker(ticker)
-        metadata: dict[str, Any] | None = None
-        if ticker.metadata:
-            metadata = dict(ticker.metadata)
-        else:
-            metadata = {}
-        if not metadata:
-            metadata = None
-        return cls(
-            subscription_id=ticker.subscription_id,
-            symbol=ticker.symbol,
-            price=price,
-            price_source=source,
-            timestamp=ticker.timestamp,
-            bid=ticker.bid,
-            ask=ticker.ask,
-            metadata=metadata,
-        )
-
-
-def _derive_price_from_ticker(
-    ticker: MarketLatestTickerResponse,
-) -> tuple[float | None, str | None]:
-    candidates: list[tuple[float | None, str]] = [
-        (ticker.last, "last"),
-        (ticker.mid_price, "mid"),
-        (ticker.close, "close"),
-    ]
-    for value, source in candidates:
-        if value is not None:
-            return float(value), source
-    if ticker.bid is not None and ticker.ask is not None:
-        return (float(ticker.bid) + float(ticker.ask)) / 2.0, "average"
-    if ticker.bid is not None:
-        return float(ticker.bid), "bid"
-    if ticker.ask is not None:
-        return float(ticker.ask), "ask"
-    return None, None
 
 
 class MarketDataServiceError(RuntimeError):
@@ -3566,11 +3525,34 @@ class MarketDataServiceClient:
         *,
         subscription_id: str | None = None,
     ) -> MarketDataPriceResponse:
-        ticker = await self.fetch_latest_ticker(
-            symbol,
-            subscription_id=subscription_id,
+        normalized_identifier = str(subscription_id or symbol).strip()
+        params: dict[str, Any] = {}
+        if subscription_id is not None:
+            params["subscription_id"] = normalized_identifier
+        else:
+            params["symbol"] = normalized_identifier
+        payload = await self._request(
+            "GET",
+            "/market/price/latest",
+            params=params,
         )
-        return MarketDataPriceResponse.from_ticker(ticker)
+        hints = self._subscription_cache.get(normalized_identifier, {})
+        normalized = self._normalize_snapshot_payload(
+            payload,
+            normalized_identifier,
+            kind="ticker",
+            symbol_hint=hints.get("symbol"),
+            sec_type_hint=hints.get("sec_type"),
+        )
+        if isinstance(normalized, Mapping):
+            cache = self._subscription_cache.setdefault(normalized_identifier, {})
+            symbol_value = normalized.get("symbol")
+            if isinstance(symbol_value, str):
+                cache["symbol"] = symbol_value
+            sec_type_value = normalized.get("sec_type")
+            if isinstance(sec_type_value, str):
+                cache["sec_type"] = sec_type_value
+        return MarketDataPriceResponse.model_validate(normalized)
 
     async def _ensure_client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()

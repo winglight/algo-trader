@@ -65,6 +65,7 @@ class RiskServiceSettings:
     market_data_channel_prefix: str | None = ""
     market_data_dom_channel: str | None = "market.dom"
     market_data_ticker_channel: str | None = "market.ticker"
+    market_data_latest_price_channel: str | None = "market.price.latest"
     market_data_ticker_pattern_enabled: bool = True
     market_data_bar_channel: str | None = "market.bar"
     market_data_rest_base_url: str | None = "http://127.0.0.1:8102"
@@ -385,6 +386,10 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         env_map.get("MARKET_DATA_REDIS_TICKER_CHANNEL"),
         default=defaults.market_data_ticker_channel,
     )
+    market_data_latest_price_channel = _resolve_optional_str(
+        env_map.get("MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL"),
+        default=defaults.market_data_latest_price_channel,
+    )
     market_data_ticker_pattern_enabled = _coerce_bool(
         env_map.get("RISK_MARKET_DATA_TICKER_PATTERN_ENABLED"),
         default=defaults.market_data_ticker_pattern_enabled,
@@ -585,6 +590,7 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_dom_channel=market_data_dom_channel,
         market_data_ticker_channel=market_data_ticker_channel,
+        market_data_latest_price_channel=market_data_latest_price_channel,
         market_data_ticker_pattern_enabled=market_data_ticker_pattern_enabled,
         market_data_bar_channel=market_data_bar_channel,
         market_data_rest_base_url=market_data_rest_base_url,

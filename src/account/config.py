@@ -69,6 +69,7 @@ class AccountServiceSettings:
     market_data_owner_id: str | None = "account-service"
     market_data_channel_prefix: str | None = ""
     market_data_ticker_channel: str | None = "market.ticker"
+    market_data_latest_price_channel: str | None = "market.price.latest"
     market_data_ticker_throttle_seconds: float | None = 1.0
     service_discovery_enabled: bool = True
     service_discovery_registry_key: str = "services:registry"
@@ -176,6 +177,9 @@ def load_account_example_defaults() -> dict[str, str]:
     baseline["ACCOUNT_MARKET_DATA_OWNER_ID"] = defaults.market_data_owner_id or ""
     baseline["ACCOUNT_MARKET_DATA_CHANNEL_PREFIX"] = defaults.market_data_channel_prefix or ""
     baseline["ACCOUNT_MARKET_DATA_TICKER_CHANNEL"] = defaults.market_data_ticker_channel or ""
+    baseline["ACCOUNT_MARKET_DATA_LATEST_PRICE_CHANNEL"] = (
+        defaults.market_data_latest_price_channel or ""
+    )
     throttle = defaults.market_data_ticker_throttle_seconds
     baseline["ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"] = "" if throttle is None else throttle
     baseline["ACCOUNT_SERVICE_DISCOVERY_ENABLED"] = defaults.service_discovery_enabled
@@ -392,6 +396,11 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
     )
     if market_data_ticker_channel is None:
         market_data_ticker_channel = defaults.market_data_ticker_channel
+    market_data_latest_price_channel = _optional_str(
+        env_map.get("ACCOUNT_MARKET_DATA_LATEST_PRICE_CHANNEL")
+    )
+    if market_data_latest_price_channel is None:
+        market_data_latest_price_channel = defaults.market_data_latest_price_channel
 
     market_data_ticker_throttle_seconds = _coerce_optional_float(
         env_map.get("ACCOUNT_MARKET_DATA_TICKER_THROTTLE_SECONDS"),
@@ -483,6 +492,7 @@ def load_account_settings(env: Mapping[str, object] | None = None) -> AccountSer
         market_data_owner_id=market_data_owner_id,
         market_data_channel_prefix=market_data_channel_prefix,
         market_data_ticker_channel=market_data_ticker_channel,
+        market_data_latest_price_channel=market_data_latest_price_channel,
         market_data_ticker_throttle_seconds=market_data_ticker_throttle_seconds,
         service_discovery_enabled=service_discovery_enabled,
         service_discovery_registry_key=service_discovery_registry_key,

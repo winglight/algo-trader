@@ -310,7 +310,7 @@ class StrategyStudioSubscriptionTarget(BaseModel):
 
     subscription_id: str | None = Field(default=None, alias="subscriptionId")
     symbol: str
-    stream: Literal["bars", "ticker", "dom", "news", "calendar", "custom"] = "bars"
+    stream: Literal["bars", "ticker", "latest_price", "dom", "news", "calendar", "custom"] = "bars"
     timeframe: str | None = None
     history_lookback: str | None = Field(default=None, alias="historyLookback")
     realtime_required: bool = Field(default=True, alias="realtimeRequired")

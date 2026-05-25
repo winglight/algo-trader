@@ -33,6 +33,7 @@ MARKET_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "MARKET_DATA_REDIS_CHANNEL_PREFIX",
     "MARKET_DATA_REDIS_DOM_CHANNEL",
     "MARKET_DATA_REDIS_TICKER_CHANNEL",
+    "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL",
     "MARKET_DATA_REDIS_BAR_CHANNEL",
 )
 
@@ -94,6 +95,7 @@ _MARKET_DATA_PERSISTENCE_BASELINE: Mapping[str, object] = {
 _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "redis_dom_channel": "market.dom",
     "redis_ticker_channel": "market.ticker",
+    "redis_latest_price_channel": "market.price.latest",
     "redis_bar_channel": "market.bar",
     "redis_channel_prefix": "",
     "redis_bar_cache_cap": 50000,
@@ -171,6 +173,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_REDIS_CHANNEL_PREFIX": "",
         "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
         "MARKET_DATA_REDIS_TICKER_CHANNEL": "market.ticker",
+        "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL": "market.price.latest",
         "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
         "MARKET_DATA_REDIS_DOM_SNAPSHOT_WINDOW": "500",
         "MARKET_DATA_REDIS_CACHE_TTL_SECONDS": "3600",
@@ -601,6 +604,10 @@ def _resolve_market_data_service_settings(
     redis_ticker_channel = env.get(
         "MARKET_DATA_REDIS_TICKER_CHANNEL", defaults["redis_ticker_channel"]
     )
+    redis_latest_price_channel = env.get(
+        "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL",
+        defaults["redis_latest_price_channel"],
+    )
     redis_bar_channel = env.get(
         "MARKET_DATA_REDIS_BAR_CHANNEL", defaults["redis_bar_channel"]
     )
@@ -845,6 +852,7 @@ def _resolve_market_data_service_settings(
     return {
         "redis_dom_channel": redis_dom_channel,
         "redis_ticker_channel": redis_ticker_channel,
+        "redis_latest_price_channel": redis_latest_price_channel,
         "redis_bar_channel": redis_bar_channel,
         "redis_channel_prefix": redis_channel_prefix,
         "redis_bar_cache_cap": redis_bar_cache_cap,
@@ -1217,6 +1225,11 @@ class MarketDataServiceSettings:
             _market_data_service_defaults()["redis_ticker_channel"]
         )
     )
+    redis_latest_price_channel: str = field(
+        default_factory=lambda: str(
+            _market_data_service_defaults()["redis_latest_price_channel"]
+        )
+    )
     redis_bar_channel: str = field(
         default_factory=lambda: str(_market_data_service_defaults()["redis_bar_channel"])
     )
@@ -1487,10 +1500,12 @@ class MarketDataSubscription:
     contract: Any | None = None
     enable_dom: bool = True
     enable_ticker: bool = True
+    enable_latest_price: bool = False
     enable_bars: bool = False
     depth_rows: int | None = None
     dom_channel: str | None = None
     ticker_channel: str | None = None
+    latest_price_channel: str | None = None
     bar_channel: str | None = None
     bar_timeframe: str | None = None
     dom_throttle_seconds: float | None = None
@@ -1555,6 +1570,10 @@ class MarketDataSubscription:
 
     def ticker_channel_name(self, settings: MarketDataServiceSettings) -> str:
         base = self.ticker_channel or settings.redis_ticker_channel
+        return self._channel_name(settings, base)
+
+    def latest_price_channel_name(self, settings: MarketDataServiceSettings) -> str:
+        base = self.latest_price_channel or settings.redis_latest_price_channel
         return self._channel_name(settings, base)
 
     def bar_channel_name(self, settings: MarketDataServiceSettings) -> str:

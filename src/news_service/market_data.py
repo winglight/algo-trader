@@ -94,20 +94,33 @@ class MarketDataClient:
         return {}
 
     async def fetch_latest_price(self, symbol: str) -> dict[str, Any]:
-        ticker = await self.fetch_latest_ticker(symbol)
-        if not ticker:
+        base_url = await self._resolve_base_url()
+        if not base_url:
+            raise MarketDataClientUnavailable("Market data service URL is not configured")
+        async with httpx.AsyncClient(base_url=base_url, timeout=self._timeout) as client:
+            response = await client.get(
+                "/market/price/latest",
+                params={"symbol": symbol},
+            )
+        if response.status_code == 404:
             return {}
-        price, source = _derive_price_from_ticker(ticker)
-        timestamp = _coerce_datetime(ticker.get("timestamp"))
+        if response.status_code >= 400:
+            raise MarketDataClientError(
+                f"Market data service error: {response.status_code} {response.text}"
+            )
+        payload = response.json()
+        if not isinstance(payload, Mapping):
+            return {}
+        timestamp = _coerce_datetime(payload.get("timestamp"))
         return {
-            "symbol": ticker.get("symbol") or symbol,
-            "price": price,
-            "price_source": source,
+            "symbol": payload.get("symbol") or symbol,
+            "price": _coerce_float(payload.get("price")),
+            "price_source": payload.get("price_source"),
             "timestamp": timestamp.isoformat() if timestamp else None,
-            "last": _coerce_float(ticker.get("last")),
-            "bid": _coerce_float(ticker.get("bid")),
-            "ask": _coerce_float(ticker.get("ask")),
-            "raw": dict(ticker),
+            "last": _coerce_float(payload.get("last")),
+            "bid": _coerce_float(payload.get("bid")),
+            "ask": _coerce_float(payload.get("ask")),
+            "raw": dict(payload),
         }
 
     async def fetch_recent_bars(

@@ -36,7 +36,7 @@ class RuntimeScoreFactor(BaseModel):
 
 class MarketEvent(RuntimeEnvelope):
     event_id: str = Field(alias="eventId")
-    type: Literal["bar", "ticker", "dom", "news", "calendar", "custom"]
+    type: Literal["bar", "ticker", "latest_price", "dom", "news", "calendar", "custom"]
     symbol: str
     timeframe: str | None = None
     ts: str

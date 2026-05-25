@@ -3992,7 +3992,7 @@ class RiskService:
         if price is None:
             return None
         now = datetime.now(timezone.utc)
-        return price.best_ticker_price_if_fresh(
+        return price.best_latest_price_if_fresh(
             now=now,
             stale_seconds=self.settings.price_ticker_stale_seconds,
         )
