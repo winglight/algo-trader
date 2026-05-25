@@ -138,7 +138,28 @@ export interface StudioWorkflowDefinition {
 export interface StudioWorkflowDetailResponse {
   workflow: StudioWorkflowDefinition;
   sourceWorkspaceId: string;
+  versionNumber?: number | null;
+  syncedToPreset?: boolean;
+  syncedToPresetAt?: string | null;
+  isLatestVersion?: boolean;
   updatedAt?: string | null;
+}
+
+export interface StudioWorkflowVersionSummary {
+  workflowId: string;
+  version: number;
+  syncedToPreset: boolean;
+  syncedToPresetAt?: string | null;
+  isLatestVersion: boolean;
+  updatedAt?: string | null;
+}
+
+export interface StudioWorkflowVersionListResponse {
+  workflowId: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  items: StudioWorkflowVersionSummary[];
 }
 
 export interface StudioWorkflowValidationIssue {
@@ -710,6 +731,25 @@ export function createWorkflow(payload: {
 export function fetchWorkflowDetail(workflowId: string) {
   return requestJson<StudioWorkflowDetailResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`
+  );
+}
+
+export function fetchWorkflowVersions(
+  workflowId: string,
+  params: { page?: number; pageSize?: number; excludeSynced?: boolean } = {}
+) {
+  return requestJson<StudioWorkflowVersionListResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/versions${buildQuery({
+      page: String(params.page ?? 1),
+      page_size: String(params.pageSize ?? 10),
+      exclude_synced: String(params.excludeSynced ?? true)
+    })}`
+  );
+}
+
+export function fetchWorkflowVersionDetail(workflowId: string, version: number) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(String(version))}`
   );
 }
 

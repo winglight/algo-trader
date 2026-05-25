@@ -233,10 +233,16 @@
 .cardActions,
 .tabRow,
 .metaRow,
-.nodePillRow {
+.nodePillRow,
+.versionPager {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.versionPager {
+  align-items: center;
+  justify-content: space-between;
 }
 
 .inlineForm {
@@ -877,6 +883,26 @@
 
 .workflowSourceModalCard {
   width: min(980px, 100%);
+}
+
+.workflowVersionsModalCard {
+  width: min(720px, 100%);
+}
+
+.versionStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(196, 212, 228, 0.9);
+  background: rgba(247, 251, 255, 0.92);
+  color: var(--text-secondary);
+}
+
+.versionStatus strong {
+  color: var(--text-primary);
 }
 
 @media (max-width: 1600px) {

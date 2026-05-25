@@ -82,6 +82,8 @@ CREATE TABLE IF NOT EXISTS studio_workflow_versions (
     version INT NOT NULL,
     workflow_json LONGTEXT NOT NULL,
     change_note TEXT NULL,
+    synced_to_preset TINYINT(1) NOT NULL DEFAULT 0,
+    synced_to_preset_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by VARCHAR(191) NULL,
     CONSTRAINT uq_studio_workflow_versions_workflow_version UNIQUE KEY (workflow_id, version)

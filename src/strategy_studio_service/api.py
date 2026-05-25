@@ -22,6 +22,7 @@ from .schemas import (
     StrategyStudioWorkflowCreateRequest,
     StrategyStudioWorkflowDetailResponse,
     StrategyStudioWorkflowListResponse,
+    StrategyStudioWorkflowVersionListResponse,
     StrategyStudioWorkflowBindingResolutionResponse,
     StrategyStudioWorkspaceCreateRequest,
     StrategyStudioWorkspaceListResponse,
@@ -248,9 +249,46 @@ async def get_workflow(
     request: Request,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return _get_service(request).get_workflow(workflow_id)
+        return await _get_service(request).get_workflow_detail(workflow_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
+@router.get(
+    "/strategy-studio/workflows/{workflow_id}/versions",
+    response_model=StrategyStudioWorkflowVersionListResponse,
+)
+async def list_workflow_versions(
+    workflow_id: str,
+    request: Request,
+    page: int = 1,
+    page_size: int = 10,
+    exclude_synced: bool = True,
+) -> StrategyStudioWorkflowVersionListResponse:
+    try:
+        return await _get_service(request).list_workflow_versions(
+            workflow_id,
+            page=page,
+            page_size=page_size,
+            exclude_synced=exclude_synced,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
+@router.get(
+    "/strategy-studio/workflows/{workflow_id}/versions/{version}",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def get_workflow_version(
+    workflow_id: str,
+    version: int,
+    request: Request,
+) -> StrategyStudioWorkflowDetailResponse:
+    try:
+        return await _get_service(request).get_workflow_version_detail(workflow_id, version)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
 
 
 @router.get(

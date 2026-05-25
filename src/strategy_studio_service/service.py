@@ -96,6 +96,8 @@ from .schemas import (
     StrategyStudioSubscriptionTarget,
     StrategyStudioWorkflowDefinition,
     StrategyStudioWorkflowNodeRun,
+    StrategyStudioWorkflowVersionListResponse,
+    StrategyStudioWorkflowVersionSummary,
     StrategyStudioWorkflowBindingResolutionResponse,
     StrategyStudioPreset,
     StrategyStudioPresetDetailResponse,
@@ -179,6 +181,15 @@ def _coerce_int(value: Any, *, default: int) -> int:
     if parsed is None:
         return default
     return max(1, int(parsed))
+
+
+def _workflow_version_payload(workflow: StrategyStudioWorkflowDefinition) -> dict[str, Any]:
+    return {
+        "nodes": [node.model_dump(by_alias=True, mode="json") for node in workflow.nodes],
+        "edges": [edge.model_dump(by_alias=True, mode="json") for edge in workflow.edges],
+        "outputNodeId": workflow.output_node_id,
+        "settings": workflow.settings,
+    }
 
 
 def _coerce_bool(value: Any, *, default: bool = False) -> bool:
@@ -717,6 +728,81 @@ class StrategyStudioService:
             updatedAt=(self._workflow_store.updated_at if self._workflow_store is not None else self._workspace_store.updated_at),
         )
 
+    async def get_workflow_detail(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
+        detail = self.get_workflow(workflow_id)
+        if self._workflow_store is None:
+            return detail
+        version_number, _, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
+        return detail.model_copy(
+            update={
+                "versionNumber": version_number,
+                "syncedToPreset": synced_to_preset,
+                "syncedToPresetAt": synced_to_preset_at,
+                "isLatestVersion": True,
+            }
+        )
+
+    async def get_workflow_version_detail(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        current_detail = self.get_workflow(workflow_id)
+        if self._workflow_store is None:
+            if version != 1:
+                raise KeyError(workflow_id)
+            return current_detail.model_copy(
+                update={"versionNumber": 1, "syncedToPreset": False, "syncedToPresetAt": None, "isLatestVersion": True}
+            )
+        workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_workflow_version(workflow_id, version)
+        current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+        return current_detail.model_copy(
+            update={
+                "workflow": workflow,
+                "versionNumber": version,
+                "syncedToPreset": synced_to_preset,
+                "syncedToPresetAt": synced_to_preset_at,
+                "isLatestVersion": current_version == version,
+                "updatedAt": updated_at,
+            }
+        )
+
+    async def list_workflow_versions(
+        self,
+        workflow_id: str,
+        *,
+        page: int = 1,
+        page_size: int = 10,
+        exclude_synced: bool = True,
+    ) -> StrategyStudioWorkflowVersionListResponse:
+        self._find_workflow(workflow_id)
+        if self._workflow_store is None:
+            return StrategyStudioWorkflowVersionListResponse(workflowId=workflow_id, page=page, pageSize=page_size, total=0, items=[])
+        items, total = await self._workflow_store.list_workflow_versions(
+            workflow_id,
+            page=page,
+            page_size=page_size,
+            exclude_synced=exclude_synced,
+        )
+        current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+        normalized_items = [
+            StrategyStudioWorkflowVersionSummary.model_validate(
+                {
+                    **item,
+                    "workflowId": workflow_id,
+                    "isLatestVersion": current_version == item.get("version"),
+                }
+            )
+            for item in items
+        ]
+        return StrategyStudioWorkflowVersionListResponse(
+            workflowId=workflow_id,
+            page=page,
+            pageSize=page_size,
+            total=total,
+            items=normalized_items,
+        )
+
     def get_workflow_binding(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
         return self.get_workflow(workflow_id)
 
@@ -950,6 +1036,10 @@ class StrategyStudioService:
         updated_preset.workflow = self._normalize_workflow_definition(updated_workflow)
         updated_preset.updated_at = datetime.now(UTC).isoformat()
         updated_at = await self._preset_store.save_preset(updated_preset)
+        if self._workflow_store is not None:
+            current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+            if current_version is not None:
+                await self._workflow_store.mark_workflow_version_synced(workflow_id, current_version)
         self._emit_audit_event(
             "strategy_studio.workflow.synced_to_preset",
             strategy_id=workflow_id,
@@ -1088,7 +1178,7 @@ class StrategyStudioService:
             strategy_id=base_workflow.workflow_id,
             params={"workflow_id": base_workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
-        return self.get_workflow(base_workflow.workflow_id)
+        return await self.get_workflow_detail(base_workflow.workflow_id)
 
     async def create_workspace(
         self,
@@ -1146,12 +1236,22 @@ class StrategyStudioService:
         if blocking_issues:
             message = "; ".join(item.message for item in blocking_issues)
             raise ValueError(f"workflow validation failed: {message}")
+        existing_workflow: StrategyStudioWorkflowDefinition | None = None
+        try:
+            _, existing_workflow = self._find_workflow(workflow.workflow_id)
+        except KeyError:
+            existing_workflow = None
         if source_workspace_id:
             workspace = self._workspace_store.get_workspace(source_workspace_id)
         else:
             workspace, _ = self._find_workflow(workflow.workflow_id)
+        record_version = existing_workflow is None or _workflow_version_payload(existing_workflow) != _workflow_version_payload(workflow)
         if self._workflow_store is not None:
-            await self._workflow_store.save_workflow(workflow, source_workspace_id=workspace.workspace_id)
+            await self._workflow_store.save_workflow(
+                workflow,
+                source_workspace_id=workspace.workspace_id,
+                record_version=record_version,
+            )
         workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
         workflow_definitions.append(workflow)
         workspace.workflow_definitions = workflow_definitions
@@ -1162,7 +1262,7 @@ class StrategyStudioService:
             strategy_id=workflow.workflow_id,
             params={"workflow_id": workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
-        return self.get_workflow(workflow.workflow_id)
+        return await self.get_workflow_detail(workflow.workflow_id)
 
     async def delete_workspace(self, workspace_id: str) -> bool:
         deleted = await self._workspace_store.delete_workspace(workspace_id)

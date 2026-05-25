@@ -808,7 +808,32 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     source_workspace_id: str = Field(alias="sourceWorkspaceId")
     binding: "StrategyStudioBinding" = Field(default_factory=lambda: StrategyStudioBinding())
     workflow_runs: dict[str, StrategyStudioWorkflowRunState] = Field(default_factory=dict, alias="workflowRuns")
+    version_number: int | None = Field(default=None, alias="versionNumber")
+    synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
+    synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
+    is_latest_version: bool = Field(default=True, alias="isLatestVersion")
     updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioWorkflowVersionSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    version: int
+    synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
+    synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
+    is_latest_version: bool = Field(default=False, alias="isLatestVersion")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategyStudioWorkflowVersionListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow_id: str = Field(alias="workflowId")
+    page: int = 1
+    page_size: int = Field(default=10, alias="pageSize")
+    total: int = 0
+    items: list[StrategyStudioWorkflowVersionSummary] = Field(default_factory=list)
 
 
 class StrategyStudioPreset(BaseModel):
