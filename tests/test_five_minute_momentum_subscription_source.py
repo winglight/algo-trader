@@ -246,6 +246,65 @@ async def test_stage_graph_spec_strategy_accepts_nested_signal_output() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stage_graph_spec_strategy_ignores_historical_only_signal_output() -> None:
+    strategy = StageGraphSpecStrategy()
+    strategy.identifier = 20
+    strategy.apply_parameter_updates(
+        {
+            "strategy_spec": {
+                "apiVersion": "winglight.trade/v0",
+                "kind": "StrategySpec",
+                "metadata": {
+                    "workflowId": "wf-runtime-signals-only",
+                    "name": "Runtime Signals Only",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": "MNQ:bars:5m",
+                            "symbol": "MNQ",
+                            "stream": "bars",
+                            "timeframe": "5m",
+                            "historyLookback": "10d",
+                            "realtimeRequired": True,
+                        }
+                    ]
+                },
+                "stageGraphSpec": {
+                    "nodes": [],
+                    "edges": [],
+                    "outputNodeId": "trade-plan",
+                },
+            }
+        }
+    )
+
+    candle = {
+        "is_closed": True,
+        "interval": "5m",
+        "end": datetime(2024, 1, 4, 9, 0, tzinfo=timezone.utc),
+    }
+    output = {
+        "signals": [
+            {
+                "symbol": "MNQ",
+                "action": "BUY",
+                "reason": "historical_signal",
+                "timestamp": "2024-01-04T08:55:00+00:00",
+            }
+        ],
+        "runtimeSignals": [],
+        "latestSignal": None,
+    }
+
+    await strategy._emit_trade_signals(output, candle=candle)
+
+    orders = await strategy.generate_orders()
+
+    assert orders == []
+
+
+@pytest.mark.asyncio
 async def test_stage_graph_spec_strategy_dedupes_same_closed_bar_runs() -> None:
     strategy = StageGraphSpecStrategy()
     strategy.apply_parameter_updates(

@@ -31,6 +31,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowValidateRequest,
 )
 from src.strategy_studio_service.service import StrategyStudioService
+from src.strategy_studio_service.workflow_engine import _extract_runtime_signal_rows
 
 
 def _build_bars(count: int = 720) -> list[dict[str, object]]:
@@ -1406,6 +1407,22 @@ def generate_signal(inputs, config, helpers):
     assert response.run.output["status"] == "ready"
     assert response.run.output["latestSignal"]["symbol"] == "MNQ"
     assert response.run.output["latestSignal"]["action"] == "BUY"
+
+
+def test_runtime_signal_extraction_does_not_fallback_to_historical_signals() -> None:
+    output = {
+        "signals": [
+            {
+                "symbol": "MNQ",
+                "action": "BUY",
+                "timestamp": "2026-05-25T04:20:00+00:00",
+            }
+        ],
+        "runtimeSignals": [],
+        "latestSignal": None,
+    }
+
+    assert _extract_runtime_signal_rows(output) == []
 
 
 @pytest.mark.asyncio

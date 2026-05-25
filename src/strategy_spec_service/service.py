@@ -490,6 +490,31 @@ class StrategySpecService:
                 signals.append(dict(latest_signal))
         return signals
 
+    @staticmethod
+    def _extract_runtime_signal_list(output: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+        if not isinstance(output, Mapping):
+            return []
+        candidates: list[Any] = [output]
+        data = output.get("data")
+        if isinstance(data, Mapping):
+            candidates.append(data)
+        signals: list[dict[str, Any]] = []
+        saw_runtime_contract = False
+        for candidate in candidates:
+            if "runtimeSignals" in candidate or "latestSignal" in candidate:
+                saw_runtime_contract = True
+            raw = candidate.get("runtimeSignals")
+            if isinstance(raw, list):
+                signals.extend(dict(item) for item in raw if isinstance(item, dict))
+            latest_signal = candidate.get("latestSignal")
+            if not signals and isinstance(latest_signal, dict):
+                signals.append(dict(latest_signal))
+        if signals:
+            return signals
+        if saw_runtime_contract:
+            return []
+        return StrategySpecService._extract_signal_list(output)
+
     def _resolve_runtime_quantity(
         self,
         deployment: dict[str, Any],
@@ -1293,7 +1318,7 @@ class StrategySpecService:
             "deploymentId": int(deployment["deployment_id"]),
             "workflowId": workflow.workflow_id,
             "status": workflow_run.status,
-            "signalCount": len(self._extract_signal_list(workflow_run.output if isinstance(workflow_run.output, Mapping) else None)),
+            "signalCount": len(self._extract_runtime_signal_list(workflow_run.output if isinstance(workflow_run.output, Mapping) else None)),
             "error": workflow_run.error,
         }
         await self.repository.record_event(
@@ -1318,7 +1343,7 @@ class StrategySpecService:
             if isinstance(workflow_run.output.get("summary"), Mapping)
             else None
         )
-        signals = self._extract_signal_list(workflow_run.output)
+        signals = self._extract_runtime_signal_list(workflow_run.output)
         if not signals:
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
