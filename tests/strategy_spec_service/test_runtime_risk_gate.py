@@ -251,7 +251,7 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
     }
     repository = _RuntimeTriggerRepository(deployment)
     market_data_client = _FakeMarketDataClient(
-        {"MNQ:bars:5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+        {"MNQ|bar_5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
     )
     service = StrategySpecService(
         repository=repository,
@@ -287,9 +287,9 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
     assert len(workflow_runs) == 1
     assert workflow_runs[0]["timeframe"] == "5m"
-    assert "eventTimestamp" not in workflow_runs[0]
+    assert workflow_runs[0]["eventTimestamp"] == "2026-05-19T01:05:00+00:00"
 
-    market_data_client.latest_by_subscription["MNQ:bars:5m"] = datetime(
+    market_data_client.latest_by_subscription["MNQ|bar_5m"] = datetime(
         2026, 5, 19, 1, 10, tzinfo=timezone.utc
     )
     await service._run_deployment_once(3)
@@ -357,9 +357,31 @@ async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> 
     service._market_data_client.fetch_latest_bar = _fetch_latest_bar  # type: ignore[attr-defined]
 
     await service._run_deployment_once(8)
-
     assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m"}]
     assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
+
+
+def test_runtime_signal_extraction_does_not_fallback_to_historical_signals() -> None:
+    output = {
+        "signals": [
+            {
+                "symbol": "MNQ",
+                "action": "BUY",
+                "timestamp": "2026-05-25T04:20:00+00:00",
+            }
+        ],
+        "runtimeSignals": [],
+        "latestSignal": None,
+    }
+
+    assert StrategySpecService._extract_signal_list(output) == [
+        {
+            "symbol": "MNQ",
+            "action": "BUY",
+            "timestamp": "2026-05-25T04:20:00+00:00",
+        }
+    ]
+    assert StrategySpecService._extract_runtime_signal_list(output) == []
 
 
 @pytest.mark.asyncio

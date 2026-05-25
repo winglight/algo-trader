@@ -50,6 +50,31 @@ def _extract_signal_entries(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     return signals
 
 
+def _extract_runtime_signal_entries(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    candidates: list[Any] = [payload]
+    data = payload.get("data")
+    if isinstance(data, Mapping):
+        candidates.append(data)
+    signals: list[dict[str, Any]] = []
+    saw_runtime_contract = False
+    for candidate in candidates:
+        if "runtimeSignals" in candidate or "latestSignal" in candidate:
+            saw_runtime_contract = True
+        raw_signals = candidate.get("runtimeSignals")
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes, bytearray)):
+            for item in raw_signals:
+                if isinstance(item, Mapping):
+                    signals.append(dict(item))
+        latest_signal = candidate.get("latestSignal")
+        if not signals and isinstance(latest_signal, Mapping):
+            signals.append(dict(latest_signal))
+    if signals:
+        return signals
+    if saw_runtime_contract:
+        return []
+    return _extract_signal_entries(payload)
+
+
 def _coerce_positive_float(value: Any) -> float | None:
     try:
         if value is None:
@@ -441,7 +466,7 @@ class StageGraphSpecStrategy(CandleSubscriptionStrategy, StrategyTemplate):
         *,
         candle: Mapping[str, Any],
     ) -> None:
-        signals = _extract_signal_entries(output)
+        signals = _extract_runtime_signal_entries(output)
         if not signals:
             return
         candle_end = candle.get("end")

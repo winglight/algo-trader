@@ -232,6 +232,33 @@ def _extract_signal_rows(payload: Any) -> list[dict[str, Any]]:
     return signals
 
 
+def _extract_runtime_signal_rows(payload: Any) -> list[dict[str, Any]]:
+    if not isinstance(payload, Mapping):
+        return []
+    candidates: list[Any] = [payload]
+    data = payload.get("data")
+    if isinstance(data, Mapping):
+        candidates.append(data)
+    signals: list[dict[str, Any]] = []
+    saw_runtime_contract = False
+    for candidate in candidates:
+        if "runtimeSignals" in candidate or "latestSignal" in candidate:
+            saw_runtime_contract = True
+        raw_signals = candidate.get("runtimeSignals")
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes)):
+            for item in raw_signals:
+                if isinstance(item, Mapping):
+                    signals.append(dict(item))
+        latest_signal = candidate.get("latestSignal")
+        if not signals and isinstance(latest_signal, Mapping):
+            signals.append(dict(latest_signal))
+    if signals:
+        return signals
+    if saw_runtime_contract:
+        return []
+    return _extract_signal_rows(payload)
+
+
 def _wma_series(values: Sequence[float | None], period: int) -> list[float | None]:
     result: list[float | None] = []
     weights = list(range(1, period + 1))
@@ -615,7 +642,14 @@ class StrategyStudioWorkflowEngine:
                 description="将 decision_result 标准化为 trade_signal_batch。",
                 inputKeys=["decision"],
                 configSchema={"required": []},
-                outputSchema={"type": "object", "required": ["type", "data"], "properties": {"latestSignal": {"type": ["object", "null"]}}},
+                outputSchema={
+                    "type": "object",
+                    "required": ["type", "data"],
+                    "properties": {
+                        "latestSignal": {"type": ["object", "null"]},
+                        "runtimeSignals": {"type": "array"},
+                    },
+                },
             ),
             "source.account_positions": StrategyStudioNodeDefinition(
                 nodeType="source.account_positions",
@@ -630,7 +664,7 @@ class StrategyStudioWorkflowEngine:
                 nodeType="strategy.trend_tracker",
                 title="TrendTracker Strategy",
                 category="strategy",
-                description="执行 TrendTracker Pine Script 对应的趋势跟踪策略逻辑。",
+                description="执行 TrendTracker Pine Script 对应的趋势跟踪策略逻辑。`signals` 保留历史触发，`runtimeSignals`/`latestSignal` 只表示当前运行可发出的信号。",
                 inputKeys=["bars"],
                 configSchema={"required": ["hmaLen", "rsiLen", "autoLen"]},
                 uiSchema={"fields": [
@@ -639,7 +673,7 @@ class StrategyStudioWorkflowEngine:
                     {"name": "autoLen", "component": "number"},
                     {"name": "useAdxFilter", "component": "boolean"},
                 ]},
-                outputSchema={"type": "object", "required": ["signals", "latestSignal", "summary"]},
+                outputSchema={"type": "object", "required": ["signals", "runtimeSignals", "latestSignal", "summary"]},
             ),
             "signal.trade_plan": StrategyStudioNodeDefinition(
                 nodeType="signal.trade_plan",
@@ -1281,6 +1315,7 @@ class StrategyStudioWorkflowEngine:
     def _build_explain_summary(self, output: Any) -> dict[str, Any]:
         if isinstance(output, Mapping):
             signals = _extract_signal_rows(output)
+            runtime_signals = _extract_runtime_signal_rows(output)
             latest_signal = (
                 output.get("latestSignal")
                 if isinstance(output.get("latestSignal"), Mapping)
@@ -1295,6 +1330,7 @@ class StrategyStudioWorkflowEngine:
                 "shape": "object",
                 "keys": sorted(str(key) for key in output.keys()),
                 "signals": len(signals),
+                "runtimeSignals": len(runtime_signals),
                 "latestSignalAction": latest_signal.get("action") if isinstance(latest_signal, Mapping) else None,
                 "summary": dict(summary) if isinstance(summary, Mapping) else None,
             }
@@ -2341,15 +2377,17 @@ class StrategyStudioWorkflowEngine:
             if key in data:
                 signal[key] = data.get(key)
         signals = [] if action == "HOLD" else [signal]
+        runtime_signals = list(signals)
         latest_signal = signals[-1] if signals else None
         return {
             "type": "trade_signal_batch",
-            "data": {"signals": signals, "latestSignal": latest_signal},
+            "data": {"signals": signals, "runtimeSignals": runtime_signals, "latestSignal": latest_signal},
             "meta": {"count": len(signals)},
             "trace": {},
             "artifacts": {},
             "stats": {"signals": len(signals)},
             "signals": signals,
+            "runtimeSignals": runtime_signals,
             "latestSignal": latest_signal,
         }
 
@@ -2740,15 +2778,37 @@ class StrategyStudioWorkflowEngine:
                     }
                 )
 
-        latest_signal = signals[-1] if signals else None
+        event_timestamp = _timestamp_to_iso(context.variables.get("eventTimestamp"))
+        latest_bar = bars[-1] if bars else {}
+        latest_bar_timestamp = (
+            _timestamp_to_iso(latest_bar.get("time"))
+            or _timestamp_to_iso(latest_bar.get("timestamp"))
+            if isinstance(latest_bar, Mapping)
+            else None
+        )
+        runtime_signal_timestamps = {
+            stamp
+            for stamp in (event_timestamp, latest_bar_timestamp)
+            if isinstance(stamp, str) and stamp.strip()
+        }
+        runtime_signals = [
+            dict(signal)
+            for signal in signals
+            if _timestamp_to_iso(signal.get("timestamp")) in runtime_signal_timestamps
+        ]
+        latest_signal = runtime_signals[-1] if runtime_signals else None
+        latest_historical_signal = signals[-1] if signals else None
         return {
             "symbol": _normalize_symbol(context.variables.get("symbol") or context.workflow.execution_profile.symbol),
             "timeframe": context.variables.get("timeframe") or context.workflow.execution_profile.timeframe,
             "signals": signals,
+            "runtimeSignals": runtime_signals,
             "latestSignal": latest_signal,
+            "latestHistoricalSignal": latest_historical_signal,
             "summary": {
                 "bars": len(bars),
                 "signals": len(signals),
+                "runtimeSignals": len(runtime_signals),
                 "trades": 0,
                 "position": "flat",
                 "entryPrice": None,
@@ -2771,7 +2831,7 @@ class StrategyStudioWorkflowEngine:
             if isinstance(data, Mapping):
                 latest_signal = data.get("latestSignal")
         if not isinstance(latest_signal, Mapping):
-            signal_rows = _extract_signal_rows(strategy_payload)
+            signal_rows = _extract_runtime_signal_rows(strategy_payload)
             latest_signal = signal_rows[-1] if signal_rows else None
         if not isinstance(latest_signal, Mapping):
             return {

@@ -2,7 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
 
-const devProxyTarget = process.env.VITE_DEV_PROXY_TARGET ?? 'http://localhost:8112';
+const studioProxyTarget = process.env.VITE_DEV_STUDIO_PROXY_TARGET ?? process.env.VITE_DEV_PROXY_TARGET ?? 'http://localhost:8112';
+const backendProxyTarget = process.env.VITE_DEV_BACKEND_PROXY_TARGET ?? 'http://localhost:8000';
 
 export default defineConfig({
   plugins: [react()],
@@ -21,27 +22,27 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/agents': {
-        target: devProxyTarget,
-        changeOrigin: true
-      },
-      '/risk': {
-        target: devProxyTarget,
-        changeOrigin: true
-      },
-      '/sim': {
-        target: devProxyTarget,
+        target: backendProxyTarget,
         changeOrigin: true
       },
       '/strategy-studio': {
-        target: devProxyTarget,
+        target: studioProxyTarget,
         changeOrigin: true
       },
       '/studio': {
-        target: devProxyTarget,
+        target: studioProxyTarget,
+        changeOrigin: true
+      },
+      '/risk/spec-summary': {
+        target: studioProxyTarget,
+        changeOrigin: true
+      },
+      '/sim/templates': {
+        target: studioProxyTarget,
         changeOrigin: true
       },
       '/ws/events': {
-        target: devProxyTarget,
+        target: backendProxyTarget,
         changeOrigin: true,
         ws: true
       }

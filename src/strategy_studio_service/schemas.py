@@ -91,14 +91,14 @@ _NODE_OUTPUT_CONTRACT_LIBRARY: dict[str, dict[str, Any]] = {
         "envelopePath": "$",
         "primaryFromPath": "$",
         "compatibleFromPaths": ["$", "$.data"],
-        "summary": "Trade signal batches should normally pass the full envelope so `signals`, `latestSignal`, and summary fields remain available.",
+        "summary": "Trade signal batches should normally pass the full envelope. `signals` may retain analysis history, while runtime consumers should read `runtimeSignals`/`latestSignal` for current-run emissions.",
     },
     "trade_signal": {
         "objectType": "trade_signal",
         "envelopePath": "$",
         "primaryFromPath": "$",
         "compatibleFromPaths": ["$", "$.data"],
-        "summary": "Signal-style strategy/output nodes should normally pass the full envelope.",
+        "summary": "Signal-style strategy/output nodes should normally pass the full envelope; `latestSignal` is the canonical current-run signal when present.",
     },
     "generic_object": {
         "objectType": "generic_object",

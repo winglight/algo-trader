@@ -2528,6 +2528,68 @@
       "finishedAt": "2026-05-25T00:39:40.198354+00:00",
       "estimatedDurationMs": 24000,
       "error": "Attachment upload verification failed"
+    },
+    {
+      "runId": "agent-run-4350c3e68878",
+      "sessionId": "agent-session-cc466ae6ec6e",
+      "agentId": "strategy_studio_agent",
+      "actionId": "modify_workflow",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_context",
+          "title": "Load current workflow context",
+          "status": "completed"
+        },
+        {
+          "stepId": "revise_workflow",
+          "title": "Generate revised workflow",
+          "status": "running"
+        },
+        {
+          "stepId": "validate_workflow",
+          "title": "Validate revised workflow",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-25T00:52:37.629597+00:00",
+      "updatedAt": "2026-05-25T00:55:42.184967+00:00",
+      "startedAt": "2026-05-25T00:52:37.636530+00:00",
+      "finishedAt": "2026-05-25T00:55:42.184967+00:00",
+      "estimatedDurationMs": 24000,
+      "error": "Attachment upload verification failed"
+    },
+    {
+      "runId": "agent-run-07d0c5fe6c72",
+      "sessionId": "agent-session-025dec4fb1d1",
+      "agentId": "strategy_studio_agent",
+      "actionId": "modify_workflow",
+      "status": "failed",
+      "progress": 100,
+      "steps": [
+        {
+          "stepId": "load_context",
+          "title": "Load current workflow context",
+          "status": "completed"
+        },
+        {
+          "stepId": "revise_workflow",
+          "title": "Generate revised workflow",
+          "status": "running"
+        },
+        {
+          "stepId": "validate_workflow",
+          "title": "Validate revised workflow",
+          "status": "pending"
+        }
+      ],
+      "createdAt": "2026-05-25T01:01:18.628066+00:00",
+      "updatedAt": "2026-05-25T01:02:49.043431+00:00",
+      "startedAt": "2026-05-25T01:01:18.634846+00:00",
+      "finishedAt": "2026-05-25T01:02:49.043431+00:00",
+      "estimatedDurationMs": 24000,
+      "error": "workflow revision generation failed"
     }
   ],
   "events": {
@@ -6447,7 +6509,107 @@
         },
         "createdAt": "2026-05-25T00:39:40.198354+00:00"
       }
+    ],
+    "agent-run-4350c3e68878": [
+      {
+        "eventId": "evt-91341a7d9e",
+        "runId": "agent-run-4350c3e68878",
+        "kind": "run.created",
+        "message": "Queued action modify_workflow for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-cc466ae6ec6e",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-25T00:52:37.629597+00:00"
+      },
+      {
+        "eventId": "evt-02d8c2b23c",
+        "runId": "agent-run-4350c3e68878",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-25T00:52:37.636530+00:00"
+      },
+      {
+        "eventId": "evt-a67060b8ea",
+        "runId": "agent-run-4350c3e68878",
+        "kind": "llm.requested",
+        "message": "Generating workflow revision",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-25T00:52:38.077882+00:00"
+      },
+      {
+        "eventId": "evt-ecda3a7ebd",
+        "runId": "agent-run-4350c3e68878",
+        "kind": "run.failed",
+        "message": "Attachment upload verification failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "Attachment upload verification failed"
+        },
+        "createdAt": "2026-05-25T00:55:42.184967+00:00"
+      }
+    ],
+    "agent-run-07d0c5fe6c72": [
+      {
+        "eventId": "evt-21eeb92662",
+        "runId": "agent-run-07d0c5fe6c72",
+        "kind": "run.created",
+        "message": "Queued action modify_workflow for strategy_studio_agent",
+        "payload": {
+          "sessionId": "agent-session-025dec4fb1d1",
+          "agentId": "strategy_studio_agent",
+          "strategyStudioUrl": "http://strategy-studio-service:8112"
+        },
+        "createdAt": "2026-05-25T01:01:18.628066+00:00"
+      },
+      {
+        "eventId": "evt-f5945f306a",
+        "runId": "agent-run-07d0c5fe6c72",
+        "kind": "run.started",
+        "message": "Action started",
+        "payload": {
+          "status": "running",
+          "progress": 10,
+          "error": null
+        },
+        "createdAt": "2026-05-25T01:01:18.634846+00:00"
+      },
+      {
+        "eventId": "evt-ea9124b608",
+        "runId": "agent-run-07d0c5fe6c72",
+        "kind": "llm.requested",
+        "message": "Generating workflow revision",
+        "payload": {
+          "status": "running",
+          "progress": 40,
+          "error": null
+        },
+        "createdAt": "2026-05-25T01:01:18.952770+00:00"
+      },
+      {
+        "eventId": "evt-c8e303d6f0",
+        "runId": "agent-run-07d0c5fe6c72",
+        "kind": "run.failed",
+        "message": "workflow revision generation failed",
+        "payload": {
+          "status": "failed",
+          "progress": 100,
+          "error": "workflow revision generation failed"
+        },
+        "createdAt": "2026-05-25T01:02:49.043431+00:00"
+      }
     ]
   },
-  "updatedAt": "2026-05-25T00:39:40.287911+00:00"
+  "updatedAt": "2026-05-25T01:02:49.060690+00:00"
 }

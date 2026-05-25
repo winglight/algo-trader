@@ -1,5 +1,6 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import clsx from 'clsx';
+import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import {
   Background,
   ConnectionLineType,
@@ -196,6 +197,43 @@ const summarizeValue = (value: unknown): string => {
 
 const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
 const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
+const formatYaml = (value: unknown): string => dumpYaml(value ?? {}, { noRefs: true, lineWidth: 120 });
+
+const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
+  if (!value.trim()) {
+    throw new Error('Workflow source is required.');
+  }
+  const parsed = format === 'json' ? JSON.parse(value) as unknown : loadYaml(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Workflow source must be an object.');
+  }
+  return parsed as Record<string, unknown>;
+};
+
+const normalizeWorkflowEditorDraft = (
+  value: Record<string, unknown>,
+  expectedWorkflowId: string
+): StudioWorkflowDefinition => {
+  if (typeof value.workflowId !== 'string' || !value.workflowId.trim()) {
+    throw new Error('workflowId is required.');
+  }
+  if (value.workflowId.trim() !== expectedWorkflowId) {
+    throw new Error(`workflowId must stay aligned with the selected workflow: ${expectedWorkflowId}`);
+  }
+  if (typeof value.name !== 'string' || !value.name.trim()) {
+    throw new Error('name is required.');
+  }
+  if (!value.executionProfile || typeof value.executionProfile !== 'object' || Array.isArray(value.executionProfile)) {
+    throw new Error('executionProfile must be an object.');
+  }
+  if (!Array.isArray(value.nodes)) {
+    throw new Error('nodes must be an array.');
+  }
+  if (!Array.isArray(value.edges)) {
+    throw new Error('edges must be an array.');
+  }
+  return value as unknown as StudioWorkflowDefinition;
+};
 
 const parseChartNumber = (value: unknown): number | null => {
   const next = typeof value === 'number' ? value : Number(value);
@@ -697,6 +735,11 @@ function StudioWorkbenchPage() {
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
   const [deployNote, setDeployNote] = useState('');
   const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
+  const [isWorkflowSourceModalOpen, setIsWorkflowSourceModalOpen] = useState(false);
+  const [workflowSourceFormat, setWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
+  const [workflowSourceText, setWorkflowSourceText] = useState('');
+  const [workflowSourceError, setWorkflowSourceError] = useState<string | null>(null);
+  const [workflowSourceIssues, setWorkflowSourceIssues] = useState<StudioWorkflowValidateResponse['issues']>([]);
   const [isPrimaryRailCollapsed, setIsPrimaryRailCollapsed] = useState(false);
   const [isCreateWorkflowOpen, setIsCreateWorkflowOpen] = useState(false);
   const [isWorkflowMetaEditing, setIsWorkflowMetaEditing] = useState(false);
@@ -711,6 +754,7 @@ function StudioWorkbenchPage() {
 
   const [creatingWorkflow, setCreatingWorkflow] = useState(false);
   const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [refreshingWorkflowSource, setRefreshingWorkflowSource] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const [debuggingNode, setDebuggingNode] = useState(false);
@@ -721,6 +765,7 @@ function StudioWorkbenchPage() {
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
   const [syncingPreset, setSyncingPreset] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
 
   const nodeRegistryRef = useRef<StudioNodeRegistryResponse['items']>([]);
   const [nodeRegistry, setNodeRegistry] = useState<StudioNodeRegistryResponse['items']>([]);
@@ -1662,6 +1707,7 @@ function StudioWorkbenchPage() {
     }
     setSavingWorkflow(true);
     setError(null);
+    setStatus(null);
     try {
       const nextWorkflow = {
         ...workflowDraft,
@@ -1688,6 +1734,7 @@ function StudioWorkbenchPage() {
       return;
     }
     try {
+      setStatus(null);
       const response = await validateWorkflow(selectedWorkflowId, { workflow: workflowDraft });
       setValidationResult(response);
       setDetailTab('checks');
@@ -1695,6 +1742,90 @@ function StudioWorkbenchPage() {
       setError(validateError instanceof Error ? validateError.message : 'Failed to validate workflow');
     }
   };
+
+  const syncWorkflowSourceText = useCallback(
+    (workflow: StudioWorkflowDefinition, format: 'json' | 'yaml') => {
+      setWorkflowSourceText(format === 'yaml' ? formatYaml(workflow) : formatJson(workflow));
+    },
+    []
+  );
+
+  const openWorkflowSourceModal = useCallback(() => {
+    if (!workflowDraft) {
+      return;
+    }
+    syncWorkflowSourceText(workflowDraft, workflowSourceFormat);
+    setWorkflowSourceError(null);
+    setWorkflowSourceIssues([]);
+    setIsWorkflowSourceModalOpen(true);
+  }, [syncWorkflowSourceText, workflowDraft, workflowSourceFormat]);
+
+  const closeWorkflowSourceModal = useCallback(() => {
+    if (refreshingWorkflowSource) {
+      return;
+    }
+    setIsWorkflowSourceModalOpen(false);
+    setWorkflowSourceError(null);
+    setWorkflowSourceIssues([]);
+  }, [refreshingWorkflowSource]);
+
+  const handleWorkflowSourceFormatChange = useCallback(
+    (nextFormat: 'json' | 'yaml') => {
+      if (!workflowDraft || nextFormat === workflowSourceFormat) {
+        return;
+      }
+      try {
+        const parsed = parseWorkflowEditorInput(workflowSourceText, workflowSourceFormat);
+        const normalized = normalizeWorkflowEditorDraft(parsed, workflowDraft.workflowId);
+        setWorkflowSourceText(nextFormat === 'yaml' ? formatYaml(normalized) : formatJson(normalized));
+        setWorkflowSourceFormat(nextFormat);
+        setWorkflowSourceError(null);
+      } catch (error) {
+        setWorkflowSourceError(error instanceof Error ? error.message : 'Failed to switch source format.');
+      }
+    },
+    [workflowDraft, workflowSourceFormat, workflowSourceText]
+  );
+
+  const handleRefreshWorkflowSource = useCallback(async () => {
+    if (!workflowDraft || !selectedWorkflowId) {
+      return;
+    }
+    setRefreshingWorkflowSource(true);
+    setWorkflowSourceError(null);
+    setWorkflowSourceIssues([]);
+    setError(null);
+    setStatus(null);
+    try {
+      const parsed = parseWorkflowEditorInput(workflowSourceText, workflowSourceFormat);
+      const nextWorkflow = normalizeWorkflowEditorDraft(parsed, workflowDraft.workflowId);
+      const validation = await validateWorkflow(selectedWorkflowId, { workflow: nextWorkflow });
+      setValidationResult(validation);
+      setWorkflowSourceIssues(validation.issues ?? []);
+      if (!validation.ok || validation.issues.some((issue) => issue.severity === 'error')) {
+        setWorkflowSourceError('Validation failed. Fix the workflow source and try again.');
+        return;
+      }
+      updateWorkflowDraft(() => cloneJson(validation.normalizedWorkflow));
+      setWorkflowSourceText(
+        workflowSourceFormat === 'yaml'
+          ? formatYaml(validation.normalizedWorkflow)
+          : formatJson(validation.normalizedWorkflow)
+      );
+      setIsWorkflowSourceModalOpen(false);
+      setStatus('Workflow designer refreshed with the validated source draft. Use Save Workflow to persist it.');
+    } catch (error) {
+      setWorkflowSourceError(error instanceof Error ? error.message : 'Failed to refresh workflow draft.');
+    } finally {
+      setRefreshingWorkflowSource(false);
+    }
+  }, [
+    selectedWorkflowId,
+    updateWorkflowDraft,
+    workflowDraft,
+    workflowSourceFormat,
+    workflowSourceText
+  ]);
 
   const handleResolveBindings = async () => {
     if (!workflowDraft || !selectedWorkflowId) {
@@ -2910,6 +3041,62 @@ function StudioWorkbenchPage() {
       </div>
     );
 
+  const workflowSourceModal =
+    !isWorkflowSourceModalOpen || !workflowDraft ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={closeWorkflowSourceModal}>
+        <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Workflow Source</div>
+              <h3 className={styles.sectionTitle}>Edit Workflow Source</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closeWorkflowSourceModal} disabled={refreshingWorkflowSource}>
+              Close
+            </button>
+          </div>
+          <div className={styles.cardActions}>
+            <button
+              type="button"
+              className={workflowSourceFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
+              onClick={() => handleWorkflowSourceFormatChange('json')}
+              disabled={refreshingWorkflowSource}
+            >
+              JSON
+            </button>
+            <button
+              type="button"
+              className={workflowSourceFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
+              onClick={() => handleWorkflowSourceFormatChange('yaml')}
+              disabled={refreshingWorkflowSource}
+            >
+              YAML
+            </button>
+          </div>
+          <textarea
+            className={styles.configEditor}
+            value={workflowSourceText}
+            onChange={(event) => setWorkflowSourceText(event.target.value)}
+            placeholder={workflowSourceFormat === 'yaml' ? 'workflowId: wf-1\nname: Example Workflow\n...' : '{\n  "workflowId": "wf-1"\n}'}
+            spellCheck={false}
+          />
+          {workflowSourceError ? <div className={styles.errorBanner}>{workflowSourceError}</div> : null}
+          {workflowSourceIssues.length ? (
+            <div className={styles.previewBlock}>
+              <pre>{workflowSourceIssues.map((issue) => `[${issue.severity.toUpperCase()}] ${issue.path}: ${issue.message}`).join('\n')}</pre>
+            </div>
+          ) : null}
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryButton} onClick={closeWorkflowSourceModal} disabled={refreshingWorkflowSource}>
+              Cancel
+            </button>
+            <button type="button" className={styles.primaryButton} onClick={() => void handleRefreshWorkflowSource()} disabled={refreshingWorkflowSource}>
+              {refreshingWorkflowSource ? 'Refreshing...' : 'Refresh'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
   const designerCanvas = workflowDraft ? (
     <div className={styles.canvasCard}>
       <div className={styles.sectionHeader}>
@@ -2918,6 +3105,9 @@ function StudioWorkbenchPage() {
           <h3 className={styles.sectionTitle}>Workflow Designer</h3>
         </div>
         <div className={styles.cardActions}>
+          <button type="button" className={styles.secondaryButton} onClick={openWorkflowSourceModal}>
+            Edit
+          </button>
           <button type="button" className={styles.secondaryButton} onClick={() => updateWorkflowDraft((current) => withNodePositions(current, autoLayoutPositions(current.nodes)))}>
             Auto Layout
           </button>
@@ -4554,6 +4744,7 @@ function StudioWorkbenchPage() {
           </div>
         </header>
 
+        {status ? <div className={styles.successBanner}>{status}</div> : null}
         {error ? <div className={styles.errorBanner}>{error}</div> : null}
         {loading ? <div className={styles.loadingState}>Loading studio workspace...</div> : null}
         {!loading && activeView === 'workspace' ? workspaceView : null}
@@ -4562,6 +4753,7 @@ function StudioWorkbenchPage() {
         {!loading && activeView === 'runtime' ? runtimeView : null}
         {!loading && activeView === 'agents' ? agentsView : null}
       </main>
+      {workflowSourceModal}
       {agentDialogModal}
       {publishModal}
     </div>

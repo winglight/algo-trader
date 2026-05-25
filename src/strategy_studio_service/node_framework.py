@@ -28,7 +28,7 @@ OUTPUT_CONTRACT_SCHEMAS: dict[str, dict[str, Any]] = {
     "selection_result": {"data_keys": {"candidates"}},
     "analysis_result": {"data_keys": set()},
     "decision_result": {"data_keys": {"action"}},
-    "trade_signal_batch": {"data_keys": {"signals", "latestSignal"}},
+    "trade_signal_batch": {"data_keys": {"signals", "runtimeSignals", "latestSignal"}},
 }
 
 

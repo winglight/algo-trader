@@ -1,5 +1,22 @@
 const ABSOLUTE_URL_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//i;
 
+const isLoopbackHostname = (value: string): boolean => {
+  const hostname = value.trim().toLowerCase();
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '0.0.0.0';
+};
+
+const shouldIgnoreConfiguredBase = (value: string): boolean => {
+  if (!value || typeof window === 'undefined' || !window.location) {
+    return false;
+  }
+  try {
+    const configured = new URL(value);
+    return isLoopbackHostname(configured.hostname) && !isLoopbackHostname(window.location.hostname);
+  } catch {
+    return false;
+  }
+};
+
 const normalizeBase = (value: string): string => {
   const text = value.trim();
   if (!text) {
@@ -10,7 +27,7 @@ const normalizeBase = (value: string): string => {
 
 export const getApiBaseUrl = (): string => {
   const configured = normalizeBase(import.meta.env.VITE_API_BASE_URL ?? '');
-  if (configured) {
+  if (configured && !shouldIgnoreConfiguredBase(configured)) {
     return configured;
   }
   if (typeof window !== 'undefined' && window.location) {
@@ -37,7 +54,7 @@ export const resolveWsUrl = (path: string): string => {
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const base = getApiBaseUrl();
 
-  if (base && ABSOLUTE_URL_PATTERN.test(base)) {
+  if (base && ABSOLUTE_URL_PATTERN.test(base) && !shouldIgnoreConfiguredBase(base)) {
     try {
       const url = new URL(base);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';

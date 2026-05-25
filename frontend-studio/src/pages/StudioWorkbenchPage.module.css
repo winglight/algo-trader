@@ -835,6 +835,15 @@
   font-size: 12px;
 }
 
+.successBanner {
+  border-radius: 18px;
+  border: 1px solid rgba(45, 212, 191, 0.32);
+  background: rgba(240, 253, 250, 0.96);
+  color: #0f766e;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+}
+
 .modalOverlay {
   position: fixed;
   inset: 0;
@@ -864,6 +873,10 @@
 
 .publishModalCard {
   width: min(720px, 100%);
+}
+
+.workflowSourceModalCard {
+  width: min(980px, 100%);
 }
 
 @media (max-width: 1600px) {
