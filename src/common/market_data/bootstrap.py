@@ -65,6 +65,7 @@ class _CrossLoopAsyncLock:
 _STREAM_FRIENDLY_NAMES: Mapping[str, str] = {
     "dom": "Depth of Market",
     "ticker": "Ticker Quotes",
+    "latest_price": "Latest Price",
     "bar": "Bar Data",
 }
 
@@ -81,6 +82,8 @@ def _normalise_stream_name(value: object) -> str | None:
         return "dom"
     if text in {"ticker", "tick", "ticks"}:
         return "ticker"
+    if text in {"latest_price", "latest-price", "price", "quote", "quotes"}:
+        return "latest_price"
     return None
 
 
@@ -96,13 +99,19 @@ def _normalise_streams(streams: Collection[str] | None) -> FrozenSet[str]:
 
 
 def _streams_from_flags(
-    *, enable_dom: bool | None, enable_ticker: bool | None, enable_bars: bool | None
+    *,
+    enable_dom: bool | None,
+    enable_ticker: bool | None,
+    enable_latest_price: bool | None,
+    enable_bars: bool | None,
 ) -> FrozenSet[str]:
     streams: set[str] = set()
     if enable_dom:
         streams.add("dom")
     if enable_ticker:
         streams.add("ticker")
+    if enable_latest_price:
+        streams.add("latest_price")
     if enable_bars:
         streams.add("bar")
     return frozenset(streams)
@@ -510,11 +519,13 @@ class _SubscriptionRecord:
     streams: FrozenSet[str] = field(default_factory=frozenset)
     enable_dom: bool = False
     enable_ticker: bool = False
+    enable_latest_price: bool = False
     enable_bars: bool = False
     symbol_state: Mapping[str, Any] | None = None
     subscribers: list[dict[str, Any]] = field(default_factory=list)
     dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
     ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    latest_price_subscribers: list[dict[str, Any]] = field(default_factory=list)
     bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -563,6 +574,7 @@ class SubscriptionEnsureResult:
     subscribers: list[dict[str, Any]] = field(default_factory=list)
     dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
     ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    latest_price_subscribers: list[dict[str, Any]] = field(default_factory=list)
     bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
     historical_bars: list[dict[str, Any]] = field(default_factory=list)
 
@@ -583,6 +595,7 @@ class SubscriptionReleaseResult:
     subscribers: list[dict[str, Any]] = field(default_factory=list)
     dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
     ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    latest_price_subscribers: list[dict[str, Any]] = field(default_factory=list)
     bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
 
     def __bool__(self) -> bool:  # pragma: no cover - convenience boolean conversion
@@ -674,12 +687,14 @@ class MarketDataSubscriptionBootstrapper:
             symbol=symbol,
             enable_dom="dom" in streams,
             enable_ticker="ticker" in streams,
+            enable_latest_price="latest_price" in streams,
             enable_bars="bar" in streams,
             dom_throttle_seconds=throttle_map.get("dom"),
             ticker_throttle_seconds=throttle_map.get("ticker"),
             bar_throttle_seconds=throttle_map.get("bar"),
             dom_channel=channel_map.get("dom"),
             ticker_channel=channel_map.get("ticker"),
+            latest_price_channel=channel_map.get("latest_price"),
             bar_channel=channel_map.get("bar"),
             bar_timeframe=bar_timeframe,
             bar_duration=bar_duration,
@@ -704,6 +719,7 @@ class MarketDataSubscriptionBootstrapper:
                 source=source,
                 enable_dom=False,
                 enable_ticker=False,
+                enable_latest_price=False,
                 enable_bars=False,
             )
         return MarketDataSubscriptionStopRequest(
@@ -713,6 +729,7 @@ class MarketDataSubscriptionBootstrapper:
             source=source,
             enable_dom=False if "dom" in streams_to_disable else None,
             enable_ticker=False if "ticker" in streams_to_disable else None,
+            enable_latest_price=False if "latest_price" in streams_to_disable else None,
             enable_bars=False if "bar" in streams_to_disable else None,
         )
 
@@ -836,12 +853,17 @@ class MarketDataSubscriptionBootstrapper:
                 enable_ticker = _resolve_enable_flag(
                     getattr(response, "enable_ticker", None), "ticker" in requested_streams
                 )
+                enable_latest_price = _resolve_enable_flag(
+                    getattr(response, "enable_latest_price", None),
+                    "latest_price" in requested_streams,
+                )
                 enable_bars = _resolve_enable_flag(
                     getattr(response, "enable_bars", None), "bar" in requested_streams
                 )
                 active_streams = _streams_from_flags(
                     enable_dom=enable_dom,
                     enable_ticker=enable_ticker,
+                    enable_latest_price=enable_latest_price,
                     enable_bars=enable_bars,
                 )
                 symbol_state = _clone_symbol_state(getattr(response, "symbol_state", None))
@@ -849,6 +871,9 @@ class MarketDataSubscriptionBootstrapper:
                 dom_subscribers = _clone_subscribers(getattr(response, "dom_subscribers", None))
                 ticker_subscribers = _clone_subscribers(
                     getattr(response, "ticker_subscribers", None)
+                )
+                latest_price_subscribers = _clone_subscribers(
+                    getattr(response, "latest_price_subscribers", None)
                 )
                 bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
                 historical_bars = _clone_historical_bars(
@@ -871,11 +896,13 @@ class MarketDataSubscriptionBootstrapper:
                         record.streams = active_streams
                         record.enable_dom = enable_dom
                         record.enable_ticker = enable_ticker
+                        record.enable_latest_price = enable_latest_price
                         record.enable_bars = enable_bars
                         record.symbol_state = symbol_state
                         record.subscribers = list(subscribers)
                         record.dom_subscribers = list(dom_subscribers)
                         record.ticker_subscribers = list(ticker_subscribers)
+                        record.latest_price_subscribers = list(latest_price_subscribers)
                         record.bar_subscribers = list(bar_subscribers)
                         record.count += 1
 
@@ -888,6 +915,7 @@ class MarketDataSubscriptionBootstrapper:
                     subscribers=subscribers,
                     dom_subscribers=dom_subscribers,
                     ticker_subscribers=ticker_subscribers,
+                    latest_price_subscribers=latest_price_subscribers,
                     bar_subscribers=bar_subscribers,
                     historical_bars=historical_bars,
                 )
@@ -936,12 +964,17 @@ class MarketDataSubscriptionBootstrapper:
             enable_ticker = _resolve_enable_flag(
                 getattr(response, "enable_ticker", None), "ticker" in requested_streams
             )
+            enable_latest_price = _resolve_enable_flag(
+                getattr(response, "enable_latest_price", None),
+                "latest_price" in requested_streams,
+            )
             enable_bars = _resolve_enable_flag(
                 getattr(response, "enable_bars", None), "bar" in requested_streams
             )
             active_streams = _streams_from_flags(
                 enable_dom=enable_dom,
                 enable_ticker=enable_ticker,
+                enable_latest_price=enable_latest_price,
                 enable_bars=enable_bars,
             )
             symbol_state = _clone_symbol_state(getattr(response, "symbol_state", None))
@@ -949,6 +982,9 @@ class MarketDataSubscriptionBootstrapper:
             dom_subscribers = _clone_subscribers(getattr(response, "dom_subscribers", None))
             ticker_subscribers = _clone_subscribers(
                 getattr(response, "ticker_subscribers", None)
+            )
+            latest_price_subscribers = _clone_subscribers(
+                getattr(response, "latest_price_subscribers", None)
             )
             bar_subscribers = _clone_subscribers(getattr(response, "bar_subscribers", None))
             historical_bars = _clone_historical_bars(
@@ -964,11 +1000,13 @@ class MarketDataSubscriptionBootstrapper:
                 record.streams = active_streams
                 record.enable_dom = enable_dom
                 record.enable_ticker = enable_ticker
+                record.enable_latest_price = enable_latest_price
                 record.enable_bars = enable_bars
                 record.symbol_state = symbol_state
                 record.subscribers = list(subscribers)
                 record.dom_subscribers = list(dom_subscribers)
                 record.ticker_subscribers = list(ticker_subscribers)
+                record.latest_price_subscribers = list(latest_price_subscribers)
                 record.bar_subscribers = list(bar_subscribers)
 
             return SubscriptionEnsureResult(
@@ -980,6 +1018,7 @@ class MarketDataSubscriptionBootstrapper:
                 subscribers=subscribers,
                 dom_subscribers=dom_subscribers,
                 ticker_subscribers=ticker_subscribers,
+                latest_price_subscribers=latest_price_subscribers,
                 bar_subscribers=bar_subscribers,
                 historical_bars=historical_bars,
             )
@@ -1114,17 +1153,23 @@ class MarketDataSubscriptionBootstrapper:
                 enable_ticker = _resolve_enable_flag(
                     getattr(response, "enable_ticker", None), "ticker" in remaining_streams
                 )
+                enable_latest_price = _resolve_enable_flag(
+                    getattr(response, "enable_latest_price", None),
+                    "latest_price" in remaining_streams,
+                )
                 enable_bars = _resolve_enable_flag(
                     getattr(response, "enable_bars", None), "bar" in remaining_streams
                 )
                 active_streams = _streams_from_flags(
                     enable_dom=enable_dom,
                     enable_ticker=enable_ticker,
+                    enable_latest_price=enable_latest_price,
                     enable_bars=enable_bars,
                 )
                 record.streams = active_streams
                 record.enable_dom = enable_dom
                 record.enable_ticker = enable_ticker
+                record.enable_latest_price = enable_latest_price
                 record.enable_bars = enable_bars
                 record.symbol_state = _clone_symbol_state(
                     getattr(response, "symbol_state", None)
@@ -1137,6 +1182,9 @@ class MarketDataSubscriptionBootstrapper:
                 )
                 record.ticker_subscribers = _clone_subscribers(
                     getattr(response, "ticker_subscribers", None)
+                )
+                record.latest_price_subscribers = _clone_subscribers(
+                    getattr(response, "latest_price_subscribers", None)
                 )
                 record.bar_subscribers = _clone_subscribers(
                     getattr(response, "bar_subscribers", None)
@@ -1151,6 +1199,7 @@ class MarketDataSubscriptionBootstrapper:
                     subscribers=list(record.subscribers),
                     dom_subscribers=list(record.dom_subscribers),
                     ticker_subscribers=list(record.ticker_subscribers),
+                    latest_price_subscribers=list(record.latest_price_subscribers),
                     bar_subscribers=list(record.bar_subscribers),
                 )
 
@@ -1201,12 +1250,16 @@ class MarketDataSubscriptionBootstrapper:
             enable_ticker = _resolve_enable_flag(
                 getattr(response, "enable_ticker", None), False
             ) if response is not None else False
+            enable_latest_price = _resolve_enable_flag(
+                getattr(response, "enable_latest_price", None), False
+            ) if response is not None else False
             enable_bars = _resolve_enable_flag(
                 getattr(response, "enable_bars", None), False
             ) if response is not None else False
             active_streams = _streams_from_flags(
                 enable_dom=enable_dom,
                 enable_ticker=enable_ticker,
+                enable_latest_price=enable_latest_price,
                 enable_bars=enable_bars,
             )
             symbol_state = _clone_symbol_state(
@@ -1225,6 +1278,11 @@ class MarketDataSubscriptionBootstrapper:
                 if response is not None
                 else None
             )
+            latest_price_subscribers = _clone_subscribers(
+                getattr(response, "latest_price_subscribers", None)
+                if response is not None
+                else None
+            )
             bar_subscribers = _clone_subscribers(
                 getattr(response, "bar_subscribers", None)
                 if response is not None
@@ -1239,6 +1297,7 @@ class MarketDataSubscriptionBootstrapper:
                 subscribers=subscribers,
                 dom_subscribers=dom_subscribers,
                 ticker_subscribers=ticker_subscribers,
+                latest_price_subscribers=latest_price_subscribers,
                 bar_subscribers=bar_subscribers,
             )
 
@@ -1256,6 +1315,7 @@ class MarketDataSubscriptionBootstrapper:
             subscribers=list(restore_record.subscribers),
             dom_subscribers=list(restore_record.dom_subscribers),
             ticker_subscribers=list(restore_record.ticker_subscribers),
+            latest_price_subscribers=list(restore_record.latest_price_subscribers),
             bar_subscribers=list(restore_record.bar_subscribers),
         )
 

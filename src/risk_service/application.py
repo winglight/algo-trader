@@ -482,6 +482,7 @@ def create_app(
             for key, value in {
                 "dom": settings.market_data_dom_channel,
                 "ticker": settings.market_data_ticker_channel,
+                "latest_price": settings.market_data_latest_price_channel,
                 "bar": settings.market_data_bar_channel,
             }.items()
             if value
@@ -565,6 +566,9 @@ def create_app(
         market_data_ticker_channel = market_data_config.redis.channels.get("ticker")
         if market_data_ticker_channel is None:
             market_data_ticker_channel = settings.market_data_ticker_channel
+        market_data_latest_price_channel = market_data_config.redis.channels.get("latest_price")
+        if market_data_latest_price_channel is None:
+            market_data_latest_price_channel = settings.market_data_latest_price_channel
         market_data_bar_channel = market_data_config.redis.channels.get("bar")
         if market_data_bar_channel is None:
             market_data_bar_channel = settings.market_data_bar_channel
@@ -587,6 +591,7 @@ def create_app(
             market_data_channel_prefix=market_data_channel_prefix,
             market_data_dom_channel=market_data_dom_channel,
             market_data_ticker_channel=market_data_ticker_channel,
+            market_data_latest_price_channel=market_data_latest_price_channel,
             market_data_bar_channel=market_data_bar_channel,
             account_channel_prefix=account_channel_prefix,
             account_positions_channel=account_positions_channel,

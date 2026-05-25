@@ -218,6 +218,7 @@ def _build_registration_metadata(
         channels={
             "dom": service_settings.redis_dom_channel,
             "ticker": service_settings.redis_ticker_channel,
+            "latest_price": service_settings.redis_latest_price_channel,
             "bar": service_settings.redis_bar_channel,
         },
     )

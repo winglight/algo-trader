@@ -37,6 +37,7 @@ MARKET_CHANNEL_ENV_VARS: tuple[str, ...] = (
     "MARKET_DATA_REDIS_CHANNEL_PREFIX",
     "MARKET_DATA_REDIS_DOM_CHANNEL",
     "MARKET_DATA_REDIS_TICKER_CHANNEL",
+    "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL",
     "MARKET_DATA_REDIS_BAR_CHANNEL",
 )
 
@@ -74,6 +75,7 @@ def _load_market_data_example_defaults() -> Mapping[str, str]:
         "MARKET_DATA_REDIS_CHANNEL_PREFIX": "",
         "MARKET_DATA_REDIS_DOM_CHANNEL": "market.dom",
         "MARKET_DATA_REDIS_TICKER_CHANNEL": "market.ticker",
+        "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL": "market.price.latest",
         "MARKET_DATA_REDIS_BAR_CHANNEL": "market.bar",
     }
 
@@ -143,6 +145,9 @@ def resolve_market_data_channels(env: Mapping[str, str] | None = None) -> dict[s
         ),
         "MARKET_DATA_REDIS_TICKER_CHANNEL": _pick_channel_value(
             merged_env, baseline, "MARKET_DATA_REDIS_TICKER_CHANNEL"
+        ),
+        "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL": _pick_channel_value(
+            merged_env, baseline, "MARKET_DATA_REDIS_LATEST_PRICE_CHANNEL"
         ),
         "MARKET_DATA_REDIS_BAR_CHANNEL": _pick_channel_value(
             merged_env, baseline, "MARKET_DATA_REDIS_BAR_CHANNEL"

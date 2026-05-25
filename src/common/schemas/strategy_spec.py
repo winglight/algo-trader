@@ -45,7 +45,7 @@ class DataSubscriptionTargetSpec(BaseModel):
 
     subscription_id: str = Field(alias="subscriptionId")
     symbol: str
-    stream: Literal["bars", "ticker", "dom", "news", "calendar", "custom"]
+    stream: Literal["bars", "ticker", "latest_price", "dom", "news", "calendar", "custom"]
     timeframe: str | None = None
     history_lookback: str | None = Field(default=None, alias="historyLookback")
     realtime_required: bool = Field(default=True, alias="realtimeRequired")
@@ -82,7 +82,7 @@ class HistoricalStorageSpec(BaseModel):
 class RealtimeCacheRuleSpec(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    stream: Literal["bars", "ticker", "dom"]
+    stream: Literal["bars", "ticker", "latest_price", "dom"]
     key_template: str = Field(alias="keyTemplate")
     ttl_seconds: int = Field(alias="ttlSeconds", ge=1)
     max_items: int | None = Field(default=None, alias="maxItems", ge=1)
@@ -169,6 +169,10 @@ class ExecutionWiringSpec(BaseModel):
     market_data_cache_key_prefix: str = Field(default="md", alias="marketDataCacheKeyPrefix")
     bars_topic_template: str = Field(default="md.bar.{symbol}.{timeframe}", alias="barsTopicTemplate")
     ticker_topic_template: str = Field(default="md.ticker.{symbol}", alias="tickerTopicTemplate")
+    latest_price_topic_template: str = Field(
+        default="md.latest_price.{symbol}",
+        alias="latestPriceTopicTemplate",
+    )
     dom_topic_template: str = Field(default="md.dom.{symbol}", alias="domTopicTemplate")
     bars_cache_key_template: str = Field(
         default="md:bars:{symbol}:{timeframe}",
@@ -177,6 +181,10 @@ class ExecutionWiringSpec(BaseModel):
     ticker_cache_key_template: str = Field(
         default="md:ticker:{symbol}",
         alias="tickerCacheKeyTemplate",
+    )
+    latest_price_cache_key_template: str = Field(
+        default="md:latest_price:{symbol}",
+        alias="latestPriceCacheKeyTemplate",
     )
     dom_cache_key_template: str = Field(default="md:dom:{symbol}", alias="domCacheKeyTemplate")
 

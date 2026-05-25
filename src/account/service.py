@@ -34,8 +34,6 @@ from .config import AccountServiceSettings
 LOGGER = logging.getLogger(__name__)
 
 _REDIS_PUBLISH_TIMEOUT = 1.0
-_TICKER_FALLBACK_STALE_SECONDS = 15.0
-_TICKER_FALLBACK_PULL_COOLDOWN_SECONDS = 3.0
 
 if redis_exceptions is not None:  # pragma: no branch - small tuple creation
     _REDIS_FAILURE_EXCEPTIONS: tuple[type[BaseException], ...] = (
@@ -109,6 +107,7 @@ class _MarketDataSubscriptionRecord:
     subscribers: tuple[Mapping[str, Any], ...] = tuple()
     dom_subscribers: tuple[Mapping[str, Any], ...] = tuple()
     ticker_subscribers: tuple[Mapping[str, Any], ...] = tuple()
+    latest_price_subscribers: tuple[Mapping[str, Any], ...] = tuple()
     bar_subscribers: tuple[Mapping[str, Any], ...] = tuple()
 
     def to_payload(self) -> dict[str, Any]:
@@ -130,6 +129,10 @@ class _MarketDataSubscriptionRecord:
         if self.ticker_subscribers:
             payload["ticker_subscribers"] = [
                 dict(item) for item in self.ticker_subscribers
+            ]
+        if self.latest_price_subscribers:
+            payload["latest_price_subscribers"] = [
+                dict(item) for item in self.latest_price_subscribers
             ]
         if self.bar_subscribers:
             payload["bar_subscribers"] = [dict(item) for item in self.bar_subscribers]
@@ -168,6 +171,26 @@ def _coerce_str(value: Any) -> str | None:
     except Exception:
         return None
     return text or None
+
+
+def _coerce_datetime(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    try:
+        text = str(value).strip()
+    except Exception:
+        return None
+    if not text:
+        return None
+    if text.endswith("Z"):
+        text = f"{text[:-1]}+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 def _coerce_bool(value: Any) -> bool | None:
@@ -493,7 +516,6 @@ class AccountDataService:
         self._latest_prices: dict[str, float] = {}
         self._latest_price_updated_at: dict[str, float] = {}
         self._latest_price_wallclock_updated_at: dict[str, datetime] = {}
-        self._last_ticker_fallback_pull_at: dict[str, float] = {}
         self._positions_by_symbol: dict[str, tuple[PositionSnapshot, ...]] = {}
         self._loss_tracker: dict[
             tuple[str, int | None, str | None, str | None], _PositionLossState
@@ -524,13 +546,17 @@ class AccountDataService:
             else prefix
         )
         self._orders_fill_channel = f"{orders_prefix or ''}{settings.orders_fill_channel}"
-        ticker_prefix = (
+        latest_price_prefix = (
             settings.market_data_channel_prefix
             if settings.market_data_channel_prefix is not None
             else prefix
         )
-        ticker_channel = settings.market_data_ticker_channel or "market.ticker"
-        self._ticker_channel_prefix = f"{ticker_prefix or ''}{ticker_channel}"
+        latest_price_channel = (
+            settings.market_data_latest_price_channel or "market.price.latest"
+        )
+        self._latest_price_channel_prefix = (
+            f"{latest_price_prefix or ''}{latest_price_channel}"
+        )
         self._price_normalizer = PriceNormalizer(
             rules=settings.price_normalization_rules
         )
@@ -551,7 +577,7 @@ class AccountDataService:
         *,
         owner_id: str | None = None,
         channel_prefix: str | None = None,
-        ticker_channel: str | None = None,
+        latest_price_channel: str | None = None,
     ) -> None:
         """Configure the bootstrapper used to ensure market data streams."""
 
@@ -559,21 +585,28 @@ class AccountDataService:
         self._market_data_owner_id = owner_id.strip() if isinstance(owner_id, str) and owner_id.strip() else "account-service"
 
         prefix = channel_prefix.strip() if isinstance(channel_prefix, str) else None
-        ticker_value = ticker_channel.strip() if isinstance(ticker_channel, str) else None
-        if ticker_value:
+        channel_value = (
+            latest_price_channel.strip()
+            if isinstance(latest_price_channel, str)
+            else None
+        )
+        if channel_value:
             if prefix:
-                if ticker_value.startswith(prefix):
-                    self._ticker_channel_prefix = ticker_value
+                if channel_value.startswith(prefix):
+                    self._latest_price_channel_prefix = channel_value
                 else:
-                    self._ticker_channel_prefix = f"{prefix}{ticker_value}"
+                    self._latest_price_channel_prefix = f"{prefix}{channel_value}"
             else:
-                self._ticker_channel_prefix = ticker_value
+                self._latest_price_channel_prefix = channel_value
         elif prefix:
-            base_channel = self._settings.market_data_ticker_channel or "market.ticker"
+            base_channel = (
+                self._settings.market_data_latest_price_channel
+                or "market.price.latest"
+            )
             if base_channel.startswith(prefix):
-                self._ticker_channel_prefix = base_channel
+                self._latest_price_channel_prefix = base_channel
             else:
-                self._ticker_channel_prefix = f"{prefix}{base_channel}"
+                self._latest_price_channel_prefix = f"{prefix}{base_channel}"
 
         if helper is None or self._market_data_owner_id is None:
             self._market_data_subscriptions.clear()
@@ -993,8 +1026,6 @@ class AccountDataService:
                 self._update_position_metrics(snapshot, timestamp=update_timestamp)
         position_snapshots = tuple(position_list)
         await self._sync_price_state(position_snapshots)
-        if refresh_stale_tickers:
-            await self._refresh_stale_ticker_prices(position_snapshots)
         await self._cache.update(account_snapshot, position_snapshots)
         if publish:
             await self._publish(account_snapshot, position_snapshots)
@@ -1233,66 +1264,6 @@ class AccountDataService:
             publish=False,
         )
         return account_snapshot, position_snapshots
-
-    async def _refresh_stale_ticker_prices(
-        self, positions: Sequence[PositionSnapshot]
-    ) -> None:
-        helper = self._market_data_helper
-        owner = self._market_data_owner_id
-        if helper is None or not owner or not positions:
-            return
-        now = time.monotonic()
-        stale_symbols: list[str] = []
-        sec_type_by_symbol: dict[str, str | None] = {}
-        seen: set[str] = set()
-        for snapshot in positions:
-            symbol_key = self._normalise_symbol(snapshot.symbol)
-            if symbol_key is None or symbol_key in seen:
-                continue
-            seen.add(symbol_key)
-            sec_type_by_symbol[symbol_key] = snapshot.sec_type
-            last_live = self._latest_price_updated_at.get(symbol_key, 0.0)
-            if now - last_live < _TICKER_FALLBACK_STALE_SECONDS:
-                continue
-            last_pull = self._last_ticker_fallback_pull_at.get(symbol_key, 0.0)
-            if now - last_pull < _TICKER_FALLBACK_PULL_COOLDOWN_SECONDS:
-                continue
-            stale_symbols.append(symbol_key)
-
-        if not stale_symbols:
-            return
-
-        for symbol_key in stale_symbols:
-            self._last_ticker_fallback_pull_at[symbol_key] = now
-            try:
-                payload = await helper.refresh_ticker_snapshot(owner, symbol_key, None)
-            except Exception:
-                LOGGER.exception(
-                    "Failed to refresh ticker snapshot fallback for %s", symbol_key
-                )
-                continue
-            if not isinstance(payload, Mapping):
-                continue
-            price = self._extract_tick_price(
-                symbol_key,
-                sec_type_by_symbol.get(symbol_key),
-                payload,
-            )
-            if price is None:
-                continue
-            async with self._price_state_lock:
-                self._latest_prices[symbol_key] = price
-                self._latest_price_updated_at[symbol_key] = time.monotonic()
-                price_updated_at = _now()
-                self._latest_price_wallclock_updated_at[symbol_key] = price_updated_at
-                snapshots = self._positions_by_symbol.get(symbol_key)
-                if not snapshots:
-                    continue
-                for snapshot in snapshots:
-                    snapshot.market_price = price
-                    snapshot.mark_price = price
-                    snapshot.market_price_updated_at = price_updated_at
-                    self._update_position_metrics(snapshot)
 
     def _compute_pnl_timeout_budget(self, refresh_started_at: float) -> float | None:
         """Keep optional PnL reads from consuming the whole refresh budget."""
@@ -1710,6 +1681,7 @@ class AccountDataService:
                             subscribers=record.subscribers,
                             dom_subscribers=record.dom_subscribers,
                             ticker_subscribers=record.ticker_subscribers,
+                            latest_price_subscribers=record.latest_price_subscribers,
                             bar_subscribers=record.bar_subscribers,
                         )
                         snapshot[key] = updated_record
@@ -1721,7 +1693,7 @@ class AccountDataService:
             new_symbols = desired - current
             removed_symbols = current - desired
 
-            stream_keys: tuple[str, ...] = ("ticker",)
+            stream_keys: tuple[str, ...] = ("latest_price",)
 
             metadata_by_symbol: dict[str, dict[str, Any]] = {}
             for key in desired:
@@ -1731,7 +1703,7 @@ class AccountDataService:
                     key, positions
                 )
 
-            async def _ensure_ticker_stream(
+            async def _ensure_latest_price_stream(
                 key: str,
                 *,
                 source_symbol: str,
@@ -1768,13 +1740,15 @@ class AccountDataService:
                     return None
 
                 enabled_streams = tuple(sorted(result.enabled_streams or frozenset()))
-                has_ticker_stream = "ticker" in (result.enabled_streams or frozenset())
-                if has_ticker_stream:
+                has_latest_price_stream = "latest_price" in (
+                    result.enabled_streams or frozenset()
+                )
+                if has_latest_price_stream:
                     self._clear_market_subscription_failure(key)
                     self._cancel_market_subscription_retry_task(key)
                 else:
                     LOGGER.warning(
-                        "Market data subscription for %s did not enable ticker stream; enabled=%s",
+                        "Market data subscription for %s did not enable latest_price stream; enabled=%s",
                         key,
                         sorted(result.enabled_streams),
                     )
@@ -1801,6 +1775,9 @@ class AccountDataService:
                     ticker_subscribers=_clone_subscriber_list(
                         getattr(result, "ticker_subscribers", None)
                     ),
+                    latest_price_subscribers=_clone_subscriber_list(
+                        getattr(result, "latest_price_subscribers", None)
+                    ),
                     bar_subscribers=_clone_subscriber_list(
                         getattr(result, "bar_subscribers", None)
                     ),
@@ -1810,7 +1787,7 @@ class AccountDataService:
                 record = self._market_data_subscriptions.get(key)
                 metadata = metadata_by_symbol.get(key, {"source": "account-service"})
                 if record is not None:
-                    if "ticker" in record.streams:
+                    if "latest_price" in record.streams:
                         self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
                             symbol=record.symbol or normalized_symbols.get(key, key),
                             subscription_id=record.subscription_id,
@@ -1822,11 +1799,12 @@ class AccountDataService:
                             subscribers=record.subscribers,
                             dom_subscribers=record.dom_subscribers,
                             ticker_subscribers=record.ticker_subscribers,
+                            latest_price_subscribers=getattr(record, "latest_price_subscribers", tuple()),
                             bar_subscribers=record.bar_subscribers,
                         )
                     else:
                         source_symbol = normalized_symbols.get(key, key)
-                        ensured_record = await _ensure_ticker_stream(
+                        ensured_record = await _ensure_latest_price_stream(
                             key,
                             source_symbol=source_symbol,
                             metadata=metadata,
@@ -1845,6 +1823,7 @@ class AccountDataService:
                                 subscribers=record.subscribers,
                                 dom_subscribers=record.dom_subscribers,
                                 ticker_subscribers=record.ticker_subscribers,
+                                latest_price_subscribers=getattr(record, "latest_price_subscribers", tuple()),
                                 bar_subscribers=record.bar_subscribers,
                             )
 
@@ -1855,7 +1834,7 @@ class AccountDataService:
                     "source": "account-service",
                     "symbol": key,
                 })
-                ensured_record = await _ensure_ticker_stream(
+                ensured_record = await _ensure_latest_price_stream(
                     key,
                     source_symbol=source_symbol,
                     metadata=metadata,
@@ -1981,7 +1960,7 @@ class AccountDataService:
         pubsub = self._pubsub
         if pubsub is None:
             return
-        channel = self._ticker_channel_for_symbol(symbol)
+        channel = self._latest_price_channel_for_symbol(symbol)
         try:
             listener = await pubsub.listen(channel)
             async for payload in listener:
@@ -2017,7 +1996,14 @@ class AccountDataService:
         async with self._price_state_lock:
             self._latest_prices[symbol] = price
             self._latest_price_updated_at[symbol] = time.monotonic()
-            price_updated_at = _now()
+            price_updated_at = (
+                _coerce_datetime(
+                    payload.get("timestamp")
+                    or payload.get("observed_at")
+                    or payload.get("updated_at")
+                )
+                or _now()
+            )
             self._latest_price_wallclock_updated_at[symbol] = price_updated_at
             snapshots = self._positions_by_symbol.get(symbol)
             if not snapshots:
@@ -2057,6 +2043,9 @@ class AccountDataService:
     ) -> float | None:
         context, apply_scale = self._resolve_tick_normalization(symbol, sec_type, payload)
         candidates = (
+            "price",
+            "price_value",
+            "resolved_price",
             "mark",
             "mark_price",
             "markPrice",
@@ -2067,7 +2056,6 @@ class AccountDataService:
             "lastPrice",
             "mid_price",
             "midPrice",
-            "price",
             "bid",
             "ask",
             "close",
@@ -2127,8 +2115,8 @@ class AccountDataService:
             context = PriceNormalizationContext(scale=context.scale, source=source)
         return context, apply_scale
 
-    def _ticker_channel_for_symbol(self, symbol: str) -> str:
-        return f"{self._ticker_channel_prefix}-{symbol.strip().upper()}"
+    def _latest_price_channel_for_symbol(self, symbol: str) -> str:
+        return f"{self._latest_price_channel_prefix}-{symbol.strip().upper()}"
 
     def _can_attempt_market_subscription(self, key: str) -> bool:
         state = self._market_data_failure_state.get(key)

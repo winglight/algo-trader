@@ -216,6 +216,9 @@ class StrategySpecService:
             if item.stream == "bars":
                 topic = wiring.bars_topic_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
                 cache_key = wiring.bars_cache_key_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
+            elif item.stream == "latest_price":
+                topic = wiring.latest_price_topic_template.format(symbol=resolved_symbol)
+                cache_key = wiring.latest_price_cache_key_template.format(symbol=resolved_symbol)
             elif item.stream == "ticker":
                 topic = wiring.ticker_topic_template.format(symbol=resolved_symbol)
                 cache_key = wiring.ticker_cache_key_template.format(symbol=resolved_symbol)
@@ -919,6 +922,7 @@ class StrategySpecService:
                     symbol=symbol,
                     enable_dom=stream == "dom",
                     enable_ticker=stream == "ticker",
+                    enable_latest_price=stream == "latest_price",
                     enable_bars=stream == "bars",
                     bar_size=str(binding.get("timeframe") or "").strip() or None,
                     bar_timeframe=str(binding.get("timeframe") or "").strip() or None,
@@ -961,6 +965,10 @@ class StrategySpecService:
                         "subscribers": [item.model_dump(mode="json") for item in response.subscribers],
                         "barSubscribers": [item.model_dump(mode="json") for item in response.bar_subscribers],
                         "tickerSubscribers": [item.model_dump(mode="json") for item in response.ticker_subscribers],
+                        "latestPriceSubscribers": [
+                            item.model_dump(mode="json")
+                            for item in response.latest_price_subscribers
+                        ],
                         "domSubscribers": [item.model_dump(mode="json") for item in response.dom_subscribers],
                     },
                     occurred_at=event_occurred_at,
@@ -1091,6 +1099,7 @@ class StrategySpecService:
                 symbol=symbol,
                 enable_dom=False if stream == "dom" else None,
                 enable_ticker=False if stream == "ticker" else None,
+                enable_latest_price=False if stream == "latest_price" else None,
                 enable_bars=False if stream == "bars" else None,
             )
             await self._market_data_client.stop_subscription(request)
@@ -2732,6 +2741,7 @@ class StrategySpecService:
         subscriber_key = {
             "bars": "bar_subscribers",
             "ticker": "ticker_subscribers",
+            "latest_price": "latest_price_subscribers",
             "dom": "dom_subscribers",
         }.get(stream, "subscribers")
         subscribers = snapshot.get(subscriber_key)

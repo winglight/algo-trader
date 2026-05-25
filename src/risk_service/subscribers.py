@@ -41,17 +41,18 @@ class RiskDataMonitor:
         if self._tasks:
             return
         self._shutdown.clear()
-        ticker_channel = _full_channel(
+        latest_price_channel = _full_channel(
             self._settings.market_data_channel_prefix,
-            self._settings.market_data_ticker_channel,
+            self._settings.market_data_latest_price_channel
+            or self._settings.market_data_ticker_channel,
         )
         if (
-            ticker_channel
+            latest_price_channel
             and self._settings.market_data_ticker_pattern_enabled
-            and not any(char in ticker_channel for char in ("*", "?"))
-            and not ticker_channel.endswith("-*")
+            and not any(char in latest_price_channel for char in ("*", "?"))
+            and not latest_price_channel.endswith("-*")
         ):
-            ticker_channel = f"{ticker_channel}-*"
+            latest_price_channel = f"{latest_price_channel}-*"
         positions_channel = _full_channel(
             self._settings.account_channel_prefix,
             self._settings.account_positions_channel,
@@ -60,10 +61,10 @@ class RiskDataMonitor:
             self._settings.market_data_channel_prefix,
             self._settings.market_data_bar_channel,
         )
-        if ticker_channel:
+        if latest_price_channel:
             self._tasks.append(
                 asyncio.create_task(
-                    self._consume_prices(ticker_channel), name="risk-price-subscriber"
+                    self._consume_prices(latest_price_channel), name="risk-price-subscriber"
                 )
             )
         if bar_channel and not any(char in bar_channel for char in ("*", "?")) and not bar_channel.endswith("-*"):
@@ -373,7 +374,7 @@ class RiskDataMonitor:
         if price is None:
             return None
         now = datetime.now(timezone.utc)
-        return price.best_ticker_price_if_fresh(
+        return price.best_latest_price_if_fresh(
             now=now,
             stale_seconds=self._settings.price_ticker_stale_seconds,
         )

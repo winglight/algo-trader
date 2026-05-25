@@ -99,10 +99,12 @@ class SubscriptionRequest(BaseModel):
     local_symbol: str | None = None
     enable_dom: bool | None = None
     enable_ticker: bool | None = None
+    enable_latest_price: bool | None = None
     enable_bars: bool | None = None
     depth_rows: int | None = Field(None, ge=1)
     dom_channel: str | None = None
     ticker_channel: str | None = None
+    latest_price_channel: str | None = None
     bar_channel: str | None = None
     dom_throttle_seconds: float | None = Field(None, ge=0)
     ticker_throttle_seconds: float | None = Field(None, ge=0)
@@ -167,6 +169,8 @@ class SubscriptionRequest(BaseModel):
             payload["enable_dom"] = True
         if payload.get("enable_ticker") is None and "ticker" in stream_keys:
             payload["enable_ticker"] = True
+        if payload.get("enable_latest_price") is None and "latest_price" in stream_keys:
+            payload["enable_latest_price"] = True
         if payload.get("enable_bars") is None and (
             "bar" in stream_keys or "bars" in stream_keys
         ):
@@ -308,26 +312,36 @@ def _resolve_owner_context(
 
 
 def _extract_true_streams(
-    enable_dom: bool | None, enable_ticker: bool | None, enable_bars: bool | None
+    enable_dom: bool | None,
+    enable_ticker: bool | None,
+    enable_latest_price: bool | None,
+    enable_bars: bool | None,
 ) -> list[str]:
     streams: list[str] = []
     if enable_dom is True:
         streams.append("dom")
     if enable_ticker is True:
         streams.append("ticker")
+    if enable_latest_price is True:
+        streams.append("latest_price")
     if enable_bars is True:
         streams.append("bars")
     return streams
 
 
 def _extract_false_streams(
-    enable_dom: bool | None, enable_ticker: bool | None, enable_bars: bool | None
+    enable_dom: bool | None,
+    enable_ticker: bool | None,
+    enable_latest_price: bool | None,
+    enable_bars: bool | None,
 ) -> list[str]:
     streams: list[str] = []
     if enable_dom is False:
         streams.append("dom")
     if enable_ticker is False:
         streams.append("ticker")
+    if enable_latest_price is False:
+        streams.append("latest_price")
     if enable_bars is False:
         streams.append("bars")
     return streams
@@ -581,10 +595,12 @@ def _build_stream_config(
         local_symbol=payload.local_symbol,
         enable_dom=stream == "dom",
         enable_ticker=stream == "ticker",
+        enable_latest_price=stream == "latest_price",
         enable_bars=stream == "bars",
         depth_rows=payload.depth_rows,
         dom_channel=payload.dom_channel,
         ticker_channel=payload.ticker_channel,
+        latest_price_channel=payload.latest_price_channel,
         bar_channel=payload.bar_channel,
         dom_throttle_seconds=payload.dom_throttle_seconds,
         ticker_throttle_seconds=payload.ticker_throttle_seconds,
@@ -614,6 +630,7 @@ class SubscriptionStopRequest(BaseModel):
     source: str = Field(..., min_length=1)
     enable_dom: bool | None = None
     enable_ticker: bool | None = None
+    enable_latest_price: bool | None = None
     enable_bars: bool | None = None
     streams: Any = None
 
@@ -647,6 +664,8 @@ class SubscriptionStopRequest(BaseModel):
             payload["enable_dom"] = False
         if payload.get("enable_ticker") is None and "ticker" in stream_keys:
             payload["enable_ticker"] = False
+        if payload.get("enable_latest_price") is None and "latest_price" in stream_keys:
+            payload["enable_latest_price"] = False
         if payload.get("enable_bars") is None and (
             "bar" in stream_keys or "bars" in stream_keys
         ):
@@ -655,7 +674,15 @@ class SubscriptionStopRequest(BaseModel):
 
     @model_validator(mode="after")
     def _ensure_stream_flags(self) -> "SubscriptionStopRequest":
-        if not any(flag is False for flag in (self.enable_dom, self.enable_ticker, self.enable_bars)):
+        if not any(
+            flag is False
+            for flag in (
+                self.enable_dom,
+                self.enable_ticker,
+                self.enable_latest_price,
+                self.enable_bars,
+            )
+        ):
             raise ValueError(
                 "At least one enable_* flag must be set to False to stop a subscription"
             )
@@ -681,7 +708,10 @@ async def start_subscription(
     service: MarketDataService = Depends(_get_service),
 ) -> SubscriptionStatus:
     requested_streams = _extract_true_streams(
-        payload.enable_dom, payload.enable_ticker, payload.enable_bars
+        payload.enable_dom,
+        payload.enable_ticker,
+        payload.enable_latest_price,
+        payload.enable_bars,
     )
     if not requested_streams:
         raise HTTPException(
@@ -815,7 +845,10 @@ async def stop_subscription(
     service: MarketDataService = Depends(_get_service),
 ) -> SubscriptionStatus:
     disabled_streams = _extract_false_streams(
-        payload.enable_dom, payload.enable_ticker, payload.enable_bars
+        payload.enable_dom,
+        payload.enable_ticker,
+        payload.enable_latest_price,
+        payload.enable_bars,
     )
     if not disabled_streams:
         raise HTTPException(
@@ -1119,6 +1152,78 @@ async def get_latest_ticker(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No ticker data available for symbol",
+        )
+    return dict(latest)
+
+
+@router.get("/price/latest")
+async def get_latest_price(
+    symbol: str | None = Query(None, min_length=1, description="Symbol identifier"),
+    subscription_id: str | None = Query(
+        None, min_length=1, description="Exact subscription identifier"
+    ),
+    sec_type: str | None = Query(None, description="Security type"),
+    exchange: str | None = Query(None, description="Exchange"),
+    currency: str | None = Query(None, description="Currency"),
+    local_symbol: str | None = Query(None, description="Local symbol"),
+    snapshot: bool = Query(
+        True,
+        description="Request an IB snapshot when no cached latest price is available",
+    ),
+    service: MarketDataService = Depends(_get_service),
+) -> dict[str, Any]:
+    subscription_id_value = (
+        subscription_id.strip()
+        if isinstance(subscription_id, str) and subscription_id.strip()
+        else None
+    )
+    symbol_value, sec_type_value, exchange_value, currency_value, local_symbol_value = _resolve_symbol_params(
+        subscription_id=subscription_id_value,
+        symbol=symbol,
+        sec_type=sec_type,
+        exchange=exchange,
+        currency=currency,
+        local_symbol=local_symbol,
+    )
+    try:
+        if subscription_id_value:
+            latest = await service.get_latest_price(
+                subscription_id_value,
+                force_refresh=snapshot,
+                snapshot=snapshot,
+            )
+        else:
+            latest = await service.get_latest_price_by_symbol(
+                symbol_value,
+                sec_type=sec_type_value,
+                exchange=exchange_value,
+                currency=currency_value,
+                local_symbol=local_symbol_value,
+                ensure_snapshot=True,
+                snapshot=snapshot,
+            )
+    except SymbolSubscriptionAmbiguousError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except RealTimeDataUnavailableError as exc:
+        if subscription_id_value and exc.reason == "subscription_missing":
+            try:
+                latest = await service.get_latest_price_by_symbol(
+                    symbol_value,
+                    sec_type=sec_type_value,
+                    exchange=exchange_value,
+                    currency=currency_value,
+                    local_symbol=local_symbol_value,
+                    ensure_snapshot=snapshot,
+                    snapshot=snapshot,
+                )
+            except RealTimeDataUnavailableError as fallback_exc:
+                _raise_realtime_unavailable_http(fallback_exc)
+        else:
+            _raise_realtime_unavailable_http(exc)
+    if latest is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No latest price data available for symbol",
         )
     return dict(latest)
 

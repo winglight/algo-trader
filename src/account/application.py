@@ -437,7 +437,10 @@ def create_app(
 
         market_data_channels = {
             key: value
-            for key, value in {"ticker": settings.market_data_ticker_channel}.items()
+            for key, value in {
+                "ticker": settings.market_data_ticker_channel,
+                "latest_price": settings.market_data_latest_price_channel,
+            }.items()
             if value
         }
 
@@ -471,17 +474,17 @@ def create_app(
             if market_data_config.redis.channel_prefix is not None
             else settings.market_data_channel_prefix
         )
-        resolved_ticker_channel = (
-            market_data_config.redis.channels.get("ticker")
-            or settings.market_data_ticker_channel
-            or "market.ticker"
+        resolved_latest_price_channel = (
+            market_data_config.redis.channels.get("latest_price")
+            or settings.market_data_latest_price_channel
+            or "market.price.latest"
         )
 
         channel_prefix_value = (resolved_channel_prefix or "").strip()
-        ticker_channel_base = resolved_ticker_channel
-        if channel_prefix_value and resolved_ticker_channel.startswith(channel_prefix_value):
-            remainder = resolved_ticker_channel[len(channel_prefix_value) :]
-            ticker_channel_base = remainder or resolved_ticker_channel
+        latest_price_channel_base = resolved_latest_price_channel
+        if channel_prefix_value and resolved_latest_price_channel.startswith(channel_prefix_value):
+            remainder = resolved_latest_price_channel[len(channel_prefix_value) :]
+            latest_price_channel_base = remainder or resolved_latest_price_channel
 
         endpoint = market_data_config_resolver.endpoint
 
@@ -505,7 +508,7 @@ def create_app(
             market_data_helper,
             owner_id=settings.market_data_owner_id,
             channel_prefix=channel_prefix_value or None,
-            ticker_channel=ticker_channel_base,
+            latest_price_channel=latest_price_channel_base,
         )
 
         if market_data_helper is not None:

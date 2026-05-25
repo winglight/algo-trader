@@ -63,6 +63,8 @@ class PriceState:
     spread: float | None = None
     volume: float | None = None
     timestamp: datetime | None = None
+    latest_price: float | None = None
+    latest_price_source: str | None = None
     local_symbol: str | None = None
     contract_id: int | None = None
     account_price: float | None = None
@@ -75,7 +77,7 @@ class PriceState:
     def best_price(self) -> float | None:
         """Return the most suitable price for risk calculations."""
 
-        return self.best_ticker_price()
+        return self.latest_price if self.latest_price is not None else self.best_ticker_price()
 
     def best_ticker_price(self) -> float | None:
         """Return the best price sourced from ticker updates only."""
@@ -98,6 +100,19 @@ class PriceState:
             return None
         return ticker_price
 
+    def best_latest_price_if_fresh(
+        self,
+        *,
+        now: datetime,
+        stale_seconds: float | None,
+    ) -> float | None:
+        latest_price = self.best_price()
+        if latest_price is None:
+            return None
+        if not _is_fresh_timestamp(self.timestamp, now, stale_seconds):
+            return None
+        return latest_price
+
     def best_price_with_fallback(
         self,
         *,
@@ -105,7 +120,7 @@ class PriceState:
         ticker_stale_seconds: float | None,
         account_stale_seconds: float | None,
     ) -> float | None:
-        ticker_price = self.best_ticker_price()
+        ticker_price = self.best_price()
         ticker_ts = self.timestamp
         account_price = self.account_price
         account_ts = self.account_timestamp
@@ -267,6 +282,18 @@ class RiskStateStore:
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
             timestamp=_parse_datetime(payload.get("timestamp")),
+            latest_price=_normalize_price(
+                payload.get("price")
+                or payload.get("latest_price")
+                or payload.get("latestPrice"),
+                normalization,
+            ),
+            latest_price_source=_coerce_str(
+                payload.get("price_source")
+                or payload.get("priceSource")
+                or payload.get("latest_price_source")
+                or payload.get("latestPriceSource")
+            ),
             local_symbol=local_symbol,
             contract_id=contract_id,
             daily_atr=incoming_daily_atr,
@@ -280,6 +307,8 @@ class RiskStateStore:
                 local_symbol=local_symbol,
                 contract_id=contract_id,
             )
+            if price.latest_price is None:
+                price.latest_price = price.best_ticker_price()
             if existing is not None:
                 price.account_price = existing.account_price
                 price.account_timestamp = existing.account_timestamp
