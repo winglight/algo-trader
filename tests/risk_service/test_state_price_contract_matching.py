@@ -92,3 +92,25 @@ async def test_update_account_prices_uses_item_market_price_timestamp():
     assert matched.account_price == 24383.25
     assert matched.account_timestamp is not None
     assert matched.account_timestamp.isoformat() == "2026-03-18T09:58:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_update_price_uses_observed_at_for_latest_price_freshness():
+    store = RiskStateStore()
+    await store.update_price(
+        {
+            "symbol": "MNQ",
+            "sec_type": "FUT",
+            "local_symbol": "MNQM6",
+            "contract_id": 3003,
+            "price": 29812.0,
+            "timestamp": "2026-03-18T09:58:00+00:00",
+            "observed_at": "2026-03-18T10:05:00+00:00",
+        }
+    )
+
+    matched = await store.get_price("MNQ", local_symbol="MNQM6", contract_id=3003)
+    assert matched is not None
+    assert matched.latest_price == 29812.0
+    assert matched.timestamp is not None
+    assert matched.timestamp.isoformat() == "2026-03-18T10:05:00+00:00"

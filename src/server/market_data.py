@@ -1703,6 +1703,10 @@ class MarketDataSubscriptionResponse(BaseModel):
     enable_ticker: bool | None = Field(
         None, description="Indicates whether ticker streaming is currently enabled"
     )
+    enable_latest_price: bool | None = Field(
+        None,
+        description="Indicates whether latest price streaming is currently enabled",
+    )
     enable_bars: bool | None = Field(
         None, description="Indicates whether bar streaming is currently enabled"
     )
@@ -1725,6 +1729,10 @@ class MarketDataSubscriptionResponse(BaseModel):
     ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the ticker stream",
+    )
+    latest_price_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the latest price stream",
     )
     bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
@@ -1752,6 +1760,10 @@ class MarketDataSubscriptionResponse(BaseModel):
                 if not token:
                     return None
                 mapping = {
+                    "latest_price": "latest_price",
+                    "latest-price": "latest_price",
+                    "market.price.latest": "latest_price",
+                    "market_price_latest": "latest_price",
                     "latest_ticker": "ticker",
                     "ticker": "ticker",
                     "tickers": "ticker",
@@ -1852,6 +1864,9 @@ class MarketDataSubscriptionResponse(BaseModel):
             ticker_subscribers = _normalize_subscriber_collection(
                 data.get("ticker_subscribers")
             )
+            latest_price_subscribers = _normalize_subscriber_collection(
+                data.get("latest_price_subscribers")
+            )
             bar_subscribers = _normalize_subscriber_collection(data.get("bar_subscribers"))
 
             def _filter_by_stream(
@@ -1921,17 +1936,25 @@ class MarketDataSubscriptionResponse(BaseModel):
                 dom_subscribers = _filter_by_stream(subscribers_value, "dom")
             if not ticker_subscribers and subscribers_value:
                 ticker_subscribers = _filter_by_stream(subscribers_value, "ticker")
+            if not latest_price_subscribers and subscribers_value:
+                latest_price_subscribers = _filter_by_stream(
+                    subscribers_value, "latest_price"
+                )
             if not bar_subscribers and subscribers_value:
                 bar_subscribers = _filter_by_stream(subscribers_value, "bars")
 
             dom_subscribers = _finalize_subscribers(dom_subscribers, "dom")
             ticker_subscribers = _finalize_subscribers(ticker_subscribers, "ticker")
+            latest_price_subscribers = _finalize_subscribers(
+                latest_price_subscribers, "latest_price"
+            )
             bar_subscribers = _finalize_subscribers(bar_subscribers, "bars")
 
             if not subscribers_value:
                 combined_subscribers = (
                     list(dom_subscribers)
                     + list(ticker_subscribers)
+                    + list(latest_price_subscribers)
                     + list(bar_subscribers)
                 )
                 data["subscribers"] = combined_subscribers
@@ -1942,6 +1965,7 @@ class MarketDataSubscriptionResponse(BaseModel):
 
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
+            data["latest_price_subscribers"] = latest_price_subscribers
             data["bar_subscribers"] = bar_subscribers
 
             if not isinstance(data.get("stop_allowed"), bool):
@@ -1980,6 +2004,10 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         None,
         description="Set to ``False`` to disable ticker streaming, ``True`` to keep it active",
     )
+    enable_latest_price: bool | None = Field(
+        None,
+        description="Set to ``False`` to disable latest price streaming, ``True`` to keep it active",
+    )
     enable_bars: bool | None = Field(
         None,
         description="Set to ``False`` to disable bar streaming, ``True`` to keep it active",
@@ -1990,7 +2018,13 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         self,
     ) -> "MarketDataSubscriptionStopRequest":
         if not any(
-            flag is False for flag in (self.enable_dom, self.enable_ticker, self.enable_bars)
+            flag is False
+            for flag in (
+                self.enable_dom,
+                self.enable_ticker,
+                self.enable_latest_price,
+                self.enable_bars,
+            )
         ):
             raise ValueError(
                 "At least one enable_* flag must be set to False in stop requests"
@@ -2009,6 +2043,7 @@ class MarketDataSubscriptionStopRequest(BaseModel):
             "source",
             "enable_dom",
             "enable_ticker",
+            "enable_latest_price",
             "enable_bars",
         }
         return self.model_dump(include=allowed_fields, exclude_none=True)
@@ -2046,6 +2081,9 @@ class MarketDataSubscriptionStatus(BaseModel):
     enable_ticker: bool = Field(
         False, description="Whether ticker streaming remains enabled"
     )
+    enable_latest_price: bool = Field(
+        False, description="Whether latest price streaming remains enabled"
+    )
     enable_bars: bool = Field(
         False, description="Whether bar streaming remains enabled"
     )
@@ -2060,6 +2098,10 @@ class MarketDataSubscriptionStatus(BaseModel):
     ticker_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(
         default_factory=list,
         description="Subscribers attached to the ticker stream",
+    )
+    latest_price_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers attached to the latest price stream",
     )
     bar_subscribers: list[MarketDataSubscriptionStatusSubscriber] = Field(
         default_factory=list,
@@ -2076,7 +2118,12 @@ class MarketDataSubscriptionStatus(BaseModel):
     ) -> "MarketDataSubscriptionStatus":
         if isinstance(obj, Mapping):
             data = dict(obj)
-            for key in ("enable_dom", "enable_ticker", "enable_bars"):
+            for key in (
+                "enable_dom",
+                "enable_ticker",
+                "enable_latest_price",
+                "enable_bars",
+            ):
                 value = data.get(key)
                 if isinstance(value, bool):
                     continue
@@ -2138,6 +2185,10 @@ class MarketDataSubscriptionStopResponse(BaseModel):
         return self.subscription.enable_ticker
 
     @property
+    def enable_latest_price(self) -> bool:
+        return self.subscription.enable_latest_price
+
+    @property
     def enable_bars(self) -> bool:
         return self.subscription.enable_bars
 
@@ -2152,6 +2203,10 @@ class MarketDataSubscriptionStopResponse(BaseModel):
     @property
     def ticker_subscribers(self) -> list[MarketDataSubscriptionStatusSubscriber]:
         return self.subscription.ticker_subscribers
+
+    @property
+    def latest_price_subscribers(self) -> list[MarketDataSubscriptionStatusSubscriber]:
+        return self.subscription.latest_price_subscribers
 
     @property
     def bar_subscribers(self) -> list[MarketDataSubscriptionStatusSubscriber]:
@@ -2325,6 +2380,9 @@ class MarketDataSubscriptionConfig(BaseModel):
     timeframe: str | None = Field(None, description="Preferred timeframe hint")
     enable_dom: bool = Field(False, description="Whether DOM is enabled")
     enable_ticker: bool = Field(False, description="Whether tickers are enabled")
+    enable_latest_price: bool = Field(
+        False, description="Whether latest prices are enabled"
+    )
     enable_bars: bool = Field(False, description="Whether bars are enabled")
     symbol_state: MarketDataSymbolState | None = Field(
         None,
@@ -2347,6 +2405,10 @@ class MarketDataSubscriptionConfig(BaseModel):
     ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the ticker stream",
+    )
+    latest_price_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the latest price stream",
     )
     bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(
         default_factory=list,
@@ -2373,6 +2435,7 @@ class MarketDataSubscriptionConfig(BaseModel):
                 for key, field_name in (
                     ("dom", "enable_dom"),
                     ("ticker", "enable_ticker"),
+                    ("latest_price", "enable_latest_price"),
                     ("bars", "enable_bars"),
                 ):
                     if field_name in data:
@@ -2405,6 +2468,10 @@ class MarketDataSubscriptionConfig(BaseModel):
                 if not token:
                     return None
                 mapping = {
+                    "latest_price": "latest_price",
+                    "latest-price": "latest_price",
+                    "market.price.latest": "latest_price",
+                    "market_price_latest": "latest_price",
                     "latest_ticker": "ticker",
                     "ticker": "ticker",
                     "tickers": "ticker",
@@ -2483,7 +2550,7 @@ class MarketDataSubscriptionConfig(BaseModel):
                 for key, value in subscribers_value.items():
                     normalized_key = _normalize_stream_key(key) or key
                     normalized_collection = _normalize_subscriber_collection(value)
-                    if normalized_key in {"dom", "ticker", "bars"}:
+                    if normalized_key in {"dom", "ticker", "latest_price", "bars"}:
                         subscriber_map[normalized_key] = normalized_collection
                     else:
                         combined_subscribers.extend(normalized_collection)
@@ -2497,6 +2564,9 @@ class MarketDataSubscriptionConfig(BaseModel):
             dom_subscribers = _normalize_subscriber_collection(data.get("dom_subscribers"))
             ticker_subscribers = _normalize_subscriber_collection(
                 data.get("ticker_subscribers")
+            )
+            latest_price_subscribers = _normalize_subscriber_collection(
+                data.get("latest_price_subscribers")
             )
             bar_subscribers = _normalize_subscriber_collection(data.get("bar_subscribers"))
 
@@ -2564,6 +2634,8 @@ class MarketDataSubscriptionConfig(BaseModel):
                 dom_subscribers = subscriber_map.get("dom", [])
             if not ticker_subscribers:
                 ticker_subscribers = subscriber_map.get("ticker", [])
+            if not latest_price_subscribers:
+                latest_price_subscribers = subscriber_map.get("latest_price", [])
             if not bar_subscribers:
                 bar_subscribers = subscriber_map.get("bars", [])
 
@@ -2571,17 +2643,25 @@ class MarketDataSubscriptionConfig(BaseModel):
                 dom_subscribers = _filter_by_stream(combined_subscribers, "dom")
             if not ticker_subscribers and combined_subscribers:
                 ticker_subscribers = _filter_by_stream(combined_subscribers, "ticker")
+            if not latest_price_subscribers and combined_subscribers:
+                latest_price_subscribers = _filter_by_stream(
+                    combined_subscribers, "latest_price"
+                )
             if not bar_subscribers and combined_subscribers:
                 bar_subscribers = _filter_by_stream(combined_subscribers, "bars")
 
             dom_subscribers = _finalize_subscribers(dom_subscribers, "dom")
             ticker_subscribers = _finalize_subscribers(ticker_subscribers, "ticker")
+            latest_price_subscribers = _finalize_subscribers(
+                latest_price_subscribers, "latest_price"
+            )
             bar_subscribers = _finalize_subscribers(bar_subscribers, "bars")
 
             if not combined_subscribers:
                 combined_subscribers = (
                     list(dom_subscribers)
                     + list(ticker_subscribers)
+                    + list(latest_price_subscribers)
                     + list(bar_subscribers)
                 )
                 data["subscribers"] = combined_subscribers
@@ -2592,6 +2672,7 @@ class MarketDataSubscriptionConfig(BaseModel):
 
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
+            data["latest_price_subscribers"] = latest_price_subscribers
             data["bar_subscribers"] = bar_subscribers
 
             if not data.get("timeframe"):

@@ -190,6 +190,7 @@ class SubscriptionRequest(BaseModel):
         enable_flags = (
             bool(self.enable_dom),
             bool(self.enable_ticker),
+            bool(self.enable_latest_price),
             bool(self.enable_bars),
         )
         if any(enable_flags):
@@ -225,6 +226,9 @@ class SubscriptionStatus(BaseModel):
     enable_ticker: bool = Field(
         False, description="Whether ticker streaming is enabled"
     )
+    enable_latest_price: bool = Field(
+        False, description="Whether latest price streaming is enabled"
+    )
     enable_bars: bool = Field(False, description="Whether bar streaming is enabled")
     status: str | None = Field(
         None, description="Provisioning status for the most recent request"
@@ -241,9 +245,17 @@ class SubscriptionStatus(BaseModel):
         default_factory=list,
         description="Subscribers currently attached to the ticker stream",
     )
+    latest_price_subscribers: list[SubscriptionSubscriber] = Field(
+        default_factory=list,
+        description="Subscribers currently attached to the latest price stream",
+    )
     bar_subscribers: list[SubscriptionSubscriber] = Field(
         default_factory=list,
         description="Subscribers currently attached to the bar stream",
+    )
+    stream_diagnostics: dict[str, dict[str, Any]] = Field(
+        default_factory=dict,
+        description="Per-stream runtime diagnostics and auto-recovery state",
     )
     historical_bars: list[dict[str, Any]] | None = Field(
         default=None,
@@ -251,7 +263,7 @@ class SubscriptionStatus(BaseModel):
     )
 
 
-_STREAM_KEYS = ("dom", "ticker", "bars")
+_STREAM_KEYS = ("dom", "ticker", "latest_price", "bars")
 
 
 def _normalise_string(value: Any) -> str | None:
@@ -502,11 +514,19 @@ def _snapshot_to_status(
         timeframe=timeframe,
         enable_dom=bool(getattr(config, "enable_dom", False)),
         enable_ticker=bool(getattr(config, "enable_ticker", False)),
+        enable_latest_price=bool(getattr(config, "enable_latest_price", False)),
         enable_bars=bool(getattr(config, "enable_bars", False)),
         subscribers=aggregated,
         dom_subscribers=subscriber_map.get("dom", []),
         ticker_subscribers=subscriber_map.get("ticker", []),
+        latest_price_subscribers=subscriber_map.get("latest_price", []),
         bar_subscribers=subscriber_map.get("bars", []),
+        stream_diagnostics={
+            stream_key: dict(stream_payload.get("diagnostics", {}))
+            for stream_key, stream_payload in (snapshot.streams or {}).items()
+            if isinstance(stream_payload, Mapping)
+            and isinstance(stream_payload.get("diagnostics"), Mapping)
+        },
         historical_bars=(
             [dict(item) for item in historical_bars if isinstance(item, Mapping)]
             if historical_bars
@@ -960,10 +980,12 @@ async def stop_subscription(
             symbol=fallback_symbol,
             enable_dom=False,
             enable_ticker=False,
+            enable_latest_price=False,
             enable_bars=False,
             subscribers=[],
             dom_subscribers=[],
             ticker_subscribers=[],
+            latest_price_subscribers=[],
             bar_subscribers=[],
             status="stopped",
         )
@@ -982,10 +1004,12 @@ async def stop_subscription(
             symbol=fallback_symbol,
             enable_dom=False,
             enable_ticker=False,
+            enable_latest_price=False,
             enable_bars=False,
             subscribers=[],
             dom_subscribers=[],
             ticker_subscribers=[],
+            latest_price_subscribers=[],
             bar_subscribers=[],
             status="stopped",
         )

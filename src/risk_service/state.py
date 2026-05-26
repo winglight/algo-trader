@@ -281,7 +281,11 @@ class RiskStateStore:
             mid_price=_normalize_price(payload.get("mid_price"), normalization),
             spread=_normalize_price(payload.get("spread"), normalization),
             volume=_coerce_float(payload.get("volume")),
-            timestamp=_parse_datetime(payload.get("timestamp")),
+            timestamp=_parse_datetime(
+                payload.get("observed_at")
+                or payload.get("updated_at")
+                or payload.get("timestamp")
+            ),
             latest_price=_normalize_price(
                 payload.get("price")
                 or payload.get("latest_price")

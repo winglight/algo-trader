@@ -112,12 +112,27 @@ def _bar_request_id(timeframe: str | None) -> str | None:
     return token
 
 
+def _canonical_stream_type(value: str | None) -> str:
+    token = (value or "").strip().lower()
+    if not token:
+        return ""
+    if token in {"latest_price", "latest-price", "market.price.latest"}:
+        return "latest_price"
+    if token.startswith("bars_") or token in {"bars", "bar", "market.bar", "market.bars"}:
+        return "bars"
+    if token in {"dom", "depth", "orderbook", "market.dom", "market.depth"}:
+        return "dom"
+    if token in {"ticker", "tickers", "market.ticker"}:
+        return "ticker"
+    return token
+
+
 def _stream_item_id(symbol: str, stream_type: str, timeframe: str | None) -> str:
-    canonical_stream = stream_type.split("_", 1)[0].lower()
+    canonical_stream = _canonical_stream_type(stream_type)
     if canonical_stream == "bars":
         normalized_timeframe = _coerce_stream_timeframe(timeframe) or timeframe
         return build_subscription_item_id("bars", symbol, normalized_timeframe)
-    if canonical_stream in {"dom", "ticker"}:
+    if canonical_stream in {"dom", "ticker", "latest_price"}:
         return build_subscription_item_id(canonical_stream, symbol)
     return build_subscription_item_id(canonical_stream or "custom", symbol, timeframe)
 
@@ -350,6 +365,10 @@ class ActiveMarketSubscriptionStreamSummary(BaseModel):
         default_factory=list,
         description="Subscribers attached to the specific stream",
     )
+    diagnostics: dict[str, Any] | None = Field(
+        None,
+        description="Runtime diagnostics and recovery metadata for the stream",
+    )
     metadata: dict[str, Any] | None = None
     features: dict[str, Any] | None = None
 
@@ -372,6 +391,7 @@ class ActiveMarketSubscriptionSummary(BaseModel):
     request_id: str | None = None
     enable_dom: bool | None = None
     enable_ticker: bool | None = None
+    enable_latest_price: bool | None = None
     enable_bars: bool | None = None
     started_at: datetime | None = None
     owner_count: int | None = None
@@ -380,6 +400,7 @@ class ActiveMarketSubscriptionSummary(BaseModel):
     subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     dom_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     ticker_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
+    latest_price_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     bar_subscribers: list[MarketDataSubscriptionSubscriber] = Field(default_factory=list)
     sources: list[str] = Field(
         default_factory=list,
@@ -654,6 +675,7 @@ async def list_active_market_subscriptions(
     stream_owner_attr = {
         "dom": "dom",
         "ticker": "ticker",
+        "latest_price": "latest_price",
         "bars": "bars",
     }
 
@@ -670,6 +692,9 @@ async def list_active_market_subscriptions(
             "orderbook": "dom",
             "market.ticker": "ticker",
             "ticker": "ticker",
+            "market.price.latest": "latest_price",
+            "latest_price": "latest_price",
+            "latest-price": "latest_price",
             "market.bar": "bars",
             "market.bars": "bars",
             "bar": "bars",
@@ -680,29 +705,29 @@ async def list_active_market_subscriptions(
     def _subscriber_matches_stream(
         subscriber: MarketDataSubscriptionSubscriber, stream_type: str
     ) -> bool:
-        target = stream_type.split("_", 1)[0]
+        target = _canonical_stream_type(stream_type)
         stream_value = subscriber.stream
         if not isinstance(stream_value, str):
             return False
-        token = stream_value.strip().lower()
-        if not token:
-            return False
-        mapping = {
-            "market.dom": "dom",
-            "dom": "dom",
-            "market.depth": "dom",
-            "depth": "dom",
-            "orderbook": "dom",
-            "market.ticker": "ticker",
-            "ticker": "ticker",
-            "tickers": "ticker",
-            "market.bar": "bars",
-            "market.bars": "bars",
-            "bars": "bars",
-            "bar": "bars",
-        }
-        canonical = mapping.get(token, token)
-        return canonical == target
+        return _canonical_stream_type(stream_value) == target
+
+    def _config_stream_details(
+        config: MarketDataSubscriptionConfig,
+        stream_type: str,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]:
+        if not isinstance(config.streams, Mapping):
+            return None, None, None
+        block = config.streams.get(stream_type)
+        if not isinstance(block, Mapping):
+            return None, None, None
+        metadata = block.get("metadata")
+        diagnostics = block.get("diagnostics")
+        features = block.get("features")
+        return (
+            dict(metadata) if isinstance(metadata, Mapping) else None,
+            dict(diagnostics) if isinstance(diagnostics, Mapping) else None,
+            dict(features) if isinstance(features, Mapping) else None,
+        )
 
     for index, config in enumerate(configs):
         try:
@@ -730,12 +755,16 @@ async def list_active_market_subscriptions(
             )
 
             stream_summaries: list[ActiveMarketSubscriptionStreamSummary] = []
-            for stream_type in ("dom", "ticker", "bars"):
+            for stream_type in ("dom", "ticker", "latest_price", "bars"):
                 config_field = (
-                    "bar_subscribers" if stream_type == "bars" else f"{stream_type}_subscribers"
+                    "bar_subscribers"
+                    if stream_type == "bars"
+                    else f"{stream_type}_subscribers"
                 )
                 record_field = (
-                    "bar_subscribers" if stream_type == "bars" else f"{stream_type}_subscribers"
+                    "bar_subscribers"
+                    if stream_type == "bars"
+                    else f"{stream_type}_subscribers"
                 )
                 config_collection = _normalize_subscribers(
                     getattr(config, config_field, [])
@@ -762,10 +791,12 @@ async def list_active_market_subscriptions(
                 if record and record.owners:
                     attr = stream_owner_attr[stream_type]
                     owner_count = sum(
-                        1 for state in record.owners.values() if getattr(state, attr) > 0
+                        1
+                        for state in record.owners.values()
+                        if getattr(state, attr, 0) > 0
                     )
                     total_references = sum(
-                        getattr(state, attr) for state in record.owners.values()
+                        int(getattr(state, attr, 0)) for state in record.owners.values()
                     )
                 elif stream_subscribers:
                     owner_ids = {
@@ -775,12 +806,17 @@ async def list_active_market_subscriptions(
                     }
                     owner_count = len(owner_ids)
                 enabled_field = (
-                    "bar_stream_enabled" if stream_type == "bars" else f"{stream_type}_stream_enabled"
+                    "bar_stream_enabled"
+                    if stream_type == "bars"
+                    else f"{stream_type}_stream_enabled"
                 )
                 stream_enabled = (
                     getattr(record, enabled_field)
                     if record is not None
                     else getattr(config, f"enable_{stream_type}")
+                )
+                stream_metadata, stream_diagnostics, stream_features = _config_stream_details(
+                    config, stream_type
                 )
                 stream_label = (
                     _bar_stream_label(timeframe) if stream_type == "bars" else stream_type
@@ -811,6 +847,9 @@ async def list_active_market_subscriptions(
                         owner_count=owner_count,
                         total_references=total_references,
                         subscribers=stream_subscribers,
+                        diagnostics=stream_diagnostics,
+                        metadata=stream_metadata,
+                        features=stream_features,
                     )
                 )
 
@@ -833,6 +872,11 @@ async def list_active_market_subscriptions(
             )
             enable_ticker = (
                 record.ticker_stream_enabled if record else config.enable_ticker
+            )
+            enable_latest_price = (
+                getattr(record, "latest_price_stream_enabled", config.enable_latest_price)
+                if record
+                else config.enable_latest_price
             )
             enable_bars = (
                 record.bar_stream_enabled if record else config.enable_bars
@@ -859,6 +903,7 @@ async def list_active_market_subscriptions(
                 timeframe=None,
                 enable_dom=enable_dom,
                 enable_ticker=enable_ticker,
+                enable_latest_price=enable_latest_price,
                 enable_bars=enable_bars,
                 started_at=record.started_at if record else None,
                 owner_count=owner_count,
@@ -867,6 +912,9 @@ async def list_active_market_subscriptions(
                 subscribers=combined_subscribers,
                 dom_subscribers=_normalize_subscribers(getattr(config, "dom_subscribers", [])),
                 ticker_subscribers=_normalize_subscribers(getattr(config, "ticker_subscribers", [])),
+                latest_price_subscribers=_normalize_subscribers(
+                    getattr(config, "latest_price_subscribers", [])
+                ),
                 bar_subscribers=_apply_timeframe_to_subscribers(
                     _normalize_subscribers(getattr(config, "bar_subscribers", [])),
                     timeframe,
@@ -938,6 +986,7 @@ async def list_active_market_subscriptions(
                         timeframe=timeframe_hint,
                         enable_dom=None,
                         enable_ticker=None,
+                        enable_latest_price=None,
                         enable_bars=None,
                         metadata=metadata or None,
                         sources=[source],
@@ -1130,6 +1179,7 @@ async def list_active_market_subscriptions(
                             subscription_id=fallback_key,
                             downstream_subscription_id=None,
                             symbol=symbol,
+                            enable_latest_price=None,
                             sources=["strategy-service", str(record.name or record.id)],
                         )
                         summary_map[fallback_key] = summary
@@ -1229,7 +1279,7 @@ async def list_active_market_subscriptions(
             flattened.append(summary)
             continue
         for stream in summary.streams:
-            canonical_stream = stream.stream_type.split("_", 1)[0].lower()
+            canonical_stream = _canonical_stream_type(stream.stream_type)
             item_id = _stream_item_id(summary.symbol, stream.stream_type, stream.timeframe)
             subscribers = stream.subscribers or []
             owner_ids = sorted({sub.owner_id for sub in subscribers if sub.owner_id})
@@ -1252,6 +1302,7 @@ async def list_active_market_subscriptions(
                     request_id=stream.request_id,
                     enable_dom=stream.enabled if canonical_stream == "dom" else False,
                     enable_ticker=stream.enabled if canonical_stream == "ticker" else False,
+                    enable_latest_price=stream.enabled if canonical_stream == "latest_price" else False,
                     enable_bars=stream.enabled if canonical_stream == "bars" else False,
                     started_at=summary.started_at,
                     owner_count=len(owner_ids) if owner_ids else stream.owner_count,
@@ -1260,6 +1311,7 @@ async def list_active_market_subscriptions(
                     subscribers=subscribers,
                     dom_subscribers=subscribers if canonical_stream == "dom" else [],
                     ticker_subscribers=subscribers if canonical_stream == "ticker" else [],
+                    latest_price_subscribers=subscribers if canonical_stream == "latest_price" else [],
                     bar_subscribers=subscribers if canonical_stream == "bars" else [],
                     sources=sources or ["market-data-service"],
                     features=stream.features or summary.features,
@@ -1278,6 +1330,9 @@ async def list_active_market_subscriptions(
         existing.subscribers = _merge_unique_subscribers(existing.subscribers, item.subscribers)
         existing.dom_subscribers = _merge_unique_subscribers(existing.dom_subscribers, item.dom_subscribers)
         existing.ticker_subscribers = _merge_unique_subscribers(existing.ticker_subscribers, item.ticker_subscribers)
+        existing.latest_price_subscribers = _merge_unique_subscribers(
+            existing.latest_price_subscribers, item.latest_price_subscribers
+        )
         existing.bar_subscribers = _merge_unique_subscribers(existing.bar_subscribers, item.bar_subscribers)
         existing.sources = list(dict.fromkeys(list(existing.sources or []) + list(item.sources or [])))
         existing_owners = list(existing.owners or [])

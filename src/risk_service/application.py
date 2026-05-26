@@ -693,7 +693,7 @@ def create_app(
                 if name
             }
             if not stream_keys:
-                stream_keys = {"ticker"}
+                stream_keys = {"latest_price"}
             for symbol, timeframe in settings.market_data_rest_instruments:
                 try:
                     result = await market_data_helper.ensure_subscription(

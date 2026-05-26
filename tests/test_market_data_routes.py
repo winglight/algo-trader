@@ -300,6 +300,74 @@ def test_subscription_list_extracts_bar_timeframe_from_attachment_metadata() -> 
     assert payload[0]["bar_subscribers"][0]["timeframe"] == "bar_1m"
 
 
+def test_subscription_list_exposes_latest_price_stream_state() -> None:
+    service = _FakeSubscriptionService()
+    service._snapshot = ActiveSubscriptionSnapshot(
+        config=MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            enable_latest_price=True,
+        ),
+        streams={
+            "latest_price": {
+                "subscribers": [
+                    {
+                        "owner_id": "risk-service::latest_price::risk-service",
+                        "source": "risk-service",
+                        "subscribed_at": "2026-05-25T14:59:00+00:00",
+                        "pushed_at": "2026-05-25T14:59:05+00:00",
+                    }
+                ]
+            }
+        },
+    )
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/subscription")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload[0]["enable_latest_price"] is True
+    assert payload[0]["latest_price_subscribers"][0]["owner_id"] == "risk-service"
+    assert payload[0]["latest_price_subscribers"][0]["source"] == "risk-service"
+
+
+def test_subscription_list_exposes_stream_diagnostics() -> None:
+    service = _FakeSubscriptionService()
+    service._snapshot = ActiveSubscriptionSnapshot(
+        config=MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            enable_latest_price=True,
+        ),
+        streams={
+            "latest_price": {
+                "subscribers": [],
+                "diagnostics": {
+                    "active": True,
+                    "running_for_seconds": 42.5,
+                    "last_pushed_at": "2026-05-25T14:59:05+00:00",
+                    "last_restarted_at": "2026-05-25T14:58:30+00:00",
+                    "restart_count": 2,
+                    "pending_restart_attempts": 0,
+                },
+            }
+        },
+    )
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/subscription")
+
+    assert response.status_code == 200
+    payload = response.json()
+    diagnostics = payload[0]["stream_diagnostics"]["latest_price"]
+    assert diagnostics["active"] is True
+    assert diagnostics["restart_count"] == 2
+    assert diagnostics["last_restarted_at"] == "2026-05-25T14:58:30+00:00"
+
+
 def test_latest_ticker_route_supports_exact_subscription_lookup() -> None:
     class _LatestService(_FakeSubscriptionService):
         async def get_latest_ticker_by_symbol(self, *args, **kwargs):  # type: ignore[no-untyped-def]
@@ -315,6 +383,31 @@ def test_latest_ticker_route_supports_exact_subscription_lookup() -> None:
     payload = response.json()
     assert payload["subscription_id"] == "M2K"
     assert payload["symbol"] == "M2K"
+
+
+def test_latest_price_route_uses_latest_price_lookup_instead_of_ticker_lookup() -> None:
+    class _LatestPriceService(_FakeSubscriptionService):
+        async def get_latest_ticker_by_symbol(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            raise AssertionError("latest price route should not fall back to ticker lookup")
+
+        async def get_latest_price_by_symbol(self, symbol: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+            return {
+                "status": "ok",
+                "subscription_id": symbol,
+                "symbol": symbol,
+                "price": 29812.0,
+            }
+
+    service = _LatestPriceService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/price/latest?symbol=MNQ")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["symbol"] == "MNQ"
+    assert payload["price"] == 29812.0
 
 
 def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:
@@ -358,6 +451,29 @@ def test_market_healthz_reports_stale_streams_as_degraded() -> None:
     assert payload["dependencies"]["streams"] is False
     assert payload["stream_status"] == "degraded"
     assert payload["upstream"]["stale_stream_count"] == 1
+
+
+def test_market_healthz_exposes_recovery_state() -> None:
+    app = _build_system_app(
+        connected=True,
+        snapshot_overrides={
+            "recovery": {
+                "last_service_restart_requested_at": "2026-05-25T14:57:00+00:00",
+                "last_service_restart_reason": "stream_restart_exhausted",
+                "service_restart_pending_escalation": True,
+                "last_ib_restart_requested_at": "2026-05-25T14:58:00+00:00",
+                "last_ib_restart_reason": "ib_market_data_recovery",
+            }
+        },
+    )
+
+    with TestClient(app) as client:
+        response = client.get("/healthz")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["upstream"]["recovery"]["last_service_restart_reason"] == "stream_restart_exhausted"
+    assert payload["upstream"]["recovery"]["service_restart_pending_escalation"] is True
 
 
 def test_market_healthz_serializes_nested_datetimes() -> None:

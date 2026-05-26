@@ -379,6 +379,22 @@ def _serialize_datetime(value: datetime | str | int | float | None) -> str | Non
     return None
 
 
+def _recovery_attempt_state_to_dict(state: _RecoveryAttemptState) -> dict[str, Any]:
+    return {
+        "last_service_restart_requested_at": _serialize_datetime(
+            state.last_service_restart_requested_at
+        ),
+        "last_service_restart_reason": state.last_service_restart_reason,
+        "service_restart_pending_escalation": bool(
+            state.service_restart_pending_escalation
+        ),
+        "last_ib_restart_requested_at": _serialize_datetime(
+            state.last_ib_restart_requested_at
+        ),
+        "last_ib_restart_reason": state.last_ib_restart_reason,
+    }
+
+
 def _derive_owner_name(
     owner_id: str, metadata: Mapping[str, Any] | None
 ) -> str | None:
@@ -1393,7 +1409,7 @@ class _SubscriptionHandle:
             self.bar_started_at = now
         elif stream == "dom":
             self.dom_started_at = now
-        elif stream == "ticker":
+        elif stream in {"ticker", "latest_price"}:
             self.ticker_started_at = now
 
     def _mark_stream_stopped(self, stream: str) -> None:
@@ -1401,7 +1417,7 @@ class _SubscriptionHandle:
             self.bar_started_at = None
         elif stream == "dom":
             self.dom_started_at = None
-        elif stream == "ticker":
+        elif stream in {"ticker", "latest_price"}:
             self.ticker_started_at = None
 
     def stream_started_at(self, stream: str) -> float | None:
@@ -1409,7 +1425,7 @@ class _SubscriptionHandle:
             return self.bar_started_at
         if stream == "dom":
             return self.dom_started_at
-        if stream == "ticker":
+        if stream in {"ticker", "latest_price"}:
             return self.ticker_started_at
         return self.started_at
 
@@ -1442,6 +1458,7 @@ class _SubscriptionHandle:
             "bars": "bar_task",
             "dom": "dom_task",
             "ticker": "ticker_task",
+            "latest_price": "ticker_task",
         }.get(stream)
         if attr is None:
             raise ValueError(f"Unsupported stream type: {stream}")
@@ -2205,6 +2222,8 @@ class MarketDataService:
         self._last_ib_competing_session_reconnect_at: float | None = None
         self._stream_resubscribe_attempts: dict[str, dict[str, int]] = {}
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
+        self._stream_restart_counts: dict[str, dict[str, int]] = {}
+        self._stream_restart_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
         self._live_request_locks: dict[_LiveRequestKey, asyncio.Lock] = {}
@@ -3285,15 +3304,6 @@ class MarketDataService:
         force_refresh: bool = False,
         snapshot: bool | None = None,
     ) -> Mapping[str, Any] | None:
-        if not force_refresh:
-            async with self._state_lock:
-                return self._latest_price.get(subscription_id)
-
-        await self.get_latest_ticker(
-            subscription_id,
-            force_refresh=True,
-            snapshot=snapshot,
-        )
         async with self._state_lock:
             payload = self._latest_price.get(subscription_id)
             return dict(payload) if payload is not None else None
@@ -3591,39 +3601,38 @@ class MarketDataService:
         except SymbolSubscriptionNotFoundError:
             config = None
 
-        if config is not None and not ensure_snapshot:
-            return await self.get_latest_price(
-                config.subscription_id,
-                force_refresh=False,
-                snapshot=snapshot,
-            )
-        if not ensure_snapshot:
-            return None
         if not symbol:
             raise RealTimeDataUnavailableError(
                 "Symbol is required to fetch latest price data",
                 reason="symbol_missing",
             )
-        ticker = await self.get_latest_ticker_by_symbol(
-            symbol,
-            sec_type=sec_type,
-            exchange=exchange,
-            currency=currency,
-            local_symbol=local_symbol,
-            ensure_snapshot=True,
+        if config is None:
+            return None
+        return await self.get_latest_price(
+            config.subscription_id,
+            force_refresh=False,
             snapshot=snapshot,
         )
-        if ticker is None:
-            return None
-        if config is not None:
-            async with self._state_lock:
-                payload = self._latest_price.get(config.subscription_id)
-                return dict(payload) if payload is not None else _build_latest_price_payload(ticker)
-        return _build_latest_price_payload(ticker)
 
     async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
         async with self._subscriptions_lock:
             snapshots: list[ActiveSubscriptionSnapshot] = []
+            push_snapshot = {
+                subscription_id: dict(streams)
+                for subscription_id, streams in self._stream_push_marks.items()
+            }
+            attempt_snapshot = {
+                subscription_id: dict(streams)
+                for subscription_id, streams in self._stream_resubscribe_attempts.items()
+            }
+            restart_count_snapshot = {
+                subscription_id: dict(streams)
+                for subscription_id, streams in self._stream_restart_counts.items()
+            }
+            restart_mark_snapshot = {
+                subscription_id: dict(streams)
+                for subscription_id, streams in self._stream_restart_marks.items()
+            }
             for handle in self._subscriptions.values():
                 config_copy = replace(handle.config)
                 owners: dict[str, dict[str, Any]] = {}
@@ -3631,6 +3640,38 @@ class MarketDataService:
                     config_copy.subscription_id, {}
                 )
                 streams = _aggregate_owner_metadata(handle, raw_owners)
+                stream_activity = self._active_streams_for_handle(handle, raw_owners)
+                for stream_key, active in stream_activity.items():
+                    stream_payload = streams.get(stream_key)
+                    if not isinstance(stream_payload, dict):
+                        continue
+                    stream_started_at = handle.stream_started_at(stream_key)
+                    stream_payload["diagnostics"] = {
+                        "active": bool(active),
+                        "running_for_seconds": (
+                            round(max(0.0, monotonic() - stream_started_at), 3)
+                            if stream_started_at is not None
+                            else None
+                        ),
+                        "last_pushed_at": _serialize_datetime(
+                            push_snapshot.get(config_copy.subscription_id, {}).get(stream_key)
+                        ),
+                        "last_restarted_at": _serialize_datetime(
+                            restart_mark_snapshot.get(config_copy.subscription_id, {}).get(
+                                stream_key
+                            )
+                        ),
+                        "restart_count": int(
+                            restart_count_snapshot.get(config_copy.subscription_id, {}).get(
+                                stream_key, 0
+                            )
+                        ),
+                        "pending_restart_attempts": int(
+                            attempt_snapshot.get(config_copy.subscription_id, {}).get(
+                                stream_key, 0
+                            )
+                        ),
+                    }
                 for owner_id, state in raw_owners.items():
                     attachments: list[dict[str, Any]] = []
                     for attachment in state._references:
@@ -3648,6 +3689,7 @@ class MarketDataService:
                                 "features": {
                                     "dom": bool(attachment.enable_dom),
                                     "ticker": bool(attachment.enable_ticker),
+                                    "latest_price": bool(attachment.enable_latest_price),
                                     "bars": bool(attachment.enable_bars),
                                 },
                                 "metadata": dict(attachment.metadata),
@@ -3656,11 +3698,13 @@ class MarketDataService:
                     payload: dict[str, Any] = {
                         "dom": int(state.dom),
                         "ticker": int(state.ticker),
+                        "latest_price": int(state.latest_price),
                         "bars": int(state.bars),
                         "reference_count": state.reference_count,
                         "features": {
                             "dom": bool(state.dom),
                             "ticker": bool(state.ticker),
+                            "latest_price": bool(state.latest_price),
                             "bars": bool(state.bars),
                         },
                         "attachments": attachments,
@@ -3714,6 +3758,7 @@ class MarketDataService:
         timeout_seconds = max(
             1.0, float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
         )
+        recovery_state = await self._load_recent_service_restart_attempt()
         async with self._subscriptions_lock:
             handles = list(self._subscriptions.values())
             owner_snapshot = {
@@ -3733,14 +3778,7 @@ class MarketDataService:
             if not owners:
                 continue
             bootstrap_task = self._bootstrap_tasks.get(subscription_id)
-            active_streams = {
-                "bars": handle.config.enable_bars
-                and any(state.bars > 0 for state in owners.values()),
-                "dom": handle.config.enable_dom
-                and any(state.dom > 0 for state in owners.values()),
-                "ticker": handle.config.enable_ticker
-                and any(state.ticker > 0 for state in owners.values()),
-            }
+            active_streams = self._active_streams_for_handle(handle, owners)
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
@@ -3789,6 +3827,7 @@ class MarketDataService:
             "stale_stream_count": len(stale_streams),
             "stale_streams": stale_streams,
             "competing_live_session": self._competing_live_session_snapshot(),
+            "recovery": _recovery_attempt_state_to_dict(recovery_state),
         }
 
     def _cancel_bootstrap_task(self, subscription_id: str) -> None:
@@ -4116,7 +4155,9 @@ class MarketDataService:
             handle.ensure_bar_stream_started()
         if handle.config.enable_dom:
             handle.ensure_dom_stream_started()
-        if handle.config.enable_ticker:
+        if handle.config.enable_ticker or getattr(
+            handle.config, "enable_latest_price", False
+        ):
             handle.ensure_ticker_stream_started()
 
     async def _try_connect_ib(self) -> Any:
@@ -6159,19 +6200,7 @@ class MarketDataService:
     def _write_recovery_attempt_state(self, state: _RecoveryAttemptState) -> None:
         path = self._recovery_state_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "last_service_restart_requested_at": _serialize_datetime(
-                state.last_service_restart_requested_at
-            ),
-            "last_service_restart_reason": state.last_service_restart_reason,
-            "service_restart_pending_escalation": bool(
-                state.service_restart_pending_escalation
-            ),
-            "last_ib_restart_requested_at": _serialize_datetime(
-                state.last_ib_restart_requested_at
-            ),
-            "last_ib_restart_reason": state.last_ib_restart_reason,
-        }
+        payload = _recovery_attempt_state_to_dict(state)
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     async def _load_recent_service_restart_attempt(self) -> _RecoveryAttemptState:
@@ -6563,14 +6592,7 @@ class MarketDataService:
             if not owners:
                 continue
             bootstrap_task = self._bootstrap_tasks.get(subscription_id)
-            active_streams = {
-                "bars": handle.config.enable_bars
-                and any(state.bars > 0 for state in owners.values()),
-                "dom": handle.config.enable_dom
-                and any(state.dom > 0 for state in owners.values()),
-                "ticker": handle.config.enable_ticker
-                and any(state.ticker > 0 for state in owners.values()),
-            }
+            active_streams = self._active_streams_for_handle(handle, owners)
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
@@ -6625,6 +6647,22 @@ class MarketDataService:
         if interval_seconds <= 0.0:
             return timeout_seconds
         return max(timeout_seconds, interval_seconds * 2.0)
+
+    def _active_streams_for_handle(
+        self,
+        handle: _SubscriptionHandle | Any,
+        owners: Mapping[str, Any],
+    ) -> dict[str, bool]:
+        return {
+            "bars": bool(getattr(handle.config, "enable_bars", False))
+            and any(bool(getattr(state, "bars", 0)) for state in owners.values()),
+            "dom": bool(getattr(handle.config, "enable_dom", False))
+            and any(bool(getattr(state, "dom", 0)) for state in owners.values()),
+            "ticker": bool(getattr(handle.config, "enable_ticker", False))
+            and any(bool(getattr(state, "ticker", 0)) for state in owners.values()),
+            "latest_price": bool(getattr(handle.config, "enable_latest_price", False))
+            and any(bool(getattr(state, "latest_price", 0)) for state in owners.values()),
+        }
 
     async def _probe_ib_health(self) -> None:
         try:
@@ -6949,6 +6987,10 @@ class MarketDataService:
         attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
         attempt_number = attempts.get(stream, 0) + 1
         attempts[stream] = attempt_number
+        restart_counts = self._stream_restart_counts.setdefault(subscription_id, {})
+        restart_counts[stream] = restart_counts.get(stream, 0) + 1
+        restart_marks = self._stream_restart_marks.setdefault(subscription_id, {})
+        restart_marks[stream] = datetime.now(UTC)
         LOGGER.info(
             "market.subscription.stream_resubscribe",
             extra={
@@ -7009,6 +7051,11 @@ class MarketDataService:
                     return
                 handle.ensure_dom_stream_started()
             elif stream == "ticker":
+                stopped = await handle.stop_ticker_stream()
+                if not stopped:
+                    return
+                handle.ensure_ticker_stream_started()
+            elif stream == "latest_price":
                 stopped = await handle.stop_ticker_stream()
                 if not stopped:
                     return
