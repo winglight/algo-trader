@@ -792,6 +792,15 @@ export function saveWorkflow(
   );
 }
 
+export function deleteWorkflow(workflowId: string) {
+  return requestJson<{ deleted: boolean }>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`,
+    {
+      method: 'DELETE'
+    }
+  );
+}
+
 export function validateWorkflow(workflowId: string, payload: { workflow: StudioWorkflowDefinition }) {
   return requestJson<StudioWorkflowValidateResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/validate`,

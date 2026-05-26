@@ -33,6 +33,7 @@ import {
   compareReleaseVersions,
   createWorkflow,
   createWorkflowFromPreset,
+  deleteWorkflow,
   deletePreset,
   debugRunNode,
   deploySpec,
@@ -790,6 +791,7 @@ function StudioWorkbenchPage() {
   const [validatingPreset, setValidatingPreset] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
+  const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
   const [syncingPreset, setSyncingPreset] = useState(false);
   const [agentBusy, setAgentBusy] = useState(false);
@@ -1832,6 +1834,47 @@ function StudioWorkbenchPage() {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow');
     } finally {
       setSavingWorkflow(false);
+    }
+  };
+
+  const handleDeleteWorkflow = async () => {
+    if (!selectedWorkflowId || !workflowDraft) {
+      return;
+    }
+    const workflowLabel = workflowDraft.name || selectedWorkflowId;
+    const firstConfirmed = window.confirm(`确认删除 workflow "${workflowLabel}" 吗？此操作不可撤销。`);
+    if (!firstConfirmed) {
+      return;
+    }
+    const secondConfirmed = window.confirm(`请再次确认删除 workflow "${workflowLabel}"。删除后将无法恢复。`);
+    if (!secondConfirmed) {
+      return;
+    }
+    setDeletingWorkflowId(selectedWorkflowId);
+    setError(null);
+    setStatus(null);
+    try {
+      const response = await deleteWorkflow(selectedWorkflowId);
+      if (!response.deleted) {
+        throw new Error('Workflow was not deleted by the server.');
+      }
+      setWorkflowDetail(null);
+      setWorkflowDraft(null);
+      setValidationResult(null);
+      setBindingResolution(null);
+      setNodeDebugResult(null);
+      setWorkflowRun(null);
+      setRunNodes([]);
+      setRunEvents([]);
+      setSelectedRunNodeId(null);
+      setSelectedEditorNodeId(null);
+      setSelectedWorkflowId(null);
+      await refreshBase();
+      setStatus(`Workflow "${workflowLabel}" deleted.`);
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete workflow');
+    } finally {
+      setDeletingWorkflowId(null);
     }
   };
 
@@ -4060,6 +4103,14 @@ function StudioWorkbenchPage() {
           <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings} disabled={!workflowDraft}>
             Resolve Bindings
           </button>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => void handleDeleteWorkflow()}
+            disabled={!workflowDraft || deletingWorkflowId === selectedWorkflowId}
+          >
+            {deletingWorkflowId === selectedWorkflowId ? 'Deleting...' : 'Delete'}
+          </button>
         </div>
       </div>
 
@@ -4389,6 +4440,11 @@ function StudioWorkbenchPage() {
           <div className={styles.workspaceBadge}>Preset Catalog</div>
           <h2>Presets</h2>
           <p>Preset is the primary reusable object for repeatedly generating workflows and later packages.</p>
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.primaryButton} onClick={() => openAgentDialog('generate')} disabled={agentBusy}>
+              新增preset
+            </button>
+          </div>
         </div>
         <div className={styles.workflowList}>
           {presets.map((item) => (
