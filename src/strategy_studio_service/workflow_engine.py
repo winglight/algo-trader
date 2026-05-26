@@ -1316,6 +1316,7 @@ class StrategyStudioWorkflowEngine:
         if isinstance(output, Mapping):
             signals = _extract_signal_rows(output)
             runtime_signals = _extract_runtime_signal_rows(output)
+            data = output.get("data") if isinstance(output.get("data"), Mapping) else None
             latest_signal = (
                 output.get("latestSignal")
                 if isinstance(output.get("latestSignal"), Mapping)
@@ -1326,12 +1327,30 @@ class StrategyStudioWorkflowEngine:
                 )
             )
             summary = output.get("summary")
+            decision = None
+            if isinstance(data, Mapping):
+                action = data.get("action")
+                reason = data.get("reason")
+                if action is not None or reason is not None:
+                    decision = {
+                        "action": action,
+                        "reason": reason,
+                        "symbol": data.get("symbol"),
+                        "confidence": data.get("confidence"),
+                        "entryPrice": data.get("entryPrice") or data.get("price"),
+                        "timestamp": data.get("timestamp"),
+                    }
             return {
                 "shape": "object",
                 "keys": sorted(str(key) for key in output.keys()),
                 "signals": len(signals),
                 "runtimeSignals": len(runtime_signals),
-                "latestSignalAction": latest_signal.get("action") if isinstance(latest_signal, Mapping) else None,
+                "latestSignalAction": (
+                    latest_signal.get("action")
+                    if isinstance(latest_signal, Mapping)
+                    else (decision or {}).get("action")
+                ),
+                "decision": decision,
                 "summary": dict(summary) if isinstance(summary, Mapping) else None,
             }
         if isinstance(output, Sequence) and not isinstance(output, (str, bytes)):
@@ -2379,6 +2398,15 @@ class StrategyStudioWorkflowEngine:
         signals = [] if action == "HOLD" else [signal]
         runtime_signals = list(signals)
         latest_signal = signals[-1] if signals else None
+        summary = {
+            "symbol": data.get("symbol"),
+            "action": action,
+            "reason": data.get("reason"),
+            "confidence": data.get("confidence"),
+            "entryPrice": data.get("entryPrice") or data.get("price"),
+            "timestamp": timestamp,
+            "signals": len(signals),
+        }
         return {
             "type": "trade_signal_batch",
             "data": {"signals": signals, "runtimeSignals": runtime_signals, "latestSignal": latest_signal},
@@ -2389,6 +2417,7 @@ class StrategyStudioWorkflowEngine:
             "signals": signals,
             "runtimeSignals": runtime_signals,
             "latestSignal": latest_signal,
+            "summary": summary,
         }
 
     async def _execute_account_positions(

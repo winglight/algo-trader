@@ -139,6 +139,33 @@ class _BrokenHistoricalMarketDataClient:
         raise RuntimeError("boom")
 
 
+class _CachedBarsMarketDataClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        now = datetime(2026, 5, 25, 13, 50, tzinfo=timezone.utc)
+        items = [
+            SimpleNamespace(
+                model_dump=lambda mode="json", ts=now, close=29980.0 + index: {
+                    "timestamp": (ts).isoformat(),
+                    "time": (ts).isoformat(),
+                    "open": close - 1.0,
+                    "high": close + 1.0,
+                    "low": close - 2.0,
+                    "close": close,
+                    "volume": 1000 + index,
+                }
+            )
+            for index, now in enumerate(
+                [now.replace(minute=40), now.replace(minute=45), now.replace(minute=50)],
+                start=1,
+            )
+        ]
+        return SimpleNamespace(items=items)
+
+
 def _bundle_stub() -> SimpleNamespace:
     return SimpleNamespace(
         normalized_spec=SimpleNamespace(
@@ -175,6 +202,57 @@ async def test_load_cached_history_snapshot_logs_exception_on_unexpected_failure
     assert result is None
     assert "Failed to load cached historical bars for MNQ 5m" in caplog.text
     assert any(record.exc_info for record in caplog.records if record.levelno >= logging.ERROR)
+
+
+@pytest.mark.asyncio
+async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() -> None:
+    repository = _FakeRepository()
+    market_data_client = _CachedBarsMarketDataClient()
+    service = StrategySpecService(repository=repository, market_data_client=market_data_client)
+    captured_inputs: dict[str, object] = {}
+
+    async def _workflow_run(self, workflow, *, inputs=None, variables=None, run_id=None):
+        captured_inputs.update(dict(inputs or {}))
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={"runtimeSignals": [], "summary": {"action": "HOLD"}},
+            node_runs=[],
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    try:
+        service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+            workflow_id="wf-cached-bars",
+            execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+            nodes=[
+                SimpleNamespace(
+                    node_id="mnq_5m_bars",
+                    type="source.market_bars",
+                    config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
+                )
+            ],
+        )
+        deployment = {
+            "deployment_id": 17,
+            "package_id": 17,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "Trend Coded Signal",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert market_data_client.calls
+    assert market_data_client.calls[0]["source"] == "cache"
+    assert "mnq_5m_bars" in captured_inputs
+    assert isinstance(captured_inputs["mnq_5m_bars"], list)
+    assert len(captured_inputs["mnq_5m_bars"]) == 3
 
 
 @pytest.mark.asyncio
@@ -220,6 +298,91 @@ async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
     assert len(risk_client.requests) == 1
     assert orders_client.intents == []
     assert any(event["event_name"] == "order.submit_blocked" for event in repository.events)
+
+
+@pytest.mark.asyncio
+async def test_emit_runtime_signal_flow_records_not_generated_reason() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository)
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "signals": [],
+                "runtimeSignals": [],
+                "latestSignal": None,
+                "summary": {
+                    "action": "HOLD",
+                    "reason": "direction_filter_blocked_short",
+                    "symbol": "MES",
+                },
+            },
+            node_runs=[],
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    try:
+        service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+            workflow_id="wf-hold",
+            execution_profile=SimpleNamespace(symbol="MES", timeframe="5m"),
+        )
+        deployment = {
+            "deployment_id": 11,
+            "package_id": 3,
+            "version_id": 9,
+            "package_key": "pkg-key",
+            "package_name": "Mean Reversion",
+            "runtime_override": {},
+            "symbol_override": "MES",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    event = next(item for item in repository.events if item["event_name"] == "signal.not_generated")
+    assert event["payload"]["summary"]["action"] == "HOLD"
+    assert event["payload"]["summary"]["reason"] == "direction_filter_blocked_short"
+
+
+@pytest.mark.asyncio
+async def test_record_workflow_runtime_events_keeps_node_summaries() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository)
+
+    await service._record_workflow_runtime_events(
+        deployment={"deployment_id": 7, "package_id": 3, "version_id": 5},
+        run_id="run-1",
+        workflow_events=[
+            {
+                "nodeId": "signals",
+                "nodeType": "execution.trade_signal_batch",
+                "kind": "node_completed",
+                "timestamp": "2026-05-25T13:10:00Z",
+                "metrics": {
+                    "explain": {
+                        "summary": {
+                            "action": "HOLD",
+                            "reason": "direction_filter_blocked_short",
+                            "symbol": "MES",
+                        },
+                        "decision": {
+                            "action": "HOLD",
+                            "reason": "direction_filter_blocked_short",
+                        },
+                    }
+                },
+            }
+        ],
+    )
+
+    event = next(item for item in repository.events if item["event_name"] == "workflow.node_completed")
+    assert event["event_type"] == "runtime"
+    assert event["payload"]["summary"]["reason"] == "direction_filter_blocked_short"
+    assert event["payload"]["decision"]["action"] == "HOLD"
 
 
 @pytest.mark.asyncio

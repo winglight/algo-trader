@@ -142,7 +142,6 @@ class RiskDataMonitor:
                             sorted(flat_symbols),
                         )
                 try:
-                    await self._state.update_account_prices(payload)
                     positions = await self._state.update_positions(payload)
                 except Exception:  # pragma: no cover - defensive logging
                     LOGGER.exception("Failed to update position cache for payload: %s", payload)

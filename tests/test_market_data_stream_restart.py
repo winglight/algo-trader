@@ -94,6 +94,34 @@ async def test_restart_stream_skips_restart_when_stream_does_not_stop(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_restart_stream_reuses_ticker_task_for_latest_price(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_bars=False,
+        enable_ticker=False,
+        enable_latest_price=True,
+    )
+    stop_ticker = AsyncMock()
+    start_ticker = Mock()
+    handle = SimpleNamespace(
+        config=config,
+        stop_ticker_stream=stop_ticker,
+        ensure_ticker_stream_started=start_ticker,
+    )
+
+    monkeypatch.setattr(service, "_request_service_restart", AsyncMock(return_value=False))
+
+    await service._restart_stream(handle, "latest_price")
+
+    stop_ticker.assert_awaited_once()
+    start_ticker.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 async def test_stop_bar_stream_force_detaches_stuck_task() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = _SubscriptionHandle(
@@ -259,6 +287,38 @@ async def test_stream_watchdog_skips_paused_equity_ticker_streams() -> None:
     await service._check_stream_activity(timeout_seconds=30.0)
 
     restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0)
+    }
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            symbol="MNQ",
+            exchange="CME",
+            sec_type="FUT",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+            enable_bars=False,
+        ),
+        stream_started_at=lambda stream: monotonic() - 120.0,
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+    service._live_market_data_paused = Mock(return_value=(False, None))
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_awaited_once()
+    assert restart_stream.await_args.args[1] == "latest_price"
 
 
 @pytest.mark.asyncio
@@ -437,6 +497,103 @@ async def test_upsert_subscription_starts_live_bars_immediately(monkeypatch) -> 
     assert result.subscription_id == "MES"
     assert result.created_new_stream is True
     assert start_bars_values == [True]
+
+
+def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    handle = SimpleNamespace(
+        config=SimpleNamespace(
+            enable_bars=False,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+        ),
+        ensure_bar_stream_started=Mock(),
+        ensure_dom_stream_started=Mock(),
+        ensure_ticker_stream_started=Mock(),
+    )
+
+    service._ensure_handle_streams(handle)  # type: ignore[arg-type]
+
+    handle.ensure_bar_stream_started.assert_not_called()
+    handle.ensure_dom_stream_started.assert_not_called()
+    handle.ensure_ticker_stream_started.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_health_snapshot_reports_stale_latest_price_stream() -> None:
+    service = MarketDataService(MarketDataServiceSettings(stream_watchdog_timeout=30.0))
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0)
+    }
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            symbol="MNQ",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+            enable_bars=False,
+        ),
+        stream_started_at=lambda stream: monotonic() - 120.0,
+    )
+
+    snapshot = await service.health_snapshot()
+
+    assert snapshot["stale_stream_count"] == 1
+    assert snapshot["stale_streams"][0]["stream"] == "latest_price"
+
+
+@pytest.mark.asyncio
+async def test_health_snapshot_exposes_recovery_state(tmp_path) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+    await service._record_ib_restart_attempt(reason="ib_market_data_recovery")
+
+    snapshot = await service.health_snapshot()
+
+    assert snapshot["recovery"]["last_service_restart_reason"] == "stream_restart_exhausted"
+    assert snapshot["recovery"]["last_ib_restart_reason"] == "ib_market_data_recovery"
+
+
+@pytest.mark.asyncio
+async def test_list_active_exposes_stream_restart_diagnostics() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    subscription_id = "MNQ"
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_latest_price=True,
+    )
+    handle = SimpleNamespace(
+        config=config,
+        stream_started_at=lambda stream: monotonic() - 60.0,
+    )
+    service._subscriptions[subscription_id] = handle
+    service._subscription_owners[subscription_id] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0, _references=[], reference_count=1, metadata_items=lambda: [], latest_attachment=None)
+    }
+    service._stream_push_marks[subscription_id] = {
+        "latest_price": datetime.now(timezone.utc) - timedelta(seconds=5)
+    }
+    service._stream_resubscribe_attempts[subscription_id] = {"latest_price": 1}
+    service._stream_restart_counts[subscription_id] = {"latest_price": 2}
+    service._stream_restart_marks[subscription_id] = {
+        "latest_price": datetime.now(timezone.utc) - timedelta(seconds=10)
+    }
+
+    snapshots = await service.list_active()
+
+    diagnostics = snapshots[0].streams["latest_price"]["diagnostics"]
+    assert diagnostics["active"] is True
+    assert diagnostics["restart_count"] == 2
+    assert diagnostics["pending_restart_attempts"] == 1
+    assert diagnostics["last_restarted_at"] is not None
 
 
 def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_source() -> None:

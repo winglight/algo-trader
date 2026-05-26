@@ -95,6 +95,7 @@ _DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
 _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
+_WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 1.5
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
@@ -1138,10 +1139,11 @@ class StrategySpecService:
             node_type = str(event.get("nodeType") or "").strip().lower()
             node_id = str(event.get("nodeId") or "").strip() or None
             timestamp = str(event.get("timestamp") or "").strip() or None
+            metrics = dict(event.get("metrics") or {})
+            explain = dict(metrics.get("explain") or {})
+            summary = dict(explain.get("summary") or {})
+            decision = dict(explain.get("decision") or {})
             if node_type in {"source.market_bars", "input.market_bars"} and kind == "node_completed":
-                metrics = dict(event.get("metrics") or {})
-                explain = dict(metrics.get("explain") or {})
-                summary = dict(explain.get("summary") or {})
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -1161,6 +1163,35 @@ class StrategySpecService:
                         "metrics": metrics,
                         "summary": summary,
                     },
+                )
+            elif kind == "node_completed" and (
+                node_type.startswith("decision.")
+                or node_type.startswith("execution.")
+                or bool(summary)
+                or bool(decision)
+            ):
+                payload: dict[str, Any] = {
+                    "nodeId": node_id,
+                    "nodeType": node_type,
+                    "timestamp": timestamp,
+                    "summary": summary,
+                    "latestSignalAction": explain.get("latestSignalAction"),
+                }
+                if decision:
+                    payload["decision"] = decision
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    node_id=node_id,
+                    event_scope="runtime",
+                    event_type="runtime",
+                    event_name="workflow.node_completed",
+                    trace_type="workflow_node",
+                    trace_id=f"{run_id}:{node_id or 'node'}:{index}:completed",
+                    severity="info",
+                    payload=payload,
                 )
             elif kind == "node_failed" and node_type in {"source.market_bars", "input.market_bars", "source.realtime_subscription"}:
                 await self.repository.record_event(
@@ -1182,6 +1213,73 @@ class StrategySpecService:
                         "error": event.get("error"),
                     },
                 )
+
+    async def _build_workflow_runtime_inputs(
+        self,
+        *,
+        workflow: StrategyStudioWorkflowDefinition,
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if self._market_data_client is None:
+            return {}
+
+        workflow_inputs: dict[str, Any] = {}
+        default_symbol = str(workflow.execution_profile.symbol or "").strip().upper() or None
+        default_timeframe = str(workflow.execution_profile.timeframe or "").strip() or None
+        end = datetime.now(timezone.utc)
+        for node in list(getattr(workflow, "nodes", []) or []):
+            node_type = str(node.type or "").strip().lower()
+            if node_type not in {"input.market_bars", "source.market_bars"}:
+                continue
+            config = dict(node.config or {})
+            symbol = str(config.get("symbol") or default_symbol or "").strip().upper()
+            timeframe = str(config.get("timeframe") or default_timeframe or "").strip()
+            if not symbol or not timeframe:
+                continue
+            try:
+                configured_lookback = int(config.get("lookbackBars") or 720)
+            except (TypeError, ValueError):
+                configured_lookback = 720
+            lookback_bars = max(configured_lookback, 50)
+            interval = self._timeframe_interval_delta(timeframe)
+            if interval is None:
+                continue
+            start = end - (interval * (lookback_bars + 8))
+            try:
+                response = await asyncio.wait_for(
+                    self._market_data_client.fetch_historical(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        start=start,
+                        end=end,
+                        source="cache",
+                    ),
+                    timeout=_WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                LOGGER.warning(
+                    "Timed out loading workflow cache bars for deployment %s node %s (%s %s) after %.2fs",
+                    deployment.get("deployment_id"),
+                    node.node_id,
+                    symbol,
+                    timeframe,
+                    _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS,
+                )
+                continue
+            except Exception:
+                LOGGER.exception(
+                    "Failed loading workflow cache bars for deployment %s node %s (%s %s)",
+                    deployment.get("deployment_id"),
+                    node.node_id,
+                    symbol,
+                    timeframe,
+                )
+                continue
+            bars = [item.model_dump(mode="json") for item in list(response.items or [])]
+            if not bars:
+                continue
+            workflow_inputs[node.node_id] = bars[-lookback_bars:]
+        return workflow_inputs
 
     def _build_workflow_definition(
         self,
@@ -1321,9 +1419,13 @@ class StrategySpecService:
         trigger_timestamp = str(trigger.get("timestamp") or "").strip() if trigger is not None else ""
         if trigger_timestamp:
             variables["eventTimestamp"] = trigger_timestamp
+        workflow_inputs = await self._build_workflow_runtime_inputs(
+            workflow=workflow,
+            deployment=deployment,
+        )
         workflow_run = await workflow_engine.run(
             workflow,
-            inputs={},
+            inputs=workflow_inputs,
             variables=variables,
         )
         await self._record_workflow_runtime_events(

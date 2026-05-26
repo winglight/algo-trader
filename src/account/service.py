@@ -1457,7 +1457,7 @@ class AccountDataService:
         payload = account.to_dict()
         if not await self._publish_with_timeout(self._account_channel, payload):
             return
-        positions_updated_at = min(
+        positions_updated_at = max(
             (
                 position.updated_at
                 for position in positions
@@ -1648,7 +1648,7 @@ class AccountDataService:
                             symbol=normalized_key,
                             subscription_id=value,
                             owner_id=self._market_data_owner_id,
-                            streams=("ticker",),
+                            streams=("latest_price",),
                             metadata=None,
                             requested_at=_now(),
                         )

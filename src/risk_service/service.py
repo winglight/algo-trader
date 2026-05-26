@@ -3622,11 +3622,13 @@ class RiskService:
                 if name
             }
             if not stream_keys:
-                stream_keys = {"ticker"}
+                stream_keys = {"latest_price"}
             if timeframe is not None:
                 stream_keys = {"bar"}
             else:
-                stream_keys = {"ticker"} | {stream for stream in stream_keys if stream == "ticker"}
+                stream_keys = {"latest_price"} | {
+                    stream for stream in stream_keys if stream == "latest_price"
+                }
             rule_ids = desired[(symbol, timeframe)]
             key = (symbol, timeframe)
             source_token = None

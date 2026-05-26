@@ -179,7 +179,7 @@ def test_reuse_reason_rejects_when_target_is_older_than_existing() -> None:
     assert reason is None
 
 
-def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_perm() -> None:
+def test_reuse_reason_rejects_stale_terminal_recycle_for_active_target_with_execution_history() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
     existing = _order(
@@ -205,10 +205,10 @@ def test_reuse_reason_allows_stale_terminal_recycle_for_active_target_without_pe
         identifier="10",
     )
 
-    assert reason == "terminal_order_id_recycled_active_target"
+    assert reason is None
 
 
-def test_reuse_reason_allows_terminal_recycle_for_medium_stale_active_target() -> None:
+def test_reuse_reason_rejects_terminal_recycle_for_medium_stale_active_target_with_execution_history() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
     existing = _order(
@@ -234,7 +234,7 @@ def test_reuse_reason_allows_terminal_recycle_for_medium_stale_active_target() -
         identifier="20",
     )
 
-    assert reason == "terminal_order_id_recycled_active_target"
+    assert reason is None
 
 
 def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_owner() -> None:
@@ -326,4 +326,51 @@ async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch(
 
     assert matched is not None
     assert matched.id == 165
+    assert repository.update_calls == []
+
+
+@pytest.mark.asyncio
+async def test_locate_order_does_not_context_override_stale_ib_order_id_for_filled_record() -> None:
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=7031,
+        symbol="MNQ",
+        ib_order_id="5256",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(hours=14),
+        executed_at=now - timedelta(hours=14),
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+    )
+    alternate = _order(
+        id=7058,
+        symbol="MNQ",
+        ib_perm_id="perm-7058",
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now - timedelta(seconds=30),
+    )
+    repository = _LocateRepository(existing)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    async def _context_match(_update: TradeUpdate) -> OrderRecord | None:
+        return alternate
+
+    service._match_order_by_context = _context_match  # type: ignore[method-assign]
+
+    update = TradeUpdate(
+        ib_order_id="5256",
+        event_time=now,
+        message={
+            "contract": {"symbol": "MNQ"},
+            "status": {"symbol": "MNQ", "permId": "perm-7058"},
+        },
+    )
+
+    matched = await service._locate_order(update)
+
+    assert matched is not None
+    assert matched.id == 7058
     assert repository.update_calls == []

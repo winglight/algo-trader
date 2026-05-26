@@ -691,6 +691,8 @@ class OrderExecutionService:
                     return None
                 if not existing_has_execution_history and delta_seconds <= 300:
                     return "stale_unfilled_reuse"
+                if existing_has_execution_history:
+                    return None
                 # Broker order ids can be recycled quickly after reconnect.
                 # For older terminal orders, allow rebinding to the newer
                 # active target so fills are not attached to stale rows.
@@ -3237,6 +3239,8 @@ class OrderExecutionService:
                             alternate_ts is not None
                             and abs((event_ts - alternate_ts).total_seconds()) <= 300
                             and record_perm is None
+                            and not self._order_has_execution_history(record)
+                            and not self._is_terminal_order_status(record.status)
                             and alternate_perm is not None
                             and perm_identifier is not None
                             and alternate_perm == perm_identifier

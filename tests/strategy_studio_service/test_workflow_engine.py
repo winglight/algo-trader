@@ -31,7 +31,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowValidateRequest,
 )
 from src.strategy_studio_service.service import StrategyStudioService
-from src.strategy_studio_service.workflow_engine import _extract_runtime_signal_rows
+from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine, _extract_runtime_signal_rows
 
 
 def _build_bars(count: int = 720) -> list[dict[str, object]]:
@@ -1407,6 +1407,39 @@ def generate_signal(inputs, config, helpers):
     assert response.run.output["status"] == "ready"
     assert response.run.output["latestSignal"]["symbol"] == "MNQ"
     assert response.run.output["latestSignal"]["action"] == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_trade_signal_batch_keeps_hold_reason_in_summary(tmp_path) -> None:
+    engine = StrategyStudioWorkflowEngine(market_data_client=None)
+    node = StrategyStudioWorkflowNode(
+        nodeId="signals",
+        type="execution.trade_signal_batch",
+        title="Signals",
+        config={},
+    )
+
+    output = await engine._execute_trade_signal_batch(
+        node,
+        {
+            "decision": {
+                "data": {
+                    "action": "HOLD",
+                    "symbol": "MES",
+                    "confidence": 0.22,
+                    "entryPrice": 5310.25,
+                    "reason": "direction_filter_blocked_short",
+                    "timestamp": "2026-05-25T13:10:00Z",
+                }
+            }
+        },
+        None,  # type: ignore[arg-type]
+    )
+
+    assert output["data"]["signals"] == []
+    assert output["summary"]["action"] == "HOLD"
+    assert output["summary"]["reason"] == "direction_filter_blocked_short"
+    assert output["summary"]["symbol"] == "MES"
 
 
 def test_runtime_signal_extraction_does_not_fallback_to_historical_signals() -> None:
