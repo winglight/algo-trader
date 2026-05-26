@@ -231,6 +231,28 @@ def _collect_stream_subscribers(
         reference_count = len(stream_attachments)
         total_references += reference_count
         latest_attachment = stream_attachments[-1]
+        latest_subscribed_at = max(
+            (
+                value
+                for value in (
+                    _parse_iso_timestamp(attachment.get("subscribed_at"))
+                    for attachment in stream_attachments
+                )
+                if value is not None
+            ),
+            default=None,
+        )
+        latest_pushed_at = max(
+            (
+                value
+                for value in (
+                    _parse_iso_timestamp(attachment.get("pushed_at"))
+                    for attachment in stream_attachments
+                )
+                if value is not None
+            ),
+            default=None,
+        )
         metadata_union: dict[str, Any] = {}
         for metadata in state.metadata_items():
             metadata_union.update(metadata)
@@ -244,8 +266,8 @@ def _collect_stream_subscribers(
             "owner_id": owner_id,
             "name": latest_attachment.get("name"),
             "reference_count": reference_count,
-            "subscribed_at": latest_attachment.get("subscribed_at"),
-            "pushed_at": latest_attachment.get("pushed_at"),
+            "subscribed_at": _serialize_datetime(latest_subscribed_at),
+            "pushed_at": _serialize_datetime(latest_pushed_at),
                 "features": {
                     "dom": bool(state.dom),
                     "ticker": bool(state.ticker),
@@ -3727,14 +3749,28 @@ class MarketDataService:
                     if latest_attachment is not None:
                         if latest_attachment.name:
                             payload["name"] = latest_attachment.name
-                        if latest_attachment.subscribed_at:
-                            payload["subscribed_at"] = _serialize_datetime(
-                                latest_attachment.subscribed_at
-                            )
-                        if latest_attachment.pushed_at:
-                            payload["pushed_at"] = _serialize_datetime(
-                                latest_attachment.pushed_at
-                            )
+                    latest_subscribed_at = max(
+                        (
+                            attachment.subscribed_at
+                            for attachment in state._references
+                            if attachment.subscribed_at is not None
+                        ),
+                        default=None,
+                    )
+                    latest_pushed_at = max(
+                        (
+                            attachment.pushed_at
+                            for attachment in state._references
+                            if attachment.pushed_at is not None
+                        ),
+                        default=None,
+                    )
+                    if latest_subscribed_at is not None:
+                        payload["subscribed_at"] = _serialize_datetime(
+                            latest_subscribed_at
+                        )
+                    if latest_pushed_at is not None:
+                        payload["pushed_at"] = _serialize_datetime(latest_pushed_at)
                     owners[owner_id] = payload
                 config_copy.metadata = streams or None
                 snapshots.append(

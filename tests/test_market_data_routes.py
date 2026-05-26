@@ -368,6 +368,51 @@ def test_subscription_list_exposes_stream_diagnostics() -> None:
     assert diagnostics["last_restarted_at"] == "2026-05-25T14:58:30+00:00"
 
 
+def test_subscription_list_uses_latest_attachment_push_timestamp() -> None:
+    service = _FakeSubscriptionService()
+    service._snapshot = ActiveSubscriptionSnapshot(
+        config=MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            enable_latest_price=True,
+        ),
+        streams={
+            "latest_price": {
+                "subscribers": [
+                    {
+                        "owner_id": "risk-service::latest_price::risk-service",
+                        "source": "risk-service",
+                        "attachments": [
+                            {
+                                "owner_id": "risk-service::latest_price::risk-service",
+                                "source": "risk-service",
+                                "subscribed_at": "2026-05-25T14:40:00+00:00",
+                                "pushed_at": "2026-05-25T14:41:00+00:00",
+                            },
+                            {
+                                "owner_id": "risk-service::latest_price::risk-service",
+                                "source": "risk-service",
+                                "subscribed_at": "2026-05-25T14:59:00+00:00",
+                                "pushed_at": "2026-05-25T14:58:59+00:00",
+                            },
+                        ],
+                    }
+                ]
+            }
+        },
+    )
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/subscription")
+
+    assert response.status_code == 200
+    payload = response.json()
+    subscriber = payload[0]["latest_price_subscribers"][0]
+    assert subscriber["subscribed_at"] == "2026-05-25T14:59:00+00:00"
+    assert subscriber["pushed_at"] == "2026-05-25T14:58:59+00:00"
+
+
 def test_latest_ticker_route_supports_exact_subscription_lookup() -> None:
     class _LatestService(_FakeSubscriptionService):
         async def get_latest_ticker_by_symbol(self, *args, **kwargs):  # type: ignore[no-untyped-def]
