@@ -620,6 +620,26 @@ def test_server_market_data_subscription_config_infers_timeframe_from_bar_subscr
     assert config.timeframe == "bar_1m"
 
 
+def test_server_market_data_subscription_config_preserves_latest_price_subscribers() -> None:
+    config = MarketDataSubscriptionConfig.model_validate(
+        {
+            "symbol": "MNQ",
+            "enable_latest_price": True,
+            "latest_price_subscribers": [
+                {
+                    "owner_id": "risk-service",
+                    "source": "risk-service",
+                    "stream": "latest_price",
+                }
+            ],
+        }
+    )
+
+    assert config.enable_latest_price is True
+    assert len(config.latest_price_subscribers) == 1
+    assert config.latest_price_subscribers[0].stream == "latest_price"
+
+
 @pytest.mark.asyncio
 async def test_simulation_client_waits_until_health_ready_before_request() -> None:
     health_attempts = 0

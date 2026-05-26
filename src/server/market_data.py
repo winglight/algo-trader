@@ -3094,6 +3094,7 @@ class MarketDataServiceClient:
             fallback_enable = {
                 "enable_dom": request_mapping.get("enable_dom"),
                 "enable_ticker": request_mapping.get("enable_ticker"),
+                "enable_latest_price": request_mapping.get("enable_latest_price"),
                 "enable_bars": request_mapping.get("enable_bars"),
             }
             fallback_symbol = request_mapping.get("symbol")
@@ -3106,11 +3107,13 @@ class MarketDataServiceClient:
                 fallback_sec_type=fallback_sec_type,
                 enable_dom=result.enable_dom,
                 enable_ticker=result.enable_ticker,
+                enable_latest_price=result.enable_latest_price,
                 enable_bars=result.enable_bars,
                 fallback_enable=fallback_enable,
                 subscribers=result.subscribers,
                 dom_subscribers=result.dom_subscribers,
                 ticker_subscribers=result.ticker_subscribers,
+                latest_price_subscribers=result.latest_price_subscribers,
                 bar_subscribers=result.bar_subscribers,
                 stop_allowed=result.stop_allowed,
             )
@@ -3195,6 +3198,7 @@ class MarketDataServiceClient:
         fallback_enable = {
             "enable_dom": request_model.enable_dom,
             "enable_ticker": request_model.enable_ticker,
+            "enable_latest_price": request_model.enable_latest_price,
             "enable_bars": request_model.enable_bars,
         }
         fallback_symbol = status_payload.symbol or request_model.symbol
@@ -3208,11 +3212,13 @@ class MarketDataServiceClient:
                 fallback_sec_type=fallback_sec_type,
                 enable_dom=status_payload.enable_dom,
                 enable_ticker=status_payload.enable_ticker,
+                enable_latest_price=status_payload.enable_latest_price,
                 enable_bars=status_payload.enable_bars,
                 fallback_enable=fallback_enable,
                 subscribers=status_payload.subscribers,
                 dom_subscribers=status_payload.dom_subscribers,
                 ticker_subscribers=status_payload.ticker_subscribers,
+                latest_price_subscribers=status_payload.latest_price_subscribers,
                 bar_subscribers=status_payload.bar_subscribers,
             )
             entry.pop("streams", None)
@@ -3255,6 +3261,7 @@ class MarketDataServiceClient:
             fallback_enable = {
                 "enable_dom": config.enable_dom,
                 "enable_ticker": config.enable_ticker,
+                "enable_latest_price": config.enable_latest_price,
                 "enable_bars": config.enable_bars,
             }
             self._populate_subscription_entry(
@@ -3266,11 +3273,13 @@ class MarketDataServiceClient:
                 fallback_sec_type=config.sec_type,
                 enable_dom=config.enable_dom,
                 enable_ticker=config.enable_ticker,
+                enable_latest_price=config.enable_latest_price,
                 enable_bars=config.enable_bars,
                 fallback_enable=fallback_enable,
                 subscribers=config.subscribers,
                 dom_subscribers=config.dom_subscribers,
                 ticker_subscribers=config.ticker_subscribers,
+                latest_price_subscribers=config.latest_price_subscribers,
                 bar_subscribers=config.bar_subscribers,
                 stop_allowed=config.stop_allowed,
             )
@@ -3302,11 +3311,13 @@ class MarketDataServiceClient:
         fallback_sec_type: str | None = None,
         enable_dom: bool | None = None,
         enable_ticker: bool | None = None,
+        enable_latest_price: bool | None = None,
         enable_bars: bool | None = None,
         fallback_enable: Mapping[str, Any] | None = None,
         subscribers: Sequence[Any] | None = None,
         dom_subscribers: Sequence[Any] | None = None,
         ticker_subscribers: Sequence[Any] | None = None,
+        latest_price_subscribers: Sequence[Any] | None = None,
         bar_subscribers: Sequence[Any] | None = None,
         stop_allowed: bool | None = None,
     ) -> dict[str, Any]:
@@ -3320,11 +3331,13 @@ class MarketDataServiceClient:
             fallback_sec_type=fallback_sec_type,
             enable_dom=enable_dom,
             enable_ticker=enable_ticker,
+            enable_latest_price=enable_latest_price,
             enable_bars=enable_bars,
             fallback_enable=fallback_enable,
             subscribers=subscribers,
             dom_subscribers=dom_subscribers,
             ticker_subscribers=ticker_subscribers,
+            latest_price_subscribers=latest_price_subscribers,
             bar_subscribers=bar_subscribers,
             stop_allowed=stop_allowed,
         )
@@ -3341,11 +3354,13 @@ class MarketDataServiceClient:
         fallback_sec_type: str | None = None,
         enable_dom: bool | None = None,
         enable_ticker: bool | None = None,
+        enable_latest_price: bool | None = None,
         enable_bars: bool | None = None,
         fallback_enable: Mapping[str, Any] | None = None,
         subscribers: Sequence[Any] | None = None,
         dom_subscribers: Sequence[Any] | None = None,
         ticker_subscribers: Sequence[Any] | None = None,
+        latest_price_subscribers: Sequence[Any] | None = None,
         bar_subscribers: Sequence[Any] | None = None,
         stop_allowed: bool | None = None,
     ) -> None:
@@ -3391,6 +3406,7 @@ class MarketDataServiceClient:
 
         _apply_flag("enable_dom", enable_dom)
         _apply_flag("enable_ticker", enable_ticker)
+        _apply_flag("enable_latest_price", enable_latest_price)
         _apply_flag("enable_bars", enable_bars)
 
         if subscribers is not None:
@@ -3409,6 +3425,13 @@ class MarketDataServiceClient:
             )
         elif "ticker_subscribers" not in entry:
             entry["ticker_subscribers"] = []
+
+        if latest_price_subscribers is not None:
+            entry["latest_price_subscribers"] = self._clone_subscribers_collection(
+                latest_price_subscribers
+            )
+        elif "latest_price_subscribers" not in entry:
+            entry["latest_price_subscribers"] = []
 
         if bar_subscribers is not None:
             entry["bar_subscribers"] = self._clone_subscribers_collection(bar_subscribers)
@@ -3479,10 +3502,16 @@ class MarketDataServiceClient:
 
     @staticmethod
     def _should_retain_subscription_entry(entry: Mapping[str, Any]) -> bool:
-        for flag_name in ("enable_dom", "enable_ticker", "enable_bars"):
+        for flag_name in ("enable_dom", "enable_ticker", "enable_latest_price", "enable_bars"):
             if entry.get(flag_name) is True:
                 return True
-        for key in ("dom_subscribers", "ticker_subscribers", "bar_subscribers", "subscribers"):
+        for key in (
+            "dom_subscribers",
+            "ticker_subscribers",
+            "latest_price_subscribers",
+            "bar_subscribers",
+            "subscribers",
+        ):
             value = entry.get(key)
             if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
                 if value:
@@ -4718,7 +4747,12 @@ class MarketDataServiceClient:
             if block_subscribers is not None and "subscribers" not in data:
                 data["subscribers"] = block_subscribers
 
-            for key in ("dom_subscribers", "ticker_subscribers", "bar_subscribers"):
+            for key in (
+                "dom_subscribers",
+                "ticker_subscribers",
+                "latest_price_subscribers",
+                "bar_subscribers",
+            ):
                 if key not in data and key in merged:
                     data[key] = merged[key]
 
@@ -4732,6 +4766,7 @@ class MarketDataServiceClient:
             for key, field_name in (
                 ("enable_dom", "enable_dom"),
                 ("enable_ticker", "enable_ticker"),
+                ("enable_latest_price", "enable_latest_price"),
                 ("enable_bars", "enable_bars"),
             ):
                 if field_name in data:
