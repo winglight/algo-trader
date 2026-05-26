@@ -442,9 +442,13 @@ def _extract_snapshot_subscribers(
                         continue
                     subscribed_candidate = _to_iso_timestamp(attachment.get("subscribed_at"))
                     pushed_candidate = _to_iso_timestamp(attachment.get("pushed_at"))
-                    if subscribed_candidate:
+                    if subscribed_candidate and (
+                        subscribed_at_value is None or subscribed_candidate > subscribed_at_value
+                    ):
                         subscribed_at_value = subscribed_candidate
-                    if pushed_candidate:
+                    if pushed_candidate and (
+                        pushed_at_value is None or pushed_candidate > pushed_at_value
+                    ):
                         pushed_at_value = pushed_candidate
 
             # 仅过滤空来源，允许 source==owner_id 的来源通过（例如账户服务）

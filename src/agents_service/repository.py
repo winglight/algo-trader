@@ -44,6 +44,19 @@ def _normalize_timestamp(value: Any) -> str | None:
     return text or None
 
 
+def _to_sql_datetime(value: Any) -> str | None:
+    normalized = _normalize_timestamp(value)
+    if not normalized:
+        return None
+    try:
+        dt = datetime.fromisoformat(normalized.replace("Z", "+00:00"))
+    except ValueError:
+        return normalized
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
 class AgentsRegistryRepository(BaseRepository):
     async def ensure_schema(self) -> None:
         await self.execute(
@@ -165,8 +178,8 @@ class AgentChatSessionRepository(BaseRepository):
                 json.dumps([item.model_dump(by_alias=True) for item in session.messages], ensure_ascii=False, separators=(",", ":")),
                 json.dumps([item.model_dump(by_alias=True) for item in session.artifacts], ensure_ascii=False, separators=(",", ":")),
                 json.dumps(session.context, ensure_ascii=False, separators=(",", ":")),
-                session.created_at,
-                session.updated_at,
+                _to_sql_datetime(session.created_at),
+                _to_sql_datetime(session.updated_at),
             ),
         )
         row = await self.fetch_one(
@@ -327,10 +340,10 @@ class AgentRunRepository(BaseRepository):
                 run.status,
                 run.progress,
                 json.dumps([item.model_dump(by_alias=True) for item in run.steps], ensure_ascii=False, separators=(",", ":")),
-                run.created_at,
-                run.updated_at,
-                run.started_at,
-                run.finished_at,
+                _to_sql_datetime(run.created_at),
+                _to_sql_datetime(run.updated_at),
+                _to_sql_datetime(run.started_at),
+                _to_sql_datetime(run.finished_at),
                 run.estimated_duration_ms,
                 run.error,
             ),
@@ -353,7 +366,7 @@ class AgentRunRepository(BaseRepository):
                 event.kind,
                 event.message,
                 json.dumps(event.payload, ensure_ascii=False, separators=(",", ":")),
-                event.created_at,
+                _to_sql_datetime(event.created_at),
             ),
         )
 
