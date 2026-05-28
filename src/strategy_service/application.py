@@ -1344,10 +1344,6 @@ def create_app(
             if repository is None:
                 return True
             try:
-                await resources.seed_brr_strategy_if_missing()
-            except Exception:
-                LOGGER.debug("BRR strategy seeding skipped due to error", exc_info=True)
-            try:
                 loaded = await resources.load_persisted_strategies()
             except Exception as exc:
                 LOGGER.exception("Failed to load persisted strategies: %s", exc)
