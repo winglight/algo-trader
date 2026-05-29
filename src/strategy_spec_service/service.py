@@ -32,6 +32,7 @@ from src.common.schemas import (
     build_subscription_item_id,
     compute_strategy_spec_hash,
 )
+from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataServiceResponseError
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
@@ -85,6 +86,12 @@ from .schemas import (
     StrategySpecRuntimeLogGroupsResponse,
     StrategySpecRuntimeEventSummary,
     StrategySpecRuntimeSummaryResponse,
+    StrategySpecRiskEEApplyResponse,
+    StrategySpecRiskEEOverlayRequest,
+    StrategySpecRiskEESpecPayload,
+    StrategySpecRiskEESummaryResponse,
+    StrategySpecRiskEEValidationResponse,
+    StrategySpecRuntimeRuleIssue,
     StrategySpecUpdateCheckItem,
     StrategySpecUpdateCheckRequest,
     StrategySpecUpdateCheckResponse,
@@ -2615,6 +2622,193 @@ class StrategySpecService:
         )
         await self._publish_runtime_update(row, reason="deployment_updated")
         return StrategySpecDeploymentSummary.model_validate(row)
+
+    @staticmethod
+    def _runtime_rule_payload_from_spec(spec: StrategySpecDocument) -> StrategySpecRiskEESpecPayload:
+        return StrategySpecRiskEESpecPayload(
+            riskManagementSpec=spec.risk_management_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            exitEngineSpec=(
+                spec.exit_engine_spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+                if spec.exit_engine_spec is not None
+                else None
+            ),
+            orderSpec=spec.order_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            simulationSpec=spec.simulation_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
+        )
+
+    @staticmethod
+    def _runtime_rule_overlay_from_runtime_override(
+        runtime_override: Mapping[str, Any] | None,
+    ) -> StrategySpecRiskEESpecPayload | None:
+        candidate = (runtime_override or {}).get("riskEeOverlay")
+        if not isinstance(candidate, Mapping):
+            return None
+        payload = StrategySpecRiskEESpecPayload.model_validate(
+            {
+                "riskManagementSpec": candidate.get("riskManagementSpec"),
+                "exitEngineSpec": candidate.get("exitEngineSpec"),
+                "orderSpec": candidate.get("orderSpec"),
+                "simulationSpec": candidate.get("simulationSpec"),
+            }
+        )
+        if not any(
+            [
+                payload.risk_management_spec,
+                payload.exit_engine_spec,
+                payload.order_spec,
+                payload.simulation_spec,
+            ]
+        ):
+            return None
+        return payload
+
+    @staticmethod
+    def _merge_runtime_rule_payload(
+        base: StrategySpecRiskEESpecPayload,
+        overlay: StrategySpecRiskEESpecPayload | None,
+    ) -> StrategySpecRiskEESpecPayload:
+        if overlay is None:
+            return base
+        return StrategySpecRiskEESpecPayload(
+            riskManagementSpec=overlay.risk_management_spec or base.risk_management_spec,
+            exitEngineSpec=overlay.exit_engine_spec if overlay.exit_engine_spec is not None else base.exit_engine_spec,
+            orderSpec=overlay.order_spec or base.order_spec,
+            simulationSpec=overlay.simulation_spec or base.simulation_spec,
+        )
+
+    @staticmethod
+    def _spec_with_runtime_rule_payload(
+        spec: StrategySpecDocument,
+        payload: StrategySpecRiskEESpecPayload,
+    ) -> StrategySpecDocument:
+        data = spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+        if payload.risk_management_spec is not None:
+            data["riskManagementSpec"] = payload.risk_management_spec
+        if payload.exit_engine_spec is not None:
+            data["exitEngineSpec"] = payload.exit_engine_spec
+        if payload.order_spec is not None:
+            data["orderSpec"] = payload.order_spec
+        if payload.simulation_spec is not None:
+            data["simulationSpec"] = payload.simulation_spec
+        normalized = StrategySpecDocument.model_validate(data)
+        normalized.spec_hash = compute_strategy_spec_hash(normalized)
+        return normalized
+
+    def _validate_runtime_rule_payload(
+        self,
+        spec: StrategySpecDocument,
+        payload: StrategySpecRiskEESpecPayload,
+    ) -> StrategySpecRiskEEValidationResponse:
+        normalized_spec = self._spec_with_runtime_rule_payload(spec, payload)
+        issues = [
+            StrategySpecRuntimeRuleIssue(
+                severity=issue.severity,
+                path=issue.path,
+                message=issue.message,
+            )
+            for issue in validate_strategy_spec_risk_ee(normalized_spec)
+        ]
+        return StrategySpecRiskEEValidationResponse(
+            ok=not any(issue.severity == "error" for issue in issues),
+            issues=issues,
+            normalized=self._runtime_rule_payload_from_spec(normalized_spec),
+        )
+
+    async def get_effective_risk_ee(
+        self,
+        deployment_id: int,
+    ) -> StrategySpecRiskEESummaryResponse:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
+        effective = self._merge_runtime_rule_payload(base, overlay)
+        validation = self._validate_runtime_rule_payload(bundle.normalized_spec, effective)
+        return StrategySpecRiskEESummaryResponse(
+            deploymentId=deployment_id,
+            deploymentVersion=int(deployment.get("deployment_version") or 1),
+            versionId=int(deployment["version_id"]),
+            specHash=bundle.normalized_spec.spec_hash or bundle.release_metadata.spec_hash,
+            source="deployment_overlay" if overlay is not None else "base_spec",
+            supportsHotReload=True,
+            requiresDeploymentUpdate=False,
+            base=base,
+            overlay=overlay,
+            effective=effective,
+            validation=validation,
+        )
+
+    async def validate_risk_ee_overlay(
+        self,
+        deployment_id: int,
+        request: StrategySpecRiskEEOverlayRequest,
+    ) -> StrategySpecRiskEEValidationResponse:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        overlay = StrategySpecRiskEESpecPayload(
+            riskManagementSpec=request.risk_management_spec,
+            exitEngineSpec=request.exit_engine_spec,
+            orderSpec=request.order_spec,
+            simulationSpec=request.simulation_spec,
+        )
+        effective = self._merge_runtime_rule_payload(base, overlay)
+        return self._validate_runtime_rule_payload(bundle.normalized_spec, effective)
+
+    async def apply_risk_ee_overlay(
+        self,
+        deployment_id: int,
+        request: StrategySpecRiskEEOverlayRequest,
+    ) -> StrategySpecRiskEEApplyResponse:
+        deployment = await self.repository.get_deployment(deployment_id)
+        if deployment is None:
+            raise KeyError("deployment not found")
+        validation = await self.validate_risk_ee_overlay(deployment_id, request)
+        if not validation.ok:
+            raise ValueError("Risk / EE overlay validation failed")
+        runtime_override = self._normalize_runtime_override(deployment.get("runtime_override"))
+        runtime_override["riskEeOverlay"] = {
+            "riskManagementSpec": request.risk_management_spec,
+            "exitEngineSpec": request.exit_engine_spec,
+            "orderSpec": request.order_spec,
+            "simulationSpec": request.simulation_spec,
+            "note": request.note,
+        }
+        updated = await self.update_deployment(
+            deployment_id,
+            StrategySpecDeploymentUpdateRequest(
+                versionId=int(deployment["version_id"]),
+                runtimeProfileKey=str(deployment["runtime_profile_key"]),
+                symbolOverride=deployment.get("symbol_override"),
+                runtimeOverride=runtime_override,
+            ),
+        )
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=deployment_id,
+            run_id=deployment.get("run_id"),
+            event_scope="runtime",
+            event_type="risk",
+            event_name="strategy_spec.risk_ee_overlay.applied",
+            trace_type="deployment",
+            trace_id=f"deployment:{deployment_id}:risk-ee-overlay",
+            severity="info",
+            payload={
+                "deploymentId": deployment_id,
+                "deploymentVersion": updated.deployment_version,
+                "requiresDeploymentUpdate": False,
+                "supportsHotReload": True,
+                "effectiveRiskSpecId": (request.risk_management_spec or {}).get("riskSpecId"),
+                "effectiveEESpecId": (request.exit_engine_spec or {}).get("eeSpecId"),
+            },
+        )
+        summary = await self.get_effective_risk_ee(deployment_id)
+        return StrategySpecRiskEEApplyResponse(deployment=updated, summary=summary)
 
     async def start_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
         row = await self.repository.get_deployment(deployment_id)

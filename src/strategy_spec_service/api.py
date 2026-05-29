@@ -31,6 +31,10 @@ from .schemas import (
     StrategySpecRuntimeEventListResponse,
     StrategySpecRuntimeLogGroupsResponse,
     StrategySpecRuntimeSummaryResponse,
+    StrategySpecRiskEEApplyResponse,
+    StrategySpecRiskEEOverlayRequest,
+    StrategySpecRiskEESummaryResponse,
+    StrategySpecRiskEEValidationResponse,
     StrategySpecUpdateCheckRequest,
     StrategySpecUpdateCheckResponse,
     StrategySpecVersionSummary,
@@ -476,6 +480,85 @@ async def stop_deployment(
         return await _get_service(request).stop_deployment(deployment_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/risk-ee/summary",
+    response_model=StrategySpecRiskEESummaryResponse,
+)
+async def get_risk_ee_summary(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRiskEESummaryResponse:
+    try:
+        return await _get_service(request).get_effective_risk_ee(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/effective-risk-ee",
+    response_model=StrategySpecRiskEESummaryResponse,
+)
+async def get_effective_risk_ee(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRiskEESummaryResponse:
+    try:
+        return await _get_service(request).get_effective_risk_ee(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/risk-ee/validate",
+    response_model=StrategySpecRiskEEValidationResponse,
+)
+async def validate_risk_ee_overlay(
+    deployment_id: int,
+    payload: StrategySpecRiskEEOverlayRequest,
+    request: Request,
+) -> StrategySpecRiskEEValidationResponse:
+    try:
+        return await _get_service(request).validate_risk_ee_overlay(deployment_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.put(
+    "/spec/deployments/{deployment_id}/risk-ee/overlay",
+    response_model=StrategySpecRiskEEApplyResponse,
+)
+async def save_risk_ee_overlay(
+    deployment_id: int,
+    payload: StrategySpecRiskEEOverlayRequest,
+    request: Request,
+) -> StrategySpecRiskEEApplyResponse:
+    try:
+        return await _get_service(request).apply_risk_ee_overlay(deployment_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/risk-ee/apply",
+    response_model=StrategySpecRiskEEApplyResponse,
+)
+async def apply_risk_ee_overlay(
+    deployment_id: int,
+    payload: StrategySpecRiskEEOverlayRequest,
+    request: Request,
+) -> StrategySpecRiskEEApplyResponse:
+    try:
+        return await _get_service(request).apply_risk_ee_overlay(deployment_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get(

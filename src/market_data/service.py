@@ -2309,6 +2309,8 @@ class MarketDataService:
         self._stream_push_marks: dict[str, dict[str, datetime]] = {}
         self._stream_restart_counts: dict[str, dict[str, int]] = {}
         self._stream_restart_marks: dict[str, dict[str, datetime]] = {}
+        self._stream_stale_log_marks: dict[str, dict[str, datetime]] = {}
+        self._stream_deferred_log_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
         self._last_recovery_notification_at: dict[str, datetime] = {}
@@ -6672,15 +6674,7 @@ class MarketDataService:
             LOGGER.exception("Stream activity watchdog encountered an error")
 
     def _watchdog_sleep_interval(self, default_interval: float) -> float:
-        interval = max(default_interval, 0.25)
-        latest_price_target = max(
-            0.25,
-            float(getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0)
-            / 2.0,
-        )
-        if not self._has_active_latest_price_streams():
-            return interval
-        return min(interval, latest_price_target)
+        return max(default_interval, 1.0)
 
     def _has_active_latest_price_streams(self) -> bool:
         for owners in self._subscription_owners.values():
@@ -6791,15 +6785,21 @@ class MarketDataService:
                             ),
                             now=datetime.now(UTC),
                         )
-                        LOGGER.warning(
-                            "market.latest_price.stale",
-                            extra={
-                                "event": "market.latest_price.stale",
-                                "subscription_id": subscription_id,
-                                "symbol": handle.config.symbol,
-                                **latest_price_details,
-                            },
-                        )
+                        if self._should_log_stream_event(
+                            self._stream_stale_log_marks,
+                            subscription_id,
+                            stream,
+                            min_interval_seconds=60.0,
+                        ):
+                            LOGGER.warning(
+                                "market.latest_price.stale",
+                                extra={
+                                    "event": "market.latest_price.stale",
+                                    "subscription_id": subscription_id,
+                                    "symbol": handle.config.symbol,
+                                    **latest_price_details,
+                                },
+                            )
                     await self._restart_stream(handle, stream)
 
     async def _watchdog_can_restart_streams(self) -> bool:
@@ -7343,19 +7343,25 @@ class MarketDataService:
         if last_restart_at is not None:
             elapsed = max(0.0, (datetime.now(UTC) - last_restart_at).total_seconds())
             if elapsed < retry_cooldown_seconds:
-                LOGGER.info(
-                    "market.subscription.stream_resubscribe_deferred",
-                    extra={
-                        "event": "market.subscription.stream_resubscribe_deferred",
-                        "subscription_id": subscription_id,
-                        "stream": stream,
-                        "attempt": attempt_number,
-                        "cooldown_seconds": retry_cooldown_seconds,
-                        "next_retry_in_seconds": round(
-                            retry_cooldown_seconds - elapsed, 3
-                        ),
-                    },
-                )
+                if self._should_log_stream_event(
+                    self._stream_deferred_log_marks,
+                    subscription_id,
+                    stream,
+                    min_interval_seconds=60.0,
+                ):
+                    LOGGER.info(
+                        "market.subscription.stream_resubscribe_deferred",
+                        extra={
+                            "event": "market.subscription.stream_resubscribe_deferred",
+                            "subscription_id": subscription_id,
+                            "stream": stream,
+                            "attempt": attempt_number,
+                            "cooldown_seconds": retry_cooldown_seconds,
+                            "next_retry_in_seconds": round(
+                                retry_cooldown_seconds - elapsed, 3
+                            ),
+                        },
+                    )
                 return
         attempts[stream] = attempt_number
         restart_counts = self._stream_restart_counts.setdefault(subscription_id, {})
@@ -7464,6 +7470,24 @@ class MarketDataService:
                 base = max(base, min(interval_seconds, 60.0))
         backoff = min(max(0, attempt_number - 1), 5)
         return min(300.0, base * (2**backoff))
+
+    def _should_log_stream_event(
+        self,
+        marks: dict[str, dict[str, datetime]],
+        subscription_id: str,
+        stream: str,
+        *,
+        min_interval_seconds: float,
+    ) -> bool:
+        now = datetime.now(UTC)
+        stream_marks = marks.setdefault(subscription_id, {})
+        last_logged_at = stream_marks.get(stream)
+        if last_logged_at is not None:
+            elapsed = max(0.0, (now - last_logged_at).total_seconds())
+            if elapsed < max(1.0, min_interval_seconds):
+                return False
+        stream_marks[stream] = now
+        return True
 
     def _serialize_dom_snapshot(
         self, handle: _SubscriptionHandle, snapshot: DOMSnapshot

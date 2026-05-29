@@ -368,6 +368,37 @@ async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
     assert restart_stream.await_args.args[1] == "latest_price"
 
 
+def test_stream_watchdog_does_not_poll_at_latest_price_delay_rate() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_interval=5.0,
+            latest_price_max_delay_seconds=1.0,
+        )
+    )
+    service._subscription_owners["MNQ"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0)
+    }
+
+    assert service._watchdog_sleep_interval(5.0) == 5.0
+
+
+def test_stream_event_logging_is_rate_limited() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+
+    assert service._should_log_stream_event(
+        service._stream_stale_log_marks,
+        "MNQ",
+        "latest_price",
+        min_interval_seconds=60.0,
+    )
+    assert not service._should_log_stream_event(
+        service._stream_stale_log_marks,
+        "MNQ",
+        "latest_price",
+        min_interval_seconds=60.0,
+    )
+
+
 @pytest.mark.asyncio
 async def test_stream_watchdog_does_not_restart_bar_stream_within_bar_interval() -> None:
     service = MarketDataService(MarketDataServiceSettings())
