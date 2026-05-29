@@ -1690,7 +1690,6 @@ class AccountDataService:
 
             current = set(self._market_data_subscriptions.keys())
             desired = set(normalized_symbols.keys())
-            new_symbols = desired - current
             removed_symbols = current - desired
 
             stream_keys: tuple[str, ...] = ("latest_price",)
@@ -1783,57 +1782,10 @@ class AccountDataService:
                     ),
                 )
 
-            for key in sorted(desired & current):
+            for key in sorted(desired):
                 record = self._market_data_subscriptions.get(key)
                 metadata = metadata_by_symbol.get(key, {"source": "account-service"})
-                if record is not None:
-                    if "latest_price" in record.streams:
-                        self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
-                            symbol=record.symbol or normalized_symbols.get(key, key),
-                            subscription_id=record.subscription_id,
-                            owner_id=owner,
-                            streams=record.streams or tuple(stream_keys),
-                            metadata=dict(metadata),
-                            requested_at=_now(),
-                            symbol_state=record.symbol_state,
-                            subscribers=record.subscribers,
-                            dom_subscribers=record.dom_subscribers,
-                            ticker_subscribers=record.ticker_subscribers,
-                            latest_price_subscribers=getattr(record, "latest_price_subscribers", tuple()),
-                            bar_subscribers=record.bar_subscribers,
-                        )
-                    else:
-                        source_symbol = normalized_symbols.get(key, key)
-                        ensured_record = await _ensure_latest_price_stream(
-                            key,
-                            source_symbol=source_symbol,
-                            metadata=metadata,
-                        )
-                        if ensured_record is not None:
-                            self._market_data_subscriptions[key] = ensured_record
-                        else:
-                            self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
-                                symbol=record.symbol or source_symbol,
-                                subscription_id=record.subscription_id,
-                                owner_id=owner,
-                                streams=record.streams,
-                                metadata=dict(metadata),
-                                requested_at=_now(),
-                                symbol_state=record.symbol_state,
-                                subscribers=record.subscribers,
-                                dom_subscribers=record.dom_subscribers,
-                                ticker_subscribers=record.ticker_subscribers,
-                                latest_price_subscribers=getattr(record, "latest_price_subscribers", tuple()),
-                                bar_subscribers=record.bar_subscribers,
-                            )
-
-            for key in sorted(new_symbols):
                 source_symbol = normalized_symbols.get(key, key)
-                positions = snapshot_map.get(source_symbol, tuple())
-                metadata = metadata_by_symbol.get(key, {
-                    "source": "account-service",
-                    "symbol": key,
-                })
                 ensured_record = await _ensure_latest_price_stream(
                     key,
                     source_symbol=source_symbol,
@@ -1841,6 +1793,21 @@ class AccountDataService:
                 )
                 if ensured_record is not None:
                     self._market_data_subscriptions[key] = ensured_record
+                elif record is not None:
+                    self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
+                        symbol=record.symbol or source_symbol,
+                        subscription_id=record.subscription_id,
+                        owner_id=owner,
+                        streams=record.streams,
+                        metadata=dict(metadata),
+                        requested_at=_now(),
+                        symbol_state=record.symbol_state,
+                        subscribers=record.subscribers,
+                        dom_subscribers=record.dom_subscribers,
+                        ticker_subscribers=record.ticker_subscribers,
+                        latest_price_subscribers=getattr(record, "latest_price_subscribers", tuple()),
+                        bar_subscribers=record.bar_subscribers,
+                    )
 
             for key in sorted(removed_symbols):
                 self._cancel_market_subscription_retry_task(key)

@@ -1,0 +1,285 @@
+from __future__ import annotations
+
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.risk_ee_spec import (
+    build_legacy_asset_exit_engine_spec,
+    get_ee_template_registry,
+    validate_strategy_spec_risk_ee,
+)
+from src.common.schemas import (
+    DataSubscriptionSpec,
+    DataSubscriptionTargetSpec,
+    ExitEngineSpec,
+    LegacyAssetEESpec,
+    RiskManagementSpec,
+    StageGraphNodeSpec,
+    StageGraphSpec,
+    StrategySpecDocument,
+    StrategySpecMetadata,
+)
+from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
+from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
+from src.strategy_studio_service.service import StrategyStudioService
+
+
+def _spec(exit_engine_spec: dict) -> StrategySpecDocument:
+    return StrategySpecDocument(
+        metadata=StrategySpecMetadata(workflowId="wf-1", name="Phase 1 EE"),
+        dataSubscriptionSpec=DataSubscriptionSpec(
+            subscriptions=[
+                DataSubscriptionTargetSpec(
+                    subscriptionId="MNQ:bars:5m",
+                    symbol="MNQ",
+                    stream="bars",
+                    timeframe="5m",
+                )
+            ]
+        ),
+        stageGraphSpec=StageGraphSpec(
+            nodes=[
+                StageGraphNodeSpec(
+                    nodeId="n1",
+                    type="source.market_bars",
+                    title="Bars",
+                )
+            ]
+        ),
+        riskManagementSpec=RiskManagementSpec(
+            schemaVersion="risk.v2",
+            riskSpecId="risk.phase1",
+            mode="strategy_first",
+            scope="strategy",
+            fallbackPolicy={
+                "whenStrategyRiskMissing": "use_legacy_asset_risk",
+                "whenRuleUnsupported": "reject_spec",
+            },
+        ),
+        exitEngineSpec=exit_engine_spec,
+    )
+
+
+def _layered_ee(rules: list[dict], timeframe: str = "5m") -> dict:
+    layers = {"risk": [], "profit": [], "state": []}
+    for rule in rules:
+        layers[rule["layer"]].append(rule)
+    return {
+        "schemaVersion": "ee.v2",
+        "eeSpecId": "ee.phase1",
+        "enabled": True,
+        "mode": "strategy_first",
+        "strategyEESpec": {
+            "scope": "strategy_position",
+            "target": {"workflowId": "wf-1", "strategyId": "s-1", "symbols": ["MNQ"]},
+            "runtime": {"evaluationFrequency": "on_bar_close", "timeframe": timeframe, "priceSource": "last"},
+            "layers": layers,
+            "arbitration": {"decisionPolicy": "highest_priority", "profitLayerMayOnlyTightenRisk": True},
+        },
+        "fallbackPolicy": {
+            "whenSameSymbolConflicts": "strategy_overrides_asset",
+            "whenRuleUnsupported": "reject_spec",
+            "emitAuditEvent": True,
+        },
+    }
+
+
+def test_ee_template_registry_rules_are_supported_by_validator() -> None:
+    for template_id, template in get_ee_template_registry().items():
+        if template_id == "ee_template.legacy_asset_compatibility":
+            spec = _spec(
+                {
+                    "schemaVersion": "ee.v2",
+                    "eeSpecId": "ee.legacy",
+                    "strategyEESpec": None,
+                    "legacyAssetEESpec": LegacyAssetEESpec().model_dump(by_alias=True),
+                    "fallbackPolicy": {"whenStrategyEEMissing": "use_legacy_asset_ee"},
+                }
+            )
+        else:
+            rules = []
+            for rule_id in template.rules:
+                layer = "risk" if rule_id.startswith(("hard_stop", "max_unrealized", "time_stop", "stale_data", "emergency_exit")) else "profit"
+                params = {"value": 10} if rule_id == "hard_stop.fixed_points" else {}
+                if rule_id == "hard_stop.atr_multiple":
+                    params = {"atrMultiplier": 2.0, "timeframe": template.params.get("timeframe", "5m")}
+                if rule_id == "take_profit.rr":
+                    params = {"rr": template.params.get("takeProfitRR", 2.0)}
+                if rule_id == "trailing_stop.atr":
+                    params = {"activateAtRR": 1.5, "atrMultiplier": 2.0, "timeframe": "5m", "monotonic": True}
+                if rule_id == "break_even.after_rr":
+                    params = {"activateAtRR": 1.0}
+                rules.append({"ruleId": rule_id, "layer": layer, "type": "template", "enabled": True, "params": params})
+            spec = _spec(_layered_ee(rules))
+        assert [issue.model_dump() for issue in validate_strategy_spec_risk_ee(spec)] == [], template_id
+
+
+def test_missing_strategy_ee_requires_explicit_legacy_fallback() -> None:
+    spec = _spec({"schemaVersion": "ee.v2", "eeSpecId": "ee.invalid", "strategyEESpec": None})
+
+    issues = validate_strategy_spec_risk_ee(spec)
+
+    assert any(issue.path == "exitEngineSpec.fallbackPolicy.whenStrategyEEMissing" for issue in issues)
+
+
+def test_legacy_asset_ee_conversion_wraps_old_modes_with_explicit_fallback() -> None:
+    ee = build_legacy_asset_exit_engine_spec(supported_modes=["fixed_rr", "atr", "trail_atr"])
+    spec = _spec(ee.model_dump(by_alias=True))
+
+    issues = validate_strategy_spec_risk_ee(spec)
+
+    assert issues == []
+    assert spec.exit_engine_spec is not None
+    assert spec.exit_engine_spec.strategy_ee_spec is None
+    assert spec.exit_engine_spec.legacy_asset_ee_spec is not None
+    assert spec.exit_engine_spec.fallback_policy["whenStrategyEEMissing"] == "use_legacy_asset_ee"
+
+
+def test_profit_rr_requires_initial_risk() -> None:
+    spec = _spec(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "take_profit.rr",
+                    "layer": "profit",
+                    "type": "takeProfit",
+                    "enabled": True,
+                    "params": {"rr": 2.0},
+                }
+            ]
+        )
+    )
+
+    issues = validate_strategy_spec_risk_ee(spec)
+
+    assert any("initialRiskPoints" in issue.message for issue in issues)
+
+
+def test_ee_timeframe_must_match_subscription() -> None:
+    spec = _spec(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"atrMultiplier": 2.0, "timeframe": "15m"},
+                }
+            ],
+            timeframe="15m",
+        )
+    )
+
+    issues = validate_strategy_spec_risk_ee(spec)
+
+    assert any("15m" in issue.message for issue in issues)
+
+
+def test_profit_layer_must_be_monotonic() -> None:
+    ee = _layered_ee(
+        [
+            {
+                "ruleId": "hard_stop.fixed_points",
+                "layer": "risk",
+                "type": "hardStop",
+                "enabled": True,
+                "params": {"value": 10},
+            },
+            {
+                "ruleId": "trailing_stop.atr",
+                "layer": "profit",
+                "type": "trailingStop",
+                "enabled": True,
+                "params": {"activateAtRR": 1.5, "atrMultiplier": 2.0, "timeframe": "5m", "monotonic": False},
+            },
+        ]
+    )
+    ee["strategyEESpec"]["arbitration"]["profitLayerMayOnlyTightenRisk"] = False
+    spec = _spec(ee)
+
+    issues = validate_strategy_spec_risk_ee(spec)
+
+    assert any("profit layer" in issue.message for issue in issues)
+    assert any("trailing stop must be monotonic" in issue.message for issue in issues)
+
+
+def test_evaluate_ee_outputs_layered_decision_without_live_orders() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.fixed_points",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"value": 10, "orderType": "stop_market"},
+                },
+                {
+                    "ruleId": "break_even.after_rr",
+                    "layer": "profit",
+                    "type": "breakEven",
+                    "enabled": True,
+                    "params": {"activateAtRR": 1.0, "offset": 1},
+                },
+            ]
+        )
+    )
+    context = EEContext(
+        eeId="ee.phase1",
+        position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100),
+    )
+
+    first = evaluate_ee(ee, context, EEMarketSnapshot(price=100))
+    second = evaluate_ee(ee, context, EEMarketSnapshot(price=112))
+
+    assert first.action.type == "PLACE_STOP"
+    assert first.source.layer == "risk"
+    assert second.action.type == "MOVE_STOP"
+    assert second.source.rule_id == "break_even.after_rr"
+    assert context.risk.current_stop_price == 101
+
+
+def test_strategy_studio_export_maps_runtime_ee_spec_to_strategy_spec(tmp_path) -> None:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-ee-export",
+            "name": "EE Export",
+            "nodes": [{"nodeId": "bars", "type": "source.market_bars", "title": "Bars", "config": {"symbol": "MNQ", "timeframe": "5m"}}],
+            "outputNodeId": "bars",
+            "runtimeSpecs": {
+                "eeSpec": _layered_ee(
+                    [
+                        {
+                            "ruleId": "hard_stop.fixed_points",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"value": 10},
+                        },
+                        {
+                            "ruleId": "take_profit.rr",
+                            "layer": "profit",
+                            "type": "takeProfit",
+                            "enabled": True,
+                            "params": {"rr": 2.0},
+                        },
+                    ]
+                )
+            },
+        }
+    )
+    service = StrategyStudioService(
+        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+    workspace = service._workspace_store.get_workspace().model_copy(deep=True)
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+
+    spec = service._build_strategy_spec(workspace)
+    issues = service._validate_strategy_spec_document(spec)
+
+    assert spec.exit_engine_spec is not None
+    assert spec.exit_engine_spec.strategy_ee_spec is not None
+    assert [issue.model_dump() for issue in issues if issue.severity == "error"] == []

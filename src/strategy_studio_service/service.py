@@ -20,11 +20,14 @@ from src.common.schemas import (
     DataSubscriptionSpec,
     DataSubscriptionTargetSpec,
     ExecutionWiringSpec,
+    ExitEngineSpec,
     HistoricalStorageSpec,
+    OrderSpec,
     RealtimeCacheRuleSpec,
     RealtimeCacheSpec,
     RiskManagementSpec,
     RiskRuleSpec,
+    SimulationSpec,
     StageGraphEdgeSpec,
     StageGraphNodeSpec,
     StageGraphSpec,
@@ -38,6 +41,7 @@ from src.common.schemas import (
     build_subscription_item_id,
     compute_strategy_spec_hash,
 )
+from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.llm import LlmService
@@ -1864,6 +1868,26 @@ class StrategyStudioService:
                 else {}
             )
         )
+        risk_management_v2_settings = (
+            {
+                key: value
+                for key, value in risk_management_settings.items()
+                if key not in {"strategyRules", "assetRules", "globalRules"}
+            }
+            if risk_management_settings.get("schemaVersion") == "risk.v2"
+            else {}
+        )
+        exit_engine_settings = (
+            dict(workflow.runtime_specs.ee_spec)
+            if workflow.runtime_specs.ee_spec
+            else {}
+        )
+        order_settings = (
+            dict(workflow.runtime_specs.order_spec)
+            if workflow.runtime_specs.order_spec
+            else {}
+        )
+        simulation_settings = dict(workflow.simulation_spec) if workflow.simulation_spec else {}
         execution_wiring_settings = (
             dict(workflow.runtime_bindings)
             if workflow.runtime_bindings
@@ -1919,6 +1943,7 @@ class StrategyStudioService:
                 outputNodeId=workflow.output_node_id,
             ),
             riskManagementSpec=RiskManagementSpec(
+                **risk_management_v2_settings,
                 strategyRules=_normalize_risk_rule_specs(
                     risk_management_settings.get("strategyRules"),
                     default_scope="strategy",
@@ -1932,6 +1957,13 @@ class StrategyStudioService:
                     default_scope="global",
                 ),
             ),
+            exitEngineSpec=(
+                ExitEngineSpec.model_validate(exit_engine_settings)
+                if exit_engine_settings
+                else None
+            ),
+            orderSpec=OrderSpec.model_validate(order_settings) if order_settings else OrderSpec(),
+            simulationSpec=SimulationSpec.model_validate(simulation_settings) if simulation_settings else SimulationSpec(),
             executionWiringSpec=ExecutionWiringSpec(
                 **(
                     execution_wiring_settings
@@ -2532,6 +2564,14 @@ class StrategyStudioService:
                         message="stage graph edge references unknown node",
                     )
                 )
+        for issue in validate_strategy_spec_risk_ee(spec):
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity=issue.severity,
+                    path=issue.path,
+                    message=issue.message,
+                )
+            )
         return issues
 
     def validate_strategy_spec(
