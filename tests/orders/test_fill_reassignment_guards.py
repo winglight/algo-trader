@@ -33,6 +33,14 @@ class _MinimalApplyRepository:
         return None
 
 
+class _ApplyWithAggregatedFillRepository(_MinimalApplyRepository):
+    def __init__(self, aggregated: dict[str, object] | None) -> None:
+        self._aggregated = aggregated
+
+    async def aggregate_fill_metrics(self, _order_id: int):
+        return self._aggregated
+
+
 class _FillReassignRepository:
     def __init__(self, fill: OrderFillRecord, existing: OrderRecord, target: OrderRecord) -> None:
         self._fill = fill
@@ -964,6 +972,53 @@ async def test_apply_trade_update_recovers_from_cancelled_when_fill_signal_prese
     assert updated.status == OrderStatus.FILLED
     assert updated.filled_quantity == 1.0
     assert updated.remaining_quantity == 0.0
+
+
+@pytest.mark.asyncio
+async def test_apply_trade_update_recovers_from_inactive_using_persisted_fill_metrics() -> None:
+    fill_time = datetime.now(timezone.utc)
+    service = OrderExecutionService(
+        repository=_ApplyWithAggregatedFillRepository(
+            {
+                "filled_quantity": 1.0,
+                "avg_price": 7535.75,
+                "costs_total": 0.62,
+                "realized_pnl": None,
+                "last_fill_time": fill_time,
+                "last_fill_price": 7535.75,
+            }
+        ),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    order = OrderRecord(
+        id=2401,
+        symbol="MES",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+    )
+    update = TradeUpdate(
+        ib_order_id="2401",
+        status="Inactive",
+        filled=0.0,
+        remaining=0.0,
+        event_time=fill_time + timedelta(seconds=1),
+        message={"source": "orderStatusEvent"},
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.FILLED
+    assert updated.filled_quantity == 1.0
+    assert updated.remaining_quantity == 0.0
+    assert updated.avg_fill_price == pytest.approx(7535.75)
+    assert updated.commission == pytest.approx(0.62)
 
 
 @pytest.mark.asyncio

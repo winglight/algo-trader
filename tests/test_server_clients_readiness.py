@@ -563,6 +563,26 @@ async def test_server_market_data_client_accepts_degraded_health_status() -> Non
 
 
 @pytest.mark.asyncio
+async def test_server_market_data_client_treats_http_503_degraded_as_not_ready() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(503, json={"status": "degraded"})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=0.2,
+    )
+
+    ready = await client.is_ready()
+
+    assert ready is False
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_server_market_data_client_fetch_latest_dom_uses_symbol() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":
@@ -592,6 +612,52 @@ async def test_server_market_data_client_fetch_latest_dom_uses_symbol() -> None:
 
     payload = await client.fetch_latest_dom("MNQ", ensure_snapshot=False)
     assert payload.subscription_id == "MNQ"
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_server_market_data_client_fetch_latest_bar_forwards_timeframe_qualifiers() -> None:
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/healthz":
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/market/bar/latest":
+            assert request.url.params.get("symbol") == "SPY"
+            assert request.url.params.get("timeframe") == "bar_5m"
+            assert request.url.params.get("sec_type") == "STK"
+            assert request.url.params.get("exchange") == "SMART"
+            assert request.url.params.get("currency") == "USD"
+            assert request.url.params.get("local_symbol") == "SPY"
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "subscription_id": "SPY|bar_5m",
+                    "symbol": "SPY",
+                    "open": 1.0,
+                    "high": 1.0,
+                    "low": 1.0,
+                    "close": 1.0,
+                    "volume": 1.0,
+                },
+            )
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = ServerMarketDataServiceClient(
+        "http://market-data-service:8102",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    payload = await client.fetch_latest_bar(
+        "SPY",
+        timeframe="bar_5m",
+        sec_type="STK",
+        exchange="SMART",
+        currency="USD",
+        local_symbol="SPY",
+    )
+    assert payload.subscription_id == "SPY|bar_5m"
     await client.aclose()
 
 

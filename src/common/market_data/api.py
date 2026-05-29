@@ -1839,6 +1839,11 @@ class MarketDataServiceClient:
         *,
         force_refresh: bool = False,
         subscription_id: str | None = None,
+        timeframe: str | None = None,
+        sec_type: str | None = None,
+        exchange: str | None = None,
+        currency: str | None = None,
+        local_symbol: str | None = None,
     ) -> MarketLatestBarResponse:
         normalized_identifier = str(subscription_id or symbol).strip()
         params: dict[str, Any] = {}
@@ -1846,6 +1851,16 @@ class MarketDataServiceClient:
             params["subscription_id"] = normalized_identifier
         else:
             params["symbol"] = normalized_identifier
+            if timeframe is not None:
+                params["timeframe"] = str(timeframe).strip()
+            if sec_type is not None:
+                params["sec_type"] = str(sec_type).strip()
+            if exchange is not None:
+                params["exchange"] = str(exchange).strip()
+            if currency is not None:
+                params["currency"] = str(currency).strip()
+            if local_symbol is not None:
+                params["local_symbol"] = str(local_symbol).strip()
         if force_refresh:
             params["force_refresh"] = "true"
         payload = await self._request(
@@ -2955,15 +2970,22 @@ class MarketDataServiceClient:
                 response = await probe.get("healthz")
         except Exception:
             return False
-        if response.status_code >= 500:
+        if response.status_code >= 400:
             return False
         try:
             payload = response.json()
         except ValueError:
-            return False
+            return True
         if not isinstance(payload, Mapping):
+            return True
+        status = str(payload.get("status") or "").strip().lower()
+        if not status:
+            return True
+        if status in {"ok", "ready", "healthy", "up", "degraded", "online"}:
+            return True
+        if status in {"down", "error", "unavailable", "failed", "critical"}:
             return False
-        return str(payload.get("status") or "").strip().lower() == "ok"
+        return True
 
     def _build_request_headers(self) -> dict[str, str]:
         request_id = self._request_id_manager.get_request_id()

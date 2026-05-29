@@ -4861,6 +4861,61 @@ class OrderExecutionService:
 
         return updates, last_fill_time
 
+    async def _recover_terminal_status_from_persisted_fills(
+        self,
+        order: OrderRecord,
+        updates: dict[str, Any],
+        *,
+        last_fill_time: datetime | None,
+    ) -> datetime | None:
+        """Promote terminal non-fill statuses when persisted fills prove execution.
+
+        IB can emit a trailing ``Inactive``/``Cancelled`` status after the fill
+        record has already been stored. In that case we should trust persisted
+        execution evidence over the late terminal status.
+        """
+
+        if order.id is None:
+            return last_fill_time
+
+        candidate_status = self._coerce_status(updates.get("status")) or order.status
+        if candidate_status not in {
+            OrderStatus.INACTIVE,
+            OrderStatus.CANCELLED,
+            OrderStatus.API_CANCELLED,
+        }:
+            return last_fill_time
+
+        try:
+            aggregated = await self._repository.aggregate_fill_metrics(order.id)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.warning(
+                "Failed to aggregate persisted fills while reconciling terminal order status",
+                extra={"orders.id": order.id, "ib_order_id": order.ib_order_id},
+            )
+            return last_fill_time
+
+        if not aggregated:
+            return last_fill_time
+
+        pending_status_hint = self._infer_trade_metric_status(order, {}, aggregated, None)
+        if pending_status_hint is not OrderStatus.FILLED:
+            return last_fill_time
+
+        metric_updates, recovered_fill_time = self._build_fill_metric_updates(
+            order,
+            aggregated,
+            last_fill_time=last_fill_time,
+            allow_trade_metrics=True,
+        )
+        updates.update(metric_updates)
+        updates["status"] = OrderStatus.FILLED
+        if "remaining_quantity" not in updates:
+            updates["remaining_quantity"] = 0.0
+        if recovered_fill_time is not None:
+            updates.setdefault("executed_at", recovered_fill_time)
+        return recovered_fill_time or last_fill_time
+
     def _extract_trade_match_context(self, update: TradeUpdate) -> _TradeMatchContext | None:
         message = update.message if isinstance(update.message, Mapping) else None
         context = _TradeMatchContext()
@@ -6875,6 +6930,12 @@ class OrderExecutionService:
                     updates["filled_quantity"] = filled_total
                 if order.executed_at is None and filled_total > 0.0:
                     updates.setdefault("executed_at", event_time)
+
+        last_fill_time = await self._recover_terminal_status_from_persisted_fills(
+            order,
+            updates,
+            last_fill_time=last_fill_time,
+        )
 
         final_status = updates.get("status") or order.status
         if final_status is OrderStatus.FILLED:

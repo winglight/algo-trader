@@ -267,6 +267,46 @@ async def test_market_data_client_fetch_latest_bar_uses_subscription_id(
     assert result.subscription_id == "MNQ|bar_5m"
 
 
+@pytest.mark.asyncio
+async def test_market_data_client_fetch_latest_bar_forwards_timeframe_qualifiers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = MarketDataServiceClient("http://127.0.0.1:8102")
+
+    async def _fake_request(method: str, path: str, **kwargs):  # noqa: ANN202
+        assert method == "GET"
+        assert path == "/market/bar/latest"
+        assert kwargs.get("params") == {
+            "symbol": "SPY",
+            "timeframe": "bar_5m",
+            "sec_type": "STK",
+            "exchange": "SMART",
+            "currency": "USD",
+            "local_symbol": "SPY",
+        }
+        return {
+            "status": "ok",
+            "subscription_id": "SPY|bar_5m",
+            "symbol": "SPY",
+            "open": 1.0,
+            "high": 1.0,
+            "low": 1.0,
+            "close": 1.0,
+            "volume": 1.0,
+        }
+
+    monkeypatch.setattr(client, "_request", _fake_request)
+    result = await client.fetch_latest_bar(
+        "SPY",
+        timeframe="bar_5m",
+        sec_type="STK",
+        exchange="SMART",
+        currency="USD",
+        local_symbol="SPY",
+    )
+    assert result.subscription_id == "SPY|bar_5m"
+
+
 def test_market_data_subscription_config_infers_timeframe_from_bar_subscribers() -> None:
     config = MarketDataSubscriptionConfig.model_validate(
         {
