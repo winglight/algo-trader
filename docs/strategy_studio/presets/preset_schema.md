@@ -42,6 +42,11 @@ preset:
 - `workflow.executionProfile.subscriptionTargets` must match the real source nodes.
 - Presets must only produce draft or paper workflows; no live deployment defaults.
 - Historical query and realtime subscription timeframes must match the preset's actual requested interval.
+- `workflow.runtimeSpecs` must include `riskSpec`, `eeSpec`, and `orderSpec`.
+- SPEC V2 presets must set `workflow.runtimeSpecs.riskSpec.schemaVersion: risk.v2`.
+- SPEC V2 presets must set `workflow.runtimeSpecs.eeSpec.schemaVersion: ee.v2`.
+- `workflow.simulationSpec` is reserved and should be present even when disabled.
+- `eeSpec` may omit `strategyEESpec` only when `fallbackPolicy.whenStrategyEEMissing` explicitly equals `use_legacy_asset_ee`.
 
 ## Canonical Edge Path Defaults
 
@@ -71,4 +76,9 @@ preset:
 - `POST /strategy-studio/presets/import`: import a new preset payload.
 - `PUT /strategy-studio/presets/{preset_id}`: replace an existing preset payload.
 - `POST /strategy-studio/presets/{preset_id}/install`: create a workflow from a preset.
+- `POST /strategy-studio/presets/{preset_id}/migrate-spec-v2`: preview or apply Risk/EE SPEC V2 migration.
 - `POST /strategy-studio/workflows/from-preset`: compatibility alias for workflow creation.
+- `GET /strategy-studio/spec-templates/risk`: list built-in Risk SPEC V2 rule templates.
+- `GET /strategy-studio/spec-templates/ee`: list built-in Exit Engine SPEC V2 templates.
+- `POST /strategy-studio/specs/validate-risk-ee`: validate only Risk/EE portions of a workflow or StrategySpec.
+- `POST /strategy-studio/specs/preview-effective-runtime`: compute effective runtime specs from StrategySpec without calling local Risk/Simulation/EE services.

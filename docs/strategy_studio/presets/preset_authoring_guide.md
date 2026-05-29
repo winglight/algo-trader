@@ -20,6 +20,12 @@
 - Do not aggregate lower timeframe candles inside the strategy if the workflow can subscribe to the target timeframe directly.
 - Do not add fallback logic that changes business semantics without explicit approval.
 - Keep `workflow.metadata` small and operationally meaningful.
+- Every preset must declare a recommended risk mode in `workflow.runtimeSpecs.riskSpec`.
+- Every preset must declare an EE template or strategy-level EE in `workflow.runtimeSpecs.eeSpec`.
+- `riskSpec.schemaVersion` must be `risk.v2`; `eeSpec.schemaVersion` must be `ee.v2`.
+- `workflow.runtimeSpecs.orderSpec` must be present and must not enable live orders by default.
+- Multi-timeframe EE rules, especially ATR rules, must use a timeframe that is directly subscribed by the workflow.
+- Legacy asset EE compatibility is allowed only with explicit fallback policy and a clear description in the preset.
 
 ## Review Checklist
 
@@ -28,6 +34,10 @@
 - `parameters.fields` covers all expected user inputs.
 - `executionProfile.symbol`, `timeframe`, and `duration` are either explicit or parameterized.
 - `subscriptionTargets` and source nodes stay aligned.
+- `runtimeSpecs.riskSpec` is not empty and has explicit fallback behavior.
+- `runtimeSpecs.eeSpec` is not empty unless explicit legacy asset EE fallback is declared.
+- Profit-layer EE rules are monotonic and only tighten risk.
+- `runtimeSpecs.orderSpec` disables live orders unless a human-reviewed deployment later overrides it.
 - Bars edges use `$.data.bars`; snapshot/content source edges use `$.data`; decision/trade-signal style edges prefer `$`.
 - All node configs are JSON-serializable and compatible with the Strategy Studio sandbox.
 

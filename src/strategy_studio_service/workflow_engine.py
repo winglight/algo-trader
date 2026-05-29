@@ -891,6 +891,14 @@ class StrategyStudioWorkflowEngine:
                     message="Order spec is empty. SPEC V2 packages should provide explicit orderSpec configuration.",
                 )
             )
+        if not workflow.runtime_specs.ee_spec:
+            issues.append(
+                StrategyStudioWorkflowValidationIssue(
+                    severity="warning",
+                    path="runtimeSpecs.eeSpec",
+                    message="Exit Engine spec is empty. SPEC V2 packages should provide explicit eeSpec configuration or explicit legacy asset EE fallback.",
+                )
+            )
 
         for index, node in enumerate(workflow.nodes):
             if node.node_id in nodes_by_id:

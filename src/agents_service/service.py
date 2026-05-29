@@ -11,6 +11,11 @@ from uuid import uuid4
 
 import httpx
 
+from src.common.risk_ee_spec import (
+    build_default_order_spec,
+    build_minimal_risk_management_spec,
+    build_strategy_exit_engine_spec,
+)
 from src.llm import LlmRunResult, LlmService
 from src.redis_client.pubsub import PubSubChannel
 
@@ -1345,6 +1350,8 @@ class AgentsService:
             "revision_generation_hint": (
                 "这是对现有 SPEC V2 preset 的定向修改，不是从零生成。"
                 " 必须保留未被用户明确修改的结构与字段，不能切回 V1 语义。"
+                " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
+                " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
                 " 输出完整修订后的 preset JSON 对象。"
             ),
         }
@@ -1383,6 +1390,8 @@ class AgentsService:
                 "这是对现有 SPEC V2 workflow 的定向修改，不是重建整个 workflow。"
                 " 必须尽量保留现有节点、边、runtime specs、simulation specs 和 metadata，"
                 " 只实现用户明确要求的变更，并保持可通过 Strategy Studio validate。"
+                " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
+                " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
 
@@ -1430,6 +1439,21 @@ class AgentsService:
         entry_rules = self._collect_rule_items(strategy_intent, "entry")
         exit_rules = self._collect_rule_items(strategy_intent, "exit")
         risk_rules = self._collect_rule_items(strategy_intent, "risk")
+        risk_spec = build_minimal_risk_management_spec(
+            workflow_id=preset_id,
+            strategy_id=preset_id,
+            symbols=[symbol],
+            asset_class=instrument,
+        )
+        ee_spec = build_strategy_exit_engine_spec(
+            workflow_id=preset_id,
+            strategy_id=preset_id,
+            symbols=[symbol],
+            timeframe=timeframe,
+            hard_stop_points=10,
+            take_profit_rr=2.0,
+        ).model_dump(by_alias=True, exclude_none=True, mode="json")
+        order_spec = build_default_order_spec()
 
         def has(node_type: str) -> bool:
             return node_type in available_types
@@ -1630,7 +1654,18 @@ class AgentsService:
                     "type": "trade_signal_batch",
                     "publishable": False,
                 },
+                "runtimeSpecs": {
+                    "riskSpec": risk_spec,
+                    "eeSpec": ee_spec,
+                    "orderSpec": order_spec,
+                },
+                "simulationSpec": {"schemaVersion": "simulation.v0", "enabled": False},
             },
+            "validationNotes": [
+                "riskSpec is explicit RiskManagementSpecV2 with draft Minimal Guardrails.",
+                "eeSpec is explicit ExitEngineSpecV2 using layered fixed-points hard stop and RR take profit.",
+                "orderSpec disables live orders and requires human review.",
+            ],
         }
 
     @staticmethod

@@ -990,6 +990,72 @@ class StrategyStudioWorkflowSyncPresetResponse(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class StrategyStudioSpecTemplateListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    kind: Literal["risk", "ee"]
+    items: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class StrategyStudioRiskEEValidateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    spec: StrategySpecDocument | None = None
+    workflow: StrategyStudioWorkflowDefinition | None = None
+    workspace: "StrategyStudioWorkspace | None" = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+
+
+class StrategyStudioRiskEEValidateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    ok: bool
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    normalized_spec: StrategySpecDocument = Field(alias="normalizedSpec")
+
+
+class StrategyStudioSpecMigrationRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    apply: bool = False
+
+
+class StrategyStudioSpecMigrationResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    migration_id: str = Field(alias="migrationId")
+    source_version: str = Field(default="risk_ee_legacy", alias="sourceVersion")
+    target_version: str = Field(default="risk_ee_v2", alias="targetVersion")
+    changed_paths: list[str] = Field(default_factory=list, alias="changedPaths")
+    warnings: list[str] = Field(default_factory=list)
+    requires_review: bool = Field(default=False, alias="requiresReview")
+    before_spec_hash: str | None = Field(default=None, alias="beforeSpecHash")
+    after_spec_hash: str | None = Field(default=None, alias="afterSpecHash")
+    workflow: StrategyStudioWorkflowDefinition | None = None
+    preset: StrategyStudioPreset | None = None
+    applied: bool = False
+
+
+class StrategyStudioEffectiveRuntimePreviewRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    spec: StrategySpecDocument | None = None
+    workflow: StrategyStudioWorkflowDefinition | None = None
+    workspace: "StrategyStudioWorkspace | None" = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+
+
+class StrategyStudioEffectiveRuntimePreviewResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    spec_hash: str = Field(alias="specHash")
+    risk_management_spec: dict[str, Any] = Field(alias="riskManagementSpec")
+    exit_engine_spec: dict[str, Any] | None = Field(default=None, alias="exitEngineSpec")
+    order_spec: dict[str, Any] = Field(alias="orderSpec")
+    simulation_spec: dict[str, Any] = Field(alias="simulationSpec")
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+
+
 class StrategyStudioReleaseCompareResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

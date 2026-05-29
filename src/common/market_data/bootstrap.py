@@ -795,25 +795,18 @@ class MarketDataSubscriptionBootstrapper:
         subscription_lock = await self._subscription_lock_for(subscription_key)
 
         async with subscription_lock:
+            increment_reference = True
             async with self._lock:
                 record = self._subscriptions.get(subscription_key)
                 if record is not None:
-                    if requested_streams.issubset(record.streams) and _subscriber_source_present(
+                    source_already_present = _subscriber_source_present(
                         record.subscribers,
                         target_source=normalized_source,
-                    ):
-                        record.count += 1
-                        return SubscriptionEnsureResult(
-                            success=True,
-                            subscription_id=record.subscription_id,
-                            attempts=0,
-                            enabled_streams=record.streams,
-                            symbol_state=record.symbol_state,
-                            subscribers=list(record.subscribers),
-                            dom_subscribers=list(record.dom_subscribers),
-                            ticker_subscribers=list(record.ticker_subscribers),
-                            bar_subscribers=list(record.bar_subscribers),
-                        )
+                    )
+                    increment_reference = not (
+                        requested_streams.issubset(record.streams)
+                        and source_already_present
+                    )
 
             if record is not None:
                 async def _restart() -> _T:
@@ -907,7 +900,8 @@ class MarketDataSubscriptionBootstrapper:
                         record.ticker_subscribers = list(ticker_subscribers)
                         record.latest_price_subscribers = list(latest_price_subscribers)
                         record.bar_subscribers = list(bar_subscribers)
-                        record.count += 1
+                        if increment_reference:
+                            record.count += 1
 
                 return SubscriptionEnsureResult(
                     success=True,
@@ -1098,11 +1092,13 @@ class MarketDataSubscriptionBootstrapper:
                         streams=record.streams,
                         enable_dom=record.enable_dom,
                         enable_ticker=record.enable_ticker,
+                        enable_latest_price=record.enable_latest_price,
                         enable_bars=record.enable_bars,
                         symbol_state=record.symbol_state,
                         subscribers=list(record.subscribers),
                         dom_subscribers=list(record.dom_subscribers),
                         ticker_subscribers=list(record.ticker_subscribers),
+                        latest_price_subscribers=list(record.latest_price_subscribers),
                         bar_subscribers=list(record.bar_subscribers),
                     )
                     streams_to_disable = record.streams

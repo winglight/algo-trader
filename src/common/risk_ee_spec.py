@@ -12,11 +12,13 @@ from src.common.schemas.strategy_spec import EERuleSpec, ExitEngineSpec, Strateg
 
 _EE_RULES: dict[str, dict[str, Any]] = {
     "hard_stop.fixed_points": {"layer": "risk", "type": "hardStop"},
+    "hard_stop.percent": {"layer": "risk", "type": "hardStop"},
     "hard_stop.atr_multiple": {"layer": "risk", "type": "hardStop"},
     "max_unrealized_loss.points": {"layer": "risk", "type": "maxUnrealizedLoss"},
     "time_stop.not_profitable": {"layer": "risk", "type": "timeStop"},
     "stale_data.freeze_or_exit": {"layer": "risk", "type": "staleDataExit"},
     "take_profit.rr": {"layer": "profit", "type": "takeProfit"},
+    "take_profit.percent": {"layer": "profit", "type": "takeProfit"},
     "partial_take_profit.rr_ladder": {"layer": "profit", "type": "partialTakeProfit"},
     "break_even.after_rr": {"layer": "profit", "type": "breakEven"},
     "trailing_stop.atr": {"layer": "profit", "type": "trailingStop"},
@@ -138,6 +140,215 @@ def get_risk_rule_registry() -> set[str]:
     return set(_RISK_RULES)
 
 
+def build_minimal_risk_management_spec(
+    *,
+    workflow_id: str | None = None,
+    strategy_id: str | None = None,
+    symbols: list[str] | None = None,
+    asset_class: str | None = None,
+) -> dict[str, Any]:
+    normalized_symbols = [str(item).strip().upper() for item in symbols or [] if str(item).strip()]
+    return {
+        "schemaVersion": "risk.v2",
+        "riskSpecId": f"risk.{strategy_id or workflow_id or 'workflow'}.minimal_guardrails",
+        "enabled": True,
+        "mode": "strategy_first",
+        "scope": "strategy",
+        "target": {
+            "workflowId": workflow_id,
+            "strategyId": strategy_id or workflow_id,
+            "symbols": normalized_symbols,
+            "assetClass": asset_class,
+        },
+        "fallbackPolicy": {
+            "whenStrategyRiskMissing": "reject_spec",
+            "whenSameSymbolConflicts": "strategy_overrides_asset",
+            "whenRuleUnsupported": "reject_spec",
+            "emitAuditEvent": True,
+        },
+        "rules": {
+            "preEntry": [
+                {
+                    "ruleId": "daily_trade_limit.default",
+                    "type": "daily_trade_limit",
+                    "enabled": True,
+                    "params": {"maxTradesPerDay": 5},
+                }
+            ],
+            "order": [
+                {
+                    "ruleId": "max_order_quantity.default",
+                    "type": "max_order_quantity",
+                    "enabled": True,
+                    "params": {"maxQuantity": 1},
+                }
+            ],
+            "position": [
+                {
+                    "ruleId": "max_open_positions.default",
+                    "type": "max_open_positions",
+                    "enabled": True,
+                    "params": {"maxOpenPositions": 1},
+                }
+            ],
+            "account": [],
+        },
+        "arbitration": {"decisionPolicy": "most_restrictive", "allowDegrade": True, "blockOnCritical": True},
+        "telemetry": {"emitDecisionTrace": True, "emitRuleBreakdown": True},
+    }
+
+
+def build_default_order_spec() -> dict[str, Any]:
+    return {
+        "schemaVersion": "order.v2",
+        "enabled": True,
+        "mode": "paper_or_research_only",
+        "defaults": {
+            "orderType": "market",
+            "timeInForce": "DAY",
+            "allowLiveOrders": False,
+            "requiresHumanReview": True,
+        },
+    }
+
+
+def build_strategy_exit_engine_spec(
+    *,
+    workflow_id: str | None = None,
+    strategy_id: str | None = None,
+    symbols: list[str] | None = None,
+    timeframe: str | None = None,
+    hard_stop_points: float | None = 10,
+    take_profit_rr: float | None = 2.0,
+) -> ExitEngineSpec:
+    normalized_symbols = [str(item).strip().upper() for item in symbols or [] if str(item).strip()]
+    rules: dict[str, list[dict[str, Any]]] = {
+        "risk": [
+            {
+                "ruleId": "hard_stop.fixed_points",
+                "layer": "risk",
+                "type": "hardStop",
+                "enabled": True,
+                "params": {"mode": "fixed_points", "value": hard_stop_points or 10, "unit": "points", "orderType": "stop_market"},
+            }
+        ],
+        "profit": [
+            {
+                "ruleId": "take_profit.rr",
+                "layer": "profit",
+                "type": "takeProfit",
+                "enabled": True,
+                "params": {"mode": "risk_reward", "rr": take_profit_rr or 2.0, "action": "exit_position", "orderType": "limit"},
+            }
+        ],
+        "state": [],
+    }
+    return ExitEngineSpec.model_validate(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": f"ee.{strategy_id or workflow_id or 'workflow'}.layered_v2",
+            "enabled": True,
+            "mode": "strategy_first",
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "target": {
+                    "workflowId": workflow_id,
+                    "strategyId": strategy_id or workflow_id,
+                    "symbols": normalized_symbols,
+                    "positionScope": "strategy_symbol_position",
+                },
+                "runtime": {
+                    "evaluationFrequency": "on_bar_close",
+                    "timeframe": timeframe,
+                    "priceSource": "last",
+                    "allowIntrabarRiskExit": True,
+                    "allowIntrabarProfitUpdate": False,
+                },
+                "layers": rules,
+                "arbitration": {
+                    "decisionPolicy": "highest_priority",
+                    "profitLayerMayOnlyTightenRisk": True,
+                    "oneCloseActionPerEvaluation": True,
+                },
+                "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
+            },
+            "fallbackPolicy": {
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": True,
+            },
+        }
+    )
+
+
+def build_percent_exit_engine_spec(
+    *,
+    workflow_id: str | None = None,
+    strategy_id: str | None = None,
+    symbols: list[str] | None = None,
+    timeframe: str | None = None,
+    stop_loss_pct: float | None = None,
+    take_profit_pct: float | None = None,
+) -> ExitEngineSpec:
+    normalized_symbols = [str(item).strip().upper() for item in symbols or [] if str(item).strip()]
+    return ExitEngineSpec.model_validate(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": f"ee.{strategy_id or workflow_id or 'workflow'}.fixed_percent_v2",
+            "enabled": True,
+            "mode": "strategy_first",
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "target": {
+                    "workflowId": workflow_id,
+                    "strategyId": strategy_id or workflow_id,
+                    "symbols": normalized_symbols,
+                    "positionScope": "strategy_symbol_position",
+                },
+                "runtime": {
+                    "evaluationFrequency": "on_bar_close",
+                    "timeframe": timeframe,
+                    "priceSource": "last",
+                    "allowIntrabarRiskExit": True,
+                    "allowIntrabarProfitUpdate": False,
+                },
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.percent",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"mode": "percent", "value": stop_loss_pct or 0.005, "unit": "pct", "orderType": "stop_market"},
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "take_profit.percent",
+                            "layer": "profit",
+                            "type": "takeProfit",
+                            "enabled": True,
+                            "params": {"mode": "percent", "value": take_profit_pct or 0.01, "action": "exit_position", "orderType": "limit"},
+                        }
+                    ],
+                    "state": [],
+                },
+                "arbitration": {
+                    "decisionPolicy": "highest_priority",
+                    "profitLayerMayOnlyTightenRisk": True,
+                    "oneCloseActionPerEvaluation": True,
+                },
+                "telemetry": {"emitDecisionTrace": True, "emitStateSnapshot": True},
+            },
+            "fallbackPolicy": {
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": True,
+            },
+        }
+    )
+
+
 def build_legacy_asset_exit_engine_spec(
     *,
     ee_spec_id: str = "ee.legacy_asset_compatibility",
@@ -245,11 +456,11 @@ def _validate_timeframes(spec: StrategySpecDocument, ee: ExitEngineSpec, rules: 
 
 
 def _validate_initial_risk(rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
-    needs_risk = any(rule.enabled and rule.rule_id in {"take_profit.rr", "partial_take_profit.rr_ladder", "break_even.after_rr", "trailing_stop.atr", "profit_giveback.percent"} for rule in rules)
+    needs_risk = any(rule.enabled and rule.rule_id in {"take_profit.rr", "take_profit.percent", "partial_take_profit.rr_ladder", "break_even.after_rr", "trailing_stop.atr", "profit_giveback.percent"} for rule in rules)
     has_risk = any(
         rule.enabled
         and (
-            rule.rule_id in {"hard_stop.fixed_points", "hard_stop.atr_multiple"}
+            rule.rule_id in {"hard_stop.fixed_points", "hard_stop.atr_multiple", "hard_stop.percent"}
             or rule.params.get("initialRiskPoints") is not None
         )
         for rule in rules

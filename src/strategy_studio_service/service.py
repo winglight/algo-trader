@@ -41,7 +41,15 @@ from src.common.schemas import (
     build_subscription_item_id,
     compute_strategy_spec_hash,
 )
-from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
+from src.common.risk_ee_spec import (
+    build_default_order_spec,
+    build_legacy_asset_exit_engine_spec,
+    build_minimal_risk_management_spec,
+    build_percent_exit_engine_spec,
+    get_ee_template_registry,
+    get_risk_rule_registry,
+    validate_strategy_spec_risk_ee,
+)
 from src.common.service_channels import SPEC_CHANNEL_DEFAULTS
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.llm import LlmService
@@ -118,6 +126,13 @@ from .schemas import (
     StrategyStudioWorkflowFromPresetResponse,
     StrategyStudioWorkflowSyncPresetRequest,
     StrategyStudioWorkflowSyncPresetResponse,
+    StrategyStudioEffectiveRuntimePreviewRequest,
+    StrategyStudioEffectiveRuntimePreviewResponse,
+    StrategyStudioRiskEEValidateRequest,
+    StrategyStudioRiskEEValidateResponse,
+    StrategyStudioSpecMigrationRequest,
+    StrategyStudioSpecMigrationResponse,
+    StrategyStudioSpecTemplateListResponse,
     StrategyStudioWorkflowNodeRunListResponse,
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
@@ -969,9 +984,28 @@ class StrategyStudioService:
                 ok=False,
                 issues=[StrategyStudioWorkflowValidationIssue(severity="error", message=str(exc), path="preset")],
             )
+        preset.workflow, migration_paths, migration_warnings, requires_review = self._migrate_workflow_runtime_specs(preset.workflow)
+        if requires_review:
+            preset.lifecycle = {**(preset.lifecycle or {}), "requires_review": True}
         issues = self.validate_workflow(
             StrategyStudioWorkflowValidateRequest(workflow=preset.workflow)
         ).issues
+        issues.extend(
+            StrategyStudioWorkflowValidationIssue(
+                severity="warning",
+                path=path,
+                message="Preset runtime spec was normalized to SPEC V2.",
+            )
+            for path in migration_paths
+        )
+        issues.extend(
+            StrategyStudioWorkflowValidationIssue(
+                severity="warning",
+                path="workflow.runtimeSpecs",
+                message=message,
+            )
+            for message in migration_warnings
+        )
         return StrategyStudioPresetValidateResponse(
             ok=not any(item.severity == "error" for item in issues),
             presetId=preset.preset_id,
@@ -1228,6 +1262,129 @@ class StrategyStudioService:
     def _serialize_preset_yaml(preset: StrategyStudioPreset) -> str:
         payload = {"preset": preset.model_dump(by_alias=True, exclude_none=True)}
         return yaml.safe_dump(payload, sort_keys=False, allow_unicode=True)
+
+    @staticmethod
+    def _workflow_runtime_symbols(workflow: StrategyStudioWorkflowDefinition) -> list[str]:
+        symbols = [str(item).strip().upper() for item in workflow.universe_spec.symbols if str(item).strip()]
+        if workflow.execution_profile.symbol:
+            symbols.insert(0, str(workflow.execution_profile.symbol).strip().upper())
+        deduped: list[str] = []
+        for symbol in symbols:
+            if symbol and symbol not in deduped:
+                deduped.append(symbol)
+        return deduped
+
+    @staticmethod
+    def _workflow_runtime_timeframe(workflow: StrategyStudioWorkflowDefinition) -> str | None:
+        return (
+            str(workflow.execution_profile.timeframe).strip()
+            if workflow.execution_profile.timeframe
+            else str(workflow.universe_spec.primary_timeframe).strip()
+            if workflow.universe_spec.primary_timeframe
+            else None
+        )
+
+    @staticmethod
+    def _workflow_asset_class(workflow: StrategyStudioWorkflowDefinition) -> str | None:
+        metadata_instrument = workflow.metadata.get("instrument") if isinstance(workflow.metadata, Mapping) else None
+        return workflow.universe_spec.instrument_type or metadata_instrument
+
+    def _migrate_workflow_runtime_specs(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+    ) -> tuple[StrategyStudioWorkflowDefinition, list[str], list[str], bool]:
+        migrated = workflow.model_copy(deep=True)
+        changed_paths: list[str] = []
+        warnings: list[str] = []
+        requires_review = False
+        symbols = self._workflow_runtime_symbols(migrated)
+        timeframe = self._workflow_runtime_timeframe(migrated)
+        asset_class = self._workflow_asset_class(migrated)
+        strategy_id = str(migrated.metadata.get("strategyId") or migrated.workflow_id) if isinstance(migrated.metadata, Mapping) else migrated.workflow_id
+
+        risk_spec = dict(migrated.runtime_specs.risk_spec or {})
+        if risk_spec.get("schemaVersion") != "risk.v2":
+            next_risk = build_minimal_risk_management_spec(
+                workflow_id=migrated.workflow_id,
+                strategy_id=strategy_id,
+                symbols=symbols,
+                asset_class=asset_class,
+            )
+            if str(risk_spec.get("type") or "").strip() == "NON_OPTION_RISK_SPEC":
+                rules = next_risk["rules"]
+                if risk_spec.get("maxRiskPerTrade") is not None:
+                    rules["order"].append(
+                        {
+                            "ruleId": "max_risk_per_trade.legacy",
+                            "type": "max_risk_per_trade",
+                            "enabled": True,
+                            "params": {"maxRiskPerTrade": risk_spec.get("maxRiskPerTrade")},
+                        }
+                    )
+                if risk_spec.get("maxOpenPositions") is not None:
+                    rules["position"][0]["params"]["maxOpenPositions"] = risk_spec.get("maxOpenPositions")
+                if risk_spec.get("maxDailyLoss") is not None:
+                    rules["account"].append(
+                        {
+                            "ruleId": "daily_max_loss.legacy",
+                            "type": "daily_max_loss",
+                            "enabled": True,
+                            "params": {"maxDailyLoss": risk_spec.get("maxDailyLoss")},
+                        }
+                    )
+                if risk_spec.get("maxTradesPerDay") is not None:
+                    rules["preEntry"][0]["params"]["maxTradesPerDay"] = risk_spec.get("maxTradesPerDay")
+                warnings.append("Converted legacy NON_OPTION_RISK_SPEC to RiskManagementSpecV2.")
+            else:
+                warnings.append("Generated Minimal Guardrails riskSpec for SPEC V2 migration.")
+                requires_review = True
+                if migrated.status == "active":
+                    warnings.append("Active workflow migrated with minimal riskSpec; review before saving or deploying.")
+            migrated.runtime_specs.risk_spec = next_risk
+            changed_paths.append("runtimeSpecs.riskSpec")
+
+        ee_spec = dict(migrated.runtime_specs.ee_spec or {})
+        if ee_spec.get("schemaVersion") != "ee.v2":
+            templates = ee_spec.get("templates") if isinstance(ee_spec.get("templates"), list) else []
+            first_template = templates[0] if templates and isinstance(templates[0], Mapping) else {}
+            if (
+                str(ee_spec.get("type") or "").strip() == "NON_OPTION_EE_SPEC"
+                and str(first_template.get("templateId") or "").strip() == "FIXED_STOP_TAKE_PROFIT"
+            ):
+                params = first_template.get("params") if isinstance(first_template.get("params"), Mapping) else {}
+                next_ee = build_percent_exit_engine_spec(
+                    workflow_id=migrated.workflow_id,
+                    strategy_id=strategy_id,
+                    symbols=symbols,
+                    timeframe=timeframe,
+                    stop_loss_pct=_coerce_float(params.get("stopLossPct")) or 0.005,
+                    take_profit_pct=_coerce_float(params.get("takeProfitPct")) or 0.01,
+                )
+                warnings.append("Converted legacy FIXED_STOP_TAKE_PROFIT EE spec to strategy-level ExitEngineSpecV2.")
+                requires_review = True
+            else:
+                next_ee = build_legacy_asset_exit_engine_spec(
+                    ee_spec_id=f"ee.{strategy_id}.legacy_asset_compatibility",
+                )
+                warnings.append("Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.")
+            migrated.runtime_specs.ee_spec = next_ee.model_dump(by_alias=True, exclude_none=True, mode="json")
+            changed_paths.append("runtimeSpecs.eeSpec")
+
+        if not migrated.runtime_specs.order_spec:
+            migrated.runtime_specs.order_spec = build_default_order_spec()
+            changed_paths.append("runtimeSpecs.orderSpec")
+            warnings.append("Generated draft-safe orderSpec with live orders disabled.")
+
+        if not migrated.simulation_spec:
+            migrated.simulation_spec = {"schemaVersion": "simulation.v0", "enabled": False}
+            changed_paths.append("simulationSpec")
+
+        migrated.metadata = {
+            **(migrated.metadata or {}),
+            "strategy_studio_spec_migration": "risk_ee_v2",
+            "riskEeMigrationRequiresReview": requires_review,
+        }
+        return self._normalize_workflow_definition(migrated), changed_paths, warnings, requires_review
 
     @staticmethod
     def _sync_execution_profile_from_preset_parameters(
@@ -1959,7 +2116,7 @@ class StrategyStudioService:
             ),
             exitEngineSpec=(
                 ExitEngineSpec.model_validate(exit_engine_settings)
-                if exit_engine_settings
+                if exit_engine_settings.get("schemaVersion") == "ee.v2"
                 else None
             ),
             orderSpec=OrderSpec.model_validate(order_settings) if order_settings else OrderSpec(),
@@ -2603,6 +2760,161 @@ class StrategyStudioService:
             schemaVersion=spec.metadata.schema_version,
             issues=issues,
             normalizedSpec=spec,
+        )
+
+    def list_spec_templates(self, kind: Literal["risk", "ee"]) -> StrategyStudioSpecTemplateListResponse:
+        if kind == "risk":
+            items = [{"ruleId": rule_id} for rule_id in sorted(get_risk_rule_registry())]
+            return StrategyStudioSpecTemplateListResponse(kind="risk", items=items)
+        items = [
+            {
+                "templateId": template.template_id,
+                "rules": list(template.rules),
+                "params": dict(template.params),
+            }
+            for template in get_ee_template_registry().values()
+        ]
+        items.sort(key=lambda item: str(item.get("templateId") or ""))
+        return StrategyStudioSpecTemplateListResponse(kind="ee", items=items)
+
+    def _spec_from_runtime_request(
+        self,
+        request: StrategyStudioRiskEEValidateRequest | StrategyStudioEffectiveRuntimePreviewRequest,
+    ) -> StrategySpecDocument:
+        if request.spec is not None:
+            spec = request.spec.model_copy(deep=True)
+            spec.spec_hash = compute_strategy_spec_hash(spec)
+            return spec
+        if request.workflow is not None:
+            workspace = (
+                request.workspace.model_copy(deep=True)
+                if request.workspace is not None
+                else self._workspace_store.get_workspace().model_copy(deep=True)
+            )
+            workspace.workflow_definitions = [request.workflow.model_copy(deep=True)]
+            workspace.selected_workflow_id = request.workflow.workflow_id
+            spec = self._build_strategy_spec(workspace)
+            spec.spec_hash = compute_strategy_spec_hash(spec)
+            return spec
+        workspace = self._prepare_workspace_for_strategy_spec(
+            workspace=request.workspace,
+            workflow_id=request.workflow_id,
+        )
+        spec = workspace.strategy_spec
+        if spec is None:
+            raise ValueError("strategy spec unavailable")
+        spec.spec_hash = compute_strategy_spec_hash(spec)
+        return spec
+
+    def validate_risk_ee_spec(
+        self,
+        request: StrategyStudioRiskEEValidateRequest,
+    ) -> StrategyStudioRiskEEValidateResponse:
+        spec = self._spec_from_runtime_request(request)
+        issues = [
+            StrategyStudioWorkflowValidationIssue(
+                severity=issue.severity,
+                path=issue.path,
+                message=issue.message,
+            )
+            for issue in validate_strategy_spec_risk_ee(spec)
+        ]
+        return StrategyStudioRiskEEValidateResponse(
+            ok=not any(item.severity == "error" for item in issues),
+            issues=issues,
+            normalizedSpec=spec,
+        )
+
+    def preview_effective_runtime(
+        self,
+        request: StrategyStudioEffectiveRuntimePreviewRequest,
+    ) -> StrategyStudioEffectiveRuntimePreviewResponse:
+        spec = self._spec_from_runtime_request(request)
+        issues = self._validate_strategy_spec_document(spec)
+        return StrategyStudioEffectiveRuntimePreviewResponse(
+            specHash=spec.spec_hash or compute_strategy_spec_hash(spec),
+            riskManagementSpec=spec.risk_management_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            exitEngineSpec=(
+                spec.exit_engine_spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+                if spec.exit_engine_spec is not None
+                else None
+            ),
+            orderSpec=spec.order_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            simulationSpec=spec.simulation_spec.model_dump(by_alias=True, exclude_none=True, mode="json"),
+            issues=issues,
+        )
+
+    async def migrate_workflow_spec_v2(
+        self,
+        workflow_id: str,
+        request: StrategyStudioSpecMigrationRequest,
+    ) -> StrategyStudioSpecMigrationResponse:
+        workspace, workflow = self._find_workflow(workflow_id)
+        before_spec = self._build_strategy_spec(
+            workspace.model_copy(deep=True, update={"workflow_definitions": [workflow], "selected_workflow_id": workflow_id})
+        )
+        migrated, changed_paths, warnings, requires_review = self._migrate_workflow_runtime_specs(workflow)
+        after_workspace = workspace.model_copy(deep=True, update={"workflow_definitions": [migrated], "selected_workflow_id": workflow_id})
+        after_spec = self._build_strategy_spec(after_workspace)
+        applied = False
+        if request.apply and changed_paths:
+            await self.save_workflow(migrated, source_workspace_id=workspace.workspace_id)
+            applied = True
+        return StrategyStudioSpecMigrationResponse(
+            migrationId=f"risk-ee-v2-{uuid4().hex[:12]}",
+            sourceVersion=str(workflow.metadata.get("strategy_studio_spec_migration") or "legacy") if isinstance(workflow.metadata, Mapping) else "legacy",
+            targetVersion="risk_ee_v2",
+            changedPaths=changed_paths,
+            warnings=warnings,
+            requiresReview=requires_review,
+            beforeSpecHash=before_spec.spec_hash,
+            afterSpecHash=after_spec.spec_hash,
+            workflow=migrated,
+            applied=applied,
+        )
+
+    async def migrate_preset_spec_v2(
+        self,
+        preset_id: str,
+        request: StrategyStudioSpecMigrationRequest,
+    ) -> StrategyStudioSpecMigrationResponse:
+        if self._preset_store is None:
+            raise KeyError(preset_id)
+        preset = self._preset_store.get_preset(preset_id)
+        before_workspace = self._workspace_store.get_workspace().model_copy(deep=True)
+        before_workspace.workflow_definitions = [preset.workflow]
+        before_workspace.selected_workflow_id = preset.workflow.workflow_id
+        before_spec = self._build_strategy_spec(before_workspace)
+        migrated_workflow, changed_paths, warnings, requires_review = self._migrate_workflow_runtime_specs(preset.workflow)
+        migrated_preset = preset.model_copy(deep=True)
+        migrated_preset.workflow = migrated_workflow
+        migrated_preset.lifecycle = {
+            **(migrated_preset.lifecycle or {}),
+            "requires_review": True if requires_review else bool((migrated_preset.lifecycle or {}).get("requires_review", True)),
+        }
+        migrated_preset = self._normalize_preset_identity(
+            migrated_preset,
+            existing=preset,
+            force_new_version=bool(changed_paths),
+        )
+        after_workspace = before_workspace.model_copy(deep=True)
+        after_workspace.workflow_definitions = [migrated_workflow]
+        after_spec = self._build_strategy_spec(after_workspace)
+        applied = False
+        if request.apply and changed_paths:
+            await self._preset_store.save_preset(migrated_preset, force_new_version=True)
+            applied = True
+        return StrategyStudioSpecMigrationResponse(
+            migrationId=f"risk-ee-v2-{uuid4().hex[:12]}",
+            sourceVersion=str(preset.workflow.metadata.get("strategy_studio_spec_migration") or "legacy") if isinstance(preset.workflow.metadata, Mapping) else "legacy",
+            targetVersion="risk_ee_v2",
+            changedPaths=[f"workflow.{path}" for path in changed_paths],
+            warnings=warnings,
+            requiresReview=requires_review,
+            beforeSpecHash=before_spec.spec_hash,
+            afterSpecHash=after_spec.spec_hash,
+            preset=migrated_preset,
+            applied=applied,
         )
 
     def get_strategy_spec_document(

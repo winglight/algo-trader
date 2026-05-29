@@ -71,6 +71,13 @@ from .schemas import (
     StrategyStudioWorkflowFromPresetResponse,
     StrategyStudioWorkflowSyncPresetRequest,
     StrategyStudioWorkflowSyncPresetResponse,
+    StrategyStudioEffectiveRuntimePreviewRequest,
+    StrategyStudioEffectiveRuntimePreviewResponse,
+    StrategyStudioRiskEEValidateRequest,
+    StrategyStudioRiskEEValidateResponse,
+    StrategyStudioSpecMigrationRequest,
+    StrategyStudioSpecMigrationResponse,
+    StrategyStudioSpecTemplateListResponse,
     StrategyStudioWorkspaceResponse,
     StrategyStudioWorkspaceUpdateRequest,
 )
@@ -366,6 +373,54 @@ async def validate_strategy_spec(
     payload: StrategyStudioStrategySpecValidateRequest,
 ) -> StrategyStudioStrategySpecValidateResponse:
     return _get_service(request).validate_strategy_spec(payload)
+
+
+@router.get(
+    "/strategy-studio/spec-templates/risk",
+    response_model=StrategyStudioSpecTemplateListResponse,
+)
+async def list_risk_spec_templates(request: Request) -> StrategyStudioSpecTemplateListResponse:
+    return _get_service(request).list_spec_templates("risk")
+
+
+@router.get(
+    "/strategy-studio/spec-templates/ee",
+    response_model=StrategyStudioSpecTemplateListResponse,
+)
+async def list_ee_spec_templates(request: Request) -> StrategyStudioSpecTemplateListResponse:
+    return _get_service(request).list_spec_templates("ee")
+
+
+@router.post(
+    "/strategy-studio/specs/validate-risk-ee",
+    response_model=StrategyStudioRiskEEValidateResponse,
+)
+async def validate_risk_ee_spec(
+    request: Request,
+    payload: StrategyStudioRiskEEValidateRequest,
+) -> StrategyStudioRiskEEValidateResponse:
+    try:
+        return _get_service(request).validate_risk_ee_spec(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/specs/preview-effective-runtime",
+    response_model=StrategyStudioEffectiveRuntimePreviewResponse,
+)
+async def preview_effective_runtime(
+    request: Request,
+    payload: StrategyStudioEffectiveRuntimePreviewRequest,
+) -> StrategyStudioEffectiveRuntimePreviewResponse:
+    try:
+        return _get_service(request).preview_effective_runtime(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get(
@@ -1097,6 +1152,40 @@ async def sync_workflow_to_preset(
         return await _get_service(request).sync_workflow_to_preset(workflow_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/migrate-spec-v2",
+    response_model=StrategyStudioSpecMigrationResponse,
+)
+async def migrate_workflow_spec_v2(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioSpecMigrationRequest,
+) -> StrategyStudioSpecMigrationResponse:
+    try:
+        return await _get_service(request).migrate_workflow_spec_v2(workflow_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/strategy-studio/presets/{preset_id}/migrate-spec-v2",
+    response_model=StrategyStudioSpecMigrationResponse,
+)
+async def migrate_preset_spec_v2(
+    preset_id: str,
+    request: Request,
+    payload: StrategyStudioSpecMigrationRequest,
+) -> StrategyStudioSpecMigrationResponse:
+    try:
+        return await _get_service(request).migrate_preset_spec_v2(preset_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preset not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 

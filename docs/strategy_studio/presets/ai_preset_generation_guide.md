@@ -18,12 +18,21 @@ The first-stage agent flow is:
 - Generated Python for coded nodes must stay inside the supported sandbox subset.
 - Generated workflows must use real node types from the backend node registry.
 - Multi-timeframe strategies must subscribe to each requested timeframe directly.
+- Generated workflows must include explicit `runtimeSpecs.riskSpec`, `runtimeSpecs.eeSpec`, and `runtimeSpecs.orderSpec`.
+- `riskSpec.schemaVersion` must be `risk.v2`; `eeSpec.schemaVersion` must be `ee.v2`.
+- Do not rely on local Risk, Simulation, or Exit Engine APIs to fill design-time SPEC fields.
+- Profit-layer exit rules may only tighten risk and must not widen an existing stop.
+- If legacy asset EE compatibility is used, `fallbackPolicy.whenStrategyEEMissing` must explicitly be `use_legacy_asset_ee` and the reason must be listed in validation notes.
 
 ## Prompting Guidance
 
 - Ask the model for structure first, prose second.
 - Require explicit `symbol`, `timeframe`, `duration`, and output contract choices.
 - Require explicit edges and `fromPath` values.
+- Require an EE template selection and the full EE SPEC JSON.
+- Require a risk mode selection and the full Risk SPEC JSON.
+- Require an Order SPEC JSON that does not enable live orders by default.
+- Require `validationNotes` describing risk/EE/order completeness.
 - Require the model to read `node_registry.json` contract metadata instead of guessing:
   - use source `outputContract.primaryFromPath` as the canonical edge path;
   - only use values in `outputContract.compatibleFromPaths`;
@@ -38,6 +47,22 @@ If validation fails:
 2. Repair only the failing fields.
 3. Re-run preset validation.
 4. Stop if business meaning would change and hand off for human review.
+
+## Revision And Migration Output
+
+`modify-preset` and `modify-workflow` agents must include a `migrationDiff` object when changing runtime rules:
+
+```json
+{
+  "migrationDiff": {
+    "changedPaths": ["workflow.runtimeSpecs.eeSpec"],
+    "warnings": ["EE template changed; review stop and target distances."],
+    "requiresReview": true
+  }
+}
+```
+
+When symbol or timeframe changes, the diff must mention risk/EE parameter impact and whether values were kept, scaled, or manually edited.
 
 ## Human Review Focus
 

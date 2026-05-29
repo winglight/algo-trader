@@ -818,15 +818,16 @@ def create_app(
                         )
                         synced = False
                     if synced:
-                        break
-                    attempt += 1
-                    risk_service.record_subscription_retry()
+                        attempt = 0
+                    else:
+                        attempt += 1
+                        risk_service.record_subscription_retry()
                     await asyncio.sleep(retry_interval)
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
-        seed_completed = await _seed_rule_subscriptions(risk_service)
-        if not seed_completed and market_data_helper is not None:
+        await _seed_rule_subscriptions(risk_service)
+        if market_data_helper is not None:
             task = asyncio.create_task(
                 _retry_rule_subscriptions(),
                 name="risk-market-data-refresh",
