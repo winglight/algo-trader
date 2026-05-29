@@ -44,6 +44,7 @@ Scripts for debugging, testing, and benchmarking.
 Scripts for system maintenance, cleanup, and migration.
 - `cleanup_old_logs.sh`: Rotate and clean logs.
 - `migrate_*.py`: Database or configuration migration scripts.
+- `switch_ib_account_mode.sh`: Switch IB Gateway between `paper` and `live`, regenerate env files, and restart containers.
 
 ## Usage
 

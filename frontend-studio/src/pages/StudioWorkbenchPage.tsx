@@ -206,6 +206,18 @@ const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null,
 const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
 const formatYaml = (value: unknown): string => dumpYaml(value ?? {}, { noRefs: true, lineWidth: 120 });
 
+const getWorkflowPresetId = (workflow?: StudioWorkflowDefinition | null): string | null => {
+  const originPresetId = workflow?.origin?.presetId;
+  if (typeof originPresetId === 'string' && originPresetId.trim()) {
+    return originPresetId.trim();
+  }
+  const metadataPresetId = workflow?.metadata?.presetId;
+  if (typeof metadataPresetId === 'string' && metadataPresetId.trim()) {
+    return metadataPresetId.trim();
+  }
+  return null;
+};
+
 const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
   if (!value.trim()) {
     throw new Error('Workflow source is required.');
@@ -1078,7 +1090,7 @@ function StudioWorkbenchPage() {
         const response = await fetchWorkflowVersions(selectedWorkflowId, {
           page: workflowVersionPage,
           pageSize: 10,
-          excludeSynced: true
+          excludeSynced: false
         });
         if (!cancelled) {
           setWorkflowVersions(response);
@@ -2285,13 +2297,14 @@ function StudioWorkbenchPage() {
   };
 
   const handleSyncWorkflowToPreset = async () => {
-    if (!selectedWorkflowId) {
+    const presetId = getWorkflowPresetId(workflowDraft);
+    if (!selectedWorkflowId || !presetId) {
       return;
     }
     setSyncingPreset(true);
     setError(null);
     try {
-      const response = await syncWorkflowToPreset(selectedWorkflowId, {});
+      const response = await syncWorkflowToPreset(selectedWorkflowId, { presetId });
       const refreshedWorkflowDetail = await fetchWorkflowDetail(selectedWorkflowId);
       await refreshBase();
       setSelectedPresetId(response.presetId);
@@ -3331,7 +3344,7 @@ function StudioWorkbenchPage() {
           <div className={styles.sectionHeader}>
             <div>
               <div className={styles.sectionEyebrow}>Workflow Versions</div>
-              <h3 className={styles.sectionTitle}>Unsynced Versions</h3>
+              <h3 className={styles.sectionTitle}>Workflow History</h3>
             </div>
             <button type="button" className={styles.linkButton} onClick={closeWorkflowVersionsModal}>
               Close
@@ -3351,12 +3364,13 @@ function StudioWorkbenchPage() {
                 >
                   <strong>Version {item.version}</strong>
                   <span>{formatTime(item.updatedAt)}</span>
-                  <span>{item.isLatestVersion ? 'Latest' : 'Load into designer'}</span>
+                  <span>{item.syncedToPreset ? 'Synced to preset' : 'Not synced to preset'}</span>
+                  <span>{item.syncedToPresetAt ? `Synced at ${formatTime(item.syncedToPresetAt)}` : (item.isLatestVersion ? 'Latest' : 'Load into designer')}</span>
                 </button>
               ))}
             </div>
           ) : (
-            <div className={styles.empty}>No unsynced versions.</div>
+            <div className={styles.empty}>No workflow versions.</div>
           )}
           <div className={styles.versionPager}>
             <button
@@ -3461,6 +3475,7 @@ function StudioWorkbenchPage() {
           </button>
           <div className={styles.versionStatus}>
             <strong>V{workflowDetail?.versionNumber ?? '—'}</strong>
+            <span className={styles.badge}>{workflowDetail?.syncedToPreset ? 'synced' : 'unsynced'}</span>
             <span>{formatTime(workflowDetail?.updatedAt)}</span>
           </div>
           <button type="button" className={styles.secondaryButton} onClick={openWorkflowSourceModal}>
@@ -3786,7 +3801,14 @@ function StudioWorkbenchPage() {
               <span className={styles.compactMetaLabel}>Origin</span>
               <strong className={styles.compactMetaValue}>
                 {workflowDraft?.origin?.sourceType ?? 'manual'}
-                {workflowDraft?.origin?.presetId ? ` / ${workflowDraft.origin.presetId}` : ''}
+                {getWorkflowPresetId(workflowDraft) ? ` / ${getWorkflowPresetId(workflowDraft)}` : ''}
+              </strong>
+            </div>
+            <div className={styles.compactMetaLine}>
+              <span className={styles.compactMetaLabel}>Preset Sync</span>
+              <strong className={styles.compactMetaValue}>
+                {workflowDetail?.syncedToPreset ? 'synced' : 'unsynced'}
+                {workflowDetail?.syncedToPresetAt ? ` / ${formatTime(workflowDetail.syncedToPresetAt)}` : ''}
               </strong>
             </div>
             <div className={styles.compactMetaLine}>
@@ -4090,7 +4112,7 @@ function StudioWorkbenchPage() {
             type="button"
             className={styles.secondaryButton}
             onClick={() => void handleSyncWorkflowToPreset()}
-            disabled={syncingPreset || !workflowDraft?.origin?.presetId}
+            disabled={syncingPreset || !getWorkflowPresetId(workflowDraft)}
           >
             {syncingPreset ? 'Syncing...' : 'Sync To Preset'}
           </button>

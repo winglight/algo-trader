@@ -1103,6 +1103,7 @@ class StrategySpecService:
                 owner_id=owner_id,
                 source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
                 symbol=symbol,
+                bar_timeframe=str(binding.get("timeframe") or "").strip() or None,
                 enable_dom=False if stream == "dom" else None,
                 enable_ticker=False if stream == "ticker" else None,
                 enable_latest_price=False if stream == "latest_price" else None,

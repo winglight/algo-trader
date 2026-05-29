@@ -630,6 +630,79 @@ def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_sourc
     assert {attachment.timeframe for attachment in attachments} == {"bar_5m", "bar_1h"}
 
 
+def test_subscription_feature_state_disables_matching_bar_timeframe_only() -> None:
+    state = SubscriptionFeatureState()
+
+    state.add_reference(
+        "strategy-service",
+        MarketDataSubscription(
+            symbol="MNQ",
+            enable_bars=True,
+            metadata={"source": "Trend Coded Signal", "timeframe": "bar_5m"},
+            bar_timeframe="bar_5m",
+        ),
+    )
+    state.add_reference(
+        "strategy-service",
+        MarketDataSubscription(
+            symbol="MNQ",
+            enable_bars=True,
+            metadata={"source": "Trend Coded Signal", "timeframe": "bar_1h"},
+            bar_timeframe="bar_1h",
+        ),
+    )
+
+    disabled = state.disable_streams(
+        ("bars",),
+        source="Trend Coded Signal",
+        timeframe="bar_5m",
+    )
+
+    assert disabled is True
+    assert state.bars == 1
+    assert len(state._references) == 2
+    references_by_timeframe = {
+        attachment.timeframe: attachment for attachment in state._references
+    }
+    assert references_by_timeframe["bar_5m"].enable_bars is False
+    assert references_by_timeframe["bar_1h"].enable_bars is True
+
+
+def test_subscription_feature_state_removes_matching_bar_timeframe_only() -> None:
+    state = SubscriptionFeatureState()
+
+    state.add_reference(
+        "strategy-service",
+        MarketDataSubscription(
+            symbol="MNQ",
+            enable_bars=True,
+            metadata={"source": "Trend Coded Signal", "timeframe": "bar_5m"},
+            bar_timeframe="bar_5m",
+        ),
+    )
+    state.add_reference(
+        "strategy-service",
+        MarketDataSubscription(
+            symbol="MNQ",
+            enable_bars=True,
+            metadata={"source": "Trend Coded Signal", "timeframe": "bar_1h"},
+            bar_timeframe="bar_1h",
+        ),
+    )
+
+    removed = state.remove_reference(
+        source="Trend Coded Signal",
+        timeframe="bar_5m",
+        streams=("bars",),
+    )
+
+    assert removed is not None
+    assert removed.timeframe == "bar_5m"
+    assert state.bars == 1
+    assert len(state._references) == 1
+    assert state._references[0].timeframe == "bar_1h"
+
+
 @pytest.mark.asyncio
 async def test_bootstrap_retries_until_bar_data_is_available(monkeypatch) -> None:
     service = MarketDataService(

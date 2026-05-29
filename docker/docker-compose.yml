@@ -238,6 +238,46 @@ services:
       default:
         ipv4_address: 172.21.0.19
 
+  frontend:
+    image: node:20
+    container_name: algo-trader-frontend
+    working_dir: /app
+    command: ["bash", "-lc", "./scripts/run/frontend.sh dev"]
+    environment:
+      PORT: "5173"
+      VITE_DEV_PROXY_TARGET: http://backend:8000
+    ports:
+      - "5173:5173"
+    volumes:
+      - ../:/app
+      - frontend-node-modules:/app/frontend/node_modules
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+
+  frontend-studio:
+    image: node:20
+    container_name: algo-trader-frontend-studio
+    working_dir: /app
+    command: ["bash", "-lc", "./scripts/run/frontend_studio.sh dev"]
+    environment:
+      PORT: "5174"
+      VITE_DEV_PROXY_TARGET: http://strategy-studio-service:8112
+      VITE_DEV_STUDIO_PROXY_TARGET: http://strategy-studio-service:8112
+      VITE_DEV_BACKEND_PROXY_TARGET: http://backend:8000
+    ports:
+      - "5174:5174"
+    volumes:
+      - ../:/app
+      - frontend-studio-node-modules:/app/frontend-studio/node_modules
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_started
+      strategy-studio-service:
+        condition: service_started
+
   # Unified watchdog (service health + strategy stream probe)
   service-watchdog:
     build:
@@ -321,3 +361,5 @@ networks:
 
 volumes:
   redis-data:
+  frontend-node-modules:
+  frontend-studio-node-modules:

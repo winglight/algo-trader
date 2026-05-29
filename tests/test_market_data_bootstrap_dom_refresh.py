@@ -69,6 +69,7 @@ class _TickerClient:
     def __init__(self) -> None:
         self.ticker_calls: list[str] = []
         self.start_calls: list[str] = []
+        self.stop_calls: list[tuple[str | None, str | None, str | None]] = []
 
     async def start_subscription(self, _request):  # type: ignore[no-untyped-def]
         self.start_calls.append(getattr(_request, "source", None))
@@ -104,6 +105,29 @@ class _TickerClient:
                 "subscription_id": actual_subscription_id,
                 "symbol": "M2K",
             }
+        )
+
+    async def stop_subscription(self, request):  # type: ignore[no-untyped-def]
+        self.stop_calls.append(
+            (
+                getattr(request, "subscription_id", None),
+                getattr(request, "source", None),
+                getattr(request, "bar_timeframe", None),
+            )
+        )
+        return SimpleNamespace(
+            subscription=SimpleNamespace(
+                enable_dom=False,
+                enable_ticker=False,
+                enable_latest_price=False,
+                enable_bars=False,
+                symbol_state=None,
+                subscribers=[],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[],
+                bar_subscribers=[],
+            )
         )
 
 
@@ -180,3 +204,29 @@ async def test_ensure_subscription_replays_for_new_bar_timeframe_on_shared_strea
     assert first.success is True
     assert second.success is True
     assert client.start_calls == ["Trend Coded Signal", "Trend Coded Signal"]
+
+
+@pytest.mark.asyncio
+async def test_release_subscription_includes_bar_timeframe_for_bar_streams() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    ensured = await bootstrapper.ensure_subscription(
+        owner_id="strategy-service",
+        symbol="MNQ",
+        timeframe="bar_1h",
+        source="Trend Coded Signal",
+        streams=("bar",),
+    )
+    released = await bootstrapper.release_subscription(
+        owner_id="strategy-service",
+        symbol="MNQ",
+        timeframe="bar_1h",
+        source="Trend Coded Signal",
+        streams=frozenset(),
+    )
+
+    assert ensured.success is True
+    assert released.success is True
+    assert client.stop_calls == [("M2K|FUT|CME", "Trend Coded Signal", "bar_1h")]

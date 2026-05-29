@@ -22,6 +22,7 @@ from src.market_data.service import ActiveSubscriptionSnapshot, SubscriptionUpse
 class _FakeSubscriptionService:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.stop_calls: list[dict[str, object]] = []
         self._snapshot = ActiveSubscriptionSnapshot(
             config=MarketDataSubscription(
                 symbol="MNQ",
@@ -83,6 +84,25 @@ class _FakeSubscriptionService:
             "symbol": symbol,
             "last": 1.0,
         }
+
+    async def remove_subscription(
+        self,
+        subscription_id: str,
+        *,
+        owner_id: str | None = None,
+        timeframe: str | None = None,
+        streams: tuple[str, ...] | None = None,
+        source: str | None = None,
+    ) -> None:
+        self.stop_calls.append(
+            {
+                "subscription_id": subscription_id,
+                "owner_id": owner_id,
+                "timeframe": timeframe,
+                "streams": streams,
+                "source": source,
+            }
+        )
 
 
 class _FakeIbClient:
@@ -298,6 +318,35 @@ def test_subscription_list_extracts_bar_timeframe_from_attachment_metadata() -> 
     assert response.status_code == 200
     payload = response.json()
     assert payload[0]["bar_subscribers"][0]["timeframe"] == "bar_1m"
+
+
+def test_subscription_stop_passes_bar_timeframe_to_service() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/stop",
+            json={
+                "subscription_id": "MNQ|bar_1h",
+                "symbol": "MNQ",
+                "owner_id": "strategy-service",
+                "source": "Trend Coded Signal",
+                "bar_timeframe": "bar_1h",
+                "enable_bars": False,
+            },
+        )
+
+    assert response.status_code == 202
+    assert service.stop_calls == [
+        {
+            "subscription_id": "MNQ|bar_1h",
+            "owner_id": "strategy-service",
+            "timeframe": "bar_1h",
+            "streams": ("bars",),
+            "source": "Trend Coded Signal",
+        }
+    ]
 
 
 def test_subscription_list_exposes_latest_price_stream_state() -> None:

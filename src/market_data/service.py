@@ -1202,22 +1202,59 @@ class SubscriptionFeatureState:
             existing.metadata = metadata_mapping
             existing.name = name
 
-    def remove_reference(self, *, source: str | None = None) -> _OwnerAttachment | None:
+    def _match_reference_index(
+        self,
+        *,
+        source: str | None = None,
+        timeframe: str | None = None,
+        streams: Iterable[str] | None = None,
+    ) -> int | None:
         if not self._references:
             return None
-        attachment: _OwnerAttachment | None = None
-        if source is None:
-            attachment = self._references.pop()
-        else:
-            target_source = _normalise_string(source)
-            for index in range(len(self._references) - 1, -1, -1):
-                candidate = self._references[index]
-                candidate_source = _normalise_string(candidate.source)
-                if candidate_source == target_source:
-                    attachment = self._references.pop(index)
-                    break
-            if attachment is None:
-                return None
+        target_source = _normalise_string(source)
+        target_timeframe = _normalise_string(timeframe)
+        target_streams = {
+            token.lower()
+            for token in (_normalise_string(stream) or "" for stream in (streams or ()))
+            if token
+        }
+        for index in range(len(self._references) - 1, -1, -1):
+            candidate = self._references[index]
+            if target_source is not None:
+                if _normalise_string(candidate.source) != target_source:
+                    continue
+            if target_timeframe is not None and candidate.timeframe != target_timeframe:
+                continue
+            if target_streams:
+                candidate_features = candidate.active_features
+                if "bars" in target_streams and "bars" not in candidate_features:
+                    continue
+                if "dom" in target_streams and "dom" not in candidate_features:
+                    continue
+                if "ticker" in target_streams and "ticker" not in candidate_features:
+                    continue
+                if "latest_price" in target_streams and "latest_price" not in candidate_features:
+                    continue
+            return index
+        return None
+
+    def remove_reference(
+        self,
+        *,
+        source: str | None = None,
+        timeframe: str | None = None,
+        streams: Iterable[str] | None = None,
+    ) -> _OwnerAttachment | None:
+        if not self._references:
+            return None
+        target_index = self._match_reference_index(
+            source=source,
+            timeframe=timeframe,
+            streams=streams,
+        )
+        if target_index is None:
+            return None
+        attachment = self._references.pop(target_index)
         if attachment.enable_dom and self.dom > 0:
             self.dom -= 1
         if attachment.enable_ticker and self.ticker > 0:
@@ -1233,6 +1270,7 @@ class SubscriptionFeatureState:
         streams: Iterable[str],
         *,
         source: str | None = None,
+        timeframe: str | None = None,
     ) -> bool:
         """Disable feature flags on an attachment without removing it entirely."""
 
@@ -1252,20 +1290,13 @@ class SubscriptionFeatureState:
         if not features:
             return False
 
-        target_index: int | None = None
-        if source is None:
-            target_index = len(self._references) - 1
-        else:
-            target_source = _normalise_string(source)
-            if not target_source:
-                return False
-            for index in range(len(self._references) - 1, -1, -1):
-                candidate = self._references[index]
-                if _normalise_string(candidate.source) == target_source:
-                    target_index = index
-                    break
-            if target_index is None:
-                return False
+        target_index = self._match_reference_index(
+            source=source,
+            timeframe=timeframe,
+            streams=features,
+        )
+        if target_index is None:
+            return False
 
         attachment = self._references[target_index]
         before_features = attachment.active_features
@@ -3032,6 +3063,7 @@ class MarketDataService:
         subscription_id: str,
         *,
         owner_id: str | None = None,
+        timeframe: str | None = None,
         streams: Iterable[str] | None = None,
         source: str | None = None,
     ) -> None:
@@ -3080,6 +3112,7 @@ class MarketDataService:
                         disabled_passive = passive_owner_state.disable_streams(
                             normalised_streams,
                             source=source,
+                            timeframe=timeframe,
                         )
                         if not disabled_passive:
                             raise SubscriptionNotFoundError(
@@ -3087,7 +3120,9 @@ class MarketDataService:
                             )
                     else:
                         removed_passive = passive_owner_state.remove_reference(
-                            source=source
+                            source=source,
+                            timeframe=timeframe,
+                            streams=normalised_streams,
                         )
                         if removed_passive is None:
                             raise SubscriptionNotFoundError(
@@ -3126,14 +3161,18 @@ class MarketDataService:
 
                 if normalised_streams:
                     disabled = owner_state.disable_streams(
-                        normalised_streams, source=source
+                        normalised_streams, source=source, timeframe=timeframe
                     )
                     if not disabled:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
                         )
                 else:
-                    removed = owner_state.remove_reference(source=source)
+                    removed = owner_state.remove_reference(
+                        source=source,
+                        timeframe=timeframe,
+                        streams=normalised_streams,
+                    )
                     if removed is None:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
@@ -3193,14 +3232,18 @@ class MarketDataService:
                     )
                 if normalised_streams:
                     disabled = owner_state.disable_streams(
-                        normalised_streams, source=source
+                        normalised_streams, source=source, timeframe=timeframe
                     )
                     if not disabled:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"
                         )
                 else:
-                    removed = owner_state.remove_reference(source=source)
+                    removed = owner_state.remove_reference(
+                        source=source,
+                        timeframe=timeframe,
+                        streams=normalised_streams,
+                    )
                     if removed is None:
                         raise SubscriptionNotFoundError(
                             f"subscription {subscription_id} not found"

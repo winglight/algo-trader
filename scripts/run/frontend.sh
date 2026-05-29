@@ -33,11 +33,11 @@ run_install() {
     echo "frontend/package.json not found under ${frontend_dir}" >&2
     exit 1
   fi
-  if [ -d node_modules ]; then
+  if [ -d "${frontend_dir}/node_modules" ]; then
     return
   fi
 
-  if [ -f package-lock.json ]; then
+  if [ -f "${frontend_dir}/package-lock.json" ]; then
     npm --prefix "$frontend_dir" ci || npm --prefix "$frontend_dir" install
   else
     npm --prefix "$frontend_dir" install
@@ -69,7 +69,6 @@ case "$command" in
     ;;
   dev)
     port="${PORT:-5173}"
-    run_npm_script build
     run_npm_script dev --host 0.0.0.0 --port "$port" "$@"
     ;;
   build)
