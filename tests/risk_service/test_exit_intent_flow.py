@@ -654,6 +654,106 @@ async def test_exit_engine_summary_trail_atr_uses_trailing_state_for_prices() ->
 
 
 @pytest.mark.asyncio
+async def test_exit_engine_summary_trail_atr_long_stop_only_tightens_across_refreshes() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MES",
+                    "position": 1,
+                    "avg_cost": 7453.5,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    state_store._atr_values["MES"] = {"5m": 6.7}
+
+    service = RiskService(RiskServiceSettings(), state_store=state_store)
+    rule = RiskRule(
+        id="mes:strategy_exit:trail:summary-long",
+        symbol="MES",
+        enabled=True,
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","atr_timeframe":"5m",'
+            '"stop_loss_mode":"atr","take_profit_mode":"atr",'
+            '"stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    service.engine.upsert_rule(rule)
+
+    await state_store.update_price({"symbol": "MES", "last": 7460.25})
+    first = await service.exit_engine_summary(symbol="MES", limit=20)
+    first_runtime = first["items"][0]["runtime"]
+
+    await state_store.update_price({"symbol": "MES", "last": 7458.0})
+    second = await service.exit_engine_summary(symbol="MES", limit=20)
+    second_runtime = second["items"][0]["runtime"]
+
+    assert first_runtime["stop_loss_price"] == pytest.approx(7453.55)
+    assert second_runtime["stop_loss_price"] == pytest.approx(7453.55)
+    assert second_runtime["take_profit_price"] == pytest.approx(7471.4)
+
+
+@pytest.mark.asyncio
+async def test_exit_engine_summary_trail_atr_short_stop_only_tightens_across_refreshes() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -1,
+                    "avg_cost": 20000.0,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    state_store._atr_values["MNQ"] = {"5m": 15.0}
+
+    service = RiskService(RiskServiceSettings(), state_store=state_store)
+    rule = RiskRule(
+        id="mnq:strategy_exit:trail:summary-short",
+        symbol="MNQ",
+        enabled=True,
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","atr_timeframe":"5m",'
+            '"stop_loss_mode":"atr","take_profit_mode":"atr",'
+            '"stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    service.engine.upsert_rule(rule)
+
+    await state_store.update_price({"symbol": "MNQ", "last": 19970.0})
+    first = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    first_runtime = first["items"][0]["runtime"]
+
+    await state_store.update_price({"symbol": "MNQ", "last": 19980.0})
+    second = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    second_runtime = second["items"][0]["runtime"]
+
+    assert first_runtime["stop_loss_price"] == pytest.approx(19985.0)
+    assert second_runtime["stop_loss_price"] == pytest.approx(19985.0)
+    assert second_runtime["take_profit_price"] == pytest.approx(19950.0)
+
+
+@pytest.mark.asyncio
 async def test_exit_engine_summary_trail_atr_take_profit_retracks_with_market_price() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(

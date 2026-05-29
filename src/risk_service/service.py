@@ -1308,22 +1308,19 @@ class RiskService:
                 and market_price is not None
                 and entry_price is not None
             ):
-                threshold = atr_value * multiplier
-                state = self.engine.snapshot_rule_state(rule.id)
-                if position_qty > 0:
-                    trailing_stop = self._to_float(state.get("trailing_stop_price"))
-                    peak = self._to_float(state.get("peak_price")) or market_price
-                    peak_candidate = max(peak, market_price)
-                    stop_price = trailing_stop or max(entry_price - threshold, peak_candidate - threshold)
-                    if take_distance is not None:
-                        take_price = market_price + atr_value * take_distance
-                else:
-                    trailing_stop = self._to_float(state.get("trailing_stop_price"))
-                    trough = self._to_float(state.get("trough_price")) or market_price
-                    trough_candidate = min(trough, market_price)
-                    stop_price = trailing_stop or min(entry_price + threshold, trough_candidate + threshold)
-                    if take_distance is not None:
-                        take_price = market_price - atr_value * take_distance
+                state = self.engine.preview_atr_trailing_state(
+                    summary_rule,
+                    PositionRiskContext(
+                        symbol=rule.symbol or "",
+                        quantity=position_qty,
+                        avg_cost=entry_price,
+                        market_price=market_price,
+                        atr_value=atr_value,
+                    ),
+                )
+                stop_price = self._to_float(state.get("trailing_stop_price")) or stop_price
+                if take_distance is not None:
+                    take_price = self._to_float(state.get("trailing_take_profit_price")) or take_price
 
         return stop_price, take_price
 
