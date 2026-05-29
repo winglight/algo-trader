@@ -531,6 +531,8 @@ class AccountDataService:
         self._market_data_subscriptions: dict[str, _MarketDataSubscriptionRecord] = {}
         self._market_data_failure_state: dict[str, tuple[int, float]] = {}
         self._market_data_retry_tasks: dict[str, asyncio.Task[None]] = {}
+        self._market_data_resync_task: asyncio.Task[None] | None = None
+        self._market_data_resync_stop = asyncio.Event()
         self._last_ticker_publish_at: float = 0.0
         self._ticker_publish_lock = asyncio.Lock()
 
@@ -610,6 +612,7 @@ class AccountDataService:
 
         if helper is None or self._market_data_owner_id is None:
             self._market_data_subscriptions.clear()
+            return
 
     @staticmethod
     def _normalise_symbol(symbol: str | None) -> str | None:
@@ -795,6 +798,7 @@ class AccountDataService:
 
     async def startup(self) -> None:
         self._start_orders_fill_listener()
+        self._start_market_data_resync_loop()
         supervisor = self._ib_supervisor
         if supervisor is not None:
             if not self._resubscription_registered:
@@ -812,6 +816,7 @@ class AccountDataService:
         self._ensure_ib_startup_task()
 
     async def shutdown(self) -> None:
+        await self._stop_market_data_resync_loop()
         await self._sync_market_data_subscriptions({})
         await self._stop_market_subscription_retries()
         await self._stop_price_listeners()
@@ -2147,6 +2152,62 @@ class AccountDataService:
                 key,
                 exc,
             )
+
+    def _start_market_data_resync_loop(self) -> None:
+        if self._market_data_helper is None or not self._market_data_owner_id:
+            return
+        task = self._market_data_resync_task
+        if task is not None and not task.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._market_data_resync_stop.clear()
+        self._market_data_resync_task = loop.create_task(
+            self._market_data_resync_loop(),
+            name="account-market-data-resync",
+        )
+
+    async def _market_data_resync_loop(self) -> None:
+        interval = max(1.0, float(self._settings.subscription_poll_interval))
+        try:
+            while not self._market_data_resync_stop.is_set():
+                try:
+                    await asyncio.wait_for(
+                        self._market_data_resync_stop.wait(),
+                        timeout=interval,
+                    )
+                    break
+                except asyncio.TimeoutError:
+                    pass
+
+                async with self._price_state_lock:
+                    snapshot_map = dict(self._positions_by_symbol)
+                if not snapshot_map:
+                    continue
+                try:
+                    await self._sync_market_data_subscriptions(snapshot_map)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to resync account market data subscriptions"
+                    )
+        finally:
+            self._market_data_resync_stop.clear()
+
+    async def _stop_market_data_resync_loop(self) -> None:
+        task = self._market_data_resync_task
+        self._market_data_resync_task = None
+        self._market_data_resync_stop.set()
+        if task is None:
+            self._market_data_resync_stop.clear()
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        self._market_data_resync_stop.clear()
 
     async def _retry_market_data_subscription(self, key: str) -> None:
         state = self._market_data_failure_state.get(key)

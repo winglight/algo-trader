@@ -75,16 +75,28 @@ class _TickerClient:
         self.start_calls.append(getattr(_request, "source", None))
         source = getattr(_request, "source", None)
         timeframe = getattr(_request, "bar_timeframe", None)
+        enable_latest_price = bool(getattr(_request, "enable_latest_price", False))
+        enable_ticker = bool(getattr(_request, "enable_ticker", False))
         return SimpleNamespace(
             subscription_id="M2K|FUT|CME",
             symbol="M2K",
             enable_dom=False,
-            enable_ticker=True,
+            enable_ticker=enable_ticker,
+            enable_latest_price=enable_latest_price,
             enable_bars=False,
             symbol_state=None,
             subscribers=[{"owner_id": "account-service", "source": source}],
             dom_subscribers=[],
-            ticker_subscribers=[{"owner_id": "account-service", "source": source}],
+            ticker_subscribers=(
+                [{"owner_id": "account-service", "source": source}]
+                if enable_ticker
+                else []
+            ),
+            latest_price_subscribers=(
+                [{"owner_id": "account-service", "source": source}]
+                if enable_latest_price
+                else []
+            ),
             bar_subscribers=(
                 [{"owner_id": "account-service", "source": source, "timeframe": timeframe}]
                 if timeframe
@@ -178,6 +190,35 @@ async def test_ensure_subscription_replays_for_new_source_on_shared_stream() -> 
     assert first.success is True
     assert second.success is True
     assert client.start_calls == ["Trend Coded Signal", "Mrs"]
+
+
+@pytest.mark.asyncio
+async def test_ensure_subscription_replays_cached_source_without_extra_reference() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    first = await bootstrapper.ensure_subscription(
+        owner_id="account-service",
+        symbol="M2K",
+        timeframe=None,
+        source="account-service",
+        streams=("latest_price",),
+    )
+    second = await bootstrapper.ensure_subscription(
+        owner_id="account-service",
+        symbol="M2K",
+        timeframe=None,
+        source="account-service",
+        streams=("latest_price",),
+    )
+    key = _SubscriptionKey(owner_id="account-service", symbol="M2K", timeframe=None)
+
+    assert first.success is True
+    assert second.success is True
+    assert second.attempts == 1
+    assert client.start_calls == ["account-service", "account-service"]
+    assert bootstrapper._subscriptions[key].count == 1
 
 
 @pytest.mark.asyncio
