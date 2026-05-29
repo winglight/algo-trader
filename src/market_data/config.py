@@ -117,7 +117,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "latest_price_max_delay_seconds": 1.0,
     "bootstrap_retry_delay_seconds": 15.0,
     "service_self_restart_enabled": False,
-    "service_self_restart_cooldown_seconds": 300.0,
+    "service_self_restart_cooldown_seconds": 21600.0,
     "service_self_restart_url": None,
     "default_bar_size": "1 min",
     "default_bar_duration": "1 D",
@@ -697,7 +697,7 @@ def _resolve_market_data_service_settings(
     )
     service_self_restart_cooldown_seconds = _coerce_float(
         env.get("MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS"),
-        default=float(defaults.get("service_self_restart_cooldown_seconds", 300.0)),
+        default=float(defaults.get("service_self_restart_cooldown_seconds", 21600.0)),
     )
     service_self_restart_url = env.get(
         "MARKET_DATA_SERVICE_SELF_RESTART_URL",
@@ -1327,7 +1327,7 @@ class MarketDataServiceSettings:
     )
     service_self_restart_cooldown_seconds: float = field(
         default_factory=lambda: float(
-            _market_data_service_defaults().get("service_self_restart_cooldown_seconds", 300.0)
+            _market_data_service_defaults().get("service_self_restart_cooldown_seconds", 21600.0)
         )
     )
     service_self_restart_url: str | None = field(

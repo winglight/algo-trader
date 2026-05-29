@@ -122,6 +122,53 @@ async def test_restart_stream_reuses_ticker_task_for_latest_price(monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_restart_stream_defers_repeated_latest_price_resubscribe() -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(bootstrap_retry_delay_seconds=15.0)
+    )
+    config = MarketDataSubscription(
+        symbol="MES",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_bars=False,
+        enable_ticker=False,
+        enable_latest_price=True,
+    )
+    stop_ticker = AsyncMock()
+    start_ticker = Mock()
+    handle = SimpleNamespace(
+        config=config,
+        stop_ticker_stream=stop_ticker,
+        ensure_ticker_stream_started=start_ticker,
+    )
+
+    await service._restart_stream(handle, "latest_price")
+    await service._restart_stream(handle, "latest_price")
+
+    stop_ticker.assert_awaited_once()
+    start_ticker.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_service_restart_respects_persistent_cooldown(tmp_path) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_cooldown_seconds=21600.0,
+            service_registry_restart_mode="docker",
+            service_registry_docker_container="algo-trader-market-data",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    await service._record_service_restart_attempt(reason="stream_restart_exhausted")
+
+    restarted = await service._request_service_restart(reason="stream_restart_exhausted")
+
+    assert restarted is False
+
+
+@pytest.mark.asyncio
 async def test_stop_bar_stream_force_detaches_stuck_task() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = _SubscriptionHandle(
