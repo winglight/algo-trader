@@ -383,10 +383,26 @@ class StrategySpecDeploymentPerformanceSummary(BaseModel):
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
+class StrategySpecDeploymentPerformanceRangeSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_count: int = Field(default=0, alias="deploymentCount")
+    active_deployment_count: int = Field(default=0, alias="activeDeploymentCount")
+    total_net_pnl: float = Field(default=0.0, alias="totalNetPnl")
+    total_realized_pnl: float = Field(default=0.0, alias="totalRealizedPnl")
+    total_unrealized_pnl: float = Field(default=0.0, alias="totalUnrealizedPnl")
+    total_commission: float = Field(default=0.0, alias="totalCommission")
+    total_trade_count: int = Field(default=0, alias="totalTradeCount")
+    total_filled_order_count: int = Field(default=0, alias="totalFilledOrderCount")
+
+
 class StrategySpecDeploymentPerformanceListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     items: list[StrategySpecDeploymentPerformanceSummary] = Field(default_factory=list)
+    summary: StrategySpecDeploymentPerformanceRangeSummary = Field(
+        default_factory=StrategySpecDeploymentPerformanceRangeSummary,
+    )
 
 
 class StrategySpecPerformanceDayPoint(BaseModel):

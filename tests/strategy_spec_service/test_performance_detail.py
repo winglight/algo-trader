@@ -54,6 +54,36 @@ class _PerformanceRepository:
         return []
 
 
+class _PaginatedPerformanceRepository(_PerformanceRepository):
+    def __init__(self) -> None:
+        self._orders = [
+            {
+                "id": 200 + index,
+                "symbol": "MNQ",
+                "status": "filled",
+                "quantity": 1,
+                "filled_quantity": 1,
+                "avg_fill_price": 21000,
+                "realized_pnl": 1.0,
+                "unrealized_pnl": 0.0,
+                "commission": 0.0,
+                "executed_at": f"2026-05-{(index % 28) + 1:02d}T10:00:00+00:00",
+                "updated_at": f"2026-05-{(index % 28) + 1:02d}T10:00:00+00:00",
+                "created_at": f"2026-05-{(index % 28) + 1:02d}T10:00:00+00:00",
+                "raw_payload": {},
+            }
+            for index in range(1005)
+        ]
+
+    async def list_orders_for_spec(self, **kwargs):
+        limit = int(kwargs.get("limit") or len(self._orders))
+        offset = int(kwargs.get("offset") or 0)
+        return self._orders[offset : offset + limit]
+
+    async def count_orders_for_spec(self, **_kwargs):
+        return len(self._orders)
+
+
 @pytest.mark.asyncio
 async def test_get_deployment_performance_omits_infinite_profit_factor() -> None:
     service = StrategySpecService(repository=_PerformanceRepository())
@@ -69,3 +99,14 @@ async def test_get_deployment_performance_omits_infinite_profit_factor() -> None
     assert detail.profit_factor is None
     assert detail.realized_pnl == 125.5
     assert '"profitFactor":null' in detail.model_dump_json(by_alias=True)
+
+
+@pytest.mark.asyncio
+async def test_get_deployment_performance_aggregates_all_order_pages() -> None:
+    service = StrategySpecService(repository=_PaginatedPerformanceRepository())
+
+    detail = await service.get_deployment_performance(7, orders_page=1, orders_page_size=20)
+
+    assert detail.realized_pnl == 1005.0
+    assert detail.trade_count == 1005
+    assert detail.orders_total == 1005
