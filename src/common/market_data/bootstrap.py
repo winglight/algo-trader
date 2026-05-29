@@ -709,12 +709,14 @@ class MarketDataSubscriptionBootstrapper:
         source: str,
         subscription_id: str,
         symbol: str,
+        timeframe: str | None,
         streams_to_disable: FrozenSet[str],
     ) -> MarketDataSubscriptionStopRequest:
         if not streams_to_disable:
             return MarketDataSubscriptionStopRequest(
                 subscription_id=subscription_id,
                 symbol=symbol,
+                bar_timeframe=timeframe,
                 owner_id=owner_id,
                 source=source,
                 enable_dom=False,
@@ -725,6 +727,7 @@ class MarketDataSubscriptionBootstrapper:
         return MarketDataSubscriptionStopRequest(
             subscription_id=subscription_id,
             symbol=symbol,
+            bar_timeframe=timeframe,
             owner_id=owner_id,
             source=source,
             enable_dom=False if "dom" in streams_to_disable else None,
@@ -1124,6 +1127,7 @@ class MarketDataSubscriptionBootstrapper:
                     request = self._build_stop_request(
                         subscription_id=record.subscription_id,
                         symbol=normalized_symbol,
+                        timeframe=timeframe,
                         owner_id=owner_id,
                         source=normalized_source,
                         streams_to_disable=streams_to_disable,
@@ -1206,6 +1210,7 @@ class MarketDataSubscriptionBootstrapper:
         stop_request = self._build_stop_request(
             subscription_id=restore_record.subscription_id,
             symbol=normalized_symbol,
+            timeframe=timeframe,
             owner_id=owner_id,
             source=normalized_source,
             streams_to_disable=streams_to_disable,

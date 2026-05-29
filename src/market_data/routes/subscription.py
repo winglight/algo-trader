@@ -646,6 +646,9 @@ def _build_stream_config(
 class SubscriptionStopRequest(BaseModel):
     subscription_id: str | None = Field(None, min_length=1)
     symbol: str = Field(..., min_length=1)
+    bar_timeframe: str | None = Field(
+        None, description="Bar timeframe (e.g. bar_1m) used to disambiguate bar stop requests"
+    )
     sec_type: str | None = Field(None, description="Security type override")
     exchange: str | None = None
     currency: str | None = None
@@ -906,6 +909,7 @@ async def stop_subscription(
         try:
             resolved_config = await service.resolve_active_subscription(
                 symbol_key,
+                timeframe=payload.bar_timeframe,
                 sec_type=sec_type_value,
                 exchange=exchange_value,
                 currency=payload.currency,
@@ -954,6 +958,7 @@ async def stop_subscription(
         await service.remove_subscription(
             subscription_id,
             owner_id=payload.owner_id,
+            timeframe=payload.bar_timeframe,
             streams=tuple(disabled_streams),
             source=payload.source,
         )

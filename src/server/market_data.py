@@ -1986,6 +1986,10 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         min_length=1,
         description="Canonical symbol selector when stopping by instrument",
     )
+    bar_timeframe: str | None = Field(
+        None,
+        description="Bar timeframe selector used to disambiguate bar subscriptions",
+    )
     sec_type: str | None = Field(None, description="Security type override")
     exchange: str | None = Field(None, description="Exchange override")
     currency: str | None = Field(None, description="Currency override")
@@ -2035,6 +2039,7 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         allowed_fields = {
             "subscription_id",
             "symbol",
+            "bar_timeframe",
             "sec_type",
             "exchange",
             "currency",

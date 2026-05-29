@@ -419,6 +419,7 @@ class MarketDataSubscriptionResponse(BaseModel):
 class MarketDataSubscriptionStopRequest(BaseModel):
     subscription_id: str | None = Field(None, min_length=1)
     symbol: str = Field(..., min_length=1)
+    bar_timeframe: str | None = Field(None)
     sec_type: str | None = Field(None)
     exchange: str | None = Field(None)
     currency: str | None = Field(None)
@@ -450,6 +451,7 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         allowed_fields = {
             "subscription_id",
             "symbol",
+            "bar_timeframe",
             "sec_type",
             "exchange",
             "currency",
