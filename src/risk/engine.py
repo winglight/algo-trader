@@ -202,6 +202,48 @@ class RiskEngine:
             events.extend(self._check_position_rule(rule, context))
         return tuple(events)
 
+    def preview_atr_trailing_state(
+        self, rule: RiskRule, context: PositionRiskContext
+    ) -> Mapping[str, float | bool | None]:
+        """Advance ATR trailing runtime state without emitting risk events."""
+
+        price = context.market_price
+        atr_value = self._resolve_atr_value(context)
+        if price is None or atr_value is None or atr_value <= 0:
+            return self.snapshot_rule_state(rule.id)
+        multiplier = self._resolve_atr_multiplier(rule)
+        if multiplier is None or multiplier <= 0:
+            return self.snapshot_rule_state(rule.id)
+
+        state = self._prepare_position_state(rule.id, context, now=datetime.now(timezone.utc))
+        quantity = context.quantity
+        threshold = atr_value * multiplier
+        take_profit_multiplier = self._resolve_atr_take_profit_multiplier(rule)
+        take_profit_threshold = (
+            atr_value * take_profit_multiplier
+            if take_profit_multiplier is not None and take_profit_multiplier > 0
+            else None
+        )
+
+        if quantity > 0:
+            if state.peak_price is None or price > state.peak_price:
+                state.peak_price = price
+            peak = state.peak_price or price
+            entry_stop_price = context.avg_cost - threshold
+            state.trailing_stop_price = max(entry_stop_price, peak - threshold)
+            if take_profit_threshold is not None:
+                state.trailing_take_profit_price = price + take_profit_threshold
+        elif quantity < 0:
+            if state.trough_price is None or price < state.trough_price:
+                state.trough_price = price
+            trough = state.trough_price or price
+            entry_stop_price = context.avg_cost + threshold
+            state.trailing_stop_price = min(entry_stop_price, trough + threshold)
+            if take_profit_threshold is not None:
+                state.trailing_take_profit_price = price - take_profit_threshold
+
+        return self.snapshot_rule_state(rule.id)
+
     def iter_rules_for_symbol(self, symbol: str) -> Iterable[RiskRule]:
         return self._iter_rules(symbol)
 
@@ -495,42 +537,14 @@ class RiskEngine:
     def _check_position_rule(
         self, rule: RiskRule, context: PositionRiskContext
     ) -> Sequence[RiskEvent]:
-        state = self._state.setdefault(rule.id, _RuleState())
         now = datetime.now(timezone.utc)
+        state = self._prepare_position_state(rule.id, context, now=now)
         quantity = context.quantity
         events: list[RiskEvent] = []
 
         if math.isclose(quantity, 0.0, abs_tol=self._position_epsilon):
-            state.reset()
             return ()
-
         sign = 1 if quantity > 0 else -1
-        if sign != state.last_position_sign:
-            state.reset()
-            state.last_position_sign = sign
-            state.last_position_timestamp = now
-        else:
-            if state.last_position_timestamp is None:
-                state.last_position_timestamp = now
-            previous_avg_cost = state.last_avg_cost
-            if (
-                previous_avg_cost is not None
-                and not math.isclose(
-                    context.avg_cost,
-                    previous_avg_cost,
-                    abs_tol=max(self._position_epsilon, 1e-9),
-                )
-            ):
-                state.reset()
-                state.last_position_sign = sign
-                state.last_position_timestamp = now
-
-        if not math.isclose(
-            quantity, state.last_position_quantity, abs_tol=self._position_epsilon
-        ):
-            state.last_position_timestamp = now
-        state.last_position_quantity = quantity
-        state.last_avg_cost = context.avg_cost
 
         indicator_events = self._check_indicator_thresholds(
             rule,
@@ -1749,6 +1763,44 @@ class RiskEngine:
                 seconds=self.settings.trailing_cooldown_seconds
             )
         return tuple(events), True
+
+    def _prepare_position_state(
+        self, rule_id: str, context: PositionRiskContext, *, now: datetime
+    ) -> _RuleState:
+        state = self._state.setdefault(rule_id, _RuleState())
+        quantity = context.quantity
+        if math.isclose(quantity, 0.0, abs_tol=self._position_epsilon):
+            state.reset()
+            return state
+
+        sign = 1 if quantity > 0 else -1
+        if sign != state.last_position_sign:
+            state.reset()
+            state.last_position_sign = sign
+            state.last_position_timestamp = now
+        else:
+            if state.last_position_timestamp is None:
+                state.last_position_timestamp = now
+            previous_avg_cost = state.last_avg_cost
+            if (
+                previous_avg_cost is not None
+                and not math.isclose(
+                    context.avg_cost,
+                    previous_avg_cost,
+                    abs_tol=max(self._position_epsilon, 1e-9),
+                )
+            ):
+                state.reset()
+                state.last_position_sign = sign
+                state.last_position_timestamp = now
+
+        if not math.isclose(
+            quantity, state.last_position_quantity, abs_tol=self._position_epsilon
+        ):
+            state.last_position_timestamp = now
+        state.last_position_quantity = quantity
+        state.last_avg_cost = context.avg_cost
+        return state
 
     def _resolve_atr_take_profit_multiplier(self, rule: RiskRule) -> float | None:
         take_profit_offset = rule.take_profit_offset
