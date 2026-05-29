@@ -29,6 +29,7 @@ class _FakeSubscriptionService:
                 sec_type="FUT",
                 enable_ticker=True,
                 enable_bars=True,
+                bar_timeframe="bar_1m",
             ),
             streams={
                 "ticker": {"subscribers": []},
@@ -58,6 +59,7 @@ class _FakeSubscriptionService:
                 "force_restart": force_restart,
                 "enable_ticker": config.enable_ticker,
                 "enable_bars": config.enable_bars,
+                "bar_timeframe": config.bar_timeframe,
             }
         )
         return SubscriptionUpsertResult(subscription_id="MNQ", created_new_stream=False)
@@ -66,7 +68,7 @@ class _FakeSubscriptionService:
         return [self._snapshot]
 
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, object]]:
-        assert subscription_id == "MNQ"
+        assert subscription_id == "MNQ|bar_1m"
         return []
 
     async def get_latest_price(
@@ -188,6 +190,7 @@ def test_subscription_start_is_idempotent_for_existing_streams() -> None:
                 "source": "frontend",
                 "enable_ticker": True,
                 "enable_bars": True,
+                "bar_timeframe": "bar_1m",
             },
         )
 
@@ -210,6 +213,7 @@ def test_subscription_start_honors_force_restart_when_requested() -> None:
                 "source": "5Momentum",
                 "enable_ticker": False,
                 "enable_bars": True,
+                "bar_timeframe": "bar_1m",
                 "force_restart": True,
             },
         )
@@ -217,6 +221,26 @@ def test_subscription_start_honors_force_restart_when_requested() -> None:
     assert response.status_code == 200
     assert len(service.calls) == 1
     assert service.calls[0]["force_restart"] is True
+
+
+def test_subscription_start_rejects_bar_stream_without_timeframe() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "frontend",
+                "source": "frontend",
+                "enable_bars": True,
+            },
+        )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "bar_timeframe must be provided" in response.text
 
 
 def test_subscription_start_prefers_exact_subscription_id_over_symbol_match() -> None:
@@ -289,6 +313,7 @@ def test_subscription_list_extracts_bar_timeframe_from_attachment_metadata() -> 
             symbol="MNQ",
             sec_type="FUT",
             enable_bars=True,
+            bar_timeframe="bar_1m",
         ),
         streams={
             "bars": {

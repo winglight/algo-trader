@@ -114,6 +114,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "stream_watchdog_interval": 5.0,
     "stream_watchdog_timeout": 30.0,
     "stream_watchdog_restart_threshold": 0,
+    "latest_price_max_delay_seconds": 1.0,
     "bootstrap_retry_delay_seconds": 15.0,
     "service_self_restart_enabled": False,
     "service_self_restart_cooldown_seconds": 300.0,
@@ -190,6 +191,7 @@ def _load_market_data_env_defaults() -> Mapping[str, str]:
         "MARKET_DATA_STREAM_WATCHDOG_INTERVAL": "5.0",
         "MARKET_DATA_STREAM_WATCHDOG_TIMEOUT": "30.0",
         "MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD": "0",
+        "MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS": "1.0",
         "MARKET_DATA_SERVICE_SELF_RESTART_ENABLED": "false",
         "MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS": "300.0",
         "MARKET_DATA_SERVICE_SELF_RESTART_URL": "",
@@ -681,6 +683,10 @@ def _resolve_market_data_service_settings(
         env.get("MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD"),
         default=int(defaults.get("stream_watchdog_restart_threshold", 6)),
     )
+    latest_price_max_delay_seconds = _coerce_float(
+        env.get("MARKET_DATA_LATEST_PRICE_MAX_DELAY_SECONDS"),
+        default=float(defaults.get("latest_price_max_delay_seconds", 1.0)),
+    )
     bootstrap_retry_delay_seconds = _coerce_float(
         env.get("MARKET_DATA_BOOTSTRAP_RETRY_DELAY_SECONDS"),
         default=float(defaults.get("bootstrap_retry_delay_seconds", 15.0)),
@@ -871,6 +877,7 @@ def _resolve_market_data_service_settings(
         "stream_watchdog_interval": stream_watchdog_interval,
         "stream_watchdog_timeout": stream_watchdog_timeout,
         "stream_watchdog_restart_threshold": stream_watchdog_restart_threshold,
+        "latest_price_max_delay_seconds": latest_price_max_delay_seconds,
         "bootstrap_retry_delay_seconds": bootstrap_retry_delay_seconds,
         "service_self_restart_enabled": service_self_restart_enabled,
         "service_self_restart_cooldown_seconds": service_self_restart_cooldown_seconds,
@@ -1303,6 +1310,11 @@ class MarketDataServiceSettings:
             _market_data_service_defaults().get("stream_watchdog_restart_threshold", 6)
         )
     )
+    latest_price_max_delay_seconds: float = field(
+        default_factory=lambda: float(
+            _market_data_service_defaults().get("latest_price_max_delay_seconds", 1.0)
+        )
+    )
     bootstrap_retry_delay_seconds: float = field(
         default_factory=lambda: float(
             _market_data_service_defaults().get("bootstrap_retry_delay_seconds", 15.0)
@@ -1530,10 +1542,18 @@ class MarketDataSubscription:
             self.exchange = self.exchange.upper()
         if self.currency:
             self.currency = self.currency.upper()
-        if self.bar_timeframe:
-            normalized_timeframe = _coerce_supported_bar_timeframe(self.bar_timeframe)
+        metadata = self.metadata if isinstance(self.metadata, Mapping) else {}
+        timeframe_hint = self.bar_timeframe
+        if not timeframe_hint:
+            raw_metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
+            if isinstance(raw_metadata_timeframe, str) and raw_metadata_timeframe.strip():
+                timeframe_hint = raw_metadata_timeframe
+        if self.enable_bars and not timeframe_hint:
+            raise ValueError("bar_timeframe must be provided when enable_bars=True")
+        if timeframe_hint:
+            normalized_timeframe = _coerce_supported_bar_timeframe(timeframe_hint)
             if not normalized_timeframe:
-                raise ValueError(f"Unsupported bar timeframe: {self.bar_timeframe}")
+                raise ValueError(f"Unsupported bar timeframe: {timeframe_hint}")
             self.bar_timeframe = normalized_timeframe
 
     @property
@@ -1544,7 +1564,7 @@ class MarketDataSubscription:
                 timeframe = _normalise_bar_timeframe(self.bar_timeframe)
             except Exception:
                 timeframe = None
-            if timeframe and timeframe != "bar_1m":
+            if timeframe:
                 return f"{base}|{timeframe}"
         return base
 
@@ -1702,9 +1722,13 @@ class MarketDataSubscription:
         metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
         if isinstance(metadata_timeframe, str):
             try:
-                return _coerce_supported_bar_timeframe(metadata_timeframe) or "bar_1m"
+                normalized = _coerce_supported_bar_timeframe(metadata_timeframe)
+                if normalized:
+                    return normalized
             except ValueError:
                 pass
+        if self.enable_bars:
+            raise ValueError("bar_timeframe must be explicit for bar subscriptions")
         return "bar_1m"
 
 

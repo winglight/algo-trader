@@ -19,6 +19,7 @@ async def test_get_latest_ticker_by_symbol_ignores_bar_only_subscription() -> No
         sec_type="FUT",
         exchange="CME",
         enable_ticker=True,
+        enable_latest_price=True,
         enable_dom=False,
         enable_bars=False,
     )
@@ -40,7 +41,7 @@ async def test_get_latest_ticker_by_symbol_ignores_bar_only_subscription() -> No
     service._passive_configs[bar_config.subscription_id] = _PassiveSubscriptionRecord(
         config=bar_config
     )
-    service._latest_price[ticker_config.subscription_id] = {
+    service._latest_ticker[ticker_config.subscription_id] = {
         "symbol": "MNQ",
         "subscription_id": ticker_config.subscription_id,
         "last": 123.45,

@@ -79,6 +79,9 @@ _FUTURE_EXCHANGE_FALLBACKS: dict[str, tuple[str, ...]] = dict(FUTURE_EXCHANGE_FA
 _FUTURE_SYMBOL_CODE_PATTERN = FUTURE_SYMBOL_CODE_PATTERN
 _DEFAULT_OWNER_ID = "__default__"
 _RECOVERY_STATE_PATH = Path("logs/market_data_service.recovery_state.json")
+_SYSTEM_NOTIFICATION_REDIS_KEY = "notifications:system"
+_SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
+_SYSTEM_NOTIFICATION_MAX_SIZE = 500
 
 
 @dataclass(slots=True)
@@ -730,6 +733,35 @@ def _build_latest_price_payload(
         "metadata": metadata_dict,
     }
     return result
+
+
+def _latest_price_latency_snapshot(
+    payload: Mapping[str, Any] | None,
+    *,
+    now: datetime,
+) -> dict[str, Any]:
+    if not isinstance(payload, Mapping):
+        return {
+            "observed_at": None,
+            "source_timestamp": None,
+            "freshness_seconds": None,
+            "source_lag_seconds": None,
+        }
+
+    observed_at = _parse_iso_timestamp(payload.get("observed_at"))
+    source_timestamp = _parse_iso_timestamp(payload.get("timestamp"))
+    freshness_seconds = (
+        max(0.0, (now - observed_at).total_seconds()) if observed_at is not None else None
+    )
+    source_lag_seconds = None
+    if observed_at is not None and source_timestamp is not None:
+        source_lag_seconds = max(0.0, (observed_at - source_timestamp).total_seconds())
+    return {
+        "observed_at": _serialize_datetime(observed_at),
+        "source_timestamp": _serialize_datetime(source_timestamp),
+        "freshness_seconds": round(freshness_seconds, 3) if freshness_seconds is not None else None,
+        "source_lag_seconds": round(source_lag_seconds, 3) if source_lag_seconds is not None else None,
+    }
 
 
 def _normalise_error_text(value: Any) -> str:
@@ -2279,6 +2311,7 @@ class MarketDataService:
         self._stream_restart_marks: dict[str, dict[str, datetime]] = {}
         self._service_restart_lock = asyncio.Lock()
         self._last_service_restart_at: float | None = None
+        self._last_recovery_notification_at: dict[str, datetime] = {}
         self._live_request_locks: dict[_LiveRequestKey, asyncio.Lock] = {}
         self._live_request_claims: dict[_LiveRequestKey, _LiveRequestClaim] = {}
         self._recovery_state_lock = asyncio.Lock()
@@ -3475,6 +3508,7 @@ class MarketDataService:
             config=config,
             is_active=is_active,
             symbol=symbol,
+            timeframe=timeframe,
             sec_type=sec_type,
             exchange=exchange,
             currency=currency,
@@ -3698,6 +3732,11 @@ class MarketDataService:
                 subscription_id: dict(streams)
                 for subscription_id, streams in self._stream_restart_marks.items()
             }
+            now = datetime.now(UTC)
+            latest_price_snapshot = {
+                subscription_id: dict(payload)
+                for subscription_id, payload in self._latest_price.items()
+            }
             for handle in self._subscriptions.values():
                 config_copy = replace(handle.config)
                 owners: dict[str, dict[str, Any]] = {}
@@ -3737,6 +3776,13 @@ class MarketDataService:
                             )
                         ),
                     }
+                    if stream_key == "latest_price":
+                        stream_payload["diagnostics"].update(
+                            _latest_price_latency_snapshot(
+                                latest_price_snapshot.get(config_copy.subscription_id),
+                                now=now,
+                            )
+                        )
                 for owner_id, state in raw_owners.items():
                     attachments: list[dict[str, Any]] = []
                     for attachment in state._references:
@@ -3848,6 +3894,10 @@ class MarketDataService:
                 subscription_id: dict(streams)
                 for subscription_id, streams in self._stream_push_marks.items()
             }
+            latest_price_snapshot = {
+                subscription_id: dict(payload)
+                for subscription_id, payload in self._latest_price.items()
+            }
 
         now = datetime.now(UTC)
         stale_streams: list[dict[str, Any]] = []
@@ -3896,6 +3946,16 @@ class MarketDataService:
                         "stream": stream,
                         "timeout_seconds": stream_timeout_seconds,
                         "staleness_seconds": round(staleness_seconds or 0.0, 3),
+                        **(
+                            self._latest_price_staleness_reason(
+                                handle=handle,
+                                latest_price_payload=latest_price_snapshot.get(subscription_id),
+                                staleness_seconds=staleness_seconds,
+                                now=now,
+                            )
+                            if stream == "latest_price"
+                            else {}
+                        ),
                     }
                 )
 
@@ -4777,6 +4837,7 @@ class MarketDataService:
         config: MarketDataSubscription | None,
         is_active: bool,
         symbol: str,
+        timeframe: str | None,
         sec_type: str | None,
         exchange: str | None,
         currency: str | None,
@@ -4791,6 +4852,7 @@ class MarketDataService:
             enable_bars=True,
             enable_dom=False,
             enable_ticker=False,
+            bar_timeframe=timeframe,
             keep_up_to_date=False,
         )
         contract = await self._resolve_contract(snapshot_config)
@@ -6597,17 +6659,34 @@ class MarketDataService:
     async def _stream_activity_watchdog(self) -> None:
         interval = float(getattr(self.settings, "stream_watchdog_interval", 5.0) or 5.0)
         timeout = float(getattr(self.settings, "stream_watchdog_timeout", 30.0) or 30.0)
-        interval = max(interval, 1.0)
+        interval = max(interval, 0.25)
         timeout = max(timeout, 1.0)
         try:
             while True:
-                await asyncio.sleep(interval)
+                await asyncio.sleep(self._watchdog_sleep_interval(interval))
                 await self._check_stream_activity(timeout_seconds=timeout)
                 await self._cleanup_passive_records()
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - defensive monitoring
             LOGGER.exception("Stream activity watchdog encountered an error")
+
+    def _watchdog_sleep_interval(self, default_interval: float) -> float:
+        interval = max(default_interval, 0.25)
+        latest_price_target = max(
+            0.25,
+            float(getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0)
+            / 2.0,
+        )
+        if not self._has_active_latest_price_streams():
+            return interval
+        return min(interval, latest_price_target)
+
+    def _has_active_latest_price_streams(self) -> bool:
+        for owners in self._subscription_owners.values():
+            if any(bool(getattr(state, "latest_price", 0)) for state in owners.values()):
+                return True
+        return False
 
     async def _cleanup_passive_records(self) -> None:
         ttl = getattr(self.settings, "passive_config_ttl_seconds", 0.0) or 0.0
@@ -6664,6 +6743,10 @@ class MarketDataService:
                 subscription_id: dict(streams)
                 for subscription_id, streams in self._stream_push_marks.items()
             }
+            latest_price_snapshot = {
+                subscription_id: dict(payload)
+                for subscription_id, payload in self._latest_price.items()
+            }
 
         for handle in handles:
             subscription_id = handle.config.subscription_id
@@ -6697,6 +6780,26 @@ class MarketDataService:
                 else:
                     stale = last_push < cutoff
                 if stale:
+                    if stream == "latest_price":
+                        latest_price_details = self._latest_price_staleness_reason(
+                            handle=handle,
+                            latest_price_payload=latest_price_snapshot.get(subscription_id),
+                            staleness_seconds=(
+                                round(max(0.0, (datetime.now(UTC) - last_push).total_seconds()), 3)
+                                if last_push is not None
+                                else None
+                            ),
+                            now=datetime.now(UTC),
+                        )
+                        LOGGER.warning(
+                            "market.latest_price.stale",
+                            extra={
+                                "event": "market.latest_price.stale",
+                                "subscription_id": subscription_id,
+                                "symbol": handle.config.symbol,
+                                **latest_price_details,
+                            },
+                        )
                     await self._restart_stream(handle, stream)
 
     async def _watchdog_can_restart_streams(self) -> bool:
@@ -6716,6 +6819,11 @@ class MarketDataService:
         default_timeout_seconds: float,
     ) -> float:
         timeout_seconds = max(float(default_timeout_seconds), 1.0)
+        if stream == "latest_price":
+            latest_price_timeout = float(
+                getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0
+            )
+            return max(0.5, min(timeout_seconds, latest_price_timeout))
         if stream != "bars":
             return timeout_seconds
         try:
@@ -6726,6 +6834,46 @@ class MarketDataService:
         if interval_seconds <= 0.0:
             return timeout_seconds
         return max(timeout_seconds, interval_seconds * 2.0)
+
+    def _latest_price_staleness_reason(
+        self,
+        *,
+        handle: _SubscriptionHandle,
+        latest_price_payload: Mapping[str, Any] | None,
+        staleness_seconds: float | None,
+        now: datetime,
+    ) -> dict[str, Any]:
+        reason = "stream_stalled"
+        if self._competing_live_session_snapshot() is not None:
+            reason = "ib_competing_live_session"
+        else:
+            started_at = handle.stream_started_at("latest_price")
+            if started_at is None:
+                started_at = handle.stream_started_at("ticker")
+            if started_at is not None:
+                active_seconds = max(0.0, monotonic() - started_at)
+                if active_seconds <= max(
+                    5.0,
+                    float(getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0)
+                    * 3.0,
+                ):
+                    reason = "market_data_stream_warming"
+            latency = _latest_price_latency_snapshot(latest_price_payload, now=now)
+            source_lag_seconds = latency.get("source_lag_seconds")
+            freshness_seconds = latency.get("freshness_seconds")
+            if isinstance(source_lag_seconds, (int, float)) and source_lag_seconds > 1.0:
+                reason = "upstream_or_network_lag"
+            if (
+                isinstance(source_lag_seconds, (int, float))
+                and isinstance(freshness_seconds, (int, float))
+                and freshness_seconds <= 1.0
+                and source_lag_seconds > freshness_seconds
+            ):
+                reason = "upstream_or_network_lag"
+        details = _latest_price_latency_snapshot(latest_price_payload, now=now)
+        details["reason"] = reason
+        details["staleness_seconds"] = round(staleness_seconds, 3) if staleness_seconds is not None else None
+        return details
 
     def _active_streams_for_handle(
         self,
@@ -6831,6 +6979,83 @@ class MarketDataService:
                 "error": str(exc),
             },
             reconnect_client=True,
+        )
+
+    async def _emit_system_notification(
+        self,
+        *,
+        title: str,
+        message: str,
+        level: str = "error",
+        metadata: Mapping[str, Any] | None = None,
+        dedupe_key: str | None = None,
+    ) -> None:
+        if self._redis_manager is None:
+            return
+        now = datetime.now(UTC)
+        if dedupe_key:
+            cooldown = timedelta(
+                seconds=max(
+                    30.0,
+                    float(getattr(self.settings, "ib_healthcheck_alert_cooldown_seconds", 3600.0) or 3600.0),
+                )
+            )
+            last_sent_at = self._last_recovery_notification_at.get(dedupe_key)
+            if last_sent_at is not None and now - last_sent_at < cooldown:
+                return
+        payload = {
+            "id": f"sys:market-data-{int(now.timestamp() * 1000)}-{random.randint(1000, 9999)}",
+            "message": message,
+            "level": level,
+            "category": "system",
+            "title": title,
+            "created_at": now.isoformat(),
+            "read": False,
+            "read_at": None,
+            "metadata": dict(metadata or {}),
+        }
+        try:
+            client = await self._redis_manager.get_client()
+            pipe = client.pipeline()
+            pipe.lpush(_SYSTEM_NOTIFICATION_REDIS_KEY, json.dumps(payload, ensure_ascii=False))
+            pipe.ltrim(_SYSTEM_NOTIFICATION_REDIS_KEY, 0, _SYSTEM_NOTIFICATION_MAX_SIZE - 1)
+            pipe.expire(_SYSTEM_NOTIFICATION_REDIS_KEY, _SYSTEM_NOTIFICATION_TTL_SECONDS)
+            await pipe.execute()
+            if dedupe_key:
+                self._last_recovery_notification_at[dedupe_key] = now
+        except Exception:
+            LOGGER.warning("Failed to emit system notification", exc_info=True)
+
+    async def _notify_recovery_escalation(
+        self,
+        *,
+        action: str,
+        reason: str,
+        details: Mapping[str, Any] | None = None,
+    ) -> None:
+        subscription_id = _normalise_string(details.get("subscription_id")) if isinstance(details, Mapping) else None
+        stream = _normalise_string(details.get("stream")) if isinstance(details, Mapping) else None
+        symbol = _normalise_string(details.get("symbol")) if isinstance(details, Mapping) else None
+        message_parts = [
+            f"Market data auto-recovery escalated to {action}",
+            f"reason={reason}",
+        ]
+        if symbol:
+            message_parts.append(f"symbol={symbol}")
+        if stream:
+            message_parts.append(f"stream={stream}")
+        title = "Market Data Recovery Escalated"
+        dedupe_key = f"{action}:{reason}:{subscription_id or symbol or stream or 'global'}"
+        await self._emit_system_notification(
+            title=title,
+            message=", ".join(message_parts),
+            metadata={
+                "service": "market_data",
+                "action": action,
+                "reason": reason,
+                **(dict(details) if isinstance(details, Mapping) else {}),
+            },
+            dedupe_key=dedupe_key,
         )
 
     async def _request_service_restart(
@@ -6971,6 +7196,11 @@ class MarketDataService:
             if succeeded:
                 self._last_service_restart_at = now
                 LOGGER.error("market.service.restart_triggered", extra=payload)
+                await self._notify_recovery_escalation(
+                    action="service_restart",
+                    reason=reason,
+                    details=details,
+                )
                 return True
 
             LOGGER.error("market.service.restart_failed", extra=payload)
@@ -6998,13 +7228,10 @@ class MarketDataService:
 
         try:
             if restart_url:
-                result = await invoke_runtime_action(
+                result = await self._invoke_ib_restart(
                     restart_url,
+                    reason=reason,
                     timeout=timeout,
-                    payload={
-                        "reason": reason,
-                        "source": "market-data:auto-recovery",
-                    },
                 )
             elif docker_container:
                 controller = DockerRuntimeController(host=docker_host, timeout=timeout)
@@ -7030,7 +7257,6 @@ class MarketDataService:
             LOGGER.error("ib.healthcheck.restart_failed", extra=payload)
             return False
 
-        await self._record_ib_restart_attempt(reason=reason)
         payload = {
             "event": "ib.healthcheck.restart_triggered",
             "reason": reason,
@@ -7043,6 +7269,11 @@ class MarketDataService:
         if details:
             payload["details"] = dict(details)
         LOGGER.info("ib.healthcheck.restart_triggered", extra=payload)
+        await self._notify_recovery_escalation(
+            action="ib_restart",
+            reason=reason,
+            details=details,
+        )
 
         if not reconnect_client:
             return True
@@ -7060,6 +7291,25 @@ class MarketDataService:
             )
             return False
         return True
+
+    async def _invoke_ib_restart(
+        self,
+        url: str,
+        *,
+        reason: str = "ib_market_data_recovery",
+        timeout: float | None = None,
+    ) -> Mapping[str, Any]:
+        result = await invoke_runtime_action(
+            url,
+            timeout=max(1.0, float(timeout or self.settings.ib_restart_timeout_seconds)),
+            payload={
+                "reason": reason,
+                "source": "market-data:auto-recovery",
+            },
+        )
+        if result.get("succeeded"):
+            await self._record_ib_restart_attempt(reason=reason)
+        return result
 
     async def _restart_stream(self, handle: _SubscriptionHandle, stream: str) -> None:
         subscription_id = handle.config.subscription_id
@@ -7089,6 +7339,7 @@ class MarketDataService:
                     reason="stream_restart_exhausted_competing_session",
                     details={
                         "subscription_id": subscription_id,
+                        "symbol": handle.config.symbol,
                         "stream": stream,
                         "attempts": attempt_number,
                         "competing_symbol": competing_session.get("symbol"),
@@ -7100,6 +7351,7 @@ class MarketDataService:
                 reason="stream_restart_exhausted",
                 details={
                     "subscription_id": subscription_id,
+                    "symbol": handle.config.symbol,
                     "stream": stream,
                     "attempts": attempt_number,
                 },
@@ -7755,7 +8007,7 @@ def _config_matches(
     if local_symbol is not None and (config.local_symbol.upper() if config.local_symbol else None) != local_symbol:
         return False
     if timeframe is not None:
-        config_timeframe = _coerce_supported_bar_timeframe(config.bar_timeframe) or "bar_1m"
+        config_timeframe = _coerce_supported_bar_timeframe(config.bar_timeframe)
         if config_timeframe != timeframe:
             return False
     return True

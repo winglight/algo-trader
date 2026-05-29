@@ -451,14 +451,14 @@ async def test_upsert_subscription_does_not_block_on_bar_bootstrap(monkeypatch) 
 
     result = await asyncio.wait_for(service.upsert_subscription(config), timeout=0.2)
 
-    assert result.subscription_id == "MES"
+    assert result.subscription_id == "MES|bar_1m"
     assert result.created_new_stream is True
     await asyncio.wait_for(bootstrap_started.wait(), timeout=0.2)
-    assert "MES" in service._bootstrap_tasks
+    assert "MES|bar_1m" in service._bootstrap_tasks
 
     release_bootstrap.set()
-    await asyncio.wait_for(service._bootstrap_tasks["MES"], timeout=0.2)
-    assert "MES" not in service._bootstrap_tasks
+    await asyncio.wait_for(service._bootstrap_tasks["MES|bar_1m"], timeout=0.2)
+    assert "MES|bar_1m" not in service._bootstrap_tasks
     await service.shutdown()
 
 
@@ -494,7 +494,7 @@ async def test_upsert_subscription_starts_live_bars_immediately(monkeypatch) -> 
 
     result = await asyncio.wait_for(service.upsert_subscription(config), timeout=0.2)
 
-    assert result.subscription_id == "MES"
+    assert result.subscription_id == "MES|bar_1m"
     assert result.created_new_stream is True
     assert start_bars_values == [True]
 
@@ -586,6 +586,13 @@ async def test_list_active_exposes_stream_restart_diagnostics() -> None:
     service._stream_restart_marks[subscription_id] = {
         "latest_price": datetime.now(timezone.utc) - timedelta(seconds=10)
     }
+    service._latest_price[subscription_id] = {
+        "subscription_id": subscription_id,
+        "symbol": "MNQ",
+        "observed_at": (datetime.now(timezone.utc) - timedelta(seconds=0.4)).isoformat(),
+        "timestamp": (datetime.now(timezone.utc) - timedelta(seconds=1.8)).isoformat(),
+        "price": 21001.25,
+    }
 
     snapshots = await service.list_active()
 
@@ -594,6 +601,8 @@ async def test_list_active_exposes_stream_restart_diagnostics() -> None:
     assert diagnostics["restart_count"] == 2
     assert diagnostics["pending_restart_attempts"] == 1
     assert diagnostics["last_restarted_at"] is not None
+    assert diagnostics["freshness_seconds"] is not None
+    assert diagnostics["source_lag_seconds"] is not None
 
 
 def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_source() -> None:
@@ -796,6 +805,7 @@ async def test_restart_bar_stream_requeues_bootstrap(monkeypatch) -> None:
         enable_dom=False,
         enable_bars=True,
         enable_ticker=False,
+        bar_timeframe="bar_1m",
     )
     stop_bar = AsyncMock()
     ensure_bootstrap = Mock()
@@ -955,7 +965,9 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
 
     request_restart.assert_not_awaited()
     invoke_ib_restart.assert_awaited_once_with(
-        "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart"
+        "http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        reason="ib_market_data_recovery",
+        timeout=10.0,
     )
 
 
@@ -994,6 +1006,77 @@ async def test_request_service_restart_timeout_still_persists_pending_escalation
     assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
     assert payload["service_restart_pending_escalation"] is True
     assert await service._has_recent_service_restart_attempt() is True
+
+
+@pytest.mark.asyncio
+async def test_request_service_restart_emits_system_notification(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    pushes: list[tuple[str, str]] = []
+
+    class _FakePipeline:
+        def lpush(self, key, payload):
+            pushes.append((key, payload))
+            return self
+
+        def ltrim(self, *_args, **_kwargs):
+            return self
+
+        def expire(self, *_args, **_kwargs):
+            return self
+
+        async def execute(self):
+            return True
+
+    class _FakeRedisClient:
+        def pipeline(self):
+            return _FakePipeline()
+
+    class _FakeRedisManager:
+        async def get_client(self):
+            return _FakeRedisClient()
+
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+        ),
+        redis_manager=_FakeRedisManager(),
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+
+    class _FakeResponse:
+        status_code = 202
+        text = '{"status":"accepted"}'
+
+    class _FakeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json):
+            assert url == "http://backend:8000/services/market-data/restart"
+            assert json["reason"] == "stream_restart_exhausted"
+            return _FakeResponse()
+
+    monkeypatch.setattr("src.market_data.service.httpx.AsyncClient", lambda **_: _FakeClient())
+
+    restarted = await service._request_service_restart(
+        reason="stream_restart_exhausted",
+        details={"subscription_id": "MNQ", "symbol": "MNQ", "stream": "latest_price", "attempts": 3},
+    )
+
+    assert restarted is True
+    assert pushes
+    key, payload = pushes[0]
+    assert key == "notifications:system"
+    notification = json.loads(payload)
+    assert notification["title"] == "Market Data Recovery Escalated"
+    assert notification["metadata"]["action"] == "service_restart"
+    assert notification["metadata"]["stream"] == "latest_price"
 
 
 @pytest.mark.asyncio
