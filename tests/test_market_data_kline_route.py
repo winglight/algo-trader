@@ -51,7 +51,7 @@ class _QueryService:
 
 
 class _Subscription:
-    subscription_id = "MNQ"
+    subscription_id = "MNQ|bar_1m"
 
     @staticmethod
     def resolved_bar_timeframe(_settings: object) -> str:
@@ -61,12 +61,15 @@ class _Subscription:
 class _MarketService:
     settings = object()
 
-    async def resolve_active_subscription(self, symbol: str) -> _Subscription:
+    async def resolve_active_subscription(
+        self, symbol: str, *, timeframe: str | None = None
+    ) -> _Subscription:
         assert symbol == "MNQ"
+        assert timeframe == "bar_1m"
         return _Subscription()
 
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, object]]:
-        assert subscription_id == "MNQ"
+        assert subscription_id == "MNQ|bar_1m"
         return [
             {
                 "symbol": "MNQ",
@@ -91,7 +94,7 @@ class _MarketService:
     async def get_latest_bar(
         self, subscription_id: str, *, force_refresh: bool = False
     ) -> dict[str, object]:
-        assert subscription_id == "MNQ"
+        assert subscription_id == "MNQ|bar_1m"
         assert force_refresh is False
         return {
             "symbol": "MNQ",
@@ -130,5 +133,5 @@ async def test_get_kline_merges_live_bar_cache_with_disk_history() -> None:
 
     timestamps = [item["timestamp"] for item in payload["items"]]
     assert timestamps[-1] == "2026-03-09T06:28:00+00:00"
-    assert len(timestamps) == 5
+    assert len(timestamps) == 6
     assert payload["end"] == end.isoformat()

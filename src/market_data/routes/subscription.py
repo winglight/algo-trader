@@ -759,14 +759,20 @@ async def start_subscription(
         last_result: SubscriptionUpsertResult | None = None
 
         for index, stream in enumerate(requested_streams):
-            config = _build_stream_config(
-                stream,
-                symbol=symbol_key,
-                sec_type=sec_type_value,
-                exchange=exchange_value,
-                payload=payload,
-                metadata=metadata,
-            )
+            try:
+                config = _build_stream_config(
+                    stream,
+                    symbol=symbol_key,
+                    sec_type=sec_type_value,
+                    exchange=exchange_value,
+                    payload=payload,
+                    metadata=metadata,
+                )
+            except ValueError as exc:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(exc),
+                ) from exc
             owner_token = _compose_owner_token(owner_id, source, stream)
             try:
                 try:
