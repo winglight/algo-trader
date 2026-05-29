@@ -57,6 +57,7 @@ import {
   fetchStudioSimulationTemplates,
   fetchSpecDeployments,
   fetchSpecSummary,
+  fetchSpecTemplates,
   fetchStageJob,
   fetchWorkflowDetail,
   fetchWorkflowVersionDetail,
@@ -66,6 +67,7 @@ import {
   fetchWorkflowRunNodes,
   fetchWorkflows,
   importPreset,
+  previewEffectiveRuntime,
   resolveWorkflowBindings,
   runWorkflowAsync,
   saveWorkflow,
@@ -73,6 +75,7 @@ import {
   startStageJob,
   updatePreset,
   validatePreset,
+  validateRiskEeSpec,
   validateWorkflow,
   type StudioArtifactChartResponse,
   type StudioArtifactPageResponse,
@@ -92,8 +95,11 @@ import {
   type StudioCompatibilityCheckResponse,
   type StudioSubscriptionTargetDefinition,
   type StudioRuntimeSummaryResponse,
+  type StudioRiskEEValidateResponse,
   type StudioSpecDeploymentRecord,
+  type StudioEffectiveRuntimePreviewResponse,
   type StudioSimulationTemplate,
+  type StudioSpecTemplateListResponse,
   type StudioSpecSummaryResponse,
   type StudioStageJobStatusResponse,
   type StudioWorkflowBindingResolutionResponse,
@@ -205,6 +211,197 @@ const summarizeValue = (value: unknown): string => {
 const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
 const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
 const formatYaml = (value: unknown): string => dumpYaml(value ?? {}, { noRefs: true, lineWidth: 120 });
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const asArray = (value: unknown): Array<Record<string, unknown>> =>
+  Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item))) : [];
+
+const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> | null => {
+  const strategySpec = asRecord(spec.strategyEESpec);
+  const layers = asRecord(strategySpec.layers);
+  return asArray(layers[layer]).find((rule) => rule.ruleId === ruleId) ?? null;
+};
+
+const updateRuntimeRuleParams = (
+  spec: Record<string, unknown>,
+  layer: 'risk' | 'profit' | 'state',
+  ruleId: string,
+  nextParams: Record<string, unknown>
+): Record<string, unknown> => {
+  const strategySpec = asRecord(spec.strategyEESpec);
+  const layers = asRecord(strategySpec.layers);
+  const currentRules = asArray(layers[layer]);
+  const nextRules = currentRules.map((rule) =>
+    rule.ruleId === ruleId
+      ? { ...rule, params: { ...asRecord(rule.params), ...nextParams } }
+      : rule
+  );
+  return {
+    ...spec,
+    strategyEESpec: {
+      ...strategySpec,
+      layers: {
+        ...layers,
+        [layer]: nextRules
+      }
+    }
+  };
+};
+
+const parseSpecEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
+  const parsed = format === 'yaml' ? loadYaml(value) : JSON.parse(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('SPEC editor input must be an object');
+  }
+  return parsed as Record<string, unknown>;
+};
+
+const countRuntimeRules = (spec: Record<string, unknown>, group: string): number => asArray(asRecord(spec.rules)[group]).length;
+
+const findRiskRuleParams = (spec: Record<string, unknown>, group: string, type: string): Record<string, unknown> => {
+  const rule = asArray(asRecord(spec.rules)[group]).find((item) => item.type === type || String(item.ruleId ?? '').startsWith(type));
+  return asRecord(rule?.params);
+};
+
+const updateRiskRuleParams = (
+  spec: Record<string, unknown>,
+  group: string,
+  type: string,
+  nextParams: Record<string, unknown>
+): Record<string, unknown> => {
+  const rules = asRecord(spec.rules);
+  const currentRules = asArray(rules[group]);
+  return {
+    ...spec,
+    rules: {
+      ...rules,
+      [group]: currentRules.map((rule) =>
+        rule.type === type || String(rule.ruleId ?? '').startsWith(type)
+          ? { ...rule, params: { ...asRecord(rule.params), ...nextParams } }
+          : rule
+      )
+    }
+  };
+};
+
+const buildEeSpecFromTemplate = (
+  template: Record<string, unknown>,
+  currentSpec: Record<string, unknown>,
+  workflow?: StudioWorkflowDefinition | null
+): Record<string, unknown> => {
+  const templateId = String(template.templateId ?? template.template_id ?? '');
+  if (templateId === 'ee_template.legacy_asset_compatibility') {
+    return {
+      schemaVersion: 'ee.v2',
+      eeSpecId: 'ee.legacy_asset_compatibility',
+      enabled: true,
+      mode: 'strategy_first',
+      strategyEESpec: null,
+      legacyAssetEESpec: {
+        schemaVersion: 'legacy_asset_ee.v1',
+        scope: 'asset',
+        compatibilityMode: true,
+        source: 'local_simulation_service',
+        supportedModes: ['fixed_rr', 'atr', 'trail_atr'],
+        activation: { onlyWhenStrategyEEMissing: true }
+      },
+      fallbackPolicy: {
+        whenStrategyEEMissing: 'use_legacy_asset_ee',
+        whenSameSymbolConflicts: 'strategy_overrides_asset',
+        whenRuleUnsupported: 'reject_spec',
+        emitAuditEvent: true
+      }
+    };
+  }
+  const params = asRecord(template.params);
+  const timeframe = String(params.timeframe ?? workflow?.executionProfile.timeframe ?? '5m');
+  const rules = asArray(template.rules).length ? [] : (Array.isArray(template.rules) ? template.rules.map(String) : []);
+  const hasRule = (ruleId: string) => rules.includes(ruleId);
+  const nextSpec = cloneJson(currentSpec);
+  const strategySpec = asRecord(nextSpec.strategyEESpec);
+  const riskRules: Array<Record<string, unknown>> = [
+    {
+      ruleId: hasRule('hard_stop.atr_multiple') ? 'hard_stop.atr_multiple' : 'hard_stop.fixed_points',
+      layer: 'risk',
+      type: 'hardStop',
+      enabled: true,
+      params: hasRule('hard_stop.atr_multiple')
+        ? { mode: 'atr_multiple', value: Number(params.hardStopAtr ?? 2), atrPeriod: Number(params.atrPeriod ?? 14), unit: 'atr', orderType: 'stop_market' }
+        : { mode: 'fixed_points', value: Number(params.hardStopPoints ?? 10), unit: 'points', orderType: 'stop_market' }
+    }
+  ];
+  if (hasRule('time_stop.not_profitable')) {
+    riskRules.push({
+      ruleId: 'time_stop.not_profitable',
+      layer: 'risk',
+      type: 'timeStop',
+      enabled: true,
+      params: { maxHoldingBars: Number(params.maxHoldingBars ?? 8), onlyWhenNotProfitable: true, action: 'exit_position' }
+    });
+  }
+  if (hasRule('max_unrealized_loss.points')) {
+    riskRules.push({
+      ruleId: 'max_unrealized_loss.points',
+      layer: 'risk',
+      type: 'maxUnrealizedLoss',
+      enabled: true,
+      params: { value: Number(params.maxLossPoints ?? 30), unit: 'points', action: 'exit_position' }
+    });
+  }
+  const profitRules: Array<Record<string, unknown>> = [
+    hasRule('partial_take_profit.rr_ladder')
+      ? {
+          ruleId: 'partial_take_profit.rr_ladder',
+          layer: 'profit',
+          type: 'partialTakeProfit',
+          enabled: true,
+          params: { levels: params.partialLevels ?? [{ atRR: 1.25, closePercent: 0.33 }], onceOnly: true }
+        }
+      : {
+          ruleId: 'take_profit.rr',
+          layer: 'profit',
+          type: 'takeProfit',
+          enabled: true,
+          params: { mode: 'risk_reward', rr: Number(params.takeProfitRR ?? 2), action: 'exit_position', orderType: 'limit' }
+        }
+  ];
+  if (hasRule('break_even.after_rr')) {
+    profitRules.push({
+      ruleId: 'break_even.after_rr',
+      layer: 'profit',
+      type: 'breakEven',
+      enabled: true,
+      params: { activateAtRR: Number(params.breakEvenAtRR ?? 1), offset: 0, unit: 'points', onceOnly: true }
+    });
+  }
+  if (hasRule('trailing_stop.atr')) {
+    profitRules.push({
+      ruleId: 'trailing_stop.atr',
+      layer: 'profit',
+      type: 'trailingStop',
+      enabled: true,
+      params: { activateAtRR: Number(params.trailActivateAtRR ?? 1.5), atrMultiple: Number(params.trailAtr ?? 2), monotonic: true }
+    });
+  }
+  return {
+    ...nextSpec,
+    eeSpecId: templateId ? `ee.${templateId.replace(/^ee_template\./, '')}` : nextSpec.eeSpecId,
+    strategyEESpec: {
+      ...strategySpec,
+      templateId: templateId || strategySpec.templateId,
+      runtime: { ...asRecord(strategySpec.runtime), timeframe },
+      layers: { risk: riskRules, profit: profitRules, state: asArray(asRecord(strategySpec.layers).state) },
+      arbitration: {
+        decisionPolicy: 'highest_priority',
+        profitLayerMayOnlyTightenRisk: true,
+        oneCloseActionPerEvaluation: true
+      },
+      telemetry: { emitDecisionTrace: true, emitStateSnapshot: true }
+    }
+  };
+};
 
 const getWorkflowPresetId = (workflow?: StudioWorkflowDefinition | null): string | null => {
   const originPresetId = workflow?.origin?.presetId;
@@ -437,26 +634,93 @@ const subscriptionDisplayLabel = (subscription: StudioSubscriptionTargetDefiniti
     : `${subscription.symbol}:${subscription.stream}`;
 
 const DEFAULT_RISK_SPEC = {
-  id: 'risk_spec.default',
-  type: 'NON_OPTION_RISK_SPEC',
-  maxRiskPerTrade: 100,
-  maxOpenPositions: 1,
-  maxDailyLoss: 500,
-  maxTradesPerDay: 5
+  schemaVersion: 'risk.v2',
+  riskSpecId: 'risk.default.minimal_guardrails',
+  enabled: true,
+  mode: 'strategy_first',
+  scope: 'strategy',
+  target: { workflowId: null, strategyId: null, symbols: [], assetClass: null },
+  fallbackPolicy: {
+    whenStrategyRiskMissing: 'reject_spec',
+    whenSameSymbolConflicts: 'strategy_overrides_asset',
+    whenRuleUnsupported: 'reject_spec',
+    emitAuditEvent: true
+  },
+  rules: {
+    preEntry: [{ ruleId: 'daily_trade_limit.default', type: 'daily_trade_limit', enabled: true, params: { maxTradesPerDay: 5 } }],
+    order: [
+      { ruleId: 'max_order_quantity.default', type: 'max_order_quantity', enabled: true, params: { maxQuantity: 1 } },
+      { ruleId: 'max_risk_per_trade.default', type: 'max_risk_per_trade', enabled: true, params: { maxRiskPerTrade: 100 } }
+    ],
+    position: [{ ruleId: 'max_open_positions.default', type: 'max_open_positions', enabled: true, params: { maxOpenPositions: 1 } }],
+    account: [{ ruleId: 'daily_max_loss.default', type: 'daily_max_loss', enabled: true, params: { maxDailyLoss: 500 } }]
+  },
+  arbitration: { decisionPolicy: 'most_restrictive', allowDegrade: true, blockOnCritical: true },
+  telemetry: { emitDecisionTrace: true, emitRuleBreakdown: true }
 };
 
 const DEFAULT_EE_SPEC = {
-  id: 'ee_spec.default',
-  type: 'NON_OPTION_EE_SPEC',
-  scope: 'STRATEGY_POSITION',
-  templates: [{ templateId: 'FIXED_STOP_TAKE_PROFIT', params: { stopLossPct: 0.005, takeProfitPct: 0.01 } }]
+  schemaVersion: 'ee.v2',
+  eeSpecId: 'ee.default.layered_v2',
+  enabled: true,
+  mode: 'strategy_first',
+  strategyEESpec: {
+    scope: 'strategy_position',
+    target: { workflowId: null, strategyId: null, symbols: [], positionScope: 'strategy_symbol_position' },
+    runtime: {
+      evaluationFrequency: 'on_bar_close',
+      timeframe: '5m',
+      priceSource: 'last',
+      allowIntrabarRiskExit: true,
+      allowIntrabarProfitUpdate: false
+    },
+    layers: {
+      risk: [
+        {
+          ruleId: 'hard_stop.fixed_points',
+          layer: 'risk',
+          type: 'hardStop',
+          enabled: true,
+          params: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market' }
+        }
+      ],
+      profit: [
+        {
+          ruleId: 'take_profit.rr',
+          layer: 'profit',
+          type: 'takeProfit',
+          enabled: true,
+          params: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit' }
+        },
+        {
+          ruleId: 'break_even.after_rr',
+          layer: 'profit',
+          type: 'breakEven',
+          enabled: true,
+          params: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true }
+        }
+      ],
+      state: []
+    },
+    arbitration: {
+      decisionPolicy: 'highest_priority',
+      profitLayerMayOnlyTightenRisk: true,
+      oneCloseActionPerEvaluation: true
+    },
+    telemetry: { emitDecisionTrace: true, emitStateSnapshot: true }
+  },
+  fallbackPolicy: {
+    whenSameSymbolConflicts: 'strategy_overrides_asset',
+    whenRuleUnsupported: 'reject_spec',
+    emitAuditEvent: true
+  }
 };
 
 const DEFAULT_ORDER_SPEC = {
-  id: 'order_spec.default',
-  type: 'NON_OPTION_ORDER_SPEC',
-  entry: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
-  exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
+  schemaVersion: 'order.v2',
+  enabled: true,
+  mode: 'paper_or_research_only',
+  defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
   riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 10 }
 };
 
@@ -762,6 +1026,14 @@ function StudioWorkbenchPage() {
   const [nodeConfigText, setNodeConfigText] = useState('{}');
   const [specEditorKind, setSpecEditorKind] = useState<SpecEditorKind | null>(null);
   const [specEditorDraft, setSpecEditorDraft] = useState<Record<string, unknown>>({});
+  const [specEditorFormat, setSpecEditorFormat] = useState<'json' | 'yaml'>('json');
+  const [specEditorRawText, setSpecEditorRawText] = useState('');
+  const [specEditorRawError, setSpecEditorRawError] = useState<string | null>(null);
+  const [riskTemplates, setRiskTemplates] = useState<StudioSpecTemplateListResponse['items']>([]);
+  const [eeTemplates, setEeTemplates] = useState<StudioSpecTemplateListResponse['items']>([]);
+  const [riskEeValidation, setRiskEeValidation] = useState<StudioRiskEEValidateResponse | null>(null);
+  const [effectiveRuntimePreview, setEffectiveRuntimePreview] = useState<StudioEffectiveRuntimePreviewResponse | null>(null);
+  const [validatingRuntimeRules, setValidatingRuntimeRules] = useState(false);
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentPrompt, setAgentPrompt] = useState('');
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
@@ -832,6 +1104,12 @@ function StudioWorkbenchPage() {
       context.workflow = {
         ...workflowDraft,
         sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? null
+      };
+      context.runtimeSpecs = {
+        riskSpec: workflowDraft.runtimeSpecs?.riskSpec ?? null,
+        eeSpec: workflowDraft.runtimeSpecs?.eeSpec ?? null,
+        orderSpec: workflowDraft.runtimeSpecs?.orderSpec ?? null,
+        simulationSpec: workflowDraft.simulationSpec ?? null
       };
     }
     return context;
@@ -913,6 +1191,17 @@ function StudioWorkbenchPage() {
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
   const currentOrderSpec = (workflowDraft?.runtimeSpecs?.orderSpec ?? DEFAULT_ORDER_SPEC) as Record<string, unknown>;
   const currentSimulationSpec = (workflowDraft?.simulationSpec ?? DEFAULT_SIMULATION_SPEC) as Record<string, unknown>;
+  const presetRuntimeCompleteness = useMemo(() => {
+    const runtimeSpecs = presetDetail?.preset.workflow.runtimeSpecs;
+    const riskSpec = asRecord(runtimeSpecs?.riskSpec);
+    const eeSpec = asRecord(runtimeSpecs?.eeSpec);
+    return {
+      risk: riskSpec.schemaVersion === 'risk.v2' && !!riskSpec.fallbackPolicy,
+      ee: eeSpec.schemaVersion === 'ee.v2' && (!!eeSpec.strategyEESpec || !!eeSpec.legacyAssetEESpec),
+      order: !!runtimeSpecs?.orderSpec,
+      simulation: !!presetDetail?.preset.workflow.simulationSpec
+    };
+  }, [presetDetail?.preset.workflow.runtimeSpecs, presetDetail?.preset.workflow.simulationSpec]);
 
   const openSpecEditor = useCallback(
     (kind: SpecEditorKind) => {
@@ -926,6 +1215,9 @@ function StudioWorkbenchPage() {
               : cloneJson(currentSimulationSpec);
       setSpecEditorKind(kind);
       setSpecEditorDraft(nextDraft);
+      setSpecEditorFormat('json');
+      setSpecEditorRawText(formatJson(nextDraft));
+      setSpecEditorRawError(null);
     },
     [currentEeSpec, currentOrderSpec, currentRiskSpec, currentSimulationSpec]
   );
@@ -933,7 +1225,16 @@ function StudioWorkbenchPage() {
   const closeSpecEditor = useCallback(() => {
     setSpecEditorKind(null);
     setSpecEditorDraft({});
+    setSpecEditorRawText('');
+    setSpecEditorRawError(null);
   }, []);
+
+  useEffect(() => {
+    if (!specEditorKind || specEditorRawError) {
+      return;
+    }
+    setSpecEditorRawText(specEditorFormat === 'yaml' ? formatYaml(specEditorDraft) : formatJson(specEditorDraft));
+  }, [specEditorDraft, specEditorFormat, specEditorKind, specEditorRawError]);
 
   const refreshBase = useCallback(async () => {
     const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
@@ -1117,22 +1418,30 @@ function StudioWorkbenchPage() {
       if (!workflowDraft) {
         setRiskSpecSummary(null);
         setSimulationTemplates([]);
+        setRiskTemplates([]);
+        setEeTemplates([]);
         return;
       }
       try {
-        const [riskResponse, simulationResponse] = await Promise.all([
+        const [riskResponse, simulationResponse, riskTemplateResponse, eeTemplateResponse] = await Promise.all([
           fetchStudioRiskSpecSummary({ symbol: workflowDraft.executionProfile.symbol ?? null }),
-          fetchStudioSimulationTemplates()
+          fetchStudioSimulationTemplates(),
+          fetchSpecTemplates('risk'),
+          fetchSpecTemplates('ee')
         ]);
         if (cancelled) {
           return;
         }
         setRiskSpecSummary(riskResponse);
         setSimulationTemplates(Array.isArray(simulationResponse) ? simulationResponse : []);
+        setRiskTemplates(riskTemplateResponse.items ?? []);
+        setEeTemplates(eeTemplateResponse.items ?? []);
       } catch {
         if (!cancelled) {
           setRiskSpecSummary(null);
           setSimulationTemplates([]);
+          setRiskTemplates([]);
+          setEeTemplates([]);
         }
       }
     };
@@ -1821,6 +2130,65 @@ function StudioWorkbenchPage() {
     closeSpecEditor();
   };
 
+  const handleSpecEditorFormatChange = (nextFormat: 'json' | 'yaml') => {
+    if (nextFormat === specEditorFormat) {
+      return;
+    }
+    try {
+      const parsed = parseSpecEditorInput(specEditorRawText, specEditorFormat);
+      setSpecEditorDraft(parsed);
+      setSpecEditorRawText(nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed));
+      setSpecEditorFormat(nextFormat);
+      setSpecEditorRawError(null);
+    } catch (formatError) {
+      setSpecEditorRawError(formatError instanceof Error ? formatError.message : 'Failed to switch SPEC format.');
+    }
+  };
+
+  const handleSpecEditorRawChange = (value: string) => {
+    setSpecEditorRawText(value);
+    try {
+      setSpecEditorDraft(parseSpecEditorInput(value, specEditorFormat));
+      setSpecEditorRawError(null);
+    } catch (parseError) {
+      setSpecEditorRawError(parseError instanceof Error ? parseError.message : 'Invalid SPEC source.');
+    }
+  };
+
+  const buildWorkflowWithRuntimeSubscriptions = useCallback(
+    (workflow: StudioWorkflowDefinition): StudioWorkflowDefinition => ({
+      ...workflow,
+      dataSubscriptionSpec: {
+        subscriptions: derivedSubscriptions
+      }
+    }),
+    [derivedSubscriptions]
+  );
+
+  const validateRuntimeRulesDraft = useCallback(
+    async (workflow: StudioWorkflowDefinition): Promise<StudioRiskEEValidateResponse | null> => {
+      setValidatingRuntimeRules(true);
+      setRiskEeValidation(null);
+      setEffectiveRuntimePreview(null);
+      try {
+        const payloadWorkflow = buildWorkflowWithRuntimeSubscriptions(workflow);
+        const [validation, preview] = await Promise.all([
+          validateRiskEeSpec({ workflow: payloadWorkflow, workflowId: workflow.workflowId }),
+          previewEffectiveRuntime({ workflow: payloadWorkflow, workflowId: workflow.workflowId })
+        ]);
+        setRiskEeValidation(validation);
+        setEffectiveRuntimePreview(preview);
+        return validation;
+      } catch (validationError) {
+        setError(validationError instanceof Error ? validationError.message : 'Failed to validate Risk / EE specs');
+        return null;
+      } finally {
+        setValidatingRuntimeRules(false);
+      }
+    },
+    [buildWorkflowWithRuntimeSubscriptions]
+  );
+
   const handleSaveWorkflow = async () => {
     if (!workflowDraft || !workflowDetail || !selectedWorkflowId) {
       return;
@@ -1829,12 +2197,12 @@ function StudioWorkbenchPage() {
     setError(null);
     setStatus(null);
     try {
-      const nextWorkflow = {
-        ...workflowDraft,
-        dataSubscriptionSpec: {
-          subscriptions: derivedSubscriptions
-        }
-      };
+      const nextWorkflow = buildWorkflowWithRuntimeSubscriptions(workflowDraft);
+      const runtimeValidation = await validateRuntimeRulesDraft(nextWorkflow);
+      if (!runtimeValidation || !runtimeValidation.ok) {
+        setError('Risk / EE validation failed. Fix Runtime Rules before saving the workflow.');
+        return;
+      }
       const response = await saveWorkflow(selectedWorkflowId, {
         workflow: nextWorkflow,
         sourceWorkspaceId: workflowDetail.sourceWorkspaceId
@@ -2110,6 +2478,13 @@ function StudioWorkbenchPage() {
     setDeploying(true);
     setError(null);
     try {
+      if (workflowDraft) {
+        const runtimeValidation = await validateRuntimeRulesDraft(workflowDraft);
+        if (!runtimeValidation || !runtimeValidation.ok) {
+          setError('Risk / EE validation failed. Fix Runtime Rules before publishing the SPEC.');
+          return;
+        }
+      }
       const compatibility = await handleCheckCompatibility();
       if (!compatibility) {
         return;
@@ -2467,21 +2842,26 @@ function StudioWorkbenchPage() {
     {
       kind: 'risk',
       title: 'Risk Policy',
-      eyebrow: 'Config Block',
+      eyebrow: 'Runtime Rules',
       summary: [
-        `Type: ${String(currentRiskSpec.type || 'NON_OPTION_RISK_SPEC')}`,
-        `Max daily loss: ${summarizeValue(currentRiskSpec.maxDailyLoss ?? (currentRiskSpec.lossLimits as Record<string, unknown> | undefined)?.maxDailyLoss)}`,
-        `Rules available: ${riskSpecSummary ? riskSpecSummary.strategyRules.length + riskSpecSummary.assetRules.length + riskSpecSummary.globalRules.length : 0}`
+        `Schema: ${summarizeValue(currentRiskSpec.schemaVersion)}`,
+        `Mode: ${summarizeValue(currentRiskSpec.mode)}`,
+        `Rules: ${countRuntimeRules(currentRiskSpec, 'preEntry')} pre / ${countRuntimeRules(currentRiskSpec, 'order')} order / ${countRuntimeRules(currentRiskSpec, 'position')} position / ${countRuntimeRules(currentRiskSpec, 'account')} account`,
+        `Max risk: ${summarizeValue(findRiskRuleParams(currentRiskSpec, 'order', 'max_risk_per_trade').maxRiskPerTrade)}`,
+        `Templates: ${riskTemplates.length}`
       ]
     },
     {
       kind: 'ee',
       title: 'Exit Engine',
-      eyebrow: 'Config Block',
+      eyebrow: 'Runtime Rules',
       summary: [
-        `Scope: ${summarizeValue(currentEeSpec.scope ?? 'STRATEGY_POSITION')}`,
-        `Template: ${summarizeValue((Array.isArray(currentEeSpec.templates) ? currentEeSpec.templates[0] : null) && (currentEeSpec.templates as Array<Record<string, unknown>>)[0]?.templateId)}`,
-        `Exit templates: ${riskSpecSummary?.exitTemplates.length ?? 0}`
+        `Schema: ${summarizeValue(currentEeSpec.schemaVersion)}`,
+        `Mode: ${summarizeValue(currentEeSpec.mode)}`,
+        `Strategy EE: ${asRecord(currentEeSpec.strategyEESpec).scope ? 'enabled' : 'disabled'}`,
+        `Layers: ${asArray(asRecord(asRecord(currentEeSpec.strategyEESpec).layers).risk).length} risk / ${asArray(asRecord(asRecord(currentEeSpec.strategyEESpec).layers).profit).length} profit / ${asArray(asRecord(asRecord(currentEeSpec.strategyEESpec).layers).state).length} state`,
+        `Template: ${summarizeValue(asRecord(currentEeSpec.strategyEESpec).templateId)}`,
+        `Templates: ${eeTemplates.length}`
       ]
     },
     {
@@ -2719,45 +3099,12 @@ function StudioWorkbenchPage() {
           {specEditorKind === 'risk' ? (
             <>
               <div className={styles.cardActions}>
-                {(riskSpecSummary?.strategyRules ?? []).slice(0, 2).map((rule) => (
-                  <button
-                    key={rule.ruleId}
-                    type="button"
-                    className={styles.secondaryButton}
-                    onClick={() =>
-                      setSpecEditorDraft(
-                        cloneJson({
-                          id: rule.ruleId,
-                          type: rule.ruleType,
-                          scope: rule.scope,
-                          symbol: rule.symbol,
-                          enabled: rule.enabled,
-                          notes: rule.notes,
-                          ...rule.config
-                        })
-                      )
-                    }
-                  >
-                    {rule.ruleType}
-                  </button>
-                ))}
                 <button
                   type="button"
                   className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'risk_spec.default',
-                        type: 'NON_OPTION_RISK_SPEC',
-                        maxRiskPerTrade: 100,
-                        maxOpenPositions: 1,
-                        maxDailyLoss: 500,
-                        maxTradesPerDay: 5
-                      })
-                    )
-                  }
+                  onClick={() => setSpecEditorDraft(cloneJson(DEFAULT_RISK_SPEC))}
                 >
-                  Fixed Thresholds
+                  Minimal Guardrails
                 </button>
                 <button
                   type="button"
@@ -2765,15 +3112,21 @@ function StudioWorkbenchPage() {
                   onClick={() =>
                     setSpecEditorDraft(
                       cloneJson({
-                        id: 'risk_spec.railguard',
-                        type: 'NON_OPTION_RISK_SPEC',
-                        railguard: { enabled: true, profile: 'balanced', maxConsecutiveLosses: 2, cooldownMinutes: 15 },
-                        maxDailyLoss: 400
+                        ...DEFAULT_RISK_SPEC,
+                        riskSpecId: 'risk.trend_guardrails',
+                        rules: {
+                          ...DEFAULT_RISK_SPEC.rules,
+                          preEntry: [
+                            ...DEFAULT_RISK_SPEC.rules.preEntry,
+                            { ruleId: 'market_data_freshness_gate.default', type: 'market_data_freshness_gate', enabled: true, params: { maxAgeSeconds: 10 } },
+                            { ruleId: 'trend_alignment_gate.default', type: 'trend_alignment_gate', enabled: true, params: { requiredTimeframes: ['5m', '1h'] } }
+                          ]
+                        }
                       })
                     )
                   }
                 >
-                  Railguard
+                  Trend Guardrails
                 </button>
                 <button
                   type="button"
@@ -2781,57 +3134,71 @@ function StudioWorkbenchPage() {
                   onClick={() =>
                     setSpecEditorDraft(
                       cloneJson({
-                        id: 'risk_spec.position_loss',
-                        type: 'NON_OPTION_RISK_SPEC',
-                        positionLimits: { maxLong: 1, maxShort: 1 },
-                        lossLimits: { maxUnrealized: 300, maxUnrealizedPct: 0.015 },
-                        maxDailyLoss: 600
+                        ...DEFAULT_RISK_SPEC,
+                        riskSpecId: 'risk.position_loss_controls',
+                        rules: {
+                          ...DEFAULT_RISK_SPEC.rules,
+                          position: [
+                            ...DEFAULT_RISK_SPEC.rules.position,
+                            { ruleId: 'max_unrealized_loss.default', type: 'max_unrealized_loss', enabled: true, params: { maxUnrealizedLoss: 300, unit: 'currency' } },
+                            { ruleId: 'max_position_age.default', type: 'max_position_age', enabled: true, params: { maxHoldingMinutes: 240 } }
+                          ]
+                        }
                       })
                     )
                   }
                 >
-                  Position / PnL
+                  Position Loss Controls
                 </button>
               </div>
+              {riskTemplates.length ? (
+                <div className={styles.nodePillRow}>
+                  {riskTemplates.slice(0, 10).map((template) => (
+                    <span key={String(template.ruleId)} className={styles.badge}>{String(template.ruleId)}</span>
+                  ))}
+                </div>
+              ) : null}
               <div className={styles.formGrid}>
                 <input
                   className={styles.formInput}
-                  value={String(specEditorDraft.id ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, id: event.target.value }))}
-                  placeholder="Spec id"
+                  value={String(specEditorDraft.riskSpecId ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, riskSpecId: event.target.value }))}
+                  placeholder="Risk spec id"
                 />
-                <input
+                <select
                   className={styles.formInput}
-                  value={String(specEditorDraft.type ?? 'NON_OPTION_RISK_SPEC')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, type: event.target.value }))}
-                  placeholder="Spec type"
-                />
+                  value={String(specEditorDraft.mode ?? 'strategy_first')}
+                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, mode: event.target.value }))}
+                >
+                  <option value="strategy_first">strategy_first</option>
+                  <option value="legacy_first">legacy_first</option>
+                </select>
                 <input
                   className={styles.formInput}
                   type="number"
-                  value={String(specEditorDraft.maxDailyLoss ?? (specEditorDraft.lossLimits as Record<string, unknown> | undefined)?.maxDailyLoss ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, maxDailyLoss: Number(event.target.value || 0) }))}
+                  value={String(findRiskRuleParams(specEditorDraft, 'account', 'daily_max_loss').maxDailyLoss ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'account', 'daily_max_loss', { maxDailyLoss: Number(event.target.value || 0) }))}
                   placeholder="Max daily loss"
                 />
                 <input
                   className={styles.formInput}
                   type="number"
-                  value={String(specEditorDraft.maxOpenPositions ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, maxOpenPositions: Number(event.target.value || 0) }))}
+                  value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_open_positions').maxOpenPositions ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_open_positions', { maxOpenPositions: Number(event.target.value || 0) }))}
                   placeholder="Max open positions"
                 />
                 <input
                   className={styles.formInput}
                   type="number"
-                  value={String(specEditorDraft.maxRiskPerTrade ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, maxRiskPerTrade: Number(event.target.value || 0) }))}
+                  value={String(findRiskRuleParams(specEditorDraft, 'order', 'max_risk_per_trade').maxRiskPerTrade ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'order', 'max_risk_per_trade', { maxRiskPerTrade: Number(event.target.value || 0) }))}
                   placeholder="Max risk per trade"
                 />
                 <input
                   className={styles.formInput}
                   type="number"
-                  value={String(specEditorDraft.maxTradesPerDay ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, maxTradesPerDay: Number(event.target.value || 0) }))}
+                  value={String(findRiskRuleParams(specEditorDraft, 'preEntry', 'daily_trade_limit').maxTradesPerDay ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'preEntry', 'daily_trade_limit', { maxTradesPerDay: Number(event.target.value || 0) }))}
                   placeholder="Max trades per day"
                 />
               </div>
@@ -2840,155 +3207,94 @@ function StudioWorkbenchPage() {
           {specEditorKind === 'ee' ? (
             <>
               <div className={styles.cardActions}>
-                {(riskSpecSummary?.exitTemplates ?? []).slice(0, 2).map((rule) => (
+                {eeTemplates.map((template) => (
                   <button
-                    key={rule.ruleId}
+                    key={String(template.templateId)}
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() =>
-                      setSpecEditorDraft(
-                        cloneJson({
-                          id: `ee_spec.${rule.ruleId}`,
-                          type: 'NON_OPTION_EE_SPEC',
-                          scope: 'STRATEGY_POSITION',
-                          sourceRuleId: rule.ruleId,
-                          sourceRuleType: rule.ruleType,
-                          templates: [
-                            {
-                              templateId: rule.ruleType,
-                              params: rule.config
-                            }
-                          ]
-                        })
-                      )
-                    }
+                    onClick={() => setSpecEditorDraft(buildEeSpecFromTemplate(template, specEditorDraft, workflowDraft))}
                   >
-                    {rule.ruleType}
+                    {String(template.templateId).replace('ee_template.', '')}
                   </button>
                 ))}
                 <button
                   type="button"
                   className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'ee_spec.fixed_rr',
-                        type: 'NON_OPTION_EE_SPEC',
-                        scope: 'STRATEGY_POSITION',
-                        templates: [{ templateId: 'FIXED_STOP_TAKE_PROFIT', params: { stopLossPct: 0.005, takeProfitPct: 0.01 } }]
-                      })
-                    )
-                  }
+                  onClick={() => setSpecEditorDraft(cloneJson(DEFAULT_EE_SPEC))}
                 >
-                  Fixed Stop / TP
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'ee_spec.trailing',
-                        type: 'NON_OPTION_EE_SPEC',
-                        scope: 'STRATEGY_POSITION',
-                        templates: [{ templateId: 'TRAILING_STOP', params: { trailingOffsetPct: 0.004, breakEvenTriggerR: 1.2 } }]
-                      })
-                    )
-                  }
-                >
-                  Trailing / Break Even
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'ee_spec.signal_reverse',
-                        type: 'NON_OPTION_EE_SPEC',
-                        scope: 'STRATEGY_POSITION',
-                        reverseSignalPolicy: 'EXIT_ON_REVERSE',
-                        reverseSignalMinHoldSeconds: 120,
-                        templates: [{ templateId: 'REVERSE_SIGNAL_EXIT', params: { confirmTicks: 2, cooldownSeconds: 60 } }]
-                      })
-                    )
-                  }
-                >
-                  Reverse Signal
+                  Default Layered
                 </button>
               </div>
               <div className={styles.formGrid}>
                 <input
                   className={styles.formInput}
-                  value={String(specEditorDraft.id ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, id: event.target.value }))}
-                  placeholder="Spec id"
+                  value={String(specEditorDraft.eeSpecId ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, eeSpecId: event.target.value }))}
+                  placeholder="EE spec id"
                 />
                 <select
                   className={styles.formInput}
-                  value={String(specEditorDraft.scope ?? 'STRATEGY_POSITION')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, scope: event.target.value }))}
+                  value={String(asRecord(specEditorDraft.strategyEESpec).scope ?? 'strategy_position')}
+                  onChange={(event) =>
+                    setSpecEditorDraft((current) => ({
+                      ...current,
+                      strategyEESpec: { ...asRecord(current.strategyEESpec), scope: event.target.value }
+                    }))
+                  }
                 >
-                  <option value="STRATEGY_POSITION">Strategy position</option>
-                  <option value="SYMBOL_POSITION">Symbol position</option>
+                  <option value="strategy_position">Strategy position</option>
+                  <option value="symbol_position">Symbol position</option>
                 </select>
                 <input
                   className={styles.formInput}
-                  value={String(((specEditorDraft.templates as Array<Record<string, unknown>> | undefined)?.[0]?.templateId ?? ''))}
+                  value={String(asRecord(asRecord(specEditorDraft.strategyEESpec).runtime).timeframe ?? '')}
                   onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      templates: [{ ...(((current.templates as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), templateId: event.target.value }]
-                    }))
+                    setSpecEditorDraft((current) => {
+                      const strategySpec = asRecord(current.strategyEESpec);
+                      return { ...current, strategyEESpec: { ...strategySpec, runtime: { ...asRecord(strategySpec.runtime), timeframe: event.target.value } } };
+                    })
                   }
-                  placeholder="Primary template id"
+                  placeholder="Runtime timeframe"
                 />
                 <input
                   className={styles.formInput}
                   type="number"
-                  value={String((((specEditorDraft.templates as Array<Record<string, unknown>> | undefined)?.[0]?.params as Record<string, unknown> | undefined)?.stopLossPct ?? ''))}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      templates: [
-                        {
-                          ...(((current.templates as Array<Record<string, unknown>> | undefined)?.[0] ?? {})),
-                          params: {
-                            ...((((current.templates as Array<Record<string, unknown>> | undefined)?.[0]?.params as Record<string, unknown> | undefined) ?? {})),
-                            stopLossPct: Number(event.target.value || 0)
-                          }
-                        }
-                      ]
-                    }))
-                  }
-                  placeholder="Stop loss pct"
+                  value={String(asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points')?.params).value ?? asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.atr_multiple')?.params).value ?? '')}
+                  onChange={(event) => {
+                    const ruleId = findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points') ? 'hard_stop.fixed_points' : 'hard_stop.atr_multiple';
+                    setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'risk', ruleId, { value: Number(event.target.value || 0) }));
+                  }}
+                  placeholder="Hard stop value"
                 />
                 <input
                   className={styles.formInput}
                   type="number"
-                  value={String((((specEditorDraft.templates as Array<Record<string, unknown>> | undefined)?.[0]?.params as Record<string, unknown> | undefined)?.takeProfitPct ?? ''))}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      templates: [
-                        {
-                          ...(((current.templates as Array<Record<string, unknown>> | undefined)?.[0] ?? {})),
-                          params: {
-                            ...((((current.templates as Array<Record<string, unknown>> | undefined)?.[0]?.params as Record<string, unknown> | undefined) ?? {})),
-                            takeProfitPct: Number(event.target.value || 0)
-                          }
-                        }
-                      ]
-                    }))
-                  }
-                  placeholder="Take profit pct"
+                  value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'take_profit.rr')?.params).rr ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'take_profit.rr', { rr: Number(event.target.value || 0) }))}
+                  placeholder="Take profit RR"
                 />
                 <input
                   className={styles.formInput}
-                  value={String(specEditorDraft.reverseSignalPolicy ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, reverseSignalPolicy: event.target.value }))}
-                  placeholder="Reverse signal policy"
+                  type="number"
+                  value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'break_even.after_rr')?.params).activateAtRR ?? '')}
+                  onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'break_even.after_rr', { activateAtRR: Number(event.target.value || 0) }))}
+                  placeholder="Break-even trigger RR"
                 />
+              </div>
+              <div className={styles.summaryCardGrid}>
+                {(['risk', 'profit', 'state'] as const).map((layer) => (
+                  <div key={layer} className={styles.summaryCard}>
+                    <div className={styles.summaryCardHeader}>
+                      <strong>{layer.toUpperCase()} Layer</strong>
+                      <span className={styles.badge}>{asArray(asRecord(asRecord(specEditorDraft.strategyEESpec).layers)[layer]).length}</span>
+                    </div>
+                    <div className={styles.configBlockList}>
+                      {asArray(asRecord(asRecord(specEditorDraft.strategyEESpec).layers)[layer]).map((rule) => (
+                        <span key={String(rule.ruleId)}>{String(rule.ruleId)} / {rule.enabled === false ? 'disabled' : 'enabled'}</span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
               </div>
             </>
           ) : null}
@@ -3263,6 +3569,37 @@ function StudioWorkbenchPage() {
               </div>
             </>
           ) : null}
+          <div className={styles.checkSection}>
+            <div className={styles.sectionHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>Raw SPEC</div>
+                <h3 className={styles.sectionTitle}>Source Sync</h3>
+              </div>
+              <div className={styles.cardActions}>
+                <button
+                  type="button"
+                  className={specEditorFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
+                  onClick={() => handleSpecEditorFormatChange('json')}
+                >
+                  JSON
+                </button>
+                <button
+                  type="button"
+                  className={specEditorFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
+                  onClick={() => handleSpecEditorFormatChange('yaml')}
+                >
+                  YAML
+                </button>
+              </div>
+            </div>
+            <textarea
+              className={styles.configEditor}
+              value={specEditorRawText}
+              onChange={(event) => handleSpecEditorRawChange(event.target.value)}
+              spellCheck={false}
+            />
+            {specEditorRawError ? <div className={styles.errorBanner}>{specEditorRawError}</div> : null}
+          </div>
           <div className={styles.previewBlock}>
             <pre>{formatJson(specEditorDraft)}</pre>
           </div>
@@ -3270,7 +3607,7 @@ function StudioWorkbenchPage() {
             <button type="button" className={styles.secondaryButton} onClick={closeSpecEditor}>
               Cancel
             </button>
-            <button type="button" className={styles.primaryButton} onClick={handleApplySpecEditor}>
+            <button type="button" className={styles.primaryButton} onClick={handleApplySpecEditor} disabled={!!specEditorRawError}>
               Apply
             </button>
           </div>
@@ -3514,6 +3851,33 @@ function StudioWorkbenchPage() {
             </div>
           </div>
         ))}
+      </div>
+      <div className={styles.verificationPanel}>
+        <div className={styles.verificationToolbar}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={() => workflowDraft && void validateRuntimeRulesDraft(workflowDraft)}
+            disabled={!workflowDraft || validatingRuntimeRules}
+          >
+            {validatingRuntimeRules ? 'Validating...' : 'Validate Runtime Rules'}
+          </button>
+          <span className={styles.badge}>{riskEeValidation ? (riskEeValidation.ok ? 'risk-ee valid' : 'risk-ee issues') : 'risk-ee idle'}</span>
+          {effectiveRuntimePreview ? <span className={styles.badge}>spec {effectiveRuntimePreview.specHash.slice(0, 12)}</span> : null}
+        </div>
+        {riskEeValidation?.issues.length ? (
+          <div className={styles.timelineList}>
+            {riskEeValidation.issues.map((issue, index) => (
+              <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
+                <strong>{issue.severity}</strong>
+                <span>{issue.path}</span>
+                <span>{issue.message}</span>
+              </div>
+            ))}
+          </div>
+        ) : riskEeValidation ? (
+          <div className={styles.successBanner}>Risk / EE validation passed for the current workflow draft.</div>
+        ) : null}
       </div>
       <div
         className={clsx(
@@ -4509,6 +4873,14 @@ function StudioWorkbenchPage() {
                 <div className={styles.dataRow}><span>Status</span><strong>{selectedPreset.status}</strong></div>
                 <div className={styles.dataRow}><span>Installs</span><strong>{selectedPreset.installCount}</strong></div>
                 <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</strong></div>
+                <div className={styles.dataRow}>
+                  <span>Risk / EE</span>
+                  <strong>{presetRuntimeCompleteness.risk ? 'risk.v2' : 'risk missing'} / {presetRuntimeCompleteness.ee ? 'ee.v2' : 'ee missing'}</strong>
+                </div>
+                <div className={styles.dataRow}>
+                  <span>Order / Simulation</span>
+                  <strong>{presetRuntimeCompleteness.order ? 'order set' : 'order missing'} / {presetRuntimeCompleteness.simulation ? 'simulation set' : 'simulation missing'}</strong>
+                </div>
               </div>
               <div className={styles.cardActions}>
                 <button

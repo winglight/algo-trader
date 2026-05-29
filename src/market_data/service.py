@@ -7081,12 +7081,33 @@ class MarketDataService:
                     getattr(
                         self.settings,
                         "service_self_restart_cooldown_seconds",
-                        300.0,
+                        21600.0,
                     )
-                    or 300.0
+                    or 21600.0
                 ),
             )
             now = monotonic()
+            recovery_state = await self._load_recent_service_restart_attempt()
+            last_requested_at = recovery_state.last_service_restart_requested_at
+            if last_requested_at is not None:
+                elapsed_seconds = max(
+                    0.0,
+                    (datetime.now(UTC) - last_requested_at).total_seconds(),
+                )
+                if elapsed_seconds < cooldown_seconds:
+                    payload = {
+                        "event": "market.service.restart.persistent_cooldown",
+                        "reason": reason,
+                        "cooldown_seconds": cooldown_seconds,
+                        "next_allowed_in_seconds": round(
+                            cooldown_seconds - elapsed_seconds, 3
+                        ),
+                        "last_restart_reason": recovery_state.last_service_restart_reason,
+                    }
+                    if details:
+                        payload["details"] = dict(details)
+                    LOGGER.error("market.service.restart_persistent_cooldown", extra=payload)
+                    return False
             if (
                 self._last_service_restart_at is not None
                 and (now - self._last_service_restart_at) < cooldown_seconds
@@ -7315,6 +7336,27 @@ class MarketDataService:
         subscription_id = handle.config.subscription_id
         attempts = self._stream_resubscribe_attempts.setdefault(subscription_id, {})
         attempt_number = attempts.get(stream, 0) + 1
+        last_restart_at = self._stream_restart_marks.get(subscription_id, {}).get(stream)
+        retry_cooldown_seconds = self._stream_resubscribe_cooldown_seconds(
+            handle, stream, attempt_number
+        )
+        if last_restart_at is not None:
+            elapsed = max(0.0, (datetime.now(UTC) - last_restart_at).total_seconds())
+            if elapsed < retry_cooldown_seconds:
+                LOGGER.info(
+                    "market.subscription.stream_resubscribe_deferred",
+                    extra={
+                        "event": "market.subscription.stream_resubscribe_deferred",
+                        "subscription_id": subscription_id,
+                        "stream": stream,
+                        "attempt": attempt_number,
+                        "cooldown_seconds": retry_cooldown_seconds,
+                        "next_retry_in_seconds": round(
+                            retry_cooldown_seconds - elapsed, 3
+                        ),
+                    },
+                )
+                return
         attempts[stream] = attempt_number
         restart_counts = self._stream_restart_counts.setdefault(subscription_id, {})
         restart_counts[stream] = restart_counts.get(stream, 0) + 1
@@ -7395,6 +7437,33 @@ class MarketDataService:
             LOGGER.exception(
                 "Failed to restart %s stream for %s", stream, subscription_id
             )
+
+    def _stream_resubscribe_cooldown_seconds(
+        self,
+        handle: _SubscriptionHandle,
+        stream: str,
+        attempt_number: int,
+    ) -> float:
+        base = max(
+            15.0,
+            float(getattr(self.settings, "bootstrap_retry_delay_seconds", 15.0) or 15.0),
+        )
+        if stream == "latest_price":
+            base = max(
+                base,
+                float(getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0)
+                * 5.0,
+            )
+        elif stream == "bars":
+            try:
+                timeframe = handle.config.resolved_bar_timeframe(self.settings)
+                interval_seconds = _timeframe_interval(timeframe).total_seconds()
+            except Exception:
+                interval_seconds = 0.0
+            if interval_seconds > 0:
+                base = max(base, min(interval_seconds, 60.0))
+        backoff = min(max(0, attempt_number - 1), 5)
+        return min(300.0, base * (2**backoff))
 
     def _serialize_dom_snapshot(
         self, handle: _SubscriptionHandle, snapshot: DOMSnapshot

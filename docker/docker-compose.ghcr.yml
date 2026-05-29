@@ -79,6 +79,7 @@ services:
       MARKET_DATA_SERVICE_REGISTRY_DOCKER_HOST: unix:///var/run/docker.sock
       MARKET_DATA_STREAM_WATCHDOG_RESTART_THRESHOLD: "6"
       MARKET_DATA_SERVICE_SELF_RESTART_ENABLED: "true"
+      MARKET_DATA_SERVICE_SELF_RESTART_COOLDOWN_SECONDS: "21600"
       AUDIT_COLLECTOR_URL: http://service-watchdog:8110
     restart: unless-stopped
     networks:

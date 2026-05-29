@@ -175,6 +175,26 @@ export interface StudioWorkflowValidateResponse {
   normalizedWorkflow: StudioWorkflowDefinition;
 }
 
+export interface StudioSpecTemplateListResponse {
+  kind: 'risk' | 'ee';
+  items: Array<Record<string, unknown>>;
+}
+
+export interface StudioRiskEEValidateResponse {
+  ok: boolean;
+  issues: StudioWorkflowValidationIssue[];
+  normalizedSpec: Record<string, unknown>;
+}
+
+export interface StudioEffectiveRuntimePreviewResponse {
+  specHash: string;
+  riskManagementSpec: Record<string, unknown>;
+  exitEngineSpec?: Record<string, unknown> | null;
+  orderSpec: Record<string, unknown>;
+  simulationSpec: Record<string, unknown>;
+  issues: StudioWorkflowValidationIssue[];
+}
+
 export interface StudioWorkflowBindingResolutionResponse {
   workflowId: string;
   items: Array<{
@@ -809,6 +829,32 @@ export function validateWorkflow(workflowId: string, payload: { workflow: Studio
       body: JSON.stringify(payload)
     }
   );
+}
+
+export function fetchSpecTemplates(kind: 'risk' | 'ee') {
+  return requestJson<StudioSpecTemplateListResponse>(`/strategy-studio/spec-templates/${kind}`);
+}
+
+export function validateRiskEeSpec(payload: {
+  workflow?: StudioWorkflowDefinition;
+  workflowId?: string | null;
+  spec?: Record<string, unknown>;
+}) {
+  return requestJson<StudioRiskEEValidateResponse>('/strategy-studio/specs/validate-risk-ee', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function previewEffectiveRuntime(payload: {
+  workflow?: StudioWorkflowDefinition;
+  workflowId?: string | null;
+  spec?: Record<string, unknown>;
+}) {
+  return requestJson<StudioEffectiveRuntimePreviewResponse>('/strategy-studio/specs/preview-effective-runtime', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
 }
 
 export function resolveWorkflowBindings(workflowId: string, payload: { workflow: StudioWorkflowDefinition }) {
