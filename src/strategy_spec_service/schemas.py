@@ -343,6 +343,64 @@ class StrategySpecRuntimeSummaryResponse(BaseModel):
     latest_events: list[StrategySpecRuntimeEventSummary] = Field(default_factory=list, alias="latestEvents")
 
 
+class StrategySpecRuntimeRuleIssue(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    severity: Literal["error", "warning"]
+    path: str
+    message: str
+
+
+class StrategySpecRiskEESpecPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk_management_spec: dict[str, Any] | None = Field(default=None, alias="riskManagementSpec")
+    exit_engine_spec: dict[str, Any] | None = Field(default=None, alias="exitEngineSpec")
+    order_spec: dict[str, Any] | None = Field(default=None, alias="orderSpec")
+    simulation_spec: dict[str, Any] | None = Field(default=None, alias="simulationSpec")
+
+
+class StrategySpecRiskEEValidationResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ok: bool
+    issues: list[StrategySpecRuntimeRuleIssue] = Field(default_factory=list)
+    normalized: StrategySpecRiskEESpecPayload
+
+
+class StrategySpecRiskEESummaryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_id: int = Field(alias="deploymentId")
+    deployment_version: int = Field(alias="deploymentVersion")
+    version_id: int = Field(alias="versionId")
+    spec_hash: str | None = Field(default=None, alias="specHash")
+    source: Literal["base_spec", "deployment_overlay"] = "base_spec"
+    supports_hot_reload: bool = Field(default=True, alias="supportsHotReload")
+    requires_deployment_update: bool = Field(default=False, alias="requiresDeploymentUpdate")
+    base: StrategySpecRiskEESpecPayload
+    overlay: StrategySpecRiskEESpecPayload | None = None
+    effective: StrategySpecRiskEESpecPayload
+    validation: StrategySpecRiskEEValidationResponse
+
+
+class StrategySpecRiskEEOverlayRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk_management_spec: dict[str, Any] | None = Field(default=None, alias="riskManagementSpec")
+    exit_engine_spec: dict[str, Any] | None = Field(default=None, alias="exitEngineSpec")
+    order_spec: dict[str, Any] | None = Field(default=None, alias="orderSpec")
+    simulation_spec: dict[str, Any] | None = Field(default=None, alias="simulationSpec")
+    note: str | None = None
+
+
+class StrategySpecRiskEEApplyResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment: StrategySpecDeploymentSummary
+    summary: StrategySpecRiskEESummaryResponse
+
+
 class StrategySpecPerformanceSummaryResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
