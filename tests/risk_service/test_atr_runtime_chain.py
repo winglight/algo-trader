@@ -250,13 +250,13 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
             if timeframe is None:
-                assert streams == {"ticker"}
+                assert streams == {"latest_price"}
                 assert bar_duration is None
                 return SubscriptionEnsureResult(
                     success=True,
                     subscription_id="mnq-ticker",
                     attempts=1,
-                    enabled_streams=frozenset({"ticker"}),
+                    enabled_streams=frozenset({"latest_price"}),
                     historical_bars=[],
                 )
             assert streams == {"bar"}
@@ -343,13 +343,13 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
             if timeframe is None:
-                assert streams == {"ticker"}
+                assert streams == {"latest_price"}
                 assert bar_duration is None
                 return SubscriptionEnsureResult(
                     success=True,
                     subscription_id="mnq-ticker",
                     attempts=1,
-                    enabled_streams=frozenset({"ticker"}),
+                    enabled_streams=frozenset({"latest_price"}),
                 )
             assert streams == {"bar"}
             assert bar_duration == "1 D"

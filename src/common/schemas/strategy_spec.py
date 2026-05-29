@@ -152,9 +152,113 @@ class RiskRuleSpec(BaseModel):
 class RiskManagementSpec(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
+    schema_version: str | None = Field(default=None, alias="schemaVersion")
+    risk_spec_id: str | None = Field(default=None, alias="riskSpecId")
+    enabled: bool = True
+    mode: Literal["strategy_first", "legacy_first", "global_only"] | None = None
+    scope: Literal["strategy", "asset", "global"] | None = None
+    target: dict[str, Any] = Field(default_factory=dict)
+    fallback_policy: dict[str, Any] = Field(default_factory=dict, alias="fallbackPolicy")
+    rules: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+    arbitration: dict[str, Any] = Field(default_factory=dict)
+    telemetry: dict[str, Any] = Field(default_factory=dict)
     strategy_rules: list[RiskRuleSpec] = Field(default_factory=list, alias="strategyRules")
     asset_rules: list[RiskRuleSpec] = Field(default_factory=list, alias="assetRules")
     global_rules: list[RiskRuleSpec] = Field(default_factory=list, alias="globalRules")
+
+
+class EERuleSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    rule_id: str = Field(alias="ruleId")
+    layer: Literal["risk", "profit", "state"]
+    type: str
+    enabled: bool = True
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class EELayersSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    risk: list[EERuleSpec] = Field(default_factory=list)
+    profit: list[EERuleSpec] = Field(default_factory=list)
+    state: list[EERuleSpec] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_layer_rules(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        coerced: dict[str, Any] = {}
+        for layer in ("risk", "profit", "state"):
+            raw = value.get(layer, [])
+            if isinstance(raw, dict):
+                raw = raw.get("rules", [])
+            coerced[layer] = raw if isinstance(raw, list) else []
+        return coerced
+
+
+class StrategyEERuntimeSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    evaluation_frequency: Literal["on_bar_close", "on_tick", "on_price_update"] = Field(
+        default="on_bar_close",
+        alias="evaluationFrequency",
+    )
+    timeframe: str | None = None
+    price_source: Literal["last", "mid", "bid", "ask", "close"] = Field(default="last", alias="priceSource")
+    allow_intrabar_risk_exit: bool = Field(default=True, alias="allowIntrabarRiskExit")
+    allow_intrabar_profit_update: bool = Field(default=False, alias="allowIntrabarProfitUpdate")
+
+
+class StrategyEESpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    scope: Literal["strategy_position", "asset", "strategy"] = "strategy_position"
+    target: dict[str, Any] = Field(default_factory=dict)
+    runtime: StrategyEERuntimeSpec = Field(default_factory=StrategyEERuntimeSpec)
+    layers: EELayersSpec = Field(default_factory=EELayersSpec)
+    arbitration: dict[str, Any] = Field(default_factory=dict)
+    telemetry: dict[str, Any] = Field(default_factory=dict)
+
+
+class LegacyAssetEESpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    schema_version: Literal["legacy_asset_ee.v1"] = Field(default="legacy_asset_ee.v1", alias="schemaVersion")
+    scope: Literal["asset"] = "asset"
+    compatibility_mode: bool = Field(default=True, alias="compatibilityMode")
+    source: str = "local_simulation_service"
+    supported_modes: list[str] = Field(
+        default_factory=lambda: ["fixed_rr", "atr", "trail_atr"],
+        alias="supportedModes",
+    )
+    activation: dict[str, Any] = Field(default_factory=lambda: {"onlyWhenStrategyEEMissing": True})
+
+
+class ExitEngineSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    schema_version: Literal["ee.v2"] = Field(default="ee.v2", alias="schemaVersion")
+    ee_spec_id: str | None = Field(default=None, alias="eeSpecId")
+    enabled: bool = True
+    mode: Literal["strategy_first", "legacy_asset_only"] = "strategy_first"
+    strategy_ee_spec: StrategyEESpec | None = Field(default=None, alias="strategyEESpec")
+    legacy_asset_ee_spec: LegacyAssetEESpec | None = Field(default=None, alias="legacyAssetEESpec")
+    fallback_policy: dict[str, Any] = Field(default_factory=dict, alias="fallbackPolicy")
+
+
+class OrderSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    schema_version: str | None = Field(default=None, alias="schemaVersion")
+
+
+class SimulationSpec(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    schema_version: str | None = Field(default=None, alias="schemaVersion")
+    enabled: bool = False
 
 
 class ExecutionWiringSpec(BaseModel):
@@ -219,6 +323,9 @@ class StrategySpecDocument(BaseModel):
         default_factory=RiskManagementSpec,
         alias="riskManagementSpec",
     )
+    exit_engine_spec: ExitEngineSpec | None = Field(default=None, alias="exitEngineSpec")
+    order_spec: OrderSpec = Field(default_factory=OrderSpec, alias="orderSpec")
+    simulation_spec: SimulationSpec = Field(default_factory=SimulationSpec, alias="simulationSpec")
     execution_wiring_spec: ExecutionWiringSpec = Field(
         default_factory=ExecutionWiringSpec,
         alias="executionWiringSpec",

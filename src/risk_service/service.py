@@ -74,6 +74,7 @@ class _SubscriptionCacheEntry:
     subscribers: list[dict[str, Any]] = field(default_factory=list)
     dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
     ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    latest_price_subscribers: list[dict[str, Any]] = field(default_factory=list)
     bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
 
 __all__ = [
@@ -3538,6 +3539,9 @@ class RiskService:
             entry.subscribers = list(result.subscribers)
             entry.dom_subscribers = list(result.dom_subscribers)
             entry.ticker_subscribers = list(result.ticker_subscribers)
+            entry.latest_price_subscribers = list(
+                getattr(result, "latest_price_subscribers", [])
+            )
             entry.bar_subscribers = list(result.bar_subscribers)
 
     def _resolve_throttles(self, symbol: str, timeframe: str | None) -> Mapping[str, float | None]:
@@ -3572,7 +3576,7 @@ class RiskService:
         desired_keys = set(desired.keys())
 
         to_release = current_keys - desired_keys
-        to_ensure = desired_keys - current_keys
+        to_ensure = desired_keys
 
         for symbol, timeframe in to_release:
             key = (symbol, timeframe)
@@ -3727,12 +3731,7 @@ class RiskService:
                     self._update_subscription_cache(key, rule_ids=rule_ids, result=result)
                 pending.add(key)
 
-        for key in desired_keys & current_keys:
-            self._update_subscription_cache(key, rule_ids=desired[key])
-
-        missing = desired_keys - set(self._active_rule_subscriptions.keys())
-        missing.update(pending)
-        return not missing
+        return not pending
 
     async def refresh_market_data_subscriptions(self) -> bool:
         async with self._subscription_sync_lock:

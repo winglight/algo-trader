@@ -1,0 +1,269 @@
+"""Risk/Exit Engine SPEC V2 template registry and validation helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from src.common.schemas.strategy_spec import EERuleSpec, ExitEngineSpec, StrategySpecDocument
+
+
+_EE_RULES: dict[str, dict[str, Any]] = {
+    "hard_stop.fixed_points": {"layer": "risk", "type": "hardStop"},
+    "hard_stop.atr_multiple": {"layer": "risk", "type": "hardStop"},
+    "max_unrealized_loss.points": {"layer": "risk", "type": "maxUnrealizedLoss"},
+    "time_stop.not_profitable": {"layer": "risk", "type": "timeStop"},
+    "stale_data.freeze_or_exit": {"layer": "risk", "type": "staleDataExit"},
+    "take_profit.rr": {"layer": "profit", "type": "takeProfit"},
+    "partial_take_profit.rr_ladder": {"layer": "profit", "type": "partialTakeProfit"},
+    "break_even.after_rr": {"layer": "profit", "type": "breakEven"},
+    "trailing_stop.atr": {"layer": "profit", "type": "trailingStop"},
+    "profit_giveback.percent": {"layer": "profit", "type": "profitGiveback"},
+    "reverse_signal.reduce_then_close": {"layer": "state", "type": "reverseSignal"},
+    "emergency_exit.engine_or_order_error": {"layer": "risk", "type": "emergencyExit"},
+}
+
+_RISK_RULES: set[str] = {
+    "time_window_gate",
+    "daily_trade_limit",
+    "loss_streak_gate",
+    "market_data_freshness_gate",
+    "trend_alignment_gate",
+    "regime_filter_gate",
+    "entry_location_gate",
+    "event_blackout_gate",
+    "max_order_quantity",
+    "max_notional",
+    "max_risk_per_trade",
+    "slippage_guard",
+    "stale_quote_reject",
+    "limit_price_band",
+    "duplicate_order_guard",
+    "cooldown_after_order",
+    "max_open_positions",
+    "max_symbol_position",
+    "max_strategy_exposure",
+    "max_unrealized_loss",
+    "max_position_age",
+    "reduce_on_risk_score",
+    "daily_max_loss",
+    "max_drawdown",
+    "max_margin_usage",
+    "global_halt",
+    "loss_streak_days",
+}
+
+
+class SpecValidationIssue(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    severity: Literal["error", "warning"]
+    path: str
+    message: str
+
+
+@dataclass(frozen=True)
+class EETemplate:
+    template_id: str
+    rules: tuple[str, ...]
+    params: dict[str, Any]
+
+
+EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
+    "ee_template.scalping_fixed_rr": EETemplate(
+        template_id="ee_template.scalping_fixed_rr",
+        rules=("hard_stop.fixed_points", "take_profit.rr", "time_stop.not_profitable", "stale_data.freeze_or_exit"),
+        params={"timeframe": "1m", "hardStopPoints": 8, "takeProfitRR": 1.5, "maxHoldingBars": 8},
+    ),
+    "ee_template.intraday_trend_atr_trailing": EETemplate(
+        template_id="ee_template.intraday_trend_atr_trailing",
+        rules=(
+            "hard_stop.atr_multiple",
+            "break_even.after_rr",
+            "trailing_stop.atr",
+            "profit_giveback.percent",
+            "stale_data.freeze_or_exit",
+        ),
+        params={
+            "timeframe": "5m",
+            "atrPeriod": 14,
+            "hardStopAtr": 2.0,
+            "breakEvenAtRR": 1.0,
+            "trailActivateAtRR": 1.5,
+            "trailAtr": 2.0,
+            "maxGivebackPercent": 45,
+        },
+    ),
+    "ee_template.breakout_partial_profit": EETemplate(
+        template_id="ee_template.breakout_partial_profit",
+        rules=("hard_stop.atr_multiple", "partial_take_profit.rr_ladder", "break_even.after_rr", "trailing_stop.atr"),
+        params={
+            "hardStopAtr": 1.8,
+            "partialLevels": [{"atRR": 1.25, "closePercent": 0.33}, {"atRR": 2.0, "closePercent": 0.33}],
+            "breakEvenAtRR": 1.0,
+            "trailActivateAtRR": 2.0,
+            "trailAtr": 2.5,
+        },
+    ),
+    "ee_template.mean_reversion_time_stop": EETemplate(
+        template_id="ee_template.mean_reversion_time_stop",
+        rules=("hard_stop.fixed_points", "take_profit.rr", "time_stop.not_profitable", "profit_giveback.percent"),
+        params={"hardStopPoints": 15, "takeProfitRR": 1.2, "maxHoldingBars": 10, "maxGivebackPercent": 35},
+    ),
+    "ee_template.news_event_emergency": EETemplate(
+        template_id="ee_template.news_event_emergency",
+        rules=(
+            "hard_stop.fixed_points",
+            "max_unrealized_loss.points",
+            "stale_data.freeze_or_exit",
+            "emergency_exit.engine_or_order_error",
+        ),
+        params={"hardStopPoints": 20, "maxLossPoints": 30, "maxDataAgeSeconds": 10},
+    ),
+    "ee_template.legacy_asset_compatibility": EETemplate(
+        template_id="ee_template.legacy_asset_compatibility",
+        rules=(),
+        params={},
+    ),
+}
+
+
+def get_ee_template_registry() -> dict[str, EETemplate]:
+    return dict(EE_TEMPLATE_REGISTRY)
+
+
+def get_risk_rule_registry() -> set[str]:
+    return set(_RISK_RULES)
+
+
+def build_legacy_asset_exit_engine_spec(
+    *,
+    ee_spec_id: str = "ee.legacy_asset_compatibility",
+    source: str = "local_simulation_service",
+    supported_modes: list[str] | None = None,
+) -> ExitEngineSpec:
+    return ExitEngineSpec.model_validate(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": ee_spec_id,
+            "enabled": True,
+            "mode": "strategy_first",
+            "strategyEESpec": None,
+            "legacyAssetEESpec": {
+                "schemaVersion": "legacy_asset_ee.v1",
+                "scope": "asset",
+                "compatibilityMode": True,
+                "source": source,
+                "supportedModes": supported_modes or ["fixed_rr", "atr", "trail_atr"],
+                "activation": {"onlyWhenStrategyEEMissing": True},
+            },
+            "fallbackPolicy": {
+                "whenStrategyEEMissing": "use_legacy_asset_ee",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": True,
+            },
+        }
+    )
+
+
+def validate_strategy_spec_risk_ee(spec: StrategySpecDocument) -> list[SpecValidationIssue]:
+    issues: list[SpecValidationIssue] = []
+    _validate_risk_spec(spec, issues)
+    _validate_exit_engine_spec(spec, issues)
+    return issues
+
+
+def _validate_risk_spec(spec: StrategySpecDocument, issues: list[SpecValidationIssue]) -> None:
+    risk = spec.risk_management_spec
+    if risk.schema_version and risk.schema_version != "risk.v2":
+        issues.append(SpecValidationIssue(severity="error", path="riskManagementSpec.schemaVersion", message="unsupported risk schemaVersion"))
+    if risk.schema_version == "risk.v2" and not risk.fallback_policy.get("whenStrategyRiskMissing"):
+        issues.append(SpecValidationIssue(severity="error", path="riskManagementSpec.fallbackPolicy.whenStrategyRiskMissing", message="fallback policy must explicitly define whenStrategyRiskMissing"))
+    for group, rules in risk.rules.items():
+        for index, rule in enumerate(rules):
+            rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("ruleId") or "")
+            if rule_type and rule_type not in _RISK_RULES:
+                issues.append(SpecValidationIssue(severity="error", path=f"riskManagementSpec.rules.{group}[{index}]", message=f"unsupported risk rule: {rule_type}"))
+
+
+def _validate_exit_engine_spec(spec: StrategySpecDocument, issues: list[SpecValidationIssue]) -> None:
+    ee = spec.exit_engine_spec
+    if ee is None:
+        return
+    if ee.schema_version != "ee.v2":
+        issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.schemaVersion", message="unsupported exit engine schemaVersion"))
+    if ee.strategy_ee_spec is None:
+        if ee.fallback_policy.get("whenStrategyEEMissing") != "use_legacy_asset_ee":
+            issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.fallbackPolicy.whenStrategyEEMissing", message="missing strategyEESpec requires explicit legacy asset EE fallback"))
+        if ee.legacy_asset_ee_spec is None:
+            issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.legacyAssetEESpec", message="legacyAssetEESpec is required when strategy EE fallback is enabled"))
+        return
+    if not ee.fallback_policy.get("whenRuleUnsupported"):
+        issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.fallbackPolicy.whenRuleUnsupported", message="fallback policy must explicitly define whenRuleUnsupported"))
+    rules = _iter_ee_rules(ee)
+    _validate_supported_ee_rules(rules, issues)
+    _validate_timeframes(spec, ee, rules, issues)
+    _validate_initial_risk(rules, issues)
+    _validate_profit_monotonic(ee, rules, issues)
+
+
+def _iter_ee_rules(ee: ExitEngineSpec) -> list[EERuleSpec]:
+    if ee.strategy_ee_spec is None:
+        return []
+    layers = ee.strategy_ee_spec.layers
+    return [*layers.risk, *layers.profit, *layers.state]
+
+
+def _validate_supported_ee_rules(rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
+    for rule in rules:
+        template = _EE_RULES.get(rule.rule_id)
+        if template is None:
+            issues.append(SpecValidationIssue(severity="error", path=f"exitEngineSpec.strategyEESpec.layers.{rule.layer}.{rule.rule_id}", message=f"unsupported EE rule: {rule.rule_id}"))
+            continue
+        if template["layer"] != rule.layer:
+            issues.append(SpecValidationIssue(severity="error", path=f"exitEngineSpec.strategyEESpec.layers.{rule.layer}.{rule.rule_id}", message=f"EE rule belongs to {template['layer']} layer"))
+
+
+def _validate_timeframes(spec: StrategySpecDocument, ee: ExitEngineSpec, rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
+    subscribed = {
+        str(item.timeframe).strip().lower()
+        for item in spec.data_subscription_spec.subscriptions
+        if item.stream == "bars" and item.timeframe
+    }
+    runtime_timeframe = ee.strategy_ee_spec.runtime.timeframe if ee.strategy_ee_spec else None
+    required = {str(runtime_timeframe).strip().lower()} if runtime_timeframe else set()
+    for rule in rules:
+        timeframe = rule.params.get("timeframe")
+        if timeframe:
+            required.add(str(timeframe).strip().lower())
+    for timeframe in sorted(item for item in required if item):
+        if subscribed and timeframe not in subscribed:
+            issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.strategyEESpec.runtime.timeframe", message=f"EE timeframe {timeframe} is not present in dataSubscriptionSpec"))
+
+
+def _validate_initial_risk(rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
+    needs_risk = any(rule.enabled and rule.rule_id in {"take_profit.rr", "partial_take_profit.rr_ladder", "break_even.after_rr", "trailing_stop.atr", "profit_giveback.percent"} for rule in rules)
+    has_risk = any(
+        rule.enabled
+        and (
+            rule.rule_id in {"hard_stop.fixed_points", "hard_stop.atr_multiple"}
+            or rule.params.get("initialRiskPoints") is not None
+        )
+        for rule in rules
+    )
+    if needs_risk and not has_risk:
+        issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.strategyEESpec.layers", message="profit-layer RR rules require a hard stop or explicit initialRiskPoints"))
+
+
+def _validate_profit_monotonic(ee: ExitEngineSpec, rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
+    if ee.strategy_ee_spec is None:
+        return
+    arbitration = ee.strategy_ee_spec.arbitration
+    if arbitration.get("profitLayerMayOnlyTightenRisk") is not True:
+        issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.strategyEESpec.arbitration.profitLayerMayOnlyTightenRisk", message="profit layer must explicitly be constrained to only tighten risk"))
+    for rule in rules:
+        if rule.rule_id == "trailing_stop.atr" and rule.params.get("monotonic") is False:
+            issues.append(SpecValidationIssue(severity="error", path=f"exitEngineSpec.strategyEESpec.layers.profit.{rule.rule_id}.params.monotonic", message="trailing stop must be monotonic"))
