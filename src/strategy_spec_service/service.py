@@ -62,6 +62,7 @@ from .schemas import (
     StrategySpecDeploymentCreateRequest,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
+    StrategySpecDeploymentPerformanceRangeSummary,
     StrategySpecDeploymentPerformanceSummary,
     StrategySpecDeploymentSummary,
     StrategySpecDeploymentUpdateRequest,
@@ -326,6 +327,10 @@ class StrategySpecService:
             "status": deployment.get("status"),
             "reason": reason,
             "publishedAt": datetime.now(timezone.utc).isoformat(),
+            "deployment": StrategySpecDeploymentSummary.model_validate(dict(deployment)).model_dump(
+                mode="json",
+                by_alias=True,
+            ),
         }
         try:
             await self._event_publisher.publish(_RUNTIME_UPDATE_CHANNEL, payload)
@@ -3214,42 +3219,66 @@ class StrategySpecService:
                     package=None,
                     start_time=start_time,
                     end_time=end_time,
+                    include_recent_orders=False,
                 )
                 for deployment in normalized_deployments
             ]
         ) if normalized_deployments else []
         items: list[StrategySpecDeploymentPerformanceSummary] = []
+        total_net_pnl = 0.0
+        total_realized_pnl = 0.0
+        total_unrealized_pnl = 0.0
+        total_commission = 0.0
+        total_trade_count = 0
+        total_filled_order_count = 0
         for current, detail in zip(normalized_deployments, details):
             runtime_state = current.get("runtime_state") or {}
-            items.append(
-                StrategySpecDeploymentPerformanceSummary(
-                    deploymentId=int(current["deployment_id"]),
-                    packageId=int(current["package_id"]),
-                    versionId=int(current["version_id"]),
-                    packageKey=str(current["package_key"]),
-                    packageName=detail.package_name or "",
-                    versionLabel=str(current["version_label"]),
-                    status=str(current["status"]),
-                    symbol=self._string_or_none(runtime_state.get("symbol"))
-                    or self._string_or_none(current.get("symbol_override")),
-                    runId=self._string_or_none(current.get("run_id")),
-                    netPnl=detail.net_pnl,
-                    realizedPnl=detail.realized_pnl,
-                    unrealizedPnl=detail.unrealized_pnl,
-                    commission=detail.commission,
-                    tradeCount=detail.trade_count,
-                    filledOrderCount=detail.filled_order_count,
-                    winRate=detail.win_rate,
-                    profitFactor=detail.profit_factor,
-                    maxDrawdown=detail.max_drawdown,
-                    sharpe=detail.sharpe,
-                    openPositionGroupCount=detail.open_position_group_count,
-                    closedPositionGroupCount=detail.closed_position_group_count,
-                    lastHeartbeatAt=current.get("last_heartbeat_at"),
-                    updatedAt=detail.updated_at,
-                )
+            item = StrategySpecDeploymentPerformanceSummary(
+                deploymentId=int(current["deployment_id"]),
+                packageId=int(current["package_id"]),
+                versionId=int(current["version_id"]),
+                packageKey=str(current["package_key"]),
+                packageName=detail.package_name or "",
+                versionLabel=str(current["version_label"]),
+                status=str(current["status"]),
+                symbol=self._string_or_none(runtime_state.get("symbol"))
+                or self._string_or_none(current.get("symbol_override")),
+                runId=self._string_or_none(current.get("run_id")),
+                netPnl=detail.net_pnl,
+                realizedPnl=detail.realized_pnl,
+                unrealizedPnl=detail.unrealized_pnl,
+                commission=detail.commission,
+                tradeCount=detail.trade_count,
+                filledOrderCount=detail.filled_order_count,
+                winRate=detail.win_rate,
+                profitFactor=detail.profit_factor,
+                maxDrawdown=detail.max_drawdown,
+                sharpe=detail.sharpe,
+                openPositionGroupCount=detail.open_position_group_count,
+                closedPositionGroupCount=detail.closed_position_group_count,
+                lastHeartbeatAt=current.get("last_heartbeat_at"),
+                updatedAt=detail.updated_at,
             )
-        return StrategySpecDeploymentPerformanceListResponse(items=items)
+            items.append(item)
+            total_net_pnl += item.net_pnl
+            total_realized_pnl += item.realized_pnl
+            total_unrealized_pnl += item.unrealized_pnl
+            total_commission += item.commission
+            total_trade_count += item.trade_count
+            total_filled_order_count += item.filled_order_count
+        return StrategySpecDeploymentPerformanceListResponse(
+            items=items,
+            summary=StrategySpecDeploymentPerformanceRangeSummary(
+                deploymentCount=len(items),
+                activeDeploymentCount=sum(1 for item in items if item.status == "running"),
+                totalNetPnl=total_net_pnl,
+                totalRealizedPnl=total_realized_pnl,
+                totalUnrealizedPnl=total_unrealized_pnl,
+                totalCommission=total_commission,
+                totalTradeCount=total_trade_count,
+                totalFilledOrderCount=total_filled_order_count,
+            ),
+        )
 
     async def get_package_performance(
         self,
@@ -3338,6 +3367,39 @@ class StrategySpecService:
             },
         }
 
+    async def _list_all_orders_for_spec(
+        self,
+        *,
+        package_id: int,
+        version_id: int | None,
+        deployment_id: int | None,
+        start_time: str | None,
+        end_time: str | None,
+        filled_only: bool = False,
+        batch_size: int = 1000,
+    ) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        offset = 0
+        normalized_batch_size = max(1, int(batch_size))
+        while True:
+            batch = await self.repository.list_orders_for_spec(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=deployment_id,
+                start_time=start_time,
+                end_time=end_time,
+                filled_only=filled_only,
+                limit=normalized_batch_size,
+                offset=offset,
+            )
+            if not batch:
+                break
+            rows.extend(batch)
+            if len(batch) < normalized_batch_size:
+                break
+            offset += normalized_batch_size
+        return rows
+
     async def _build_performance_detail(
         self,
         *,
@@ -3348,6 +3410,7 @@ class StrategySpecService:
         end_time: str | None = None,
         orders_page: int = 1,
         orders_page_size: int = 20,
+        include_recent_orders: bool = True,
     ) -> StrategySpecPerformanceDetailResponse:
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
@@ -3356,31 +3419,38 @@ class StrategySpecService:
         normalized_orders_page = max(1, int(orders_page))
         normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
         page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
-        orders = await self.repository.list_orders_for_spec(
+        orders = await self._list_all_orders_for_spec(
             package_id=package_id,
             version_id=version_id,
             deployment_id=deployment_id,
             start_time=start_time,
             end_time=end_time,
-            limit=500,
         )
-        paged_orders = await self.repository.list_orders_for_spec(
-            package_id=package_id,
-            version_id=version_id,
-            deployment_id=deployment_id,
-            start_time=start_time,
-            end_time=end_time,
-            filled_only=True,
-            limit=normalized_orders_page_size,
-            offset=page_offset,
+        paged_orders = (
+            await self.repository.list_orders_for_spec(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=deployment_id,
+                start_time=start_time,
+                end_time=end_time,
+                filled_only=True,
+                limit=normalized_orders_page_size,
+                offset=page_offset,
+            )
+            if include_recent_orders
+            else []
         )
-        filled_orders_total = await self.repository.count_orders_for_spec(
-            package_id=package_id,
-            version_id=version_id,
-            deployment_id=deployment_id,
-            start_time=start_time,
-            end_time=end_time,
-            filled_only=True,
+        filled_orders_total = (
+            await self.repository.count_orders_for_spec(
+                package_id=package_id,
+                version_id=version_id,
+                deployment_id=deployment_id,
+                start_time=start_time,
+                end_time=end_time,
+                filled_only=True,
+            )
+            if include_recent_orders
+            else 0
         )
         position_groups = await self.repository.list_position_groups(
             package_id=package_id,

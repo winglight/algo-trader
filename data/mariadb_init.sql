@@ -139,6 +139,47 @@ CREATE TABLE IF NOT EXISTS studio_workflow_publish_bindings (
     CONSTRAINT uq_studio_workflow_publish_bindings_workflow_id UNIQUE KEY (workflow_id)
 );
 
+CREATE TABLE IF NOT EXISTS studio_workspace (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    workspace_id VARCHAR(191) NOT NULL,
+    owner_user_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    strategy_name VARCHAR(255) NOT NULL,
+    selected_workflow_id VARCHAR(191) NULL,
+    is_selected TINYINT(1) NOT NULL DEFAULT 0,
+    workspace_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_workspace_workspace_id UNIQUE KEY (workspace_id),
+    KEY idx_studio_workspace_selected (is_selected),
+    KEY idx_studio_workspace_updated_at (updated_at)
+);
+
+CREATE TABLE IF NOT EXISTS studio_preset (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    preset_id VARCHAR(191) NOT NULL,
+    version_label VARCHAR(64) NOT NULL DEFAULT 'v1',
+    revision_number INT NOT NULL,
+    base_name VARCHAR(255) NULL,
+    name VARCHAR(255) NOT NULL,
+    category VARCHAR(64) NOT NULL DEFAULT 'general',
+    description TEXT NULL,
+    lifecycle_json LONGTEXT NULL,
+    tags_json LONGTEXT NULL,
+    parameters_json LONGTEXT NULL,
+    workflow_json LONGTEXT NOT NULL,
+    source VARCHAR(191) NULL,
+    created_by VARCHAR(191) NULL,
+    install_count INT NOT NULL DEFAULT 0,
+    is_latest TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_preset_revision UNIQUE KEY (preset_id, revision_number),
+    KEY idx_studio_preset_latest (preset_id, is_latest),
+    KEY idx_studio_preset_updated_at (updated_at)
+);
+
 CREATE TABLE IF NOT EXISTS studio_artifacts (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     artifact_id VARCHAR(191) NOT NULL,
