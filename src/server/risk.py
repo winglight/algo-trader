@@ -272,13 +272,20 @@ class RiskSpecSummaryResponse(BaseModel):
 class OrderEvaluationRequest(BaseModel):
     """Payload describing an order that should be validated by the risk engine."""
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
     symbol: str
     side: str
     quantity: float
     current_position: float | None = None
     account_equity: float | None = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    strategy_id: str | None = Field(default=None, alias="strategyId")
+    spec_hash: str | None = Field(default=None, alias="specHash")
+    decision_trace_id: str | None = Field(default=None, alias="decisionTraceId")
+    risk_management_spec: Mapping[str, Any] | None = Field(default=None, alias="riskManagementSpec")
+    exit_engine_spec: Mapping[str, Any] | None = Field(default=None, alias="exitEngineSpec")
+    source_package_key: str | None = Field(default=None, alias="sourcePackageKey")
 
 
 class OrderEvaluationResponse(BaseModel):
@@ -790,11 +797,27 @@ class RiskServiceClient:
         response = await self._request(
             "POST",
             "/risk/evaluate/order",
-            json=payload.model_dump(mode="json"),
+            json=payload.model_dump(mode="json", by_alias=True, exclude_none=True),
             retry_attempts=self._evaluation_retry_attempts,
         )
         normalised = self._normalise_events_envelope(response, key="events")
         return OrderEvaluationResponse.model_validate(normalised)
+
+    async def register_spec_runtime(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        return await self._request(
+            "POST",
+            "/risk/spec-runtime/register",
+            json=dict(payload),
+            retry_attempts=self._evaluation_retry_attempts,
+        )
+
+    async def unregister_spec_runtime(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        return await self._request(
+            "POST",
+            "/risk/spec-runtime/unregister",
+            json=dict(payload),
+            retry_attempts=self._evaluation_retry_attempts,
+        )
 
     async def evaluate_pre_entry(
         self, payload: PreEntryEvaluationRequest

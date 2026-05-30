@@ -54,6 +54,7 @@ from .resources import RiskServiceResources
 from .routes import include_routes
 from .sim_client import SimulationClient
 from .service import RiskService
+from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry
 from .state import RiskStateStore
 from .global_state import GlobalRiskRuntime
 from src.server.orders import OrderServiceClient
@@ -332,6 +333,8 @@ def create_app(
         redis_manager=resources.redis_manager,
         audit_reporter=audit_reporter,
     )
+    spec_runtime_registry = SpecRiskRuntimeRegistry()
+    spec_ee_state_store = SpecEEStateStore()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -659,6 +662,8 @@ def create_app(
         risk_service.set_simulation_client(simulation_client)
         risk_service.set_audit_reporter(audit_reporter)
         app.state.risk_service = risk_service
+        app.state.spec_runtime_registry = spec_runtime_registry
+        app.state.spec_ee_state_store = spec_ee_state_store
         app.state.risk_repository = repository
         app.state.risk_state_store = state_store
         if monitor is not None:

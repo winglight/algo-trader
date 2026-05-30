@@ -1,0 +1,319 @@
+"""Runtime registry and evaluators for Strategy Spec Risk/EE payloads."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Mapping, Sequence
+
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.orders import OrderSide
+from src.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
+from src.risk.engine import RiskDecision
+from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
+
+
+@dataclass(slots=True)
+class SpecRuntimeRecord:
+    workflow_id: str
+    strategy_id: str
+    spec_hash: str
+    risk_management_spec: RiskManagementSpec | None = None
+    exit_engine_spec: ExitEngineSpec | None = None
+    activated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    source_package_key: str | None = None
+    status: str = "running"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return (self.workflow_id, self.strategy_id, self.spec_hash)
+
+
+class SpecRiskRuntimeRegistry:
+    """In-memory Strategy Spec runtime registry owned by the Risk service."""
+
+    def __init__(self) -> None:
+        self._records: dict[tuple[str, str, str], SpecRuntimeRecord] = {}
+
+    def register(self, record: SpecRuntimeRecord) -> None:
+        self._records[record.key] = record
+
+    def unregister(
+        self,
+        *,
+        workflow_id: str,
+        strategy_id: str,
+        spec_hash: str,
+    ) -> SpecRuntimeRecord | None:
+        return self._records.pop((workflow_id, strategy_id, spec_hash), None)
+
+    def resolve(
+        self,
+        *,
+        workflow_id: str | None,
+        strategy_id: str | None,
+        spec_hash: str | None,
+    ) -> SpecRuntimeRecord | None:
+        if not workflow_id or not strategy_id or not spec_hash:
+            return None
+        return self._records.get((workflow_id, strategy_id, spec_hash))
+
+
+class SpecEEStateStore:
+    """In-memory EE state store scoped to a local Risk service runtime."""
+
+    def __init__(self) -> None:
+        self._states: dict[tuple[str, str, str, str], EEContext] = {}
+
+    def get_or_create(
+        self,
+        *,
+        record: SpecRuntimeRecord,
+        symbol: str,
+        quantity: float,
+        avg_cost: float,
+        side: str | None,
+    ) -> EEContext:
+        key = (record.workflow_id, record.strategy_id, record.spec_hash, symbol.upper())
+        existing = self._states.get(key)
+        if existing is not None:
+            return existing
+        position_side = side or ("long" if quantity >= 0 else "short")
+        context = EEContext(
+            position=EEPosition(
+                symbol=symbol,
+                side="long" if str(position_side).lower() != "short" else "short",
+                quantity=abs(float(quantity)),
+                entryPrice=float(avg_cost),
+            )
+        )
+        self._states[key] = context
+        return context
+
+
+def build_spec_runtime_record(payload: Mapping[str, Any]) -> SpecRuntimeRecord:
+    risk_payload = payload.get("riskManagementSpec")
+    ee_payload = payload.get("exitEngineSpec")
+    return SpecRuntimeRecord(
+        workflow_id=str(payload.get("workflowId") or "").strip(),
+        strategy_id=str(payload.get("strategyId") or "").strip(),
+        spec_hash=str(payload.get("specHash") or "").strip(),
+        risk_management_spec=RiskManagementSpec.model_validate(risk_payload)
+        if isinstance(risk_payload, Mapping)
+        else None,
+        exit_engine_spec=ExitEngineSpec.model_validate(ee_payload)
+        if isinstance(ee_payload, Mapping)
+        else None,
+        activated_at=str(payload.get("activatedAt") or datetime.now(timezone.utc).isoformat()),
+        source_package_key=str(payload.get("sourcePackageKey") or "").strip() or None,
+        status=str(payload.get("status") or "running").strip() or "running",
+        metadata=dict(payload.get("metadata") or {}) if isinstance(payload.get("metadata"), Mapping) else {},
+    )
+
+
+def evaluate_order_v2(
+    *,
+    record: SpecRuntimeRecord,
+    symbol: str,
+    side: OrderSide,
+    quantity: float,
+    decision_trace_id: str | None,
+    legacy_events: Sequence[RiskEvent] = (),
+) -> RiskDecision:
+    spec = record.risk_management_spec
+    if spec is None or not spec.enabled:
+        return _blocked(
+            rule_id="risk.spec.missing",
+            symbol=symbol,
+            message="strategy risk spec is missing or disabled",
+            decision_trace_id=decision_trace_id,
+            metrics=_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+        )
+    events: list[RiskEvent] = []
+    unsupported: list[str] = []
+    for rule in spec.rules.get("order", []):
+        if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+            continue
+        rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
+        params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
+        rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or "risk.order.rule").strip()
+        if rule_type == "max_order_quantity":
+            max_quantity = _float_param(params, "maxQuantity", "max_quantity", "value")
+            if max_quantity is not None and quantity > max_quantity:
+                events.append(
+                    _event(
+                        rule_id=rule_id,
+                        symbol=symbol,
+                        message=f"order quantity {quantity:g} exceeds max {max_quantity:g}",
+                        level=RiskEventLevel.CRITICAL,
+                        decision_trace_id=decision_trace_id,
+                        metrics={
+                            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+                            "quantity": quantity,
+                            "maxQuantity": max_quantity,
+                            "side": side.value,
+                        },
+                    )
+                )
+        elif rule_type:
+            unsupported.append(rule_id)
+    if unsupported and str(spec.fallback_policy.get("whenRuleUnsupported") or "") == "reject_spec":
+        events.append(
+            _event(
+                rule_id="risk.spec.unsupported_rule",
+                symbol=symbol,
+                message=f"unsupported strategy risk rules: {', '.join(unsupported)}",
+                level=RiskEventLevel.CRITICAL,
+                decision_trace_id=decision_trace_id,
+                metrics={
+                    **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+                    "unsupportedRules": ",".join(unsupported),
+                },
+            )
+        )
+    if events:
+        return RiskDecision(
+            permitted=False,
+            reason="; ".join(event.message for event in events),
+            events=tuple(events),
+        )
+    audit_events = tuple(
+        _event(
+            rule_id="risk.spec.shadowed_asset_rules",
+            symbol=symbol,
+            message="strategy risk spec shadowed legacy asset rules",
+            level=RiskEventLevel.INFO,
+            decision_trace_id=decision_trace_id,
+            metrics={
+                **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+            },
+        )
+        for _ in [0]
+        if legacy_events and spec.fallback_policy.get("emitAuditEvent") is True
+    )
+    return RiskDecision(permitted=True, events=audit_events)
+
+
+def evaluate_exit_v2(
+    *,
+    record: SpecRuntimeRecord,
+    symbol: str,
+    quantity: float,
+    avg_cost: float,
+    market_price: float,
+    side: str | None = None,
+    decision_trace_id: str | None = None,
+    state_store: SpecEEStateStore | None = None,
+) -> dict[str, Any]:
+    ee_spec = record.exit_engine_spec
+    if ee_spec is None or not ee_spec.enabled or ee_spec.strategy_ee_spec is None:
+        return {
+            "permitted": False,
+            "reason": "strategy exit engine spec is missing or disabled",
+            "decisionTraceId": decision_trace_id,
+            "workflowId": record.workflow_id,
+            "strategyId": record.strategy_id,
+            "specHash": record.spec_hash,
+        }
+    context = (
+        state_store.get_or_create(
+            record=record,
+            symbol=symbol,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=side,
+        )
+        if state_store is not None
+        else EEContext(
+            position=EEPosition(
+                symbol=symbol,
+                side="long" if str(side or ("long" if quantity >= 0 else "short")).lower() != "short" else "short",
+                quantity=abs(float(quantity)),
+                entryPrice=float(avg_cost),
+            )
+        )
+    )
+    decision = evaluate_ee(
+        ee_spec,
+        context,
+        EEMarketSnapshot(price=float(market_price)),
+    )
+    payload = decision.model_dump(by_alias=True, mode="json")
+    payload.update(
+        {
+            "permitted": True,
+            "decisionTraceId": decision_trace_id,
+            "workflowId": record.workflow_id,
+            "strategyId": record.strategy_id,
+            "specHash": record.spec_hash,
+        }
+    )
+    return payload
+
+
+def _blocked(
+    *,
+    rule_id: str,
+    symbol: str,
+    message: str,
+    decision_trace_id: str | None,
+    metrics: Mapping[str, Any],
+) -> RiskDecision:
+    event = _event(
+        rule_id=rule_id,
+        symbol=symbol,
+        message=message,
+        level=RiskEventLevel.CRITICAL,
+        decision_trace_id=decision_trace_id,
+        metrics=metrics,
+    )
+    return RiskDecision(permitted=False, reason=message, events=(event,))
+
+
+def _event(
+    *,
+    rule_id: str,
+    symbol: str,
+    message: str,
+    level: RiskEventLevel,
+    decision_trace_id: str | None,
+    metrics: Mapping[str, Any],
+) -> RiskEvent:
+    return RiskEvent(
+        rule_id=rule_id,
+        symbol=symbol,
+        message=message,
+        level=level,
+        created_at=datetime.now(timezone.utc),
+        metrics={**dict(metrics), "decisionTraceId": decision_trace_id},
+        actions=(
+            RiskAction(
+                action=RiskActionType.BLOCK_ORDER if level == RiskEventLevel.CRITICAL else RiskActionType.ALERT,
+                symbol=symbol,
+                description=message,
+            ),
+        ),
+    )
+
+
+def _float_param(params: Mapping[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        value = params.get(key)
+        if value is None:
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _runtime_metrics(record: SpecRuntimeRecord, *, shadowed_asset_rules: int) -> dict[str, Any]:
+    return {
+        "workflowId": record.workflow_id,
+        "strategyId": record.strategy_id,
+        "specHash": record.spec_hash,
+        "shadowedAssetRules": shadowed_asset_rules,
+        "sourcePackageKey": record.source_package_key,
+    }

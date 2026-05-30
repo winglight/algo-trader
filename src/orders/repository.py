@@ -988,6 +988,10 @@ class OrderRepository(BaseRepository):
 
         available = await self._get_available_columns()
         alter_sql: list[str] = []
+        if "workflow_id" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN workflow_id VARCHAR(191) NULL")
+        if "spec_hash" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN spec_hash VARCHAR(191) NULL")
         if "decision_trace_id" not in available:
             alter_sql.append("ALTER TABLE orders ADD COLUMN decision_trace_id VARCHAR(191) NULL")
         if "sim_run_id" not in available:
@@ -1001,6 +1005,42 @@ class OrderRepository(BaseRepository):
                 self._LOGGER.exception("Failed to apply orders schema migration sql=%s", sql)
 
         # Best-effort backfill from raw_payload.
+        try:
+            await self.execute(
+                """
+                UPDATE orders
+                SET workflow_id = COALESCE(
+                    NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.workflow_id'), '"', ''))), ''),
+                    NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.workflowId'), '"', ''))), '')
+                )
+                WHERE workflow_id IS NULL
+                  AND raw_payload IS NOT NULL
+                  AND (
+                    JSON_EXTRACT(raw_payload, '$.workflow_id') IS NOT NULL
+                    OR JSON_EXTRACT(raw_payload, '$.workflowId') IS NOT NULL
+                  )
+                """
+            )
+        except Exception:
+            pass
+        try:
+            await self.execute(
+                """
+                UPDATE orders
+                SET spec_hash = COALESCE(
+                    NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.spec_hash'), '"', ''))), ''),
+                    NULLIF(RTRIM(LTRIM(REPLACE(JSON_EXTRACT(raw_payload, '$.specHash'), '"', ''))), '')
+                )
+                WHERE spec_hash IS NULL
+                  AND raw_payload IS NOT NULL
+                  AND (
+                    JSON_EXTRACT(raw_payload, '$.spec_hash') IS NOT NULL
+                    OR JSON_EXTRACT(raw_payload, '$.specHash') IS NOT NULL
+                  )
+                """
+            )
+        except Exception:
+            pass
         try:
             await self.execute(
                 """
@@ -1039,6 +1079,8 @@ class OrderRepository(BaseRepository):
             pass
 
         for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS idx_orders_workflow_id ON orders (workflow_id)",
+            "CREATE INDEX IF NOT EXISTS idx_orders_spec_hash ON orders (spec_hash)",
             "CREATE INDEX IF NOT EXISTS idx_orders_decision_trace_id ON orders (decision_trace_id)",
             "CREATE INDEX IF NOT EXISTS idx_orders_sim_run_id ON orders (sim_run_id)",
             "CREATE INDEX IF NOT EXISTS idx_orders_exec_plan_id ON orders (exec_plan_id)",

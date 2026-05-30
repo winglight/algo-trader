@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping, Sequence
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.common.orders import OrderSide
 from src.common.schemas import RuntimeScoreFactor
@@ -409,6 +409,8 @@ class ExitEngineSummaryResponse(BaseModel):
 
 
 class OrderEvaluationPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
     symbol: str
     side: OrderSide
     quantity: float
@@ -418,6 +420,13 @@ class OrderEvaluationPayload(BaseModel):
     atr_ratio: float | None = None
     bullish_fractal_count: int | None = None
     bearish_fractal_count: int | None = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    strategy_id: str | None = Field(default=None, alias="strategyId")
+    spec_hash: str | None = Field(default=None, alias="specHash")
+    decision_trace_id: str | None = Field(default=None, alias="decisionTraceId")
+    risk_management_spec: Mapping[str, Any] | None = Field(default=None, alias="riskManagementSpec")
+    exit_engine_spec: Mapping[str, Any] | None = Field(default=None, alias="exitEngineSpec")
+    source_package_key: str | None = Field(default=None, alias="sourcePackageKey")
 
     def to_context(self, *, fallback_position: float | None = None) -> OrderEvaluationContext:
         current_position = self.current_position

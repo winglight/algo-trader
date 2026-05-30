@@ -187,6 +187,8 @@ class OrderRecord(BaseModel):
     account: str | None = None
     source: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    workflow_id: str | None = None
+    spec_hash: str | None = None
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
@@ -260,6 +262,8 @@ class OrderRecord(BaseModel):
         "account": "account",
         "source": "source",
         "raw_payload": "raw_payload",
+        "workflow_id": "workflow_id",
+        "spec_hash": "spec_hash",
         "decision_trace_id": "decision_trace_id",
         "sim_run_id": "sim_run_id",
         "exec_plan_id": "exec_plan_id",

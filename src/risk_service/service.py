@@ -3973,6 +3973,10 @@ class RiskService:
 
         return decision
 
+    async def preview_order_events(self, context: OrderEvaluationContext) -> Sequence[RiskEvent]:
+        async with self._lock:
+            return tuple(self.engine.evaluate_order(context).events)
+
     async def resolve_current_position(self, symbol: str) -> float | None:
         store = self._state_store
         if store is None:
