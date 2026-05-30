@@ -415,6 +415,15 @@ const getWorkflowPresetId = (workflow?: StudioWorkflowDefinition | null): string
   return null;
 };
 
+const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string | null => {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+};
+
 const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
   if (!value.trim()) {
     throw new Error('Workflow source is required.');
@@ -2672,7 +2681,12 @@ function StudioWorkbenchPage() {
   };
 
   const handleSyncWorkflowToPreset = async () => {
-    const presetId = getWorkflowPresetId(workflowDraft);
+    const presetId = pickFirstNonEmpty(
+      getWorkflowPresetId(workflowDraft),
+      getWorkflowPresetId(workflowDetail?.workflow),
+      selectedPresetId,
+      selectedPreset?.presetId ?? null
+    );
     if (!selectedWorkflowId || !presetId) {
       return;
     }
@@ -2695,6 +2709,13 @@ function StudioWorkbenchPage() {
     } finally {
       setSyncingPreset(false);
     }
+  };
+
+  const handleSyncWorkflowVersionToPreset = async (version: number) => {
+    if (!workflowDetail?.versionNumber || version !== workflowDetail.versionNumber) {
+      return;
+    }
+    await handleSyncWorkflowToPreset();
   };
 
   const openAgentDialog = (mode: AgentDialogMode) => {
@@ -3692,18 +3713,46 @@ function StudioWorkbenchPage() {
           ) : workflowVersions?.items.length ? (
             <div className={styles.workflowList}>
               {workflowVersions.items.map((item) => (
-                <button
+                <div
                   key={`${item.workflowId}-${item.version}`}
-                  type="button"
                   className={clsx(styles.workflowItem, workflowDetail?.versionNumber === item.version && styles.workflowItemActive)}
-                  onClick={() => void handleLoadWorkflowVersion(item.version)}
-                  disabled={loadingWorkflowVersionNumber === item.version}
                 >
-                  <strong>Version {item.version}</strong>
-                  <span>{formatTime(item.updatedAt)}</span>
-                  <span>{item.syncedToPreset ? 'Synced to preset' : 'Not synced to preset'}</span>
-                  <span>{item.syncedToPresetAt ? `Synced at ${formatTime(item.syncedToPresetAt)}` : (item.isLatestVersion ? 'Latest' : 'Load into designer')}</span>
-                </button>
+                  <button
+                    type="button"
+                    className={styles.workflowVersionButton}
+                    onClick={() => void handleLoadWorkflowVersion(item.version)}
+                    disabled={loadingWorkflowVersionNumber === item.version}
+                  >
+                    <strong>Version {item.version}</strong>
+                    <span>{formatTime(item.updatedAt)}</span>
+                    <span>{item.syncedToPreset ? 'Synced to preset' : 'Not synced to preset'}</span>
+                    <span>{item.syncedToPresetAt ? `Synced at ${formatTime(item.syncedToPresetAt)}` : (item.isLatestVersion ? 'Latest' : 'Load into designer')}</span>
+                  </button>
+                  {!item.syncedToPreset ? (
+                    <div className={styles.workflowVersionActions}>
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => void handleSyncWorkflowVersionToPreset(item.version)}
+                        disabled={
+                          syncingPreset ||
+                          !item.isLatestVersion ||
+                          !pickFirstNonEmpty(
+                            getWorkflowPresetId(workflowDetail?.workflow),
+                            getWorkflowPresetId(workflowDraft),
+                            selectedPresetId,
+                            selectedPreset?.presetId ?? null
+                          )
+                        }
+                      >
+                        {syncingPreset && workflowDetail?.versionNumber === item.version ? 'Syncing...' : 'Sync To Preset'}
+                      </button>
+                      {!item.isLatestVersion ? (
+                        <span className={styles.workflowVersionHint}>Only the latest version can sync directly.</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
               ))}
             </div>
           ) : (
@@ -4471,14 +4520,6 @@ function StudioWorkbenchPage() {
             onClick={() => setIsWorkflowMetaEditing((current) => !current)}
           >
             {isWorkflowMetaEditing ? 'Done' : 'Edit'}
-          </button>
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            onClick={() => void handleSyncWorkflowToPreset()}
-            disabled={syncingPreset || !getWorkflowPresetId(workflowDraft)}
-          >
-            {syncingPreset ? 'Syncing...' : 'Sync To Preset'}
           </button>
           <button type="button" className={styles.secondaryButton} onClick={handleSaveWorkflow} disabled={savingWorkflow || !workflowDraft}>
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}

@@ -189,11 +189,111 @@
             ]
           },
           "runtimeSpecs": {
-            "riskSpec": {},
-            "eeSpec": {},
-            "orderSpec": {}
+            "riskSpec": {
+              "schemaVersion": "risk.v2",
+              "riskSpecId": "risk.wf-d8f4c8f90c.minimal_guardrails",
+              "enabled": true,
+              "mode": "strategy_first",
+              "scope": "strategy",
+              "target": {
+                "workflowId": "wf-d8f4c8f90c",
+                "strategyId": "wf-d8f4c8f90c",
+                "symbols": [
+                  "MNQ"
+                ],
+                "assetClass": "futures"
+              },
+              "fallbackPolicy": {
+                "whenStrategyRiskMissing": "reject_spec",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              },
+              "rules": {
+                "preEntry": [
+                  {
+                    "ruleId": "daily_trade_limit.default",
+                    "type": "daily_trade_limit",
+                    "enabled": true,
+                    "params": {
+                      "maxTradesPerDay": 5
+                    }
+                  }
+                ],
+                "order": [
+                  {
+                    "ruleId": "max_order_quantity.default",
+                    "type": "max_order_quantity",
+                    "enabled": true,
+                    "params": {
+                      "maxQuantity": 1
+                    }
+                  }
+                ],
+                "position": [
+                  {
+                    "ruleId": "max_open_positions.default",
+                    "type": "max_open_positions",
+                    "enabled": true,
+                    "params": {
+                      "maxOpenPositions": 1
+                    }
+                  }
+                ],
+                "account": []
+              },
+              "arbitration": {
+                "decisionPolicy": "most_restrictive",
+                "allowDegrade": true,
+                "blockOnCritical": true
+              },
+              "telemetry": {
+                "emitDecisionTrace": true,
+                "emitRuleBreakdown": true
+              }
+            },
+            "eeSpec": {
+              "schemaVersion": "ee.v2",
+              "eeSpecId": "ee.wf-d8f4c8f90c.legacy_asset_compatibility",
+              "enabled": true,
+              "mode": "strategy_first",
+              "legacyAssetEESpec": {
+                "schemaVersion": "legacy_asset_ee.v1",
+                "scope": "asset",
+                "compatibilityMode": true,
+                "source": "local_simulation_service",
+                "supportedModes": [
+                  "fixed_rr",
+                  "atr",
+                  "trail_atr"
+                ],
+                "activation": {
+                  "onlyWhenStrategyEEMissing": true
+                }
+              },
+              "fallbackPolicy": {
+                "whenStrategyEEMissing": "use_legacy_asset_ee",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              }
+            },
+            "orderSpec": {
+              "schemaVersion": "order.v2",
+              "enabled": true,
+              "mode": "paper_or_research_only",
+              "defaults": {
+                "orderType": "market",
+                "timeInForce": "DAY",
+                "allowLiveOrders": false,
+                "requiresHumanReview": true
+              }
+            }
           },
-          "simulationSpec": {},
+          "simulationSpec": {
+            "schemaVersion": "simulation.v0",
+            "enabled": false
+          },
           "metricsSpec": {},
           "tradePlan": {},
           "runtimeBindings": {},
@@ -397,12 +497,16 @@
           ],
           "outputNodeId": "trade_signal_batch",
           "layout": {},
-          "settings": {},
+          "settings": {
+            "signal": {}
+          },
           "metadata": {
             "instrument": "futures",
             "style": "reversal",
             "direction": "long_short",
-            "reviewRequired": true
+            "reviewRequired": true,
+            "strategy_studio_spec_migration": "risk_ee_v2",
+            "riskEeMigrationRequiresReview": true
           }
         },
         {
@@ -479,11 +583,111 @@
             ]
           },
           "runtimeSpecs": {
-            "riskSpec": {},
-            "eeSpec": {},
-            "orderSpec": {}
+            "riskSpec": {
+              "schemaVersion": "risk.v2",
+              "riskSpecId": "risk.wf-852022f9be.minimal_guardrails",
+              "enabled": true,
+              "mode": "strategy_first",
+              "scope": "strategy",
+              "target": {
+                "workflowId": "wf-852022f9be",
+                "strategyId": "wf-852022f9be",
+                "symbols": [
+                  "MNQ"
+                ],
+                "assetClass": "futures"
+              },
+              "fallbackPolicy": {
+                "whenStrategyRiskMissing": "reject_spec",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              },
+              "rules": {
+                "preEntry": [
+                  {
+                    "ruleId": "daily_trade_limit.default",
+                    "type": "daily_trade_limit",
+                    "enabled": true,
+                    "params": {
+                      "maxTradesPerDay": 5
+                    }
+                  }
+                ],
+                "order": [
+                  {
+                    "ruleId": "max_order_quantity.default",
+                    "type": "max_order_quantity",
+                    "enabled": true,
+                    "params": {
+                      "maxQuantity": 1
+                    }
+                  }
+                ],
+                "position": [
+                  {
+                    "ruleId": "max_open_positions.default",
+                    "type": "max_open_positions",
+                    "enabled": true,
+                    "params": {
+                      "maxOpenPositions": 1
+                    }
+                  }
+                ],
+                "account": []
+              },
+              "arbitration": {
+                "decisionPolicy": "most_restrictive",
+                "allowDegrade": true,
+                "blockOnCritical": true
+              },
+              "telemetry": {
+                "emitDecisionTrace": true,
+                "emitRuleBreakdown": true
+              }
+            },
+            "eeSpec": {
+              "schemaVersion": "ee.v2",
+              "eeSpecId": "ee.wf-852022f9be.legacy_asset_compatibility",
+              "enabled": true,
+              "mode": "strategy_first",
+              "legacyAssetEESpec": {
+                "schemaVersion": "legacy_asset_ee.v1",
+                "scope": "asset",
+                "compatibilityMode": true,
+                "source": "local_simulation_service",
+                "supportedModes": [
+                  "fixed_rr",
+                  "atr",
+                  "trail_atr"
+                ],
+                "activation": {
+                  "onlyWhenStrategyEEMissing": true
+                }
+              },
+              "fallbackPolicy": {
+                "whenStrategyEEMissing": "use_legacy_asset_ee",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              }
+            },
+            "orderSpec": {
+              "schemaVersion": "order.v2",
+              "enabled": true,
+              "mode": "paper_or_research_only",
+              "defaults": {
+                "orderType": "market",
+                "timeInForce": "DAY",
+                "allowLiveOrders": false,
+                "requiresHumanReview": true
+              }
+            }
           },
-          "simulationSpec": {},
+          "simulationSpec": {
+            "schemaVersion": "simulation.v0",
+            "enabled": false
+          },
           "metricsSpec": {},
           "tradePlan": {},
           "runtimeBindings": {},
@@ -750,7 +954,9 @@
               }
             }
           },
-          "settings": {},
+          "settings": {
+            "signal": {}
+          },
           "metadata": {
             "instrument": "futures",
             "style": "mean_reversion",
@@ -758,7 +964,9 @@
             "timeframe": "5m",
             "reviewRequired": true,
             "defaultMode": "research",
-            "riskProfile": "draft_research_only"
+            "riskProfile": "draft_research_only",
+            "strategy_studio_spec_migration": "risk_ee_v2",
+            "riskEeMigrationRequiresReview": true
           }
         },
         {
@@ -873,11 +1081,111 @@
             ]
           },
           "runtimeSpecs": {
-            "riskSpec": {},
-            "eeSpec": {},
-            "orderSpec": {}
+            "riskSpec": {
+              "schemaVersion": "risk.v2",
+              "riskSpecId": "risk.wf-bdfcce0fb3.minimal_guardrails",
+              "enabled": true,
+              "mode": "strategy_first",
+              "scope": "strategy",
+              "target": {
+                "workflowId": "wf-bdfcce0fb3",
+                "strategyId": "wf-bdfcce0fb3",
+                "symbols": [
+                  "MNQ"
+                ],
+                "assetClass": "futures"
+              },
+              "fallbackPolicy": {
+                "whenStrategyRiskMissing": "reject_spec",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              },
+              "rules": {
+                "preEntry": [
+                  {
+                    "ruleId": "daily_trade_limit.default",
+                    "type": "daily_trade_limit",
+                    "enabled": true,
+                    "params": {
+                      "maxTradesPerDay": 5
+                    }
+                  }
+                ],
+                "order": [
+                  {
+                    "ruleId": "max_order_quantity.default",
+                    "type": "max_order_quantity",
+                    "enabled": true,
+                    "params": {
+                      "maxQuantity": 1
+                    }
+                  }
+                ],
+                "position": [
+                  {
+                    "ruleId": "max_open_positions.default",
+                    "type": "max_open_positions",
+                    "enabled": true,
+                    "params": {
+                      "maxOpenPositions": 1
+                    }
+                  }
+                ],
+                "account": []
+              },
+              "arbitration": {
+                "decisionPolicy": "most_restrictive",
+                "allowDegrade": true,
+                "blockOnCritical": true
+              },
+              "telemetry": {
+                "emitDecisionTrace": true,
+                "emitRuleBreakdown": true
+              }
+            },
+            "eeSpec": {
+              "schemaVersion": "ee.v2",
+              "eeSpecId": "ee.wf-bdfcce0fb3.legacy_asset_compatibility",
+              "enabled": true,
+              "mode": "strategy_first",
+              "legacyAssetEESpec": {
+                "schemaVersion": "legacy_asset_ee.v1",
+                "scope": "asset",
+                "compatibilityMode": true,
+                "source": "local_simulation_service",
+                "supportedModes": [
+                  "fixed_rr",
+                  "atr",
+                  "trail_atr"
+                ],
+                "activation": {
+                  "onlyWhenStrategyEEMissing": true
+                }
+              },
+              "fallbackPolicy": {
+                "whenStrategyEEMissing": "use_legacy_asset_ee",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              }
+            },
+            "orderSpec": {
+              "schemaVersion": "order.v2",
+              "enabled": true,
+              "mode": "paper_or_research_only",
+              "defaults": {
+                "orderType": "market",
+                "timeInForce": "DAY",
+                "allowLiveOrders": false,
+                "requiresHumanReview": true
+              }
+            }
           },
-          "simulationSpec": {},
+          "simulationSpec": {
+            "schemaVersion": "simulation.v0",
+            "enabled": false
+          },
           "metricsSpec": {},
           "tradePlan": {},
           "runtimeBindings": {},
@@ -1256,11 +1564,15 @@
               }
             }
           },
-          "settings": {},
+          "settings": {
+            "signal": {}
+          },
           "metadata": {
             "strategyStyle": "trend",
             "instrument": "futures",
-            "reviewRequired": true
+            "reviewRequired": true,
+            "strategy_studio_spec_migration": "risk_ee_v2",
+            "riskEeMigrationRequiresReview": true
           }
         }
       ],
@@ -159308,11 +159620,111 @@
             ]
           },
           "runtimeSpecs": {
-            "riskSpec": {},
-            "eeSpec": {},
-            "orderSpec": {}
+            "riskSpec": {
+              "schemaVersion": "risk.v2",
+              "riskSpecId": "risk.wf-711aaf2f36.minimal_guardrails",
+              "enabled": true,
+              "mode": "strategy_first",
+              "scope": "strategy",
+              "target": {
+                "workflowId": "wf-711aaf2f36",
+                "strategyId": "wf-711aaf2f36",
+                "symbols": [
+                  "SPY"
+                ],
+                "assetClass": "stocks"
+              },
+              "fallbackPolicy": {
+                "whenStrategyRiskMissing": "reject_spec",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              },
+              "rules": {
+                "preEntry": [
+                  {
+                    "ruleId": "daily_trade_limit.default",
+                    "type": "daily_trade_limit",
+                    "enabled": true,
+                    "params": {
+                      "maxTradesPerDay": 5
+                    }
+                  }
+                ],
+                "order": [
+                  {
+                    "ruleId": "max_order_quantity.default",
+                    "type": "max_order_quantity",
+                    "enabled": true,
+                    "params": {
+                      "maxQuantity": 1
+                    }
+                  }
+                ],
+                "position": [
+                  {
+                    "ruleId": "max_open_positions.default",
+                    "type": "max_open_positions",
+                    "enabled": true,
+                    "params": {
+                      "maxOpenPositions": 1
+                    }
+                  }
+                ],
+                "account": []
+              },
+              "arbitration": {
+                "decisionPolicy": "most_restrictive",
+                "allowDegrade": true,
+                "blockOnCritical": true
+              },
+              "telemetry": {
+                "emitDecisionTrace": true,
+                "emitRuleBreakdown": true
+              }
+            },
+            "eeSpec": {
+              "schemaVersion": "ee.v2",
+              "eeSpecId": "ee.wf-711aaf2f36.legacy_asset_compatibility",
+              "enabled": true,
+              "mode": "strategy_first",
+              "legacyAssetEESpec": {
+                "schemaVersion": "legacy_asset_ee.v1",
+                "scope": "asset",
+                "compatibilityMode": true,
+                "source": "local_simulation_service",
+                "supportedModes": [
+                  "fixed_rr",
+                  "atr",
+                  "trail_atr"
+                ],
+                "activation": {
+                  "onlyWhenStrategyEEMissing": true
+                }
+              },
+              "fallbackPolicy": {
+                "whenStrategyEEMissing": "use_legacy_asset_ee",
+                "whenSameSymbolConflicts": "strategy_overrides_asset",
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": true
+              }
+            },
+            "orderSpec": {
+              "schemaVersion": "order.v2",
+              "enabled": true,
+              "mode": "paper_or_research_only",
+              "defaults": {
+                "orderType": "market",
+                "timeInForce": "DAY",
+                "allowLiveOrders": false,
+                "requiresHumanReview": true
+              }
+            }
           },
-          "simulationSpec": {},
+          "simulationSpec": {
+            "schemaVersion": "simulation.v0",
+            "enabled": false
+          },
           "metricsSpec": {},
           "tradePlan": {},
           "runtimeBindings": {},
@@ -159557,12 +159969,16 @@
               }
             }
           },
-          "settings": {},
+          "settings": {
+            "signal": {}
+          },
           "metadata": {
             "mode": "research",
             "instrument": "stocks",
             "style": "swing_trend_breakout",
-            "direction": "long_only"
+            "direction": "long_only",
+            "strategy_studio_spec_migration": "risk_ee_v2",
+            "riskEeMigrationRequiresReview": true
           }
         }
       ],
@@ -184926,5 +185342,5 @@
       "specDeployments": []
     }
   ],
-  "updatedAt": "2026-05-25T05:26:20.374340+00:00"
+  "updatedAt": "2026-05-30T00:26:11.853665+00:00"
 }

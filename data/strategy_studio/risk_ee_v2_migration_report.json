@@ -1,0 +1,291 @@
+{
+  "schemaVersion": "strategy_studio_spec_migration.report.v1",
+  "migrationId": "risk-ee-v2-20260530002612",
+  "sourceVersion": "risk_ee_legacy",
+  "targetVersion": "risk_ee_v2",
+  "generatedAt": "2026-05-30T00:26:12.179361+00:00",
+  "applied": true,
+  "summary": {
+    "scanned": 12,
+    "changed": 12,
+    "requiresReview": 12
+  },
+  "entries": [
+    {
+      "objectType": "preset",
+      "objectId": "guardrailed_signal",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[0]",
+      "migrationId": "risk-ee-v2-14c3401e01a1",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "f5458442d96938b83d3ea071f8123628a54fd5f1ae9c887f352d5cf43fc4a886",
+      "afterSpecHash": "f026c674343796f85ab9359f14325a6f992d3d7d55ce706122a064c6de40f945",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "news_regime",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[1]",
+      "migrationId": "risk-ee-v2-b23196a714a3",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "349963194bf3c588cdefa72613ace283eb275cf5bd320e890b01b61bc8d1b1cc",
+      "afterSpecHash": "3a484a1ed60f28d9081551a1e7072fd6dc0095453beaf81ef854f9a18ca438ce",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "options_key_level_retest",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[2]",
+      "migrationId": "risk-ee-v2-5d598bb6e523",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "572b78296e3438517413eaf304aefd81be6d33c89e9801a3ecca874f278daec2",
+      "afterSpecHash": "ee0f0475b727d76e159154105a93480fbe5ab10a05fe41b3c531ffa29a3ade8b",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "trend_coded",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[3]",
+      "migrationId": "risk-ee-v2-e5dc82620e0f",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "274c9c068fbbd8be7745b909454d58d83eedb8d8d4078485457803eedf40b26b",
+      "afterSpecHash": "0571c1ab6f92d717ce577b816bd8445195906639f4915242ce92936309817dea",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "stock_swing_trend_breakout_research",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[4]",
+      "migrationId": "risk-ee-v2-bd0ccb209dfd",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "3f80dd15b5162b219cb7e1f0e31d0941227f2baa14629ec87f5f03edf03a34ac",
+      "afterSpecHash": "395e5f54f7443351abba9a979cb71a0a4def44cb6c1f36e15948e7270b62f196",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "combined_rsi_pivot_reversal_mnq_5m",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[5]",
+      "migrationId": "risk-ee-v2-96505e6ece6a",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "b4250886ae68914bb8123eca978d72c424558173401478ffbc812ad1b8124b73",
+      "afterSpecHash": "11e1b1f14a7396aa3f1c02e97aa3070b4bc87d6e6fe24b2c5e84b4a6ae5742c5",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "mnq_5m_buy_the_dip_mean_reversion",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[6]",
+      "migrationId": "risk-ee-v2-8993c0dd6319",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "89bb34026761b28c09a2224e45adc066242813cbefb7438f8997d772fb6f5a1c",
+      "afterSpecHash": "7c9c25bce26e303e4951ea9f4c8c3003374b21fbec1baf93599661546117e366",
+      "applied": true
+    },
+    {
+      "objectType": "preset",
+      "objectId": "trendtracker_2_pro_mnq_5m_research",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/presets.json:items[7]",
+      "migrationId": "risk-ee-v2-3a33a99dd047",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "workflow.runtimeSpecs.riskSpec",
+        "workflow.runtimeSpecs.eeSpec",
+        "workflow.runtimeSpecs.orderSpec",
+        "workflow.simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "5678a82c7c8600cd20cf942b7b8ae18dc62144d276e92ecec661f3cdf25974f9",
+      "afterSpecHash": "d98613f4c119245457cba2e81cc75485f947455c1df8a5f49fc9080d3a9354de",
+      "applied": true
+    },
+    {
+      "objectType": "workflow",
+      "objectId": "wf-d8f4c8f90c",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/workspace.json:items[0].workflowDefinitions[0]",
+      "migrationId": "risk-ee-v2-30f4aae0c27f",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "runtimeSpecs.riskSpec",
+        "runtimeSpecs.eeSpec",
+        "runtimeSpecs.orderSpec",
+        "simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "e5ef38c4ecf4fd94fcbe11cc26c9a6479c711e3a3c971dbac6ae3ee97026539f",
+      "afterSpecHash": "a9208debf27ea20da287571af0308f8aff923f5ef7ab0eab7f90093477293517",
+      "applied": true
+    },
+    {
+      "objectType": "workflow",
+      "objectId": "wf-852022f9be",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/workspace.json:items[0].workflowDefinitions[1]",
+      "migrationId": "risk-ee-v2-de5b2468063a",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "runtimeSpecs.riskSpec",
+        "runtimeSpecs.eeSpec",
+        "runtimeSpecs.orderSpec",
+        "simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "04ae93cc5b57a927218bd129fcbb5a89e05966d09f5afa096490b09da8bb7472",
+      "afterSpecHash": "8058dd4746a80c674651a8275170d0307d8ad79199b2a05447dcf6c9df737bb2",
+      "applied": true
+    },
+    {
+      "objectType": "workflow",
+      "objectId": "wf-bdfcce0fb3",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/workspace.json:items[0].workflowDefinitions[2]",
+      "migrationId": "risk-ee-v2-6c812eb764cf",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "runtimeSpecs.riskSpec",
+        "runtimeSpecs.eeSpec",
+        "runtimeSpecs.orderSpec",
+        "simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "aa174033a9cf15ba6f4d5de8568620591dd39c5d2cceb644852508267f438fa8",
+      "afterSpecHash": "537c248b4acc6186b2216e99e4cbdc47aae677d37d9f509127e428d1828dee79",
+      "applied": true
+    },
+    {
+      "objectType": "workflow",
+      "objectId": "wf-711aaf2f36",
+      "source": "/Users/chenyu/work/opensource/algo-trader/data/strategy_studio/workspace.json:items[1].workflowDefinitions[0]",
+      "migrationId": "risk-ee-v2-b03bc12d2f3f",
+      "sourceVersion": "risk_ee_legacy",
+      "targetVersion": "risk_ee_v2",
+      "changedPaths": [
+        "runtimeSpecs.riskSpec",
+        "runtimeSpecs.eeSpec",
+        "runtimeSpecs.orderSpec",
+        "simulationSpec"
+      ],
+      "warnings": [
+        "Generated Minimal Guardrails riskSpec for SPEC V2 migration.",
+        "Wrapped missing or unsupported EE spec with explicit legacy asset EE fallback.",
+        "Generated draft-safe orderSpec with live orders disabled."
+      ],
+      "requiresReview": true,
+      "beforeSpecHash": "cd1cfa5cf5f13272a513ad79e871a14ef46867654851527aa8516295f6fb84ee",
+      "afterSpecHash": "3fdcd8d53772317642f1b3493cf619db4f5e5e27345bdb91a54823cb6c4cd9c6",
+      "applied": true
+    }
+  ]
+}

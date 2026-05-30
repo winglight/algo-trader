@@ -274,9 +274,37 @@
 
 .workflowItem,
 .registryItem {
+  display: grid;
+  gap: 6px;
+}
+
+.registryItem {
+  cursor: pointer;
+}
+
+.workflowVersionButton {
+  width: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
   cursor: pointer;
   display: grid;
   gap: 6px;
+}
+
+.workflowVersionActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.workflowVersionHint {
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 
 .workflowItem span,
