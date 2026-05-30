@@ -732,7 +732,37 @@ class RiskService:
                         "disabled_rule_ids": disabled_rule_ids,
                     },
                 )
-            await self._sync_market_data_subscriptions_locked()
+
+    @staticmethod
+    def _market_data_subscription_open(symbol: str, now: datetime | None = None) -> tuple[bool, datetime | None]:
+        moment = now or datetime.now(timezone.utc)
+        market_open = is_market_open(moment, symbol=symbol)
+        if market_open:
+            return True, None
+        next_open = next_market_open(moment, symbol=symbol)
+        if next_open.tzinfo is None:
+            next_open = next_open.replace(tzinfo=timezone.utc)
+        else:
+            next_open = next_open.astimezone(timezone.utc)
+        return False, next_open
+
+    def _record_closed_subscription_window(self, symbol: str, next_open: datetime | None) -> bool:
+        symbol_key = symbol.strip().upper()
+        if not symbol_key:
+            return True
+        now = datetime.now(timezone.utc)
+        cached_until = self._market_closed_until.get(symbol_key)
+        should_log = True
+        if (
+            cached_until is not None
+            and cached_until > now
+            and next_open is not None
+            and abs((cached_until - next_open).total_seconds()) < 1.0
+        ):
+            should_log = False
+        if next_open is not None:
+            self._market_closed_until[symbol_key] = next_open
+        return should_log
 
     async def _normalize_strategy_exit_enabled_rules_locked(self) -> list[str]:
         enabled_rules_by_symbol: dict[str, list[RiskRule]] = {}
@@ -3562,7 +3592,122 @@ class RiskService:
         self._market_data_throttles = throttles
         return throttles
 
-    async def _sync_market_data_subscriptions_locked(self) -> bool:
+    @staticmethod
+    def _subscription_status_has_owner(status: object, owner_id: str) -> bool:
+        owner_token = str(owner_id or "").strip()
+        if not owner_token:
+            return False
+        subscriber_groups = (
+            getattr(status, "subscribers", None),
+            getattr(status, "dom_subscribers", None),
+            getattr(status, "ticker_subscribers", None),
+            getattr(status, "latest_price_subscribers", None),
+            getattr(status, "bar_subscribers", None),
+        )
+        for subscribers in subscriber_groups:
+            if not isinstance(subscribers, Sequence) or isinstance(subscribers, (str, bytes, bytearray)):
+                continue
+            for subscriber in subscribers:
+                if isinstance(subscriber, Mapping):
+                    candidate = subscriber.get("owner_id") or subscriber.get("source") or subscriber.get("name")
+                else:
+                    candidate = (
+                        getattr(subscriber, "owner_id", None)
+                        or getattr(subscriber, "source", None)
+                        or getattr(subscriber, "name", None)
+                    )
+                if str(candidate or "").strip() == owner_token:
+                    return True
+        return False
+
+    async def _release_closed_downstream_subscriptions(
+        self,
+        helper: MarketDataSubscriptionBootstrapper,
+        owner_id: str,
+        *,
+        now: datetime,
+    ) -> set[tuple[str, str | None]]:
+        try:
+            statuses = await helper.list_subscriptions()
+        except MarketDataServiceUnavailable:
+            raise
+        except Exception:
+            LOGGER.exception(
+                "Failed to list market data subscriptions for risk closed-market cleanup",
+                extra={
+                    "event": "risk.market_data.subscription_failure",
+                    "reason": "list_subscriptions_failed",
+                },
+            )
+            return set()
+
+        released: set[tuple[str, str | None]] = set()
+        for status in statuses:
+            if not self._subscription_status_has_owner(status, owner_id):
+                continue
+            symbol = self._normalize_symbol(getattr(status, "symbol", None))
+            if not symbol:
+                continue
+            raw_timeframe = getattr(status, "timeframe", None)
+            timeframe = self._normalize_timeframe(str(raw_timeframe) if raw_timeframe is not None else None)
+            market_open, next_open = self._market_data_subscription_open(symbol, now)
+            if market_open:
+                continue
+            if self._record_closed_subscription_window(symbol, next_open):
+                LOGGER.info(
+                    "Releasing risk market data subscription for %s (%s); market is closed",
+                    symbol,
+                    timeframe or "latest_price",
+                    extra={
+                        "event": "risk.market_data.subscription_released",
+                        "reason": "market_closed",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                        "next_open_at": next_open.isoformat() if next_open is not None else "",
+                    },
+                )
+            try:
+                result = await helper.release_subscription(
+                    owner_id,
+                    symbol,
+                    timeframe,
+                    source=owner_id,
+                    streams=frozenset(),
+                )
+            except Exception:
+                self.record_subscription_failure()
+                LOGGER.exception(
+                    "Failed to release closed-market risk subscription for %s (%s)",
+                    symbol,
+                    timeframe,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "reason": "closed_market_release_failed",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                    },
+                )
+                continue
+            if result.success:
+                released.add((symbol, timeframe))
+                self._active_rule_subscriptions.pop((symbol, timeframe), None)
+            else:
+                self.record_subscription_failure()
+                LOGGER.warning(
+                    "Failed to release closed-market risk subscription for %s (%s): %s",
+                    symbol,
+                    timeframe,
+                    result.error,
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "reason": "closed_market_release_rejected",
+                        "symbol": symbol,
+                        "timeframe": timeframe or "",
+                    },
+                )
+        return released
+
+    async def _sync_market_data_subscriptions_locked(self, *, seed_atr_history: bool = True) -> bool:
         helper = self._market_data_helper
         owner_id = self._market_data_owner_id
         if helper is None or not owner_id:
@@ -3570,12 +3715,41 @@ class RiskService:
             return True
 
         desired = self._collect_rule_subscription_targets()
+        open_desired: dict[tuple[str, str | None], set[str]] = {}
+        closed_desired: set[tuple[str, str | None]] = set()
+        now = datetime.now(timezone.utc)
+        for key, rule_ids in desired.items():
+            symbol, _timeframe = key
+            market_open, next_open = self._market_data_subscription_open(symbol, now)
+            if market_open:
+                open_desired[key] = set(rule_ids)
+            else:
+                closed_desired.add(key)
+                if self._record_closed_subscription_window(symbol, next_open):
+                    LOGGER.info(
+                        "Skipping risk market data subscription for %s (%s); market is closed",
+                        symbol,
+                        key[1] or "latest_price",
+                        extra={
+                            "event": "risk.market_data.subscription_skipped",
+                            "reason": "market_closed",
+                            "symbol": symbol,
+                            "timeframe": key[1] or "",
+                            "next_open_at": next_open.isoformat() if next_open is not None else "",
+                            "rule_count": len(rule_ids),
+                        },
+                    )
+        await self._release_closed_downstream_subscriptions(
+            helper,
+            owner_id,
+            now=now,
+        )
         throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
 
         current_keys = set(self._active_rule_subscriptions.keys())
-        desired_keys = set(desired.keys())
+        desired_keys = set(open_desired.keys())
 
-        to_release = current_keys - desired_keys
+        to_release = (current_keys - desired_keys) | closed_desired
         to_ensure = desired_keys
 
         for symbol, timeframe in to_release:
@@ -3630,7 +3804,7 @@ class RiskService:
                 stream_keys = {"latest_price"} | {
                     stream for stream in stream_keys if stream == "latest_price"
                 }
-            rule_ids = desired[(symbol, timeframe)]
+            rule_ids = open_desired[(symbol, timeframe)]
             key = (symbol, timeframe)
             source_token = None
             bar_duration = None
@@ -3706,7 +3880,7 @@ class RiskService:
                                 source_timeframe=source_token,
                                 target_timeframe=target_token,
                             )
-                        if seeded is None:
+                        if seeded is None and seed_atr_history:
                             await self._seed_atr_from_market_data(
                                 symbol=symbol,
                                 target_timeframe=target_token,

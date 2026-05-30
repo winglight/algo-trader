@@ -8,12 +8,14 @@ from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
+import calendar
 from importlib.util import find_spec
 import logging
 import math
 import time
 from pathlib import Path
 import re
+import shutil
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, TYPE_CHECKING
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
@@ -291,6 +293,47 @@ class MarketDataCatalog:
             refresh=refresh,
         )
 
+    async def delete_symbols(self, symbols: Sequence[str]) -> dict[str, Any]:
+        """Delete cached market data directories for the requested symbols."""
+
+        normalized_symbols = {
+            _normalise_symbol_directory(symbol)
+            for symbol in symbols
+            if isinstance(symbol, str) and symbol.strip()
+        }
+        if not normalized_symbols:
+            return {"symbols": [], "deleted_paths": []}
+
+        base_path = self._base_path.resolve()
+
+        def _delete() -> list[str]:
+            removed: list[str] = []
+            if not base_path.exists():
+                return removed
+            for data_type_dir in base_path.iterdir():
+                if not data_type_dir.is_dir():
+                    continue
+                for symbol in normalized_symbols:
+                    symbol_dir = (data_type_dir / symbol).resolve()
+                    try:
+                        symbol_dir.relative_to(base_path)
+                    except ValueError:
+                        continue
+                    if symbol_dir.is_dir():
+                        shutil.rmtree(symbol_dir)
+                        removed.append(str(symbol_dir))
+            return removed
+
+        deleted_paths = await asyncio.to_thread(_delete)
+        await self.refresh_catalog()
+        async with self._lock:
+            self._directory_snapshot = None
+            self._directory_last_refreshed = None
+        return {
+            "symbols": sorted(normalized_symbols),
+            "deleted_paths": deleted_paths,
+        }
+
     def _scan_filesystem(
         self,
         *,
@@ -476,6 +519,16 @@ def _parse_time_range(stem: str) -> tuple[datetime | None, datetime | None]:
             parsed = datetime.strptime("/".join(date_match.groups()), "%Y/%m/%d")
         parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed, parsed
+
+    month_match = re.search(r"(?<!\d)(\d{4})(\d{2})(?!\d)", stem)
+    if month_match:
+        year = int(month_match.group(1))
+        month = int(month_match.group(2))
+        if 1 <= month <= 12:
+            start = datetime(year, month, 1, tzinfo=timezone.utc)
+            last_day = calendar.monthrange(year, month)[1]
+            end = datetime(year, month, last_day, 23, 59, 59, tzinfo=timezone.utc)
+            return start, end
 
     timestamps: list[datetime] = []
     for token in _tokenize(stem):

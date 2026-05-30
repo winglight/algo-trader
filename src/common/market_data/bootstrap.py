@@ -1073,10 +1073,68 @@ class MarketDataSubscriptionBootstrapper:
             async with self._lock:
                 record = self._subscriptions.get(key)
                 if record is None:
+                    subscription_id = (
+                        normalized_symbol
+                        if timeframe is None
+                        else f"{normalized_symbol}|{timeframe}"
+                    )
+                    stop_request = self._build_stop_request(
+                        subscription_id=subscription_id,
+                        symbol=normalized_symbol,
+                        timeframe=timeframe,
+                        owner_id=owner_id,
+                        source=normalized_source,
+                        streams_to_disable=frozenset(),
+                    )
+
+                    async def _stop_stale() -> _T:
+                        return await self._client.stop_subscription(stop_request)
+
+                    try:
+                        success, response, attempts, error = await self._execute_with_retry(
+                            _stop_stale
+                        )
+                    except MarketDataServiceResponseError as exc:
+                        if exc.status_code == httpx.codes.NOT_FOUND:
+                            return SubscriptionReleaseResult(
+                                success=True,
+                                subscription_id=subscription_id,
+                                attempts=1,
+                                enabled_streams=frozenset(),
+                            )
+                        raise
+                    if not success:
+                        return SubscriptionReleaseResult(
+                            success=False,
+                            subscription_id=subscription_id,
+                            attempts=attempts,
+                            error=error,
+                        )
                     return SubscriptionReleaseResult(
                         success=True,
-                        subscription_id=None,
-                        attempts=0,
+                        subscription_id=subscription_id,
+                        attempts=attempts,
+                        enabled_streams=frozenset(),
+                        symbol_state=_clone_symbol_state(
+                            getattr(response, "symbol_state", None) if response is not None else None
+                        ),
+                        subscribers=_clone_subscribers(
+                            getattr(response, "subscribers", None) if response is not None else None
+                        ),
+                        dom_subscribers=_clone_subscribers(
+                            getattr(response, "dom_subscribers", None) if response is not None else None
+                        ),
+                        ticker_subscribers=_clone_subscribers(
+                            getattr(response, "ticker_subscribers", None) if response is not None else None
+                        ),
+                        latest_price_subscribers=_clone_subscribers(
+                            getattr(response, "latest_price_subscribers", None)
+                            if response is not None
+                            else None
+                        ),
+                        bar_subscribers=_clone_subscribers(
+                            getattr(response, "bar_subscribers", None) if response is not None else None
+                        ),
                     )
 
                 remaining_streams = record.streams

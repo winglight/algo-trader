@@ -14,6 +14,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import httpx
 
+from src.common.market_hours import is_market_open
 from src.strategy.base import BaseStrategy
 from src.strategy.runtime_logger import get_strategy_runtime_logger
 from src.strategy.resources import StrategyServiceResources, StrategySubscriptionDemand
@@ -441,6 +442,8 @@ class StrategyStreamSupervisor:
         stale: set[str] = set()
         demand_items = tuple(demands)
         for demand in demand_items:
+            if not is_market_open(now, symbol=demand.symbol):
+                continue
             threshold = default_inactivity_threshold
             if "bar" in demand.streams:
                 interval_seconds = _interval_seconds(demand.timeframe)

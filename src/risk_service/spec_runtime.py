@@ -207,7 +207,7 @@ def evaluate_exit_v2(
     state_store: SpecEEStateStore | None = None,
 ) -> dict[str, Any]:
     ee_spec = record.exit_engine_spec
-    if ee_spec is None or not ee_spec.enabled or ee_spec.strategy_ee_spec is None:
+    if ee_spec is None or not ee_spec.enabled:
         return {
             "permitted": False,
             "reason": "strategy exit engine spec is missing or disabled",
@@ -216,6 +216,50 @@ def evaluate_exit_v2(
             "strategyId": record.strategy_id,
             "specHash": record.spec_hash,
         }
+    if ee_spec.strategy_ee_spec is None:
+        fallback = str(ee_spec.fallback_policy.get("whenStrategyEEMissing") or "")
+        if fallback != "use_legacy_asset_ee" or ee_spec.legacy_asset_ee_spec is None:
+            return {
+                "permitted": False,
+                "reason": "strategy exit engine spec is missing or disabled",
+                "decisionTraceId": decision_trace_id,
+                "workflowId": record.workflow_id,
+                "strategyId": record.strategy_id,
+                "specHash": record.spec_hash,
+            }
+        context = EEContext(
+            position=EEPosition(
+                symbol=symbol,
+                side="long" if str(side or ("long" if quantity >= 0 else "short")).lower() != "short" else "short",
+                quantity=abs(float(quantity)),
+                entryPrice=float(avg_cost),
+                currentPrice=float(market_price),
+            )
+        )
+        decision = evaluate_ee(ee_spec, context, EEMarketSnapshot(price=float(market_price)))
+        payload = decision.model_dump(by_alias=True, mode="json")
+        payload.update(
+            {
+                "permitted": True,
+                "decisionTraceId": decision_trace_id,
+                "workflowId": record.workflow_id,
+                "strategyId": record.strategy_id,
+                "specHash": record.spec_hash,
+            }
+        )
+        payload["source"] = {
+            **dict(payload.get("source") or {}),
+            "layer": "none",
+            "ruleId": "legacy_asset_ee",
+            "priority": 0,
+        }
+        payload["explanation"] = {
+            **dict(payload.get("explanation") or {}),
+            "fallbackUsed": True,
+            "fallbackPolicy": fallback,
+            "legacyAssetEESpec": ee_spec.legacy_asset_ee_spec.model_dump(by_alias=True, mode="json"),
+        }
+        return payload
     context = (
         state_store.get_or_create(
             record=record,

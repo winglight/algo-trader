@@ -3913,6 +3913,13 @@ class MarketDataService:
             for stream, enabled in active_streams.items():
                 if not enabled:
                     continue
+                paused, _ = self._live_market_data_paused(
+                    symbol=getattr(handle.config, "symbol", None),
+                    exchange=getattr(handle.config, "exchange", None),
+                    sec_type=getattr(handle.config, "sec_type", None),
+                )
+                if paused:
+                    continue
                 stream_timeout_seconds = self._stream_watchdog_timeout_seconds(
                     handle, stream, timeout_seconds
                 )
@@ -6551,19 +6558,6 @@ class MarketDataService:
         now = datetime.now(UTC)
         if is_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type):
             return False, 0.0
-        sec_type_token = (sec_type or "").strip().upper()
-        exchange_token = (exchange or "").strip().upper()
-        symbol_token = (symbol or "").strip().upper()
-        is_us_equity = sec_type_token == "STK" or exchange_token in {
-            "SMART",
-            "NYSE",
-            "NASDAQ",
-            "ARCA",
-            "BATS",
-            "IEX",
-        } or bool(re.fullmatch(r"[A-Z]{1,5}", symbol_token))
-        if not is_us_equity:
-            return False, 0.0
         next_open = next_market_open(now, symbol=symbol, exchange=exchange, sec_type=sec_type)
         pause_seconds = max(5.0, (next_open - now).total_seconds())
         return True, pause_seconds
@@ -6572,6 +6566,22 @@ class MarketDataService:
         snapshot = self._competing_live_session_snapshot()
         client = self._ib_client
         if snapshot is None or client is None:
+            return
+        paused, pause_seconds = self._live_market_data_paused(
+            symbol=str(snapshot.get("symbol") or ""),
+            exchange=None,
+            sec_type=None,
+        )
+        if paused:
+            LOGGER.info(
+                "ib.market_data_session.recovery_paused_market_closed",
+                extra={
+                    "event": "ib.market_data_session.recovery_paused_market_closed",
+                    "symbol": snapshot.get("symbol"),
+                    "stream": snapshot.get("stream"),
+                    "pause_seconds": round(pause_seconds, 3),
+                },
+            )
             return
 
         threshold = max(

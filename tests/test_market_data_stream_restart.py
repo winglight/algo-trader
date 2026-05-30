@@ -337,6 +337,74 @@ async def test_stream_watchdog_skips_paused_equity_ticker_streams() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stream_watchdog_skips_paused_futures_streams(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0)
+    }
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            symbol="MNQ",
+            exchange="CME",
+            sec_type="FUT",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+            enable_bars=False,
+        ),
+        stream_started_at=lambda stream: monotonic() - 120.0,
+    )
+    monkeypatch.setattr("src.market_data.service.is_market_open", lambda *_, **__: False)
+    monkeypatch.setattr(
+        "src.market_data.service.next_market_open",
+        lambda now, **_: now + timedelta(hours=48),
+    )
+    restart_stream = AsyncMock()
+    service._restart_stream = restart_stream
+
+    await service._check_stream_activity(timeout_seconds=30.0)
+
+    restart_stream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_health_snapshot_ignores_stale_streams_when_market_closed(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings(stream_watchdog_timeout=30.0))
+    service._ib_client = SimpleNamespace(
+        connection_state_snapshot=lambda: {"connected": True}
+    )
+    service._subscription_owners["MNQ"] = {
+        "owner": SimpleNamespace(dom=0, ticker=0, latest_price=1, bars=0)
+    }
+    service._subscriptions["MNQ"] = SimpleNamespace(
+        config=SimpleNamespace(
+            subscription_id="MNQ",
+            symbol="MNQ",
+            exchange="CME",
+            sec_type="FUT",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_latest_price=True,
+            enable_bars=False,
+        ),
+        stream_started_at=lambda stream: monotonic() - 120.0,
+    )
+    monkeypatch.setattr("src.market_data.service.is_market_open", lambda *_, **__: False)
+    monkeypatch.setattr(
+        "src.market_data.service.next_market_open",
+        lambda now, **_: now + timedelta(hours=48),
+    )
+
+    snapshot = await service.health_snapshot()
+
+    assert snapshot["stale_stream_count"] == 0
+
+
+@pytest.mark.asyncio
 async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     service._ib_client = SimpleNamespace(
@@ -599,7 +667,7 @@ def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> No
 
 
 @pytest.mark.asyncio
-async def test_health_snapshot_reports_stale_latest_price_stream() -> None:
+async def test_health_snapshot_reports_stale_latest_price_stream(monkeypatch) -> None:
     service = MarketDataService(MarketDataServiceSettings(stream_watchdog_timeout=30.0))
     service._ib_client = SimpleNamespace(
         connection_state_snapshot=lambda: {"connected": True}
@@ -618,6 +686,7 @@ async def test_health_snapshot_reports_stale_latest_price_stream() -> None:
         ),
         stream_started_at=lambda stream: monotonic() - 120.0,
     )
+    monkeypatch.setattr("src.market_data.service.is_market_open", lambda *_, **__: True)
 
     snapshot = await service.health_snapshot()
 

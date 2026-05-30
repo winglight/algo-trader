@@ -301,6 +301,7 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
     store = RiskStateStore(position_epsilon=1e-6)
     await store.update_price({"symbol": "MNQ", "last": 24500.0})
     service = RiskService(RiskServiceSettings(), state_store=store)
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
     service.configure_market_data_helper(helper, owner_id="risk-service")
     service.engine.upsert_rule(
         RiskRule(
@@ -392,6 +393,7 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
     store = RiskStateStore(position_epsilon=1e-6)
     await store.update_price({"symbol": "MNQ", "last": 24500.0})
     service = RiskService(RiskServiceSettings(), state_store=store)
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
     service.configure_market_data_helper(helper, owner_id="risk-service")
     service.engine.upsert_rule(
         RiskRule(
