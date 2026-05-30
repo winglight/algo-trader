@@ -65,6 +65,8 @@ class OrderSubmissionPayload(BaseModel):
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: dict[str, Any] | None = None
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    spec_hash: str | None = Field(default=None, alias="specHash")
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
@@ -1065,6 +1067,8 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
             notes=payload.notes,
             account=payload.account,
             raw_payload=payload.raw_payload,
+            workflow_id=payload.workflow_id,
+            spec_hash=payload.spec_hash,
             decision_trace_id=payload.decision_trace_id,
             sim_run_id=payload.sim_run_id,
             exec_plan_id=payload.exec_plan_id,

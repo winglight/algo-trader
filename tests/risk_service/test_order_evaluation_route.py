@@ -23,6 +23,34 @@ class _RiskServiceStub:
         raise AssertionError("evaluate_order should not be called while global halt is active")
 
 
+class _RiskServiceV2Stub:
+    def __init__(self) -> None:
+        self.evaluate_calls = 0
+        self.preview_calls = 0
+
+    async def resolve_current_position(self, _symbol: str) -> float | None:
+        return 0.0
+
+    async def evaluate_order(self, _context):
+        self.evaluate_calls += 1
+        raise AssertionError("legacy evaluate_order should not handle v2 spec requests")
+
+    async def preview_order_events(self, _context):
+        self.preview_calls += 1
+        return ()
+
+
+class _SpecRuntimeRegistryStub:
+    def __init__(self) -> None:
+        self.registered = []
+
+    def register(self, record):
+        self.registered.append(record)
+
+    def resolve(self, **_kwargs):
+        return None
+
+
 class _GlobalRuntimeStub:
     async def describe_halt_status(self) -> dict[str, object]:
         return {
@@ -81,6 +109,60 @@ async def test_evaluate_order_returns_blocked_response_when_global_halt_active()
     assert response.events[0].metrics["trigger_daily_max_loss"] == 1
     assert risk_service.resolve_calls == ["MES"]
     assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_uses_strategy_spec_v2_without_handling_legacy_events() -> None:
+    risk_service = _RiskServiceV2Stub()
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=2.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-1",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "fallbackPolicy": {
+                "whenRuleUnsupported": "reject_spec",
+                "emitAuditEvent": True,
+            },
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "max_order_quantity.default",
+                        "type": "max_order_quantity",
+                        "enabled": True,
+                        "params": {"maxQuantity": 1},
+                    }
+                ],
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert "exceeds max" in str(response.reason)
+    assert response.events[0].id == "max_order_quantity.default"
+    assert response.events[0].metrics["workflowId"] == "wf-1"
+    assert response.events[0].metrics["specHash"] == "hash-1"
+    assert response.events[0].metrics["decisionTraceId"] == "dt-1"
+    assert risk_service.preview_calls == 1
+    assert risk_service.evaluate_calls == 0
+    assert len(registry.registered) == 1
 
 
 @pytest.mark.asyncio

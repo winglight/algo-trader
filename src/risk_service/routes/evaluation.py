@@ -19,6 +19,12 @@ from src.risk_service.schemas import (
     PositionEvaluationPayload,
     PositionEvaluationResponse,
 )
+from src.risk_service.spec_runtime import (
+    SpecRuntimeRecord,
+    build_spec_runtime_record,
+    evaluate_exit_v2,
+    evaluate_order_v2,
+)
 from src.risk_service.state import compute_unrealized_pnl
 
 __all__ = ["router"]
@@ -34,6 +40,27 @@ def _get_service(request: Request):
             detail="Risk service unavailable",
         )
     return service
+
+
+def _get_spec_registry(request: Request):
+    return getattr(request.app.state, "spec_runtime_registry", None)
+
+
+def _runtime_record_from_payload(payload: OrderEvaluationPayload) -> SpecRuntimeRecord | None:
+    if not payload.workflow_id or not payload.strategy_id or not payload.spec_hash:
+        return None
+    if payload.risk_management_spec is None and payload.exit_engine_spec is None:
+        return None
+    return build_spec_runtime_record(
+        {
+            "workflowId": payload.workflow_id,
+            "strategyId": payload.strategy_id,
+            "specHash": payload.spec_hash,
+            "riskManagementSpec": payload.risk_management_spec,
+            "exitEngineSpec": payload.exit_engine_spec,
+            "sourcePackageKey": payload.source_package_key,
+        }
+    )
 
 
 def _resolve_halt_until_active(halt_until: object) -> tuple[bool, str | None]:
@@ -249,10 +276,98 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
     global_halt_decision = await _build_global_halt_decision(payload, request)
     if global_halt_decision is not None:
         return OrderEvaluationResponse.from_decision(global_halt_decision)
-    decision = await service.evaluate_order(
-        payload.to_context(fallback_position=fallback_position)
-    )
+    runtime_record = _runtime_record_from_payload(payload)
+    registry = _get_spec_registry(request)
+    if runtime_record is not None and registry is not None:
+        registry.register(runtime_record)
+    elif registry is not None:
+        runtime_record = registry.resolve(
+            workflow_id=payload.workflow_id,
+            strategy_id=payload.strategy_id,
+            spec_hash=payload.spec_hash,
+        )
+    if runtime_record is not None:
+        context = payload.to_context(fallback_position=fallback_position)
+        legacy_events = await service.preview_order_events(context)
+        decision = evaluate_order_v2(
+            record=runtime_record,
+            symbol=payload.symbol,
+            side=payload.side,
+            quantity=payload.quantity,
+            decision_trace_id=payload.decision_trace_id,
+            legacy_events=legacy_events,
+        )
+    else:
+        decision = await service.evaluate_order(
+            payload.to_context(fallback_position=fallback_position)
+        )
     return OrderEvaluationResponse.from_decision(decision)
+
+
+@router.post("/spec-runtime/register", summary="Register Strategy Spec Risk/EE runtime")
+async def register_spec_runtime(payload: dict[str, object], request: Request) -> dict[str, object]:
+    registry = _get_spec_registry(request)
+    if registry is None:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Spec runtime registry unavailable")
+    record = build_spec_runtime_record(payload)
+    if not record.workflow_id or not record.strategy_id or not record.spec_hash:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="workflowId, strategyId and specHash are required")
+    registry.register(record)
+    return {
+        "registered": True,
+        "workflowId": record.workflow_id,
+        "strategyId": record.strategy_id,
+        "specHash": record.spec_hash,
+        "status": record.status,
+    }
+
+
+@router.post("/spec-runtime/unregister", summary="Unregister Strategy Spec Risk/EE runtime")
+async def unregister_spec_runtime(payload: dict[str, object], request: Request) -> dict[str, object]:
+    registry = _get_spec_registry(request)
+    if registry is None:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Spec runtime registry unavailable")
+    workflow_id = str(payload.get("workflowId") or "").strip()
+    strategy_id = str(payload.get("strategyId") or "").strip()
+    spec_hash = str(payload.get("specHash") or "").strip()
+    if not workflow_id or not strategy_id or not spec_hash:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="workflowId, strategyId and specHash are required")
+    removed = registry.unregister(
+        workflow_id=workflow_id,
+        strategy_id=strategy_id,
+        spec_hash=spec_hash,
+    )
+    return {"unregistered": removed is not None, "workflowId": workflow_id, "strategyId": strategy_id, "specHash": spec_hash}
+
+
+@router.post("/evaluate/exit-v2", summary="Evaluate a Strategy Spec Exit Engine decision")
+async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) -> dict[str, object]:
+    registry = _get_spec_registry(request)
+    if registry is None:
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Spec runtime registry unavailable")
+    record = registry.resolve(
+        workflow_id=str(payload.get("workflowId") or "").strip() or None,
+        strategy_id=str(payload.get("strategyId") or "").strip() or None,
+        spec_hash=str(payload.get("specHash") or "").strip() or None,
+    )
+    if record is None:
+        if isinstance(payload.get("exitEngineSpec"), dict):
+            record = build_spec_runtime_record(payload)
+        else:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Spec runtime is not registered")
+    try:
+        return evaluate_exit_v2(
+            record=record,
+            symbol=str(payload["symbol"]),
+            quantity=float(payload["quantity"]),
+            avg_cost=float(payload["avgCost"]),
+            market_price=float(payload["marketPrice"]),
+            side=str(payload.get("side") or "") or None,
+            decision_trace_id=str(payload.get("decisionTraceId") or "") or None,
+            state_store=getattr(request.app.state, "spec_ee_state_store", None),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(

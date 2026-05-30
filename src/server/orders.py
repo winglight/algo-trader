@@ -68,6 +68,8 @@ class OrderRecordPayload(BaseModel):
     strategy_name: str | None = Field(None, description="Human-readable strategy name")
     rule_id: str | None = Field(None, description="Rule identifier for risk-driven orders")
     notes: str | None = Field(None, description="Additional context displayed in UI order cards")
+    workflow_id: str | None = Field(None, description="Strategy Spec workflow identifier")
+    spec_hash: str | None = Field(None, description="Effective Strategy Spec hash applied at submission time")
     decision_trace_id: str | None = Field(
         None, description="Decision trace identifier propagated from Risk/Simulation"
     )

@@ -1415,7 +1415,17 @@ class StrategySpecService:
         trigger: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         run_id = str(deployment.get("run_id") or "")
-        workflow = self._build_workflow_definition(bundle, deployment)
+        effective_spec = (
+            self._effective_spec_for_deployment(bundle, deployment)
+            if self._has_strategy_spec_document(bundle)
+            else None
+        )
+        effective_bundle = (
+            bundle.model_copy(update={"normalized_spec": effective_spec})
+            if effective_spec is not None and hasattr(bundle, "model_copy")
+            else bundle
+        )
+        workflow = self._build_workflow_definition(effective_bundle, deployment)
         workflow_events: list[dict[str, Any]] = []
         workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=self._market_data_client,
@@ -1496,19 +1506,19 @@ class StrategySpecService:
             )
             return deployment
 
-        signal_node_id = self._resolve_signal_node_id(bundle)
+        signal_node_id = self._resolve_signal_node_id(effective_bundle)
         risk_rule_id = next(
             (
                 rule.rule_id
-                for rule in bundle.normalized_spec.risk_management_spec.strategy_rules
+                for rule in effective_spec.risk_management_spec.strategy_rules
             ),
             None,
-        )
+        ) if effective_spec is not None else None
         for signal in signals:
             side = self._normalize_signal_action(signal.get("action"))
             symbol = str(
                 signal.get("symbol")
-                or self._resolve_deployment_symbol(bundle, deployment.get("symbol_override"))
+                or self._resolve_deployment_symbol(effective_bundle, deployment.get("symbol_override"))
                 or ""
             ).strip().upper()
             if not side or not symbol:
@@ -1685,11 +1695,42 @@ class StrategySpecService:
                 )
                 continue
             try:
+                workflow_id = (
+                    effective_spec.metadata.workflow_id
+                    if effective_spec is not None
+                    else workflow.workflow_id
+                )
+                spec_hash = effective_spec.spec_hash if effective_spec is not None else None
+                risk_management_payload = (
+                    effective_spec.risk_management_spec.model_dump(
+                        by_alias=True,
+                        exclude_none=True,
+                        mode="json",
+                    )
+                    if effective_spec is not None
+                    else None
+                )
+                exit_engine_payload = (
+                    effective_spec.exit_engine_spec.model_dump(
+                        by_alias=True,
+                        exclude_none=True,
+                        mode="json",
+                    )
+                    if effective_spec is not None and effective_spec.exit_engine_spec is not None
+                    else None
+                )
                 risk_decision = await self._risk_client.evaluate_order(
                     OrderEvaluationRequest(
                         symbol=symbol,
                         side=side.upper(),
                         quantity=quantity,
+                        workflowId=workflow_id,
+                        strategyId=str(deployment["package_key"]),
+                        specHash=spec_hash,
+                        decisionTraceId=correlation_id,
+                        riskManagementSpec=risk_management_payload,
+                        exitEngineSpec=exit_engine_payload,
+                        sourcePackageKey=str(deployment["package_key"]),
                     )
                 )
             except Exception as exc:
@@ -1789,11 +1830,24 @@ class StrategySpecService:
                     "correlationId": correlation_id,
                     "runId": run_id,
                     "nodeId": signal_node_id,
+                    "workflowId": (
+                        effective_spec.metadata.workflow_id
+                        if effective_spec is not None
+                        else workflow.workflow_id
+                    ),
+                    "decisionTraceId": correlation_id,
                 },
                 metadata={
                     "packageId": int(deployment["package_id"]),
                     "packageVersionId": int(deployment["version_id"]),
                     "deploymentId": int(deployment["deployment_id"]),
+                    "workflowId": (
+                        effective_spec.metadata.workflow_id
+                        if effective_spec is not None
+                        else workflow.workflow_id
+                    ),
+                    "strategyId": str(deployment["package_key"]),
+                    "specHash": effective_spec.spec_hash if effective_spec is not None else None,
                     "positionGroupId": int(position_group["position_group_id"]),
                     "signalNodeId": signal_node_id,
                     "intentType": "ENTRY",
@@ -2620,6 +2674,8 @@ class StrategySpecService:
                 "symbolOverride": symbol_override,
             },
         )
+        if str(row.get("status") or "") == "running":
+            await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
         await self._publish_runtime_update(row, reason="deployment_updated")
         return StrategySpecDeploymentSummary.model_validate(row)
 
@@ -2693,6 +2749,145 @@ class StrategySpecService:
         normalized = StrategySpecDocument.model_validate(data)
         normalized.spec_hash = compute_strategy_spec_hash(normalized)
         return normalized
+
+    @staticmethod
+    def _apply_symbol_override_to_runtime_rules(
+        payload: StrategySpecRiskEESpecPayload,
+        symbol_override: str | None,
+    ) -> StrategySpecRiskEESpecPayload:
+        symbol = str(symbol_override or "").strip().upper()
+        if not symbol:
+            return payload
+        risk_payload = dict(payload.risk_management_spec or {})
+        risk_target = dict(risk_payload.get("target") or {})
+        risk_target["symbols"] = [symbol]
+        risk_payload["target"] = risk_target
+        ee_payload = dict(payload.exit_engine_spec or {}) if payload.exit_engine_spec is not None else None
+        if ee_payload is not None and isinstance(ee_payload.get("strategyEESpec"), Mapping):
+            strategy_ee = dict(ee_payload["strategyEESpec"])
+            ee_target = dict(strategy_ee.get("target") or {})
+            ee_target["symbols"] = [symbol]
+            strategy_ee["target"] = ee_target
+            ee_payload["strategyEESpec"] = strategy_ee
+        return StrategySpecRiskEESpecPayload(
+            riskManagementSpec=risk_payload or payload.risk_management_spec,
+            exitEngineSpec=ee_payload,
+            orderSpec=payload.order_spec,
+            simulationSpec=payload.simulation_spec,
+        )
+
+    def _effective_spec_for_deployment(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: Mapping[str, Any],
+    ) -> StrategySpecDocument:
+        base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
+        overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
+        effective = self._merge_runtime_rule_payload(base, overlay)
+        effective = self._apply_symbol_override_to_runtime_rules(
+            effective,
+            deployment.get("symbol_override"),
+        )
+        return self._spec_with_runtime_rule_payload(bundle.normalized_spec, effective)
+
+    @staticmethod
+    def _has_strategy_spec_document(bundle: Any) -> bool:
+        spec = getattr(bundle, "normalized_spec", None)
+        return isinstance(spec, StrategySpecDocument)
+
+    def _risk_runtime_registration_payload(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        spec: StrategySpecDocument,
+        status: str,
+    ) -> dict[str, Any]:
+        return {
+            "workflowId": spec.metadata.workflow_id,
+            "strategyId": str(deployment.get("package_key") or ""),
+            "specHash": spec.spec_hash,
+            "riskManagementSpec": spec.risk_management_spec.model_dump(
+                by_alias=True,
+                exclude_none=True,
+                mode="json",
+            ),
+            "exitEngineSpec": (
+                spec.exit_engine_spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+                if spec.exit_engine_spec is not None
+                else None
+            ),
+            "activatedAt": datetime.now(timezone.utc).isoformat(),
+            "sourcePackageKey": str(deployment.get("package_key") or ""),
+            "status": status,
+            "metadata": {
+                "deploymentId": int(deployment.get("deployment_id") or 0),
+                "packageId": int(deployment.get("package_id") or 0),
+                "versionId": int(deployment.get("version_id") or 0),
+                "runId": deployment.get("run_id"),
+                "symbolOverride": deployment.get("symbol_override"),
+            },
+        }
+
+    async def _register_risk_spec_runtime(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> None:
+        effective_spec = self._effective_spec_for_deployment(bundle, deployment)
+        payload = self._risk_runtime_registration_payload(
+            deployment=deployment,
+            spec=effective_spec,
+            status=str(deployment.get("status") or "running"),
+        )
+        if self._risk_client is not None:
+            await self._risk_client.register_spec_runtime(payload)
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            run_id=deployment.get("run_id"),
+            event_scope="runtime",
+            event_type="risk",
+            event_name="spec_runtime.registered",
+            trace_type="risk_runtime",
+            trace_id=f"risk-runtime:{deployment['deployment_id']}:{payload['specHash']}",
+            severity="info",
+            payload={
+                "workflowId": payload["workflowId"],
+                "strategyId": payload["strategyId"],
+                "specHash": payload["specHash"],
+                "symbolOverride": deployment.get("symbol_override"),
+            },
+        )
+
+    async def _unregister_risk_spec_runtime(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> None:
+        effective_spec = self._effective_spec_for_deployment(bundle, deployment)
+        payload = {
+            "workflowId": effective_spec.metadata.workflow_id,
+            "strategyId": str(deployment.get("package_key") or ""),
+            "specHash": effective_spec.spec_hash,
+        }
+        if self._risk_client is not None:
+            await self._risk_client.unregister_spec_runtime(payload)
+        await self.repository.record_event(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            run_id=deployment.get("run_id"),
+            event_scope="runtime",
+            event_type="risk",
+            event_name="spec_runtime.unregistered",
+            trace_type="risk_runtime",
+            trace_id=f"risk-runtime:{deployment['deployment_id']}:{payload['specHash']}:stopped",
+            severity="info",
+            payload=payload,
+        )
 
     def _validate_runtime_rule_payload(
         self,
@@ -2838,6 +3033,7 @@ class StrategySpecService:
             occurred_at=started_at,
         )
         bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
         subscription_bindings = self._build_subscription_bindings(bundle, row)
         await self._start_market_data_subscriptions(
             deployment=row,
@@ -2876,6 +3072,7 @@ class StrategySpecService:
         if row is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
+        await self._unregister_risk_spec_runtime(deployment=row, bundle=bundle)
         runtime_state = self._build_runtime_state(
             bundle,
             deployment_id=int(row["deployment_id"]),

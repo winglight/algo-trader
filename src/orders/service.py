@@ -210,6 +210,8 @@ class OrderSubmission:
     parent_order_id: str | None = None
     notes: str | None = None
     raw_payload: Mapping[str, Any] | None = None
+    workflow_id: str | None = None
+    spec_hash: str | None = None
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
@@ -1553,6 +1555,8 @@ class OrderExecutionService:
             raw_metadata.setdefault("current_position", position_qty)
             raw_metadata.setdefault("position", position_qty)
         package_id = self._metadata_int(metadata, "package_id", "packageId")
+        workflow_id = intent.trace.workflow_id or self._metadata_text(metadata, "workflow_id", "workflowId")
+        spec_hash = self._metadata_text(metadata, "spec_hash", "specHash")
         package_version_id = self._metadata_int(
             metadata,
             "package_version_id",
@@ -1589,6 +1593,12 @@ class OrderExecutionService:
                 "intent_id": intent.intent_id,
                 "schema_version": intent.schema_version,
                 "ts": intent.ts,
+                "workflow_id": workflow_id,
+                "workflowId": workflow_id,
+                "strategy_id": intent.trace.strategy_id,
+                "strategyId": intent.trace.strategy_id,
+                "spec_hash": spec_hash,
+                "specHash": spec_hash,
                 "decision_trace_id": intent.trace.decision_trace_id,
                 "sim_run_id": metadata_sim_run_id,
                 "exec_plan_id": metadata_exec_plan_id,
@@ -1604,6 +1614,8 @@ class OrderExecutionService:
                 "position": position_qty,
                 "metadata": raw_metadata,
             },
+            workflow_id=workflow_id,
+            spec_hash=spec_hash,
             decision_trace_id=intent.trace.decision_trace_id,
             sim_run_id=metadata_sim_run_id,
             exec_plan_id=metadata_exec_plan_id,
@@ -1673,6 +1685,8 @@ class OrderExecutionService:
         )
         exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
         sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
+        workflow_id = signal.trace.workflow_id or self._metadata_text(metadata, "workflow_id", "workflowId")
+        spec_hash = self._metadata_text(metadata, "spec_hash", "specHash")
         sec_type = self._metadata_text(metadata, "sec_type", "secType") or getattr(position, "sec_type", None) or "STK"
         exchange = self._metadata_text(metadata, "exchange") or getattr(position, "exchange", None)
         currency = self._metadata_text(metadata, "currency") or getattr(position, "currency", None)
@@ -1710,11 +1724,19 @@ class OrderExecutionService:
                 "exit_id": signal.exit_id,
                 "schema_version": signal.schema_version,
                 "ts": signal.ts,
+                "workflow_id": workflow_id,
+                "workflowId": workflow_id,
+                "strategy_id": signal.trace.strategy_id,
+                "strategyId": signal.trace.strategy_id,
+                "spec_hash": spec_hash,
+                "specHash": spec_hash,
                 "decision_trace_id": signal.trace.decision_trace_id,
                 "sim_run_id": sim_run_id,
                 "exec_plan_id": exec_plan_id,
                 "metadata": raw_metadata,
             },
+            workflow_id=workflow_id,
+            spec_hash=spec_hash,
             decision_trace_id=signal.trace.decision_trace_id,
             sim_run_id=sim_run_id,
             exec_plan_id=exec_plan_id,
@@ -2433,6 +2455,22 @@ class OrderExecutionService:
                 else None
             )
         )
+        workflow_id = _truncate_varchar(
+            getattr(submission, "workflow_id", None)
+            or (
+                raw_payload.get("workflow_id") or raw_payload.get("workflowId")
+                if isinstance(raw_payload, Mapping)
+                else None
+            )
+        )
+        spec_hash = _truncate_varchar(
+            getattr(submission, "spec_hash", None)
+            or (
+                raw_payload.get("spec_hash") or raw_payload.get("specHash")
+                if isinstance(raw_payload, Mapping)
+                else None
+            )
+        )
         sim_run_id = _truncate_varchar(
             getattr(submission, "sim_run_id", None)
             or (
@@ -2502,6 +2540,8 @@ class OrderExecutionService:
             invoker_type=invoker_type_value,
             invoker_price=submission.invoker_price,
             raw_payload=raw_payload,
+            workflow_id=workflow_id,
+            spec_hash=spec_hash,
             decision_trace_id=decision_trace_id,
             sim_run_id=sim_run_id,
             exec_plan_id=exec_plan_id,

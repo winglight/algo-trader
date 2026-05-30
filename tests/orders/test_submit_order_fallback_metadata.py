@@ -45,6 +45,8 @@ def test_submit_order_fallback_keeps_source_and_simulation_metadata(monkeypatch)
             "strategy_name": "Simulation Runner",
             "rule_id": "sim-signal",
             "parent_order_id": "p-1",
+            "workflowId": "wf_1",
+            "specHash": "hash_1",
             "decision_trace_id": "dt_1",
             "sim_run_id": "sr_1",
             "exec_plan_id": "ep_1",
@@ -61,6 +63,8 @@ def test_submit_order_fallback_keeps_source_and_simulation_metadata(monkeypatch)
     assert payload["strategy_name"] == "Simulation Runner"
     assert payload["rule_id"] == "sim-signal"
     assert payload["parent_order_id"] == "p-1"
+    assert payload["workflow_id"] == "wf_1"
+    assert payload["spec_hash"] == "hash_1"
     assert payload["sim_run_id"] == "sr_1"
     assert payload["decision_trace_id"] == "dt_1"
     assert payload["raw_payload"] == {"sim_run_id": "sr_1", "source": "simulation"}
