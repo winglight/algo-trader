@@ -10,7 +10,7 @@ from collections import Counter, defaultdict
 from inspect import isawaitable
 from typing import Any, Mapping, Sequence
 from urllib import request as urllib_request
-from urllib.parse import urlparse
+from urllib.parse import urlencode, urlparse
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, status
@@ -92,6 +92,11 @@ def _fetch_json(url: str, timeout_seconds: float) -> Mapping[str, Any]:
     if not isinstance(decoded, Mapping):
         raise RuntimeError("collector response must be an object")
     return decoded
+
+
+def _build_strategy_fanout_url(api_url: str) -> str:
+    query = urlencode({"compact": "true"})
+    return f"{api_url.rstrip('/')}/strategies?{query}"
 
 
 def _fetch_json_request(
@@ -1381,9 +1386,9 @@ async def explain_funnel(
         api_timeout = 2.0
 
     fanout: AuditSubscriptionFanout | None = None
-    if api_url:
+    if api_url and (strategy_total > 0 or market_total > 0):
         try:
-            payload = await asyncio.to_thread(_fetch_json, f"{api_url}/strategies", api_timeout)
+            payload = await asyncio.to_thread(_fetch_json, _build_strategy_fanout_url(api_url), api_timeout)
             fanout = _build_subscription_fanout(payload)
         except Exception as exc:
             fanout = AuditSubscriptionFanout(
