@@ -685,9 +685,39 @@ def create_app(
         app.state.market_data_config_resolver = market_data_config_resolver
         app.state.account_service_config_resolver = account_config_resolver
 
-        if market_data_helper is not None and settings.market_data_rest_instruments:
-            throttles = dict(rule_throttles)
+        async def _ensure_market_data_helper() -> bool:
+            nonlocal market_data_helper, helper_created
+            if market_data_helper is not None:
+                return True
+            resolved = await market_data_config_resolver.resolve(force=True)
+            candidate_url = resolved.base_url or settings.market_data_rest_base_url
+            if not candidate_url:
+                return False
+            endpoint = market_data_config_resolver.endpoint
+            market_data_helper = MarketDataSubscriptionBootstrapper(
+                candidate_url,
+                timeout=settings.market_data_rest_timeout,
+                base_url_resolver=(endpoint.resolve if endpoint else None),
+            )
+            resources.market_data_helper = market_data_helper
+            helper_created = True
+            risk_service.configure_market_data_helper(
+                market_data_helper,
+                owner_id=_MARKET_DATA_OWNER_ID,
+                throttles=rule_throttles,
+                metadata_factory=_rule_metadata_factory,
+            )
+            app.state.market_data_bootstrapper = market_data_helper
+            if endpoint is not None:
+                app.state.market_data_endpoint = endpoint
+            return True
 
+        async def _ensure_configured_market_data_instruments() -> None:
+            if not settings.market_data_rest_instruments:
+                return
+            if not await _ensure_market_data_helper() or market_data_helper is None:
+                return
+            throttles = dict(rule_throttles)
             stream_keys = {
                 ("bar" if name in {"bar", "bars"} else name)
                 for name in (
@@ -700,6 +730,23 @@ def create_app(
             if not stream_keys:
                 stream_keys = {"latest_price"}
             for symbol, timeframe in settings.market_data_rest_instruments:
+                market_open, next_open = risk_service._market_data_subscription_open(symbol)
+                if not market_open:
+                    if risk_service._record_closed_subscription_window(symbol, next_open):
+                        LOGGER.info(
+                            "Skipping configured risk market data subscription for %s (%s); market is closed",
+                            symbol,
+                            timeframe or "latest_price",
+                            extra={
+                                "event": "risk.market_data.subscription_skipped",
+                                "stage": "bootstrap",
+                                "reason": "market_closed",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "next_open_at": next_open.isoformat() if next_open is not None else "",
+                            },
+                        )
+                    continue
                 try:
                     result = await market_data_helper.ensure_subscription(
                         _MARKET_DATA_OWNER_ID,
@@ -795,6 +842,12 @@ def create_app(
             attempt = 0
             try:
                 while True:
+                    if not await _ensure_market_data_helper():
+                        synced = False
+                        attempt += 1
+                        risk_service.record_subscription_retry()
+                        await asyncio.sleep(retry_interval)
+                        continue
                     try:
                         synced = await risk_service.refresh_market_data_subscriptions()
                     except MarketDataServiceUnavailable as exc:
@@ -831,13 +884,17 @@ def create_app(
             except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
                 raise
 
-        await _seed_rule_subscriptions(risk_service)
-        if market_data_helper is not None:
+        if settings.market_data_rest_instruments:
             task = asyncio.create_task(
-                _retry_rule_subscriptions(),
-                name="risk-market-data-refresh",
+                _ensure_configured_market_data_instruments(),
+                name="risk-configured-market-data-bootstrap",
             )
             background_tasks.append(task)
+        task = asyncio.create_task(
+            _retry_rule_subscriptions(),
+            name="risk-market-data-refresh",
+        )
+        background_tasks.append(task)
         if monitor is not None:
             await monitor.start()
 

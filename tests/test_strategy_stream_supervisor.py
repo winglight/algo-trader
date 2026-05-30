@@ -10,6 +10,11 @@ from strategy_service import stream_supervisor as stream_supervisor_module
 from strategy_service.stream_supervisor import RecoveryState, StrategyStreamSupervisor
 
 
+@pytest.fixture(autouse=True)
+def _market_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stream_supervisor_module, "is_market_open", lambda *_, **__: True)
+
+
 @pytest.mark.asyncio
 async def test_stream_supervisor_triggers_listener_recovery():
     now = datetime.now(timezone.utc)
@@ -57,6 +62,56 @@ async def test_stream_supervisor_triggers_listener_recovery():
     runner.recover_strategy_streams.assert_awaited_once()
     state = supervisor._states[strategy.name]
     assert state.attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_supervisor_skips_recovery_when_market_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(stream_supervisor_module, "is_market_open", lambda *_, **__: False)
+    now = datetime.now(timezone.utc)
+    stale_time = (now - timedelta(seconds=600)).isoformat()
+
+    strategy = SimpleNamespace(name="ClosedMarketStrategy", active=True, strategy_type=None)
+
+    telemetry = MagicMock()
+    telemetry.snapshot_all.return_value = {
+        "ClosedMarketStrategy": {
+            "summary": {"data_label": "Candle", "runtime_seconds": 900},
+            "data_push": {"last_data_timestamp": stale_time},
+        }
+    }
+
+    coordinator = MagicMock()
+    coordinator.snapshot_state = AsyncMock(return_value={})
+
+    resources = MagicMock()
+    resources.subscription_coordinator = coordinator
+    resources.runtime_telemetry = telemetry
+    resources.manager.iter_strategies.return_value = [strategy]
+    resources.derive_subscription_targets.return_value = (
+        StrategySubscriptionDemand(
+            symbol="MNQ",
+            timeframe="bar_1m",
+            streams=frozenset({"bar"}),
+            channels={},
+        ),
+    )
+
+    runner = MagicMock()
+    runner.recover_strategy_streams = AsyncMock(return_value=True)
+
+    supervisor = StrategyStreamSupervisor(
+        resources,
+        runner,
+        interval_seconds=1.0,
+        inactivity_threshold_seconds=60.0,
+        recovery_max_attempts=3,
+    )
+
+    await supervisor._check_once()
+
+    runner.recover_strategy_streams.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -54,6 +55,7 @@ async def test_market_data_refresh_does_not_block_list_rules() -> None:
     )
     helper = _BlockingMarketDataHelper()
     service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
 
     refresh_task = asyncio.create_task(service.refresh_market_data_subscriptions())
     await asyncio.wait_for(helper.entered.wait(), timeout=1.0)
@@ -63,3 +65,122 @@ async def test_market_data_refresh_does_not_block_list_rules() -> None:
 
     helper.unblock.set()
     await asyncio.wait_for(refresh_task, timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_startup_does_not_block_on_market_data_subscription_sync() -> None:
+    service = RiskService(RiskServiceSettings())
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mes:strategy_exit:1",
+            symbol="MES",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr","atr_timeframe":"5m"}',
+        )
+    )
+    helper = _BlockingMarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    await asyncio.wait_for(service.startup(), timeout=0.2)
+
+    assert not helper.entered.is_set()
+
+
+@pytest.mark.asyncio
+async def test_refresh_releases_and_skips_subscriptions_when_market_is_closed() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls: list[tuple[str, str | None]] = []
+            self.release_calls: list[tuple[str, str | None]] = []
+
+        async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.ensure_calls.append((symbol, timeframe))
+            return SimpleNamespace(
+                success=True,
+                symbol_state="active",
+                subscribers=[],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[],
+                bar_subscribers=[],
+                historical_bars=[],
+            )
+
+        async def release_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.release_calls.append((symbol, timeframe))
+            return SimpleNamespace(
+                success=True,
+                error=None,
+                symbol_state="released",
+                subscribers=[],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[],
+                bar_subscribers=[],
+            )
+
+    service = RiskService(RiskServiceSettings())
+    service.engine.upsert_rule(
+        RiskRule(
+            id="spy:strategy_exit:1",
+            symbol="SPY",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"template_id":"t1","exit_mode":"fixed"}',
+        )
+    )
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.ensure_calls == [("SPY", None)]
+
+    next_open = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
+    service._market_data_subscription_open = lambda _symbol, _now=None: (False, next_open)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.ensure_calls == [("SPY", None)]
+    assert helper.release_calls == [("SPY", None)]
+
+
+@pytest.mark.asyncio
+async def test_refresh_releases_stale_downstream_subscriptions_when_market_is_closed() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls: list[tuple[str, str | None]] = []
+            self.release_calls: list[tuple[str, str | None]] = []
+
+        async def list_subscriptions(self):
+            return [
+                SimpleNamespace(
+                    symbol="MES",
+                    timeframe="bar_1m",
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[],
+                    bar_subscribers=[{"owner_id": "risk-service"}],
+                )
+            ]
+
+        async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.ensure_calls.append((symbol, timeframe))
+            return SimpleNamespace(success=True)
+
+        async def release_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.release_calls.append((symbol, timeframe))
+            return SimpleNamespace(success=True, error=None)
+
+    service = RiskService(RiskServiceSettings())
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    next_open = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
+    service._market_data_subscription_open = lambda _symbol, _now=None: (False, next_open)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+
+    assert helper.ensure_calls == []
+    assert helper.release_calls == [("MES", "bar_1m")]
