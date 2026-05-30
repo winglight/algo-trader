@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
 
@@ -30,7 +31,9 @@ def test_funnel_explain_includes_route_and_fanout(monkeypatch) -> None:
 
     def _fake_fetch(url: str, timeout_seconds: float) -> dict[str, object]:
         assert timeout_seconds > 0
-        if url.endswith("/strategies"):
+        parsed = urlparse(url)
+        if parsed.path.endswith("/strategies"):
+            assert parse_qs(parsed.query).get("compact") == ["true"]
             return {
                 "strategies": [
                     {"id": 1, "name": "s1", "primary_symbol": "MNQ", "secondary_symbol": "NVDA"},
@@ -78,3 +81,29 @@ def test_funnel_explain_includes_route_and_fanout(monkeypatch) -> None:
         assert fanout["avg_strategies_per_symbol"] > 1.0
         assert fanout["max_symbol"] == "MNQ"
         assert fanout["max_symbol_strategies"] == 2
+
+
+def test_funnel_explain_empty_range_skips_strategy_fanout(monkeypatch) -> None:
+    monkeypatch.setenv("API_SERVICE_URL", "http://backend:8000")
+    app = create_app()
+
+    def _unexpected_fetch(url: str, timeout_seconds: float) -> dict[str, object]:
+        raise AssertionError(f"unexpected strategy fanout fetch: {url}")
+
+    monkeypatch.setattr(audit_api, "_fetch_json", _unexpected_fetch)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/audit/funnel/explain",
+            params={
+                "from": "2026-05-29T16:00:00.000Z",
+                "to": "2026-05-30T15:59:59.999Z",
+            },
+        )
+        assert response.status_code == 200
+        body = response.json()
+
+        assert body["strategy_total"] == 0
+        assert body["market_data_total"] == 0
+        assert body["strategy_vs_market_ratio"] is None
+        assert body["subscription_fanout"] is None

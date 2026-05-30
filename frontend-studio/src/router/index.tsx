@@ -1,5 +1,6 @@
 import { Navigate, useRoutes, type RouteObject } from 'react-router-dom';
 import StudioWorkbenchPage from '@pages/StudioWorkbenchPage';
+import StudioBacktestsPage from '@pages/StudioBacktestsPage';
 
 const routes: RouteObject[] = [
   {
@@ -9,6 +10,10 @@ const routes: RouteObject[] = [
   {
     path: '/workspace',
     element: <StudioWorkbenchPage />
+  },
+  {
+    path: '/backtests',
+    element: <StudioBacktestsPage />
   }
 ];
 

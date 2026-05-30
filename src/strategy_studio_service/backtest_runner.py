@@ -1,0 +1,726 @@
+"""In-process runner for Strategy Studio workflow backtests."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from itertools import product
+from typing import Any, Mapping
+from uuid import uuid4
+
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.schemas.strategy_spec import ExitEngineSpec
+
+from .backtest_schemas import (
+    StudioBacktestBatchCreateRequest,
+    StudioBacktestBatchPreviewRequest,
+    StudioBacktestBatchPreviewResponse,
+    StudioBacktestBatchResponse,
+    StudioBacktestCompareEntry,
+    StudioBacktestCompareResponse,
+    StudioBacktestCompareRequest,
+    StudioBacktestDataSource,
+    StudioBacktestExecutionConfig,
+    StudioBacktestLogEntry,
+    StudioBacktestReportResponse,
+    StudioBacktestRunCreateRequest,
+    StudioBacktestRunSummary,
+    StudioBacktestTradeRecord,
+)
+
+
+@dataclass
+class _OpenPosition:
+    symbol: str
+    side: str
+    quantity: float
+    entry_time: datetime
+    entry_price: float
+    ee_context: EEContext | None = None
+    mae: float = 0.0
+    mfe: float = 0.0
+
+
+@dataclass
+class _RunState:
+    request: StudioBacktestRunCreateRequest
+    summary: StudioBacktestRunSummary
+    logs: list[StudioBacktestLogEntry] = field(default_factory=list)
+    trades: list[StudioBacktestTradeRecord] = field(default_factory=list)
+    report: StudioBacktestReportResponse | None = None
+    bars: list[dict[str, Any]] = field(default_factory=list)
+    markers: list[dict[str, Any]] = field(default_factory=list)
+    equity_curve: list[dict[str, Any]] = field(default_factory=list)
+    drawdown_curve: list[dict[str, Any]] = field(default_factory=list)
+    daily_pnl: list[dict[str, Any]] = field(default_factory=list)
+    stream_version: int = 0
+    condition: asyncio.Condition = field(default_factory=asyncio.Condition)
+    task: asyncio.Task[None] | None = None
+
+
+class StudioBacktestRunner:
+    """Runs Studio workflow backtests and keeps run artifacts in memory."""
+
+    def __init__(self, studio_service: Any) -> None:
+        self._studio_service = studio_service
+        self._runs: dict[str, _RunState] = {}
+
+    def list_runs(self, workflow_id: str | None = None) -> list[StudioBacktestRunSummary]:
+        items = [state.summary for state in self._runs.values()]
+        if workflow_id:
+            items = [item for item in items if item.workflow_id == workflow_id]
+        return sorted(items, key=lambda item: item.created_at, reverse=True)
+
+    def get_run(self, run_id: str) -> StudioBacktestRunSummary:
+        return self._state(run_id).summary
+
+    def get_logs(self, run_id: str) -> list[StudioBacktestLogEntry]:
+        return list(self._state(run_id).logs)
+
+    def get_trades(self, run_id: str) -> list[StudioBacktestTradeRecord]:
+        return list(self._state(run_id).trades)
+
+    def get_report(self, run_id: str) -> StudioBacktestReportResponse:
+        state = self._state(run_id)
+        if state.report is None:
+            raise KeyError("report_not_ready")
+        return state.report
+
+    async def create_run(self, request: StudioBacktestRunCreateRequest) -> StudioBacktestRunSummary:
+        run_id = f"sbt_{uuid4().hex[:12]}"
+        workflow = self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=None,
+        )
+        spec_hash = request.spec_hash or self._fingerprint(
+            {
+                "workflow": workflow.model_dump(mode="json", by_alias=True),
+                "symbols": request.symbols,
+                "timeframe": request.timeframe,
+                "start": request.start_time.isoformat(),
+                "end": request.end_time.isoformat(),
+                "exitEngine": request.exit_engine.model_dump(mode="json", by_alias=True),
+                "execution": request.execution.model_dump(mode="json", by_alias=True),
+                "parameters": request.parameters.model_dump(mode="json", by_alias=True),
+            }
+        )
+        now = datetime.now(UTC)
+        summary = StudioBacktestRunSummary(
+            runId=run_id,
+            batchId=request.batch_id,
+            workflowId=request.workflow_id or workflow.workflow_id,
+            workflowVersion=request.workflow_version,
+            strategyName=request.name or workflow.name,
+            symbols=request.symbols,
+            timeframe=request.timeframe,
+            eeVariantId=request.exit_engine.override_id or request.exit_engine.source,
+            status="queued",
+            progress=0.0,
+            processedBars=0,
+            totalBars=0,
+            currentBarTime=None,
+            liveTradeCount=0,
+            statusMessage="Backtest queued.",
+            totalPnl=None,
+            winRate=None,
+            specHash=spec_hash,
+            createdAt=now,
+            startedAt=None,
+            finishedAt=None,
+            updatedAt=now,
+            error=None,
+        )
+        state = _RunState(request=request, summary=summary)
+        self._runs[run_id] = state
+        state.task = asyncio.create_task(self._run(run_id))
+        return summary
+
+    def cancel_run(self, run_id: str) -> StudioBacktestRunSummary:
+        state = self._state(run_id)
+        if state.task is not None and not state.task.done():
+            state.task.cancel()
+        state.summary.status = "cancelled"
+        state.summary.status_message = "Backtest cancelled."
+        state.summary.finished_at = datetime.now(UTC)
+        state.summary.updated_at = state.summary.finished_at
+        return state.summary
+
+    def delete_run(self, run_id: str) -> None:
+        state = self._runs.pop(run_id, None)
+        if state is not None and state.task is not None and not state.task.done():
+            state.task.cancel()
+
+    def progress_payload(self, run_id: str) -> dict[str, Any]:
+        state = self._state(run_id)
+        return {
+            "run": state.summary.model_dump(mode="json", by_alias=True),
+            "messages": [item.model_dump(mode="json") for item in state.logs[-12:]],
+            "recentLogs": [item.model_dump(mode="json") for item in state.logs[-12:]],
+            "streamVersion": state.stream_version,
+        }
+
+    async def wait_for_update(self, run_id: str, last_version: int, timeout: float = 15.0) -> dict[str, Any]:
+        state = self._state(run_id)
+        async with state.condition:
+            if state.stream_version <= last_version:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(state.condition.wait(), timeout=timeout)
+        return self.progress_payload(run_id)
+
+    def compare(self, request: StudioBacktestCompareRequest) -> StudioBacktestCompareResponse:
+        entries: list[StudioBacktestCompareEntry] = []
+        for run_id in request.run_ids:
+            report = self.get_report(run_id)
+            execution = report.execution
+            trades = report.trades
+            entries.append(
+                StudioBacktestCompareEntry(
+                    runId=run_id,
+                    workflowId=str(report.workflow.get("workflowId") or ""),
+                    strategyName=str(report.workflow.get("name") or ""),
+                    symbols=list(report.universe.get("symbols") or []),
+                    timeframe=str(report.universe.get("timeframe") or ""),
+                    eeVariantId=report.exit_engine.get("variantId"),
+                    totalReturn=float(execution.get("totalReturn") or 0),
+                    totalPnl=float(execution.get("totalPnl") or 0),
+                    maxDrawdown=float(execution.get("maxDrawdown") or 0),
+                    winRate=float(trades.get("winRate") or 0),
+                    profitFactor=float(trades.get("profitFactor") or 0),
+                    totalTrades=int(trades.get("total") or 0),
+                    avgHoldingSeconds=float(trades.get("avgHoldingSeconds") or 0),
+                    largestWin=float(trades.get("largestWin") or 0),
+                    largestLoss=float(trades.get("largestLoss") or 0),
+                    eeTriggerCounts=dict(report.exit_engine.get("triggerCounts") or {}),
+                )
+            )
+        best = max(entries, key=lambda item: item.total_return, default=None)
+        return StudioBacktestCompareResponse(items=entries, bestRunId=best.run_id if best else None)
+
+    def preview_batch(self, request: StudioBacktestBatchPreviewRequest) -> StudioBacktestBatchPreviewResponse:
+        symbols = [item.strip().upper() for item in request.symbols if item.strip()]
+        timeframes = [item.strip() for item in request.timeframes if item.strip()] or ["1m"]
+        variants = request.exit_engine_variants or [{"id": "spec", "source": "spec"}]
+        grid_keys = list(request.parameter_grid.keys())
+        grid_values = [request.parameter_grid[key] or [None] for key in grid_keys]
+        candidates: list[dict[str, Any]] = []
+        for symbol, timeframe, window, variant, values in product(
+            symbols,
+            timeframes,
+            request.windows,
+            variants,
+            product(*grid_values) if grid_values else [()],
+        ):
+            parameter_values = {
+                key: value for key, value in zip(grid_keys, values, strict=False) if value is not None
+            }
+            candidates.append(
+                {
+                    "candidateId": f"cand_{len(candidates) + 1:04d}",
+                    "workflowId": request.workflow_id,
+                    "symbols": [symbol],
+                    "timeframe": timeframe,
+                    "startTime": window.get("startTime"),
+                    "endTime": window.get("endTime"),
+                    "exitEngine": variant,
+                    "parameters": {"workflowVariables": parameter_values},
+                }
+            )
+        return StudioBacktestBatchPreviewResponse(candidates=candidates, total=len(candidates))
+
+    async def create_batch(self, request: StudioBacktestBatchCreateRequest) -> StudioBacktestBatchResponse:
+        batch_id = f"sbtb_{uuid4().hex[:10]}"
+        run_ids: list[str] = []
+        for item in request.items:
+            payload = {
+                **item,
+                "workflowId": item.get("workflowId") or request.workflow_id,
+                "batchId": batch_id,
+            }
+            run_request = StudioBacktestRunCreateRequest.model_validate(payload)
+            run = await self.create_run(run_request)
+            run_ids.append(run.run_id)
+        return StudioBacktestBatchResponse(
+            batchId=batch_id,
+            runIds=run_ids,
+            status="running" if request.start_immediately else "queued",
+            total=len(run_ids),
+        )
+
+    async def _run(self, run_id: str) -> None:
+        state = self._state(run_id)
+        request = state.request
+        try:
+            await self._set_status(run_id, "running", 0.02, "Loading workflow and bars.")
+            workflow = self._studio_service._resolve_workflow_definition(
+                workspace=None,
+                workflow_id=request.workflow_id,
+                inline_workflow=None,
+            )
+            bars = self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
+            if not bars:
+                raise ValueError(
+                    "No historical bars available. Provide dataSource.type=uploaded_dataset with bars, "
+                    "or configure a Studio cache data adapter."
+                )
+            state.bars = bars
+            state.summary.total_bars = len(bars)
+            ee_spec = self._resolve_ee_spec(workflow, request)
+            await self._append_log(run_id, "info", "Backtest replay started", {"bars": len(bars)})
+            await self._replay(run_id, workflow, bars, ee_spec)
+            report = self._build_report(run_id, workflow)
+            state.report = report
+            state.summary.status = "completed"
+            state.summary.progress = 1.0
+            state.summary.finished_at = datetime.now(UTC)
+            state.summary.updated_at = state.summary.finished_at
+            state.summary.status_message = "Backtest completed."
+            state.summary.live_trade_count = len(state.trades)
+            state.summary.total_pnl = float(report.execution.get("totalPnl") or 0)
+            state.summary.win_rate = float(report.trades.get("winRate") or 0)
+            await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
+            await self._notify(run_id)
+        except asyncio.CancelledError:
+            state.summary.status = "cancelled"
+            state.summary.finished_at = datetime.now(UTC)
+            state.summary.updated_at = state.summary.finished_at
+            state.summary.status_message = "Backtest cancelled."
+            await self._notify(run_id)
+        except Exception as exc:
+            state.summary.status = "failed"
+            state.summary.progress = 1.0
+            state.summary.finished_at = datetime.now(UTC)
+            state.summary.updated_at = state.summary.finished_at
+            state.summary.status_message = "Backtest failed."
+            state.summary.error = str(exc)
+            await self._append_log(run_id, "error", str(exc), {})
+            await self._notify(run_id)
+
+    async def _replay(
+        self,
+        run_id: str,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        ee_spec: ExitEngineSpec | None,
+    ) -> None:
+        state = self._state(run_id)
+        request = state.request
+        cash = request.execution.initial_cash
+        equity_peak = cash
+        position: _OpenPosition | None = None
+        pending_signal: Mapping[str, Any] | None = None
+        for index, bar in enumerate(bars):
+            current_time = bar["timestamp"]
+            fill_price = self._fill_price(bar, request.execution)
+            if pending_signal is not None:
+                position, cash = self._apply_signal(
+                    state=state,
+                    signal=pending_signal,
+                    bar=bar,
+                    fill_price=fill_price,
+                    cash=cash,
+                    position=position,
+                    ee_spec=ee_spec,
+                )
+                pending_signal = None
+            if position is not None:
+                self._update_excursion(position, float(bar["close"]))
+                if ee_spec is not None and position.ee_context is not None:
+                    decision = evaluate_ee(
+                        ee_spec,
+                        position.ee_context,
+                        EEMarketSnapshot(
+                            price=float(bar["close"]),
+                            timestamp=current_time.isoformat(),
+                            barIndex=index,
+                        ),
+                    )
+                    action = decision.action.type
+                    if action in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                        position, cash = self._close_position(
+                            state=state,
+                            position=position,
+                            bar=bar,
+                            price=float(decision.action.target_price or bar["close"]),
+                            cash=cash,
+                            reason=decision.action.reason,
+                            ee_rule_id=decision.source.rule_id,
+                        )
+                    elif action in {"PLACE_STOP", "MOVE_STOP", "PLACE_TAKE_PROFIT"}:
+                        state.markers.append(
+                            {
+                                "time": current_time.isoformat(),
+                                "position": "aboveBar" if position.side == "SHORT" else "belowBar",
+                                "color": "#64748b",
+                                "shape": "circle",
+                                "text": decision.source.rule_id or action,
+                                "price": decision.action.target_price,
+                            }
+                        )
+            output = await self._run_workflow_bar(workflow, bars[: index + 1], bar, request)
+            signal = self._extract_latest_signal(output)
+            if signal is not None:
+                pending_signal = signal
+            open_value = 0.0
+            if position is not None:
+                multiplier = 1 if position.side == "LONG" else -1
+                open_value = (float(bar["close"]) - position.entry_price) * position.quantity * multiplier
+            equity = cash + open_value
+            equity_peak = max(equity_peak, equity)
+            state.equity_curve.append({"time": current_time.isoformat(), "value": equity})
+            state.drawdown_curve.append({"time": current_time.isoformat(), "value": equity_peak - equity})
+            state.summary.processed_bars = index + 1
+            state.summary.current_bar_time = current_time
+            state.summary.progress = min(0.96, 0.05 + ((index + 1) / max(len(bars), 1)) * 0.88)
+            state.summary.live_trade_count = len(state.trades)
+            if index % 25 == 0 or index == len(bars) - 1:
+                state.summary.status_message = f"Replayed {index + 1}/{len(bars)} bars."
+                state.summary.updated_at = datetime.now(UTC)
+                await self._notify(run_id)
+        if position is not None and request.execution.flatten_at_end:
+            _, cash = self._close_position(
+                state=state,
+                position=position,
+                bar=bars[-1],
+                price=float(bars[-1]["close"]),
+                cash=cash,
+                reason="flatten_at_end",
+                ee_rule_id=None,
+            )
+
+    async def _run_workflow_bar(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        bar: dict[str, Any],
+        request: StudioBacktestRunCreateRequest,
+    ) -> Any:
+        inputs = {
+            "bars": bars,
+            "bar": bar,
+            "symbol": request.symbols[0],
+            **request.parameters.strategy_inputs,
+        }
+        variables = {
+            **request.parameters.workflow_variables,
+            "runtimeMode": "backtest",
+            "symbol": request.symbols[0],
+            "timeframe": request.timeframe,
+        }
+        run = await self._studio_service._workflow_engine.run(
+            workflow,
+            inputs=inputs,
+            variables=variables,
+        )
+        return run.output
+
+    def _apply_signal(
+        self,
+        *,
+        state: _RunState,
+        signal: Mapping[str, Any],
+        bar: dict[str, Any],
+        fill_price: float,
+        cash: float,
+        position: _OpenPosition | None,
+        ee_spec: ExitEngineSpec | None,
+    ) -> tuple[_OpenPosition | None, float]:
+        intent = str(signal.get("intent") or signal.get("action") or "").upper()
+        side = str(signal.get("side") or "").upper()
+        quantity = float(signal.get("quantity") or signal.get("qty") or 1)
+        if side in {"BUY", "LONG"}:
+            normalized_side = "LONG"
+        elif side in {"SELL", "SHORT"}:
+            normalized_side = "SHORT"
+        else:
+            return position, cash
+        if intent in {"CLOSE", "EXIT"} and position is not None:
+            return self._close_position(
+                state=state,
+                position=position,
+                bar=bar,
+                price=fill_price,
+                cash=cash,
+                reason=str(signal.get("reason") or "strategy_close"),
+                ee_rule_id=None,
+            )
+        if intent in {"REVERSE"} and position is not None:
+            position, cash = self._close_position(
+                state=state,
+                position=position,
+                bar=bar,
+                price=fill_price,
+                cash=cash,
+                reason=str(signal.get("reason") or "strategy_reverse"),
+                ee_rule_id=None,
+            )
+        if intent not in {"OPEN", "ENTRY", "BUY", "SELL", "REVERSE"}:
+            return position, cash
+        if position is not None and not state.request.execution.allow_pyramiding:
+            return position, cash
+        entry_time = bar["timestamp"]
+        ee_context = None
+        if ee_spec is not None:
+            ee_context = EEContext(
+                position=EEPosition(
+                    symbol=state.request.symbols[0],
+                    side="long" if normalized_side == "LONG" else "short",
+                    quantity=quantity,
+                    entryPrice=fill_price,
+                    entryTime=entry_time.isoformat(),
+                )
+            )
+        state.markers.append(
+            {
+                "time": entry_time.isoformat(),
+                "position": "belowBar" if normalized_side == "LONG" else "aboveBar",
+                "color": "#16a34a" if normalized_side == "LONG" else "#dc2626",
+                "shape": "arrowUp" if normalized_side == "LONG" else "arrowDown",
+                "text": f"{normalized_side} entry",
+                "price": fill_price,
+            }
+        )
+        return (
+            _OpenPosition(
+                symbol=state.request.symbols[0],
+                side=normalized_side,
+                quantity=quantity,
+                entry_time=entry_time,
+                entry_price=fill_price,
+                ee_context=ee_context,
+            ),
+            cash,
+        )
+
+    def _close_position(
+        self,
+        *,
+        state: _RunState,
+        position: _OpenPosition,
+        bar: dict[str, Any],
+        price: float,
+        cash: float,
+        reason: str,
+        ee_rule_id: str | None,
+    ) -> tuple[None, float]:
+        exit_time = bar["timestamp"]
+        multiplier = 1 if position.side == "LONG" else -1
+        pnl = (price - position.entry_price) * position.quantity * multiplier
+        trade = StudioBacktestTradeRecord(
+            tradeId=f"trade_{len(state.trades) + 1:04d}",
+            symbol=position.symbol,
+            side=position.side,
+            quantity=position.quantity,
+            entryTime=position.entry_time,
+            entryPrice=position.entry_price,
+            exitTime=exit_time,
+            exitPrice=price,
+            pnl=pnl,
+            exitReason=reason,
+            holdingSeconds=max((exit_time - position.entry_time).total_seconds(), 0.0),
+            mae=position.mae,
+            mfe=position.mfe,
+            eeRuleId=ee_rule_id,
+        )
+        state.trades.append(trade)
+        state.markers.append(
+            {
+                "time": exit_time.isoformat(),
+                "position": "aboveBar" if position.side == "LONG" else "belowBar",
+                "color": "#2563eb",
+                "shape": "arrowDown" if position.side == "LONG" else "arrowUp",
+                "text": f"exit {pnl:.2f}",
+                "price": price,
+                "tradeId": trade.trade_id,
+            }
+        )
+        return None, cash + pnl
+
+    def _build_report(self, run_id: str, workflow: Any) -> StudioBacktestReportResponse:
+        state = self._state(run_id)
+        request = state.request
+        total_pnl = sum(trade.pnl for trade in state.trades)
+        wins = [trade.pnl for trade in state.trades if trade.pnl > 0]
+        losses = [trade.pnl for trade in state.trades if trade.pnl <= 0]
+        ending_equity = request.execution.initial_cash + total_pnl
+        max_drawdown = max((item["value"] for item in state.drawdown_curve), default=0.0)
+        gross_profit = sum(wins)
+        gross_loss = abs(sum(losses))
+        avg_holding = (
+            sum(trade.holding_seconds for trade in state.trades) / len(state.trades)
+            if state.trades
+            else 0.0
+        )
+        trigger_counts: dict[str, int] = {}
+        for trade in state.trades:
+            if trade.ee_rule_id:
+                trigger_counts[trade.ee_rule_id] = trigger_counts.get(trade.ee_rule_id, 0) + 1
+        generated_at = datetime.now(UTC)
+        return StudioBacktestReportResponse(
+            runId=run_id,
+            batchId=state.summary.batch_id,
+            workflow={
+                "workflowId": workflow.workflow_id,
+                "workflowVersion": state.summary.workflow_version,
+                "name": workflow.name,
+                "specHash": state.summary.spec_hash,
+            },
+            window={
+                "startTime": request.start_time.isoformat(),
+                "endTime": request.end_time.isoformat(),
+                "timezone": "UTC",
+            },
+            universe={"symbols": request.symbols, "timeframe": request.timeframe},
+            execution={
+                "initialCash": request.execution.initial_cash,
+                "endingEquity": ending_equity,
+                "totalReturn": (
+                    total_pnl / request.execution.initial_cash
+                    if request.execution.initial_cash
+                    else 0.0
+                ),
+                "totalPnl": total_pnl,
+                "maxDrawdown": max_drawdown,
+                "commission": 0.0,
+                "slippage": request.execution.slippage_model.ticks,
+            },
+            orders={"total": len(state.trades) * 2, "filled": len(state.trades) * 2, "rejected": 0},
+            trades={
+                "total": len(state.trades),
+                "winRate": len(wins) / len(state.trades) if state.trades else 0.0,
+                "winCount": len(wins),
+                "lossCount": len(losses),
+                "avgWin": gross_profit / len(wins) if wins else 0.0,
+                "avgLoss": sum(losses) / len(losses) if losses else 0.0,
+                "avgHoldingSeconds": avg_holding,
+                "largestWin": max(wins, default=0.0),
+                "largestLoss": min(losses, default=0.0),
+                "profitFactor": gross_profit / gross_loss if gross_loss else (gross_profit if gross_profit else 0.0),
+                "avgMae": sum((trade.mae or 0.0) for trade in state.trades) / len(state.trades) if state.trades else 0.0,
+                "avgMfe": sum((trade.mfe or 0.0) for trade in state.trades) / len(state.trades) if state.trades else 0.0,
+            },
+            exitEngine={
+                "variantId": state.summary.ee_variant_id,
+                "triggerCounts": trigger_counts,
+            },
+            curves={
+                "equity": state.equity_curve,
+                "drawdown": state.drawdown_curve,
+                "dailyPnl": state.daily_pnl,
+            },
+            chart={"bars": state.bars, "markers": state.markers},
+            tradeList=state.trades,
+            logs=state.logs,
+            notes=[],
+            generatedAt=generated_at,
+        )
+
+    def _load_uploaded_bars(
+        self,
+        source: StudioBacktestDataSource,
+        start: datetime,
+        end: datetime,
+    ) -> list[dict[str, Any]]:
+        if source.type != "uploaded_dataset":
+            return []
+        rows = []
+        for bar in source.bars:
+            if start <= bar.timestamp <= end:
+                rows.append(bar.model_dump(mode="python", by_alias=True))
+        rows.sort(key=lambda item: item["timestamp"])
+        return rows
+
+    def _resolve_ee_spec(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> ExitEngineSpec | None:
+        if request.exit_engine.source == "inline" and request.exit_engine.override_spec:
+            return ExitEngineSpec.model_validate(request.exit_engine.override_spec)
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "ee_spec", None) if runtime_specs is not None else None
+        if isinstance(raw, Mapping) and raw.get("schemaVersion") == "ee.v2":
+            return ExitEngineSpec.model_validate(raw)
+        return None
+
+    def _extract_latest_signal(self, output: Any) -> Mapping[str, Any] | None:
+        if not isinstance(output, Mapping):
+            return None
+        candidates = [
+            output.get("latestSignal"),
+            output.get("latest_signal"),
+            output.get("signal"),
+        ]
+        for candidate in candidates:
+            if isinstance(candidate, Mapping):
+                return candidate
+        for key in ("runtimeSignals", "signals"):
+            values = output.get(key)
+            if isinstance(values, list) and values:
+                last = values[-1]
+                if isinstance(last, Mapping):
+                    return last
+        data = output.get("data")
+        if isinstance(data, Mapping):
+            return self._extract_latest_signal(data)
+        return None
+
+    def _fill_price(self, bar: Mapping[str, Any], execution: StudioBacktestExecutionConfig) -> float:
+        if execution.fill_model.type == "bar_close":
+            base = float(bar["close"])
+        else:
+            base = float(bar["open"])
+        offset = execution.slippage_model.ticks * execution.slippage_model.tick_size
+        return base + offset
+
+    def _update_excursion(self, position: _OpenPosition, price: float) -> None:
+        favorable = price - position.entry_price if position.side == "LONG" else position.entry_price - price
+        adverse = -favorable
+        position.mfe = max(position.mfe, favorable)
+        position.mae = max(position.mae, adverse)
+        if position.ee_context is not None:
+            position.ee_context.state_metrics.holding_bars += 1
+
+    async def _set_status(self, run_id: str, status: str, progress: float, message: str) -> None:
+        state = self._state(run_id)
+        state.summary.status = status  # type: ignore[assignment]
+        state.summary.progress = progress
+        state.summary.status_message = message
+        now = datetime.now(UTC)
+        state.summary.updated_at = now
+        if state.summary.started_at is None:
+            state.summary.started_at = now
+        await self._append_log(run_id, "info", message, {})
+        await self._notify(run_id)
+
+    async def _append_log(self, run_id: str, level: str, message: str, context: dict[str, Any]) -> None:
+        state = self._state(run_id)
+        state.logs.append(
+            StudioBacktestLogEntry(
+                timestamp=datetime.now(UTC),
+                level=level,
+                message=message,
+                context=context,
+            )
+        )
+        if len(state.logs) > 500:
+            state.logs = state.logs[-500:]
+        await self._notify(run_id)
+
+    async def _notify(self, run_id: str) -> None:
+        state = self._state(run_id)
+        state.stream_version += 1
+        async with state.condition:
+            state.condition.notify_all()
+
+    def _state(self, run_id: str) -> _RunState:
+        state = self._runs.get(run_id)
+        if state is None:
+            raise KeyError("run_not_found")
+        return state
+
+    @staticmethod
+    def _fingerprint(payload: Mapping[str, Any]) -> str:
+        return hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=True, default=str).encode("utf-8")
+        ).hexdigest()

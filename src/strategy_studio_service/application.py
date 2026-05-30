@@ -55,6 +55,8 @@ from src.redis_client.settings import RedisSettings
 from src.server.middleware import RequestIdMiddleware
 
 from .api import router
+from .backtest_api import router as backtest_router
+from .backtest_runner import StudioBacktestRunner
 from .config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
@@ -430,6 +432,7 @@ def create_app(
                 bundle_signature_secret=settings.bundle_signature_secret,
             )
             app.state.strategy_studio_service = service
+            app.state.strategy_studio_backtest_runner = StudioBacktestRunner(service)
             app.state.llm_config_store = llm_config_store
             app.state.llm_template_store = llm_template_store
             app.state.llm_log_store = llm_log_store
@@ -463,6 +466,7 @@ def create_app(
     )
     app.add_middleware(RequestIdMiddleware)
     app.include_router(router, prefix=settings.api_prefix)
+    app.include_router(backtest_router, prefix=settings.api_prefix)
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app
 

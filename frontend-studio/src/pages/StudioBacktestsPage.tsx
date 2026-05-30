@@ -1,0 +1,788 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import clsx from 'clsx';
+import {
+  buildBacktestStreamUrl,
+  compareBacktests,
+  createBacktestBatch,
+  createBacktestRun,
+  deleteBacktestRun,
+  fetchBacktestReport,
+  fetchBacktestRuns,
+  fetchWorkflows,
+  previewBacktestBatch,
+  type StudioBacktestCompareEntry,
+  type StudioBacktestReport,
+  type StudioBacktestRunSummary,
+  type StudioBacktestTradeRecord,
+  type StudioWorkflowSummary
+} from '@services/studioApi';
+import styles from './StudioBacktestsPage.module.css';
+
+type SortField = 'index' | 'position' | 'holding' | 'pnl';
+
+const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const pctFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, style: 'percent' });
+
+const asNumber = (value: unknown, fallback = 0): number => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const formatMoney = (value: unknown): string => {
+  const parsed = asNumber(value);
+  return `${parsed < 0 ? '-' : ''}$${numberFmt.format(Math.abs(parsed))}`;
+};
+
+const formatTime = (value?: string | null): string => {
+  if (!value) return '-';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+};
+
+const formatDuration = (seconds: number): string => {
+  if (!Number.isFinite(seconds)) return '-';
+  let remaining = Math.max(0, Math.floor(seconds));
+  const days = Math.floor(remaining / 86400);
+  remaining %= 86400;
+  const hours = Math.floor(remaining / 3600);
+  remaining %= 3600;
+  const minutes = Math.floor(remaining / 60);
+  const secs = remaining % 60;
+  return [
+    days ? `${days}d` : '',
+    hours ? `${hours}h` : '',
+    minutes ? `${minutes}m` : '',
+    secs || (!days && !hours && !minutes) ? `${secs}s` : ''
+  ]
+    .filter(Boolean)
+    .join(' ');
+};
+
+const compact = (value?: string | null): string => {
+  if (!value) return '-';
+  return value.length > 18 ? `${value.slice(0, 10)}...${value.slice(-5)}` : value;
+};
+
+function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string, unknown>>; color?: string }) {
+  const values = points
+    .map((item, index) => ({ x: index, y: asNumber(item.value), label: String(item.time ?? '') }))
+    .filter((item) => Number.isFinite(item.y));
+  if (values.length < 2) {
+    return <div className={styles.empty}>No curve data.</div>;
+  }
+  const min = Math.min(...values.map((item) => item.y));
+  const max = Math.max(...values.map((item) => item.y));
+  const span = max - min || 1;
+  const width = 900;
+  const height = 300;
+  const path = values
+    .map((item, index) => {
+      const x = (index / Math.max(values.length - 1, 1)) * (width - 40) + 20;
+      const y = height - 24 - ((item.y - min) / span) * (height - 52);
+      return `${index === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
+    })
+    .join(' ');
+  return (
+    <svg className={styles.chartSvg} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="equity curve">
+      <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
+      {[0, 1, 2, 3].map((line) => (
+        <line key={line} x1="20" x2={width - 20} y1={32 + line * 64} y2={32 + line * 64} stroke="#e2e8f0" />
+      ))}
+      <path d={path} fill="none" stroke={color} strokeWidth="2.5" />
+      <text x="22" y="22" fontSize="12" fill="#52657a">
+        {formatMoney(max)}
+      </text>
+      <text x="22" y={height - 8} fontSize="12" fill="#52657a">
+        {formatMoney(min)}
+      </text>
+    </svg>
+  );
+}
+
+function CandleChart({ report }: { report: StudioBacktestReport }) {
+  const bars = report.chart?.bars ?? [];
+  const markers = report.chart?.markers ?? [];
+  if (!bars.length) {
+    return <div className={styles.empty}>No K-line data.</div>;
+  }
+  const width = 980;
+  const height = 320;
+  const lows = bars.map((bar) => asNumber(bar.low));
+  const highs = bars.map((bar) => asNumber(bar.high));
+  const min = Math.min(...lows);
+  const max = Math.max(...highs);
+  const span = max - min || 1;
+  const xFor = (index: number) => 26 + (index / Math.max(bars.length - 1, 1)) * (width - 52);
+  const yFor = (price: number) => height - 24 - ((price - min) / span) * (height - 52);
+  const markerByTime = new Map<string, Array<Record<string, unknown>>>();
+  markers.forEach((marker) => {
+    const key = String(marker.time ?? '');
+    markerByTime.set(key, [...(markerByTime.get(key) ?? []), marker]);
+  });
+  return (
+    <svg className={styles.chartSvg} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="candlestick chart">
+      <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
+      {[0, 1, 2, 3].map((line) => (
+        <line key={line} x1="24" x2={width - 24} y1={34 + line * 64} y2={34 + line * 64} stroke="#e2e8f0" />
+      ))}
+      {bars.map((bar, index) => {
+        const x = xFor(index);
+        const open = asNumber(bar.open);
+        const close = asNumber(bar.close);
+        const high = asNumber(bar.high);
+        const low = asNumber(bar.low);
+        const up = close >= open;
+        const bodyY = Math.min(yFor(open), yFor(close));
+        const bodyHeight = Math.max(Math.abs(yFor(open) - yFor(close)), 2);
+        const timeKey = new Date(bar.timestamp).toISOString();
+        const ownMarkers = markerByTime.get(timeKey) ?? markerByTime.get(bar.timestamp) ?? [];
+        return (
+          <g key={`${bar.timestamp}-${index}`}>
+            <line x1={x} x2={x} y1={yFor(high)} y2={yFor(low)} stroke={up ? '#16803c' : '#c02626'} />
+            <rect x={x - 3} y={bodyY} width="6" height={bodyHeight} fill={up ? '#16a34a' : '#dc2626'} />
+            {ownMarkers.map((marker, markerIndex) => {
+              const price = asNumber(marker.price ?? close, close);
+              const isExit = String(marker.text ?? '').toLowerCase().includes('exit');
+              return (
+                <g key={markerIndex}>
+                  <circle cx={x} cy={yFor(price) + (isExit ? -10 : 10)} r="5" fill={String(marker.color ?? '#2563eb')} />
+                  <text x={x + 7} y={yFor(price) + (isExit ? -8 : 14)} fontSize="10" fill="#172033">
+                    {String(marker.text ?? '')}
+                  </text>
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+      <text x="24" y="22" fontSize="12" fill="#52657a">
+        High {numberFmt.format(max)}
+      </text>
+      <text x="24" y={height - 8} fontSize="12" fill="#52657a">
+        Low {numberFmt.format(min)}
+      </text>
+    </svg>
+  );
+}
+
+function Metric({ label, value, tone }: { label: string; value: string; tone?: 'positive' | 'negative' }) {
+  return (
+    <div className={styles.metric}>
+      <div className={styles.metricLabel}>{label}</div>
+      <div className={clsx(styles.metricValue, tone === 'positive' && styles.positive, tone === 'negative' && styles.negative)}>{value}</div>
+    </div>
+  );
+}
+
+function runStatusClass(status: StudioBacktestRunSummary['status']) {
+  if (status === 'failed' || status === 'cancelled') return styles.statusFailed;
+  if (status === 'running' || status === 'queued') return styles.statusRunning;
+  return undefined;
+}
+
+export default function StudioBacktestsPage() {
+  const [searchParams] = useSearchParams();
+  const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
+  const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [report, setReport] = useState<StudioBacktestReport | null>(null);
+  const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [workflowFilter, setWorkflowFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [symbolFilter, setSymbolFilter] = useState('');
+  const [sortField, setSortField] = useState<SortField>('index');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [tradePage, setTradePage] = useState(1);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [form, setForm] = useState({
+    workflowId: searchParams.get('workflowId') ?? '',
+    symbols: 'MNQ',
+    timeframe: '1m',
+    startTime: '',
+    endTime: '',
+    initialCash: '100000',
+    eeSource: 'spec',
+    barsJson: ''
+  });
+  const [batchPreview, setBatchPreview] = useState<Array<Record<string, unknown>>>([]);
+
+  const loadRuns = useCallback(async () => {
+    const response = await fetchBacktestRuns();
+    setRuns(response.items);
+    if (!selectedRunId && response.items[0]) {
+      setSelectedRunId(response.items[0].runId);
+    }
+  }, [selectedRunId]);
+
+  useEffect(() => {
+    void Promise.all([loadRuns(), fetchWorkflows().then((response) => setWorkflows(response.items))]).catch((err: unknown) => {
+      setError(err instanceof Error ? err.message : String(err));
+    });
+  }, [loadRuns]);
+
+  useEffect(() => {
+    const workflowId = searchParams.get('workflowId');
+    if (workflowId) {
+      setWorkflowFilter(workflowId);
+      setForm((current) => ({ ...current, workflowId }));
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!selectedRunId) return undefined;
+    const selected = runs.find((item) => item.runId === selectedRunId);
+    if (selected?.status === 'running' || selected?.status === 'queued') {
+      const source = new EventSource(buildBacktestStreamUrl(selectedRunId));
+      source.addEventListener('progress', (event) => {
+        const payload = JSON.parse((event as MessageEvent).data) as { run?: StudioBacktestRunSummary };
+        if (payload.run) {
+          setRuns((current) => current.map((item) => (item.runId === payload.run?.runId ? payload.run : item)));
+        }
+      });
+      source.addEventListener('done', () => {
+        source.close();
+        void loadRuns();
+      });
+      source.onerror = () => source.close();
+      return () => source.close();
+    }
+    return undefined;
+  }, [loadRuns, runs, selectedRunId]);
+
+  useEffect(() => {
+    if (!selectedRunId) {
+      setReport(null);
+      return;
+    }
+    setLoading(true);
+    setCompare(null);
+    fetchBacktestReport(selectedRunId)
+      .then(setReport)
+      .catch(() => setReport(null))
+      .finally(() => setLoading(false));
+  }, [selectedRunId]);
+
+  const filteredRuns = useMemo(
+    () =>
+      runs.filter((run) => {
+        if (workflowFilter && run.workflowId !== workflowFilter) return false;
+        if (statusFilter && run.status !== statusFilter) return false;
+        if (symbolFilter && !run.symbols.includes(symbolFilter.toUpperCase())) return false;
+        return true;
+      }),
+    [runs, statusFilter, symbolFilter, workflowFilter]
+  );
+
+  const groupedRuns = useMemo(() => {
+    const groups = new Map<string, StudioBacktestRunSummary[]>();
+    filteredRuns.forEach((run) => {
+      const key = run.strategyName || run.workflowId;
+      groups.set(key, [...(groups.get(key) ?? []), run]);
+    });
+    return Array.from(groups.entries());
+  }, [filteredRuns]);
+
+  const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
+  const trades = report?.tradeList ?? [];
+  const sortedTrades = useMemo(() => {
+    const withIndex = trades.map((trade, index) => ({ trade, index }));
+    const dir = sortDir === 'asc' ? 1 : -1;
+    withIndex.sort((a, b) => {
+      if (sortField === 'index') return (a.index - b.index) * dir;
+      if (sortField === 'position') return (a.trade.quantity - b.trade.quantity) * dir;
+      if (sortField === 'holding') return (a.trade.holdingSeconds - b.trade.holdingSeconds) * dir;
+      return (a.trade.pnl - b.trade.pnl) * dir;
+    });
+    return withIndex;
+  }, [sortDir, sortField, trades]);
+  const pageTrades = sortedTrades.slice((tradePage - 1) * 12, tradePage * 12);
+  const pageCount = Math.max(1, Math.ceil(sortedTrades.length / 12));
+
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDir((current) => (current === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir('asc');
+    }
+  };
+
+  const selectRun = (runId: string) => {
+    setSelectedRunId(runId);
+    setTradePage(1);
+  };
+
+  const toggleSelected = (runId: string) => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (next.has(runId)) next.delete(runId);
+      else next.add(runId);
+      return next;
+    });
+  };
+
+  const submitRun = async () => {
+    setError(null);
+    let bars: unknown[] = [];
+    if (form.barsJson.trim()) {
+      bars = JSON.parse(form.barsJson) as unknown[];
+    }
+    const payload = {
+      workflowId: form.workflowId,
+      name: workflows.find((item) => item.workflowId === form.workflowId)?.name,
+      symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
+      timeframe: form.timeframe,
+      startTime: form.startTime,
+      endTime: form.endTime,
+      dataSource: { type: 'uploaded_dataset', bars, requireCompleteCoverage: true },
+      execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
+      risk: { enabled: false },
+      exitEngine: { source: form.eeSource }
+    };
+    const response = await createBacktestRun(payload);
+    setModalOpen(false);
+    await loadRuns();
+    selectRun(response.run.runId);
+  };
+
+  const previewBatch = async () => {
+    const response = await previewBacktestBatch({
+      workflowId: form.workflowId,
+      symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
+      timeframes: [form.timeframe],
+      windows: [{ startTime: form.startTime, endTime: form.endTime }],
+      exitEngineVariants: [{ id: 'spec', source: 'spec' }, { id: 'inline', source: 'inline' }],
+      parameterGrid: {}
+    });
+    setBatchPreview(response.candidates);
+  };
+
+  const createPreviewBatch = async () => {
+    let bars: unknown[] = [];
+    if (form.barsJson.trim()) {
+      bars = JSON.parse(form.barsJson) as unknown[];
+    }
+    const items = batchPreview.map((candidate) => ({
+      ...candidate,
+      dataSource: { type: 'uploaded_dataset', bars, requireCompleteCoverage: true },
+      execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
+      risk: { enabled: false }
+    }));
+    await createBacktestBatch({ workflowId: form.workflowId, items, startImmediately: true });
+    setModalOpen(false);
+    setBatchPreview([]);
+    await loadRuns();
+  };
+
+  const runCompare = async () => {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    const response = await compareBacktests(ids);
+    setCompare(response.items);
+    setReport(null);
+  };
+
+  const exportTrades = () => {
+    const rows = [
+      ['Index', 'Side', 'Position', 'Entry Time', 'Entry Price', 'Exit Time', 'Exit Price', 'Holding Time', 'PnL', 'MAE', 'MFE', 'Reason'],
+      ...trades.map((trade, index) => [
+        String(index + 1),
+        trade.side,
+        String(trade.quantity),
+        trade.entryTime,
+        String(trade.entryPrice),
+        trade.exitTime,
+        String(trade.exitPrice),
+        formatDuration(trade.holdingSeconds),
+        String(trade.pnl),
+        String(trade.mae ?? ''),
+        String(trade.mfe ?? ''),
+        trade.exitReason
+      ])
+    ];
+    const csv = rows.map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${selectedRunId ?? 'backtest'}_trades.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const deleteSelected = async () => {
+    for (const runId of selectedIds) {
+      await deleteBacktestRun(runId);
+    }
+    setSelectedIds(new Set());
+    await loadRuns();
+  };
+
+  return (
+    <div className={styles.page}>
+      <aside className={styles.sidebar}>
+        <div className={styles.sidebarHeader}>
+          <div className={styles.titleRow}>
+            <div>
+              <h1 className={styles.title}>Backtests</h1>
+              <p className={styles.subtitle}>Workflow StrategySpec V2 reports</p>
+            </div>
+            <button className={styles.primaryButton} type="button" onClick={() => setModalOpen(true)}>
+              New
+            </button>
+          </div>
+          <div className={styles.actionRow}>
+            <button className={styles.secondaryButton} type="button" onClick={() => void loadRuns()}>
+              Refresh
+            </button>
+            <button className={styles.secondaryButton} type="button" disabled={!selectedIds.size} onClick={() => void runCompare()}>
+              Compare ({selectedIds.size})
+            </button>
+            <button className={styles.dangerButton} type="button" disabled={!selectedIds.size} onClick={() => void deleteSelected()}>
+              Delete
+            </button>
+          </div>
+        </div>
+        <div className={styles.filters}>
+          <div className={styles.filterRow}>
+            <label>Workflow</label>
+            <select value={workflowFilter} onChange={(event) => setWorkflowFilter(event.target.value)}>
+              <option value="">All</option>
+              {workflows.map((workflow) => (
+                <option key={workflow.workflowId} value={workflow.workflowId}>
+                  {workflow.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className={styles.filterRow}>
+            <label>Status</label>
+            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
+              <option value="">All</option>
+              <option value="queued">Queued</option>
+              <option value="running">Running</option>
+              <option value="completed">Completed</option>
+              <option value="failed">Failed</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+          </div>
+          <div className={styles.filterRow}>
+            <label>Symbol</label>
+            <input value={symbolFilter} onChange={(event) => setSymbolFilter(event.target.value)} placeholder="MNQ" />
+          </div>
+        </div>
+        <ul className={styles.runList}>
+          {groupedRuns.map(([group, items]) => (
+            <li key={group}>
+              <div className={styles.groupLabel}>{group}</div>
+              {items.map((run) => (
+                <div
+                  key={run.runId}
+                  className={clsx(styles.runItem, selectedRunId === run.runId && styles.runItemActive)}
+                  onClick={() => selectRun(run.runId)}
+                >
+                  <input
+                    type="checkbox"
+                    checked={selectedIds.has(run.runId)}
+                    onClick={(event) => event.stopPropagation()}
+                    onChange={() => toggleSelected(run.runId)}
+                  />
+                  <div className={styles.runMain}>
+                    <div className={styles.runTitle}>{run.strategyName}</div>
+                    <div className={styles.runMeta}>
+                      <span className={clsx(styles.statusTag, runStatusClass(run.status))}>{run.status}</span>
+                      <span className={styles.tag}>{run.symbols.join(',')}</span>
+                      <span className={styles.tag}>{run.timeframe}</span>
+                      <span className={styles.tag}>{run.eeVariantId ?? 'ee'}</span>
+                    </div>
+                    <div className={styles.runSummary}>
+                      <span>{formatTime(run.createdAt)}</span>
+                      <span className={asNumber(run.totalPnl) >= 0 ? styles.positive : styles.negative}>{formatMoney(run.totalPnl ?? 0)}</span>
+                      <span>WR {pctFmt.format(asNumber(run.winRate))}</span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </li>
+          ))}
+          {!groupedRuns.length ? <li className={styles.empty}>No backtests found.</li> : null}
+        </ul>
+      </aside>
+      <main className={styles.main}>
+        {error ? <div className={styles.card}>{error}</div> : null}
+        {compare ? (
+          <div className={styles.content}>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div className={styles.cardTitle}>Comparison</div>
+                <button className={styles.secondaryButton} type="button" onClick={() => setCompare(null)}>
+                  Close
+                </button>
+              </div>
+              <div className={styles.tableWrap}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th>Run</th>
+                      <th>Workflow</th>
+                      <th>Symbol</th>
+                      <th>EE</th>
+                      <th>Return</th>
+                      <th>PnL</th>
+                      <th>Max DD</th>
+                      <th>Win Rate</th>
+                      <th>Profit Factor</th>
+                      <th>Trades</th>
+                      <th>Avg Hold</th>
+                      <th>Largest Loss</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {compare.map((item) => (
+                      <tr key={item.runId}>
+                        <td>{compact(item.runId)}</td>
+                        <td>{item.strategyName}</td>
+                        <td>{item.symbols.join(',')} {item.timeframe}</td>
+                        <td>{item.eeVariantId ?? '-'}</td>
+                        <td className={item.totalReturn >= 0 ? styles.positive : styles.negative}>{pctFmt.format(item.totalReturn)}</td>
+                        <td className={item.totalPnl >= 0 ? styles.positive : styles.negative}>{formatMoney(item.totalPnl)}</td>
+                        <td className={styles.negative}>{formatMoney(item.maxDrawdown)}</td>
+                        <td>{pctFmt.format(item.winRate)}</td>
+                        <td>{numberFmt.format(item.profitFactor)}</td>
+                        <td>{item.totalTrades}</td>
+                        <td>{formatDuration(item.avgHoldingSeconds)}</td>
+                        <td className={styles.negative}>{formatMoney(item.largestLoss)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardTitle}>Normalized Equity</div>
+              <div className={styles.empty}>Select a single report to inspect K-line markers and trades.</div>
+            </div>
+          </div>
+        ) : report ? (
+          <div className={styles.content}>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
+                  <div className={styles.cardTitle}>{String(report.workflow.name ?? selectedRun?.strategyName ?? 'Backtest')}</div>
+                  <div className={styles.runMeta}>
+                    <span className={styles.tag}>{String(report.universe.symbols ?? '')}</span>
+                    <span className={styles.tag}>{String(report.universe.timeframe ?? '')}</span>
+                    <span className={styles.tag}>EE {String(report.exitEngine.variantId ?? '-')}</span>
+                    <span className={styles.tag}>Run {compact(report.runId)}</span>
+                    <span className={styles.tag}>Spec {compact(String(report.workflow.specHash ?? ''))}</span>
+                  </div>
+                </div>
+                <button className={styles.secondaryButton} type="button" onClick={exportTrades}>
+                  Export Trades
+                </button>
+              </div>
+              {selectedRun && selectedRun.status !== 'completed' ? (
+                <div>
+                  <div className={styles.progressTrack}>
+                    <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
+                  </div>
+                  <p className={styles.subtitle}>
+                    {selectedRun.statusMessage} {selectedRun.processedBars}/{selectedRun.totalBars} bars
+                  </p>
+                </div>
+              ) : null}
+            </div>
+            <div className={styles.metricGrid}>
+              <Metric label="Total PnL" value={formatMoney(report.execution.totalPnl)} tone={asNumber(report.execution.totalPnl) >= 0 ? 'positive' : 'negative'} />
+              <Metric label="Total Return" value={pctFmt.format(asNumber(report.execution.totalReturn))} tone={asNumber(report.execution.totalReturn) >= 0 ? 'positive' : 'negative'} />
+              <Metric label="Ending Equity" value={formatMoney(report.execution.endingEquity)} />
+              <Metric label="Trades" value={String(report.trades.total ?? 0)} />
+              <Metric label="Win Rate" value={pctFmt.format(asNumber(report.trades.winRate))} />
+              <Metric label="Win/Loss" value={`${report.trades.winCount ?? 0}/${report.trades.lossCount ?? 0}`} />
+              <Metric label="Avg Win" value={formatMoney(report.trades.avgWin)} tone="positive" />
+              <Metric label="Avg Loss" value={formatMoney(report.trades.avgLoss)} tone="negative" />
+              <Metric label="Avg Holding" value={formatDuration(asNumber(report.trades.avgHoldingSeconds))} />
+              <Metric label="Avg MAE" value={numberFmt.format(asNumber(report.trades.avgMae))} />
+              <Metric label="Avg MFE" value={numberFmt.format(asNumber(report.trades.avgMfe))} />
+              <Metric label="Profit Factor" value={numberFmt.format(asNumber(report.trades.profitFactor))} />
+              <Metric label="Max Drawdown" value={formatMoney(report.execution.maxDrawdown)} tone="negative" />
+              <Metric label="Commission" value={formatMoney(report.execution.commission)} />
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardTitle}>Equity Curve</div>
+              <div className={styles.chartBox}>
+                <LineChart points={report.curves.equity ?? []} />
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardTitle}>K-line Signals</div>
+              <div className={styles.chartBox}>
+                <CandleChart report={report} />
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div className={styles.cardTitle}>Trade List</div>
+                <div className={styles.toolbar}>
+                  <button className={styles.ghostButton} type="button" disabled={tradePage <= 1} onClick={() => setTradePage((page) => page - 1)}>
+                    Prev
+                  </button>
+                  <span className={styles.subtitle}>{tradePage}/{pageCount}</span>
+                  <button className={styles.ghostButton} type="button" disabled={tradePage >= pageCount} onClick={() => setTradePage((page) => page + 1)}>
+                    Next
+                  </button>
+                </div>
+              </div>
+              <div className={styles.tableWrap}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr>
+                      <th onClick={() => toggleSort('index')}>#</th>
+                      <th>Side</th>
+                      <th onClick={() => toggleSort('position')}>Position</th>
+                      <th>Entry Time</th>
+                      <th>Entry Price</th>
+                      <th>Exit Time</th>
+                      <th>Exit Price</th>
+                      <th onClick={() => toggleSort('holding')}>Holding</th>
+                      <th onClick={() => toggleSort('pnl')}>PnL</th>
+                      <th>MAE</th>
+                      <th>MFE</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pageTrades.map(({ trade, index }) => (
+                      <tr key={trade.tradeId}>
+                        <td>{index + 1}</td>
+                        <td><span className={styles.tag}>{trade.side}</span></td>
+                        <td>{numberFmt.format(trade.quantity)}</td>
+                        <td>{formatTime(trade.entryTime)}</td>
+                        <td>{numberFmt.format(trade.entryPrice)}</td>
+                        <td>{formatTime(trade.exitTime)}</td>
+                        <td>{numberFmt.format(trade.exitPrice)}</td>
+                        <td>{formatDuration(trade.holdingSeconds)}</td>
+                        <td className={trade.pnl >= 0 ? styles.positive : styles.negative}>{formatMoney(trade.pnl)}</td>
+                        <td>{numberFmt.format(trade.mae ?? 0)}</td>
+                        <td>{numberFmt.format(trade.mfe ?? 0)}</td>
+                        <td>{trade.eeRuleId ? `${trade.exitReason} / ${trade.eeRuleId}` : trade.exitReason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardTitle}>Progress And Logs</div>
+              <pre className={styles.logs}>
+                {(report.logs ?? []).map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'No logs.'}
+              </pre>
+            </div>
+          </div>
+        ) : (
+          <div className={styles.card}>
+            <div className={styles.empty}>{loading ? 'Loading report...' : 'Select a completed backtest report.'}</div>
+          </div>
+        )}
+      </main>
+      {modalOpen ? (
+        <div className={styles.modalBackdrop}>
+          <div className={styles.modal}>
+            <div className={styles.cardHeader}>
+              <div>
+                <div className={styles.cardTitle}>Create Backtest</div>
+                <p className={styles.subtitle}>Uploaded bars are required until Studio cache is configured.</p>
+              </div>
+              <button className={styles.secondaryButton} type="button" onClick={() => setModalOpen(false)}>
+                Close
+              </button>
+            </div>
+            <div className={styles.formGrid}>
+              <label>
+                Workflow
+                <select value={form.workflowId} onChange={(event) => setForm((current) => ({ ...current, workflowId: event.target.value }))}>
+                  <option value="">Select workflow</option>
+                  {workflows.map((workflow) => (
+                    <option key={workflow.workflowId} value={workflow.workflowId}>
+                      {workflow.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Symbols
+                <input value={form.symbols} onChange={(event) => setForm((current) => ({ ...current, symbols: event.target.value }))} />
+              </label>
+              <label>
+                Timeframe
+                <input value={form.timeframe} onChange={(event) => setForm((current) => ({ ...current, timeframe: event.target.value }))} />
+              </label>
+              <label>
+                Initial Cash
+                <input value={form.initialCash} onChange={(event) => setForm((current) => ({ ...current, initialCash: event.target.value }))} />
+              </label>
+              <label>
+                Start
+                <input type="datetime-local" value={form.startTime} onChange={(event) => setForm((current) => ({ ...current, startTime: event.target.value }))} />
+              </label>
+              <label>
+                End
+                <input type="datetime-local" value={form.endTime} onChange={(event) => setForm((current) => ({ ...current, endTime: event.target.value }))} />
+              </label>
+              <label>
+                EE Source
+                <select value={form.eeSource} onChange={(event) => setForm((current) => ({ ...current, eeSource: event.target.value }))}>
+                  <option value="spec">Spec</option>
+                  <option value="inline">Inline</option>
+                </select>
+              </label>
+              <label className={styles.formWide}>
+                Uploaded bars JSON
+                <textarea
+                  rows={8}
+                  value={form.barsJson}
+                  onChange={(event) => setForm((current) => ({ ...current, barsJson: event.target.value }))}
+                  placeholder='[{"timestamp":"2026-01-01T14:30:00Z","open":100,"high":101,"low":99,"close":100.5,"volume":10}]'
+                />
+              </label>
+            </div>
+            <div className={styles.actionRow}>
+              <button className={styles.secondaryButton} type="button" disabled={!form.workflowId} onClick={() => void previewBatch()}>
+                Preview Batch
+              </button>
+              <button className={styles.secondaryButton} type="button" disabled={!batchPreview.length} onClick={() => void createPreviewBatch()}>
+                Run Previewed Batch ({batchPreview.length})
+              </button>
+              <button className={styles.primaryButton} type="button" disabled={!form.workflowId} onClick={() => void submitRun().catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))}>
+                Run Backtest
+              </button>
+            </div>
+            {batchPreview.length ? (
+              <div className={styles.tableWrap}>
+                <table className={styles.table}>
+                  <thead>
+                    <tr><th>Candidate</th><th>Symbol</th><th>Timeframe</th><th>EE</th><th>Window</th></tr>
+                  </thead>
+                  <tbody>
+                    {batchPreview.slice(0, 20).map((item) => (
+                      <tr key={String(item.candidateId)}>
+                        <td>{String(item.candidateId)}</td>
+                        <td>{String(item.symbols)}</td>
+                        <td>{String(item.timeframe)}</td>
+                        <td>{JSON.stringify(item.exitEngine)}</td>
+                        <td>{String(item.startTime)} - {String(item.endTime)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

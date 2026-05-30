@@ -3875,6 +3875,17 @@ function StudioWorkbenchPage() {
           </button>
           <button
             type="button"
+            className={styles.secondaryButton}
+            onClick={() => {
+              const target = selectedWorkflowId ? `/backtests?workflowId=${encodeURIComponent(selectedWorkflowId)}` : '/backtests';
+              window.location.href = target;
+            }}
+            disabled={!selectedWorkflowId}
+          >
+            Backtest
+          </button>
+          <button
+            type="button"
             className={styles.primaryButton}
             onClick={openPublishModal}
             disabled={deploying}
@@ -5538,6 +5549,16 @@ function StudioWorkbenchPage() {
               <span>{item.label}</span>
             </button>
           ))}
+          <button
+            type="button"
+            className={styles.railButton}
+            onClick={() => {
+              window.location.href = '/backtests';
+            }}
+          >
+            <strong>BT</strong>
+            <span>Backtests</span>
+          </button>
         </div>
         <div className={styles.railBadge}>{DEFAULT_USER_LABEL} / {workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID}</div>
       </aside>

@@ -1,0 +1,193 @@
+"""HTTP routes for Strategy Studio workflow backtests."""
+
+from __future__ import annotations
+
+import json
+
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.responses import StreamingResponse
+
+from .backtest_runner import StudioBacktestRunner
+from .backtest_schemas import (
+    StudioBacktestBatchCreateRequest,
+    StudioBacktestBatchPreviewRequest,
+    StudioBacktestBatchPreviewResponse,
+    StudioBacktestBatchResponse,
+    StudioBacktestCompareRequest,
+    StudioBacktestCompareResponse,
+    StudioBacktestLogsResponse,
+    StudioBacktestRunCreateRequest,
+    StudioBacktestRunResponse,
+    StudioBacktestRunsResponse,
+    StudioBacktestTradesResponse,
+    StudioBacktestReportResponse,
+)
+
+router = APIRouter(tags=["strategy-studio-backtests"])
+
+
+def _runner(request: Request) -> StudioBacktestRunner:
+    runner = getattr(request.app.state, "strategy_studio_backtest_runner", None)
+    if not isinstance(runner, StudioBacktestRunner):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy Studio backtest runner unavailable",
+        )
+    return runner
+
+
+@router.get("/strategy-studio/backtests/runs", response_model=StudioBacktestRunsResponse)
+async def list_backtest_runs(
+    request: Request,
+    workflow_id: str | None = None,
+) -> StudioBacktestRunsResponse:
+    items = _runner(request).list_runs(workflow_id=workflow_id)
+    return StudioBacktestRunsResponse(items=items, total=len(items))
+
+
+@router.post(
+    "/strategy-studio/backtests/runs",
+    response_model=StudioBacktestRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_backtest_run(
+    payload: StudioBacktestRunCreateRequest,
+    request: Request,
+) -> StudioBacktestRunResponse:
+    try:
+        run = await _runner(request).create_run(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return StudioBacktestRunResponse(run=run)
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}", response_model=StudioBacktestRunResponse)
+async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
+    try:
+        run = _runner(request).get_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    return StudioBacktestRunResponse(run=run)
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/stream")
+async def stream_backtest_run(run_id: str, request: Request) -> StreamingResponse:
+    runner = _runner(request)
+    try:
+        initial = runner.progress_payload(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+
+    async def event_stream():
+        version = int(initial.get("streamVersion") or 0)
+        yield f"event: progress\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                payload = await runner.wait_for_update(run_id, last_version=version)
+            except KeyError:
+                break
+            version = int(payload.get("streamVersion") or version)
+            yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+            run = payload.get("run") or {}
+            if str(run.get("status") or "").lower() in {"completed", "failed", "cancelled"}:
+                yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+                break
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.post("/strategy-studio/backtests/runs/{run_id}/cancel", response_model=StudioBacktestRunResponse)
+async def cancel_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
+    try:
+        run = _runner(request).cancel_run(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    return StudioBacktestRunResponse(run=run)
+
+
+@router.delete("/strategy-studio/backtests/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_backtest_run(run_id: str, request: Request) -> Response:
+    _runner(request).delete_run(run_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/logs", response_model=StudioBacktestLogsResponse)
+async def get_backtest_logs(run_id: str, request: Request) -> StudioBacktestLogsResponse:
+    try:
+        items = _runner(request).get_logs(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    return StudioBacktestLogsResponse(runId=run_id, items=items, total=len(items))
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/trades", response_model=StudioBacktestTradesResponse)
+async def get_backtest_trades(run_id: str, request: Request) -> StudioBacktestTradesResponse:
+    try:
+        items = _runner(request).get_trades(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    return StudioBacktestTradesResponse(runId=run_id, items=items, total=len(items))
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/report", response_model=StudioBacktestReportResponse)
+async def get_backtest_report(run_id: str, request: Request) -> StudioBacktestReportResponse:
+    try:
+        return _runner(request).get_report(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
+@router.post("/strategy-studio/backtests/compare", response_model=StudioBacktestCompareResponse)
+async def compare_backtests(
+    payload: StudioBacktestCompareRequest,
+    request: Request,
+) -> StudioBacktestCompareResponse:
+    try:
+        return _runner(request).compare(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
+@router.post("/strategy-studio/backtests/batches/preview", response_model=StudioBacktestBatchPreviewResponse)
+async def preview_backtest_batch(
+    payload: StudioBacktestBatchPreviewRequest,
+    request: Request,
+) -> StudioBacktestBatchPreviewResponse:
+    return _runner(request).preview_batch(payload)
+
+
+@router.post(
+    "/strategy-studio/backtests/batches",
+    response_model=StudioBacktestBatchResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_backtest_batch(
+    payload: StudioBacktestBatchCreateRequest,
+    request: Request,
+) -> StudioBacktestBatchResponse:
+    try:
+        return await _runner(request).create_batch(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get("/strategy-studio/backtests/ee-variants")
+async def list_ee_variants() -> dict[str, object]:
+    return {
+        "items": [
+            {"id": "spec", "name": "Spec EE", "source": "spec"},
+            {"id": "inline", "name": "Inline EE JSON", "source": "inline"},
+        ]
+    }

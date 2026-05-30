@@ -428,6 +428,131 @@ export interface StudioWorkflowRunEventListResponse {
   items: StudioWorkflowRunEvent[];
 }
 
+export interface StudioBacktestRunSummary {
+  runId: string;
+  batchId?: string | null;
+  workflowId: string;
+  workflowVersion?: number | null;
+  strategyName: string;
+  symbols: string[];
+  timeframe: string;
+  eeVariantId?: string | null;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progress: number;
+  processedBars: number;
+  totalBars: number;
+  currentBarTime?: string | null;
+  liveTradeCount: number;
+  statusMessage?: string | null;
+  totalPnl?: number | null;
+  winRate?: number | null;
+  specHash?: string | null;
+  createdAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt: string;
+  error?: string | null;
+}
+
+export interface StudioBacktestRunsResponse {
+  items: StudioBacktestRunSummary[];
+  total: number;
+}
+
+export interface StudioBacktestRunResponse {
+  run: StudioBacktestRunSummary;
+}
+
+export interface StudioBacktestBar {
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number | null;
+}
+
+export interface StudioBacktestTradeRecord {
+  tradeId: string;
+  symbol: string;
+  side: 'LONG' | 'SHORT';
+  quantity: number;
+  entryTime: string;
+  entryPrice: number;
+  exitTime: string;
+  exitPrice: number;
+  pnl: number;
+  exitReason: string;
+  holdingSeconds: number;
+  mae?: number | null;
+  mfe?: number | null;
+  eeRuleId?: string | null;
+}
+
+export interface StudioBacktestLogEntry {
+  timestamp: string;
+  level: string;
+  message: string;
+  context: Record<string, unknown>;
+}
+
+export interface StudioBacktestReport {
+  runId: string;
+  batchId?: string | null;
+  workflow: Record<string, unknown>;
+  window: Record<string, unknown>;
+  universe: Record<string, unknown>;
+  execution: Record<string, unknown>;
+  orders: Record<string, unknown>;
+  trades: Record<string, unknown>;
+  exitEngine: Record<string, unknown>;
+  curves: Record<string, Array<Record<string, unknown>>>;
+  chart: {
+    bars?: StudioBacktestBar[];
+    markers?: Array<Record<string, unknown>>;
+  };
+  tradeList: StudioBacktestTradeRecord[];
+  logs: StudioBacktestLogEntry[];
+  notes: string[];
+  generatedAt: string;
+}
+
+export interface StudioBacktestCompareEntry {
+  runId: string;
+  workflowId: string;
+  strategyName: string;
+  symbols: string[];
+  timeframe: string;
+  eeVariantId?: string | null;
+  totalReturn: number;
+  totalPnl: number;
+  maxDrawdown: number;
+  winRate: number;
+  profitFactor: number;
+  totalTrades: number;
+  avgHoldingSeconds: number;
+  largestWin: number;
+  largestLoss: number;
+  eeTriggerCounts: Record<string, number>;
+}
+
+export interface StudioBacktestCompareResponse {
+  items: StudioBacktestCompareEntry[];
+  bestRunId?: string | null;
+}
+
+export interface StudioBacktestBatchPreviewResponse {
+  candidates: Array<Record<string, unknown>>;
+  total: number;
+}
+
+export interface StudioBacktestBatchResponse {
+  batchId: string;
+  runIds: string[];
+  status: string;
+  total: number;
+}
+
 export interface StudioStageRunResponse {
   ok: boolean;
   stageId: 'screener' | 'technical' | 'options' | 'signal';
@@ -1142,4 +1267,86 @@ export function fetchStageJob(jobId: string) {
   return requestJson<StudioStageJobStatusResponse>(
     `/strategy-studio/stages/jobs/${encodeURIComponent(jobId)}`
   );
+}
+
+export function fetchBacktestRuns(params: { workflowId?: string | null } = {}) {
+  return requestJson<StudioBacktestRunsResponse>(
+    `/strategy-studio/backtests/runs${buildQuery({ workflow_id: params.workflowId })}`
+  );
+}
+
+export function createBacktestRun(payload: Record<string, unknown>) {
+  return requestJson<StudioBacktestRunResponse>('/strategy-studio/backtests/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchBacktestRun(runId: string) {
+  return requestJson<StudioBacktestRunResponse>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}`
+  );
+}
+
+export function fetchBacktestReport(runId: string) {
+  return requestJson<StudioBacktestReport>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/report`
+  );
+}
+
+export function fetchBacktestTrades(runId: string) {
+  return requestJson<{ runId: string; items: StudioBacktestTradeRecord[]; total: number }>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/trades`
+  );
+}
+
+export function fetchBacktestLogs(runId: string) {
+  return requestJson<{ runId: string; items: StudioBacktestLogEntry[]; total: number }>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/logs`
+  );
+}
+
+export function cancelBacktestRun(runId: string) {
+  return requestJson<StudioBacktestRunResponse>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/cancel`,
+    { method: 'POST' }
+  );
+}
+
+export function deleteBacktestRun(runId: string) {
+  return fetch(resolveApiUrl(`/strategy-studio/backtests/runs/${encodeURIComponent(runId)}`), {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' }
+  }).then((response) => {
+    if (!response.ok) {
+      return response.text().then((text) => {
+        throw new StudioApiError(parseErrorText(text), response.status);
+      });
+    }
+  });
+}
+
+export function compareBacktests(runIds: string[]) {
+  return requestJson<StudioBacktestCompareResponse>('/strategy-studio/backtests/compare', {
+    method: 'POST',
+    body: JSON.stringify({ runIds })
+  });
+}
+
+export function previewBacktestBatch(payload: Record<string, unknown>) {
+  return requestJson<StudioBacktestBatchPreviewResponse>('/strategy-studio/backtests/batches/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function createBacktestBatch(payload: Record<string, unknown>) {
+  return requestJson<StudioBacktestBatchResponse>('/strategy-studio/backtests/batches', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function buildBacktestStreamUrl(runId: string) {
+  return resolveApiUrl(`/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/stream`);
 }
