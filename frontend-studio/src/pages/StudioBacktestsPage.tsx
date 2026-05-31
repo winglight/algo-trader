@@ -92,6 +92,12 @@ const formatRange = (start?: string | null, end?: string | null): string | null 
   return `${formatTime(start)} - ${formatTime(end)}`;
 };
 
+const formatRunProgressText = (run: StudioBacktestRunSummary): string => {
+  const message = run.statusMessage ?? 'Backtest running.';
+  const barsText = `${run.processedBars}/${run.totalBars} bars`;
+  return message.includes(barsText) ? message : `${message} ${barsText}`;
+};
+
 const toDateInput = (date: Date): string => date.toISOString().slice(0, 10);
 
 const defaultDateRange = () => {
@@ -921,7 +927,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                     <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
                   </div>
                   <p className={styles.subtitle}>
-                    {selectedRun.statusMessage} {selectedRun.processedBars}/{selectedRun.totalBars} bars
+                    {formatRunProgressText(selectedRun)}
                   </p>
                 </div>
               ) : null}
@@ -1033,7 +1039,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                 <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
               </div>
               <p className={styles.subtitle}>
-                {selectedRun.statusMessage ?? 'Backtest running.'} {selectedRun.processedBars}/{selectedRun.totalBars} bars
+                {formatRunProgressText(selectedRun)}
               </p>
             </div>
             <div className={styles.card}>

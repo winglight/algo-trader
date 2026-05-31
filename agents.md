@@ -73,6 +73,11 @@
 ## 环境变量与安全
 
 - 建议将 Redis/MariaDB 等敏感信息写入 `.env` 或 `config/*.env`，避免在文档中明文展示。
+- MariaDB 初始化 SQL 文件边界：
+  - `data/mariadb_init.sql` 是主程序全集 schema，必须包含本地运行系统/服务以及云端部署服务的所有最新表结构；不维护兼容旧版本的历史分支，只保留最新结构。
+  - `public/mariadb_init.sql` 是本地运行系统/服务专用 schema，禁止包含 `cloud/` 云端部署服务表结构。
+  - `cloud/data/mariadb_init.sql` 是云平台专用 schema，必须包含云端部署服务表结构，包括 cloud-platform、cloud-gateway、cloud-studio、cloud-agents、管理后台等云端服务使用的表。
+  - 任何新增或调整 MariaDB 表结构时，必须同步更新对应 SQL 文件，并保持上述边界不漂移。
 - 统一 Redis 连接示例：
   - `.env` 中设置：`REDIS_URL=redis://:<password>@<host>:<port>/0`（见 `.env.example:33-35`）。
   - CLI 使用：先解析 `REDIS_URL`，再执行：`redis-cli -h <host> -p <port> -a <password>`。

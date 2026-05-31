@@ -72,6 +72,9 @@ class StudioBacktestRunner:
     def __init__(self, studio_service: Any) -> None:
         self._studio_service = studio_service
         self._runs: dict[str, _RunState] = {}
+        self._run_lock = asyncio.Lock()
+        self._bars_cache: dict[str, list[dict[str, Any]]] = {}
+        self._signal_cache: dict[str, list[Mapping[str, Any] | None]] = {}
         self._storage_root = Path("data/strategy-studio/backtests")
         self._storage_root.mkdir(parents=True, exist_ok=True)
         self._load_persisted_runs()
@@ -280,6 +283,15 @@ class StudioBacktestRunner:
     async def _run(self, run_id: str) -> None:
         state = self._state(run_id)
         request = state.request
+        async with self._run_lock:
+            await self._run_locked(run_id, state, request)
+
+    async def _run_locked(
+        self,
+        run_id: str,
+        state: _RunState,
+        request: StudioBacktestRunCreateRequest,
+    ) -> None:
         try:
             await self._set_status(run_id, "running", 0.02, "Loading workflow and bars.")
             loading_done = asyncio.Event()
@@ -323,6 +335,7 @@ class StudioBacktestRunner:
                     "Replaying workflow bars",
                     start_progress=0.08,
                     end_progress=0.95,
+                    estimate_progress=False,
                 )
             )
             try:
@@ -375,6 +388,25 @@ class StudioBacktestRunner:
         equity_peak = cash
         position: _OpenPosition | None = None
         pending_signal: Mapping[str, Any] | None = None
+        lookback_bars = self._resolve_workflow_lookback(workflow)
+        notify_interval = max(100, len(bars) // 200)
+        signal_key = self._signal_cache_key(workflow, request)
+        cached_signals = self._signal_cache.get(signal_key)
+        signals: list[Mapping[str, Any] | None] | None = None
+        if cached_signals is not None and len(cached_signals) == len(bars):
+            signals = cached_signals
+        else:
+            signals = await asyncio.to_thread(self._try_compute_fast_signals, workflow, bars, request)
+            if signals is not None:
+                self._signal_cache[signal_key] = signals
+        computed_signals: list[Mapping[str, Any] | None] = [] if signals is None else []
+        if signals is not None:
+            await self._append_log(
+                run_id,
+                "info",
+                "Using optimized workflow signals for matching symbol/timeframe/date range.",
+                {"bars": len(signals)},
+            )
         for index, bar in enumerate(bars):
             current_time = bar["timestamp"]
             fill_price = self._fill_price(bar, request.execution)
@@ -425,8 +457,13 @@ class StudioBacktestRunner:
                                 "price": decision.action.target_price,
                             }
                         )
-            output = await self._run_workflow_bar(workflow, bars[: index + 1], bar, request)
-            signal = self._extract_latest_signal(output)
+            if signals is not None:
+                signal = signals[index]
+            else:
+                window_start = max(0, index - lookback_bars + 1)
+                output = await self._run_workflow_bar(workflow, bars[window_start : index + 1], bar, request)
+                signal = self._extract_latest_signal(output)
+                computed_signals.append(signal)
             if signal is not None:
                 pending_signal = signal
             open_value = 0.0
@@ -439,12 +476,17 @@ class StudioBacktestRunner:
             state.drawdown_curve.append({"time": current_time.isoformat(), "value": equity_peak - equity})
             state.summary.processed_bars = index + 1
             state.summary.current_bar_time = current_time
-            state.summary.progress = min(0.96, 0.05 + ((index + 1) / max(len(bars), 1)) * 0.88)
+            state.summary.progress = max(
+                state.summary.progress,
+                min(0.96, 0.08 + ((index + 1) / max(len(bars), 1)) * 0.88),
+            )
             state.summary.live_trade_count = len(state.trades)
-            if index % 25 == 0 or index == len(bars) - 1:
+            if index % notify_interval == 0 or index == len(bars) - 1:
                 state.summary.status_message = f"Replayed {index + 1}/{len(bars)} bars."
                 state.summary.updated_at = datetime.now(UTC)
                 await self._notify(run_id)
+        if signals is None and len(computed_signals) == len(bars):
+            self._signal_cache[signal_key] = computed_signals
         if position is not None and request.execution.flatten_at_end:
             _, cash = self._close_position(
                 state=state,
@@ -504,7 +546,7 @@ class StudioBacktestRunner:
         ee_spec: ExitEngineSpec | None,
     ) -> tuple[_OpenPosition | None, float]:
         intent = str(signal.get("intent") or signal.get("action") or "").upper()
-        side = str(signal.get("side") or "").upper()
+        side = str(signal.get("side") or signal.get("action") or "").upper()
         quantity = float(signal.get("quantity") or signal.get("qty") or 1)
         if side in {"BUY", "LONG"}:
             normalized_side = "LONG"
@@ -730,7 +772,13 @@ class StudioBacktestRunner:
         if request.data_source.type == "uploaded_dataset":
             return self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
         if request.data_source.type == "studio_cache":
-            return await asyncio.to_thread(self._load_cached_bars, request)
+            key = self._bars_cache_key(request)
+            cached = self._bars_cache.get(key)
+            if cached is not None:
+                return cached
+            bars = await asyncio.to_thread(self._load_cached_bars, request)
+            self._bars_cache[key] = bars
+            return bars
         return []
 
     def _load_cached_bars(self, request: StudioBacktestRunCreateRequest) -> list[dict[str, Any]]:
@@ -760,6 +808,179 @@ class StudioBacktestRunner:
                     }
                 )
         return bars
+
+    def _bars_cache_key(self, request: StudioBacktestRunCreateRequest) -> str:
+        return self._fingerprint(
+            {
+                "source": request.data_source.type,
+                "rootPath": request.data_source.root_path,
+                "symbols": request.symbols,
+                "timeframe": request.timeframe,
+                "start": request.start_time.isoformat(),
+                "end": request.end_time.isoformat(),
+            }
+        )
+
+    def _signal_cache_key(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> str:
+        return self._fingerprint(
+            {
+                "workflow": workflow.model_dump(mode="json", by_alias=True),
+                "bars": self._bars_cache_key(request),
+                "parameters": request.parameters.model_dump(mode="json", by_alias=True),
+            }
+        )
+
+    def _resolve_workflow_lookback(self, workflow: Any) -> int:
+        lookback = 720
+        nodes = getattr(workflow, "nodes", []) or []
+        engine = getattr(self._studio_service, "_workflow_engine", None)
+        for node in nodes:
+            config = dict(getattr(node, "config", {}) or {})
+            node_type = str(getattr(node, "type", "") or "")
+            if node_type in {"input.market_bars", "source.market_bars"}:
+                lookback = max(lookback, self._coerce_positive_int(config.get("lookbackBars"), 720))
+                if engine is not None and hasattr(engine, "_required_lookback_for_node"):
+                    with contextlib.suppress(Exception):
+                        lookback = max(lookback, int(engine._required_lookback_for_node(workflow, node.node_id)))
+            elif node_type == "feature.indicator_pack":
+                hma_len = self._coerce_positive_int(config.get("hmaLen"), 30)
+                rsi_len = self._coerce_positive_int(config.get("rsiLen"), 14)
+                adx_len = self._coerce_positive_int(config.get("adxLen"), 14)
+                adx_smooth = self._coerce_positive_int(config.get("adxSmooth"), 14)
+                ema_periods = [
+                    self._coerce_positive_int(item, 0)
+                    for item in config.get("emaPeriods", [])
+                    if item is not None
+                ]
+                lookback = max(lookback, hma_len * 3, rsi_len + 20, adx_len + adx_smooth + 20, max(ema_periods, default=0))
+            elif node_type == "strategy.trend_tracker":
+                auto_len = self._coerce_positive_int(config.get("autoLen"), 600)
+                hma_len = self._coerce_positive_int(config.get("hmaLen"), 30)
+                slope_lookback = self._coerce_positive_int(config.get("slopeLookback"), 4)
+                adx_len = self._coerce_positive_int(config.get("adxLen"), 14)
+                adx_smooth = self._coerce_positive_int(config.get("adxSmooth"), 14)
+                atr_len_trade = self._coerce_positive_int(config.get("atrLenTrade"), 14)
+                lookback = max(
+                    lookback,
+                    auto_len + 20,
+                    hma_len + slope_lookback + 20,
+                    adx_len + adx_smooth + 20,
+                    atr_len_trade + 20,
+                )
+        return min(max(lookback, 8), 5000)
+
+    @staticmethod
+    def _coerce_positive_int(value: Any, default: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = default
+        return max(parsed, 0)
+
+    def _try_compute_fast_signals(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+    ) -> list[Mapping[str, Any] | None] | None:
+        strategy_node = None
+        for node in getattr(workflow, "nodes", []) or []:
+            config = dict(getattr(node, "config", {}) or {})
+            if str(config.get("strategyType") or "").strip().lower() == "combined_rsi_pivot_reversal":
+                strategy_node = node
+                break
+        if strategy_node is None:
+            return None
+        return self._compute_combined_rsi_pivot_reversal_signals(
+            bars,
+            request,
+            dict(getattr(strategy_node, "config", {}) or {}),
+        )
+
+    def _compute_combined_rsi_pivot_reversal_signals(
+        self,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        config: Mapping[str, Any],
+    ) -> list[Mapping[str, Any] | None]:
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
+        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        rsi_len = self._coerce_positive_int(config.get("rsiLen"), 14) or 14
+        rsi_values = self._rsi_series(closes, rsi_len)
+        direction = str(config.get("direction") or "long_short").strip().lower()
+        left_bars = 3
+        right_bars = 3
+        signals: list[Mapping[str, Any] | None] = [None] * len(bars)
+        for latest_index, bar in enumerate(bars):
+            pivot_index = latest_index - right_bars
+            if pivot_index < left_bars or pivot_index <= 0:
+                continue
+            pivot_high = highs[pivot_index]
+            pivot_low = lows[pivot_index]
+            pivot_rsi = rsi_values[pivot_index]
+            if pivot_rsi is None:
+                continue
+            low_window = lows[pivot_index - left_bars : pivot_index + right_bars + 1]
+            high_window = highs[pivot_index - left_bars : pivot_index + right_bars + 1]
+            latest_close = closes[latest_index]
+            previous_close = closes[latest_index - 1] if latest_index > 0 else latest_close
+            action: str | None = None
+            reason: str | None = None
+            if (
+                direction != "short_only"
+                and pivot_low <= min(low_window)
+                and float(pivot_rsi) <= 30.0
+                and latest_close > pivot_high
+                and previous_close <= pivot_high
+            ):
+                action = "BUY"
+                reason = "rsi_pivot_reversal_long_confirmed"
+            elif (
+                direction != "long_only"
+                and pivot_high >= max(high_window)
+                and float(pivot_rsi) >= 70.0
+                and latest_close < pivot_low
+                and previous_close >= pivot_low
+            ):
+                action = "SELL"
+                reason = "rsi_pivot_reversal_short_confirmed"
+            if action is None:
+                continue
+            timestamp = bar["timestamp"]
+            signals[latest_index] = {
+                "symbol": request.symbols[0],
+                "action": action,
+                "side": action,
+                "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
+                "entryPrice": latest_close,
+                "reason": reason,
+                "confidence": 0.82,
+            }
+        return signals
+
+    @staticmethod
+    def _rsi_series(values: list[float], period: int) -> list[float | None]:
+        result: list[float | None] = [None] * len(values)
+        if period <= 0 or len(values) <= period:
+            return result
+        gains: list[float] = []
+        losses: list[float] = []
+        for index in range(1, period + 1):
+            change = values[index] - values[index - 1]
+            gains.append(max(change, 0.0))
+            losses.append(max(-change, 0.0))
+        avg_gain = sum(gains) / period
+        avg_loss = sum(losses) / period
+        result[period] = 100.0 if avg_loss == 0 else 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
+        for index in range(period + 1, len(values)):
+            change = values[index] - values[index - 1]
+            gain = max(change, 0.0)
+            loss = max(-change, 0.0)
+            avg_gain = ((avg_gain * (period - 1)) + gain) / period
+            avg_loss = ((avg_loss * (period - 1)) + loss) / period
+            result[index] = 100.0 if avg_loss == 0 else 100.0 - (100.0 / (1.0 + avg_gain / avg_loss))
+        return result
 
     def _load_uploaded_bars(
         self,
@@ -857,6 +1078,7 @@ class StudioBacktestRunner:
         *,
         start_progress: float,
         end_progress: float,
+        estimate_progress: bool = True,
     ) -> None:
         started = datetime.now(UTC)
         while not done.is_set():
@@ -866,8 +1088,9 @@ class StudioBacktestRunner:
             except asyncio.TimeoutError:
                 state = self._state(run_id)
                 elapsed = max((datetime.now(UTC) - started).total_seconds(), 0.0)
-                progress = min(end_progress, start_progress + (elapsed / 120.0) * (end_progress - start_progress))
-                state.summary.progress = max(state.summary.progress, progress)
+                if estimate_progress:
+                    progress = min(end_progress, start_progress + (elapsed / 120.0) * (end_progress - start_progress))
+                    state.summary.progress = max(state.summary.progress, progress)
                 suffix = ""
                 if state.summary.total_bars:
                     suffix = f" {state.summary.processed_bars}/{state.summary.total_bars} bars."
@@ -907,7 +1130,11 @@ class StudioBacktestRunner:
                 )
                 if summary.status in {"queued", "running"}:
                     summary.status = "cancelled"
-                    summary.progress = 1.0
+                    summary.progress = (
+                        min(0.99, summary.processed_bars / summary.total_bars)
+                        if summary.total_bars > 0
+                        else summary.progress
+                    )
                     summary.status_message = "Backtest interrupted by service restart."
                     summary.finished_at = summary.finished_at or datetime.now(UTC)
                     summary.updated_at = datetime.now(UTC)

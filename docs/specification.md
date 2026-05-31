@@ -109,6 +109,11 @@
 
 ## 6. 数据与存储策略
 - MariaDB 存储订单、风险规则、策略配置、日志等结构化数据，初始化可基于 `demo/db.sql` 补全 schema，并通过 `initialize_database()` 在部署脚本中完成建表、缺省配置播种与迁移应用。
+- MariaDB 初始化 SQL 文件必须按部署边界维护：
+  - `data/mariadb_init.sql` 是主程序全集 schema，必须包含本地运行系统/服务以及云端部署服务的所有最新表结构；该文件不维护兼容旧版本的历史分支，只保留最新版本。
+  - `public/mariadb_init.sql` 是本地运行系统/服务专用 schema，只能包含本地运行的主程序、交易服务、审计、仿真、回测、本地 Agents、本地 Strategy Studio 等表结构，禁止包含 `cloud/` 云端部署服务表。
+  - `cloud/data/mariadb_init.sql` 是云平台专用 schema，必须包含 cloud-platform、cloud-gateway、cloud-studio、cloud-agents、管理后台等云端部署服务使用的表结构。
+  - 新增、删除或调整 MariaDB 表结构时，必须同步更新对应初始化 SQL，确保 `data` 为全集、`public` 为本地子集、`cloud/data` 为云端子集。
 - 高频行情与任务状态依赖 Redis 缓存与内部队列，在服务重启或网络抖动后需支持快速恢复。
 - 历史或批量行情可落盘至 Parquet 文件，统一存放在 `data/` 下的分区目录，并提供读写工具类：
   - `parquet_io.ensure_schema()` 负责校验/生成 PyArrow Schema，允许使用基础类型和常用别名。

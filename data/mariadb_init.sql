@@ -769,6 +769,75 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+CREATE TABLE IF NOT EXISTS optimizer_plans (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    symbol VARCHAR(32) NOT NULL,
+    algorithm VARCHAR(64) NOT NULL,
+    base_metrics JSON NULL,
+    feature_metrics JSON NULL,
+    parameters JSON NULL,
+    start_date VARCHAR(32) NULL,
+    end_date VARCHAR(32) NULL,
+    frequency_minutes INT NULL,
+    iterations INT NULL,
+    created_at VARCHAR(64) NOT NULL,
+    updated_at VARCHAR(64) NOT NULL,
+    is_active TINYINT(1) NOT NULL DEFAULT 0,
+    last_run_at VARCHAR(64) NULL
+);
+
+CREATE TABLE IF NOT EXISTS optimizer_jobs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    optimizer_plan_id BIGINT UNSIGNED NOT NULL,
+    objective VARCHAR(128) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    progress DOUBLE NOT NULL DEFAULT 0,
+    metadata JSON NULL,
+    parameter_space JSON NULL,
+    result_payload JSON NULL,
+    error TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_optimizer_jobs_plan FOREIGN KEY (optimizer_plan_id) REFERENCES optimizer_plans (id)
+);
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'optimizer_jobs'
+      AND INDEX_NAME = 'idx_optimizer_jobs_status'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_optimizer_jobs_status ON optimizer_jobs (status)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'optimizer_jobs'
+      AND INDEX_NAME = 'idx_optimizer_jobs_optimizer_plan_id'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_optimizer_jobs_optimizer_plan_id ON optimizer_jobs (optimizer_plan_id)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'optimizer_jobs'
+      AND INDEX_NAME = 'idx_optimizer_jobs_created_at'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_optimizer_jobs_created_at ON optimizer_jobs (created_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 CREATE TABLE IF NOT EXISTS notifications (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     message TEXT NOT NULL,
@@ -1311,3 +1380,37 @@ SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_exec_plans_decision_trace_id ON
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+-- Cloud deployment service tables.
+-- Keep this section in sync with cloud/data/mariadb_init.sql. public/mariadb_init.sql
+-- must not include this section.
+
+CREATE TABLE IF NOT EXISTS cloud_state_store (
+    namespace VARCHAR(64) NOT NULL,
+    state_key VARCHAR(128) NOT NULL,
+    payload_json JSON NOT NULL,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    updated_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (namespace, state_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @idx_exists = (
+    SELECT COUNT(*)
+    FROM INFORMATION_SCHEMA.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE()
+      AND TABLE_NAME = 'cloud_state_store'
+      AND INDEX_NAME = 'idx_cloud_state_store_updated_at'
+);
+SET @sql = IF(@idx_exists = 0, 'CREATE INDEX idx_cloud_state_store_updated_at ON cloud_state_store (updated_at)', 'DO 0');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- Current cloud_state_store namespaces:
+-- - platform: users, tenants, memberships, roles, role bindings, sessions,
+--   subscriptions, entitlement overrides, local environments, audit events,
+--   admin revisions, billing/webhook state, and cloud admin state.
+-- - studio: cloud Studio workspaces, workflows, presets, packages,
+--   deployments, runtime runs, and Studio audit events.
+-- - agents: cloud Agents configuration, providers, prompt templates,
+--   revisions, sessions, runs, and Agents audit events.
