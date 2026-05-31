@@ -118,6 +118,7 @@ import {
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
 import styles from './StudioWorkbenchPage.module.css';
+import StudioBacktestsPage from './StudioBacktestsPage';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
@@ -150,7 +151,8 @@ const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workflow-market', label: 'Presets', short: 'PR' },
   { key: 'releases', label: 'Releases', short: 'RL' },
   { key: 'runtime', label: 'Runtime', short: 'RT' },
-  { key: 'agents', label: 'Agents', short: 'AG' }
+  { key: 'agents', label: 'Agents', short: 'AG' },
+  { key: 'backtests', label: 'Backtests', short: 'BT' }
 ];
 
 const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
@@ -985,6 +987,8 @@ function StudioWorkbenchPage() {
   const [workflowDraft, setWorkflowDraft] = useState<StudioWorkflowDefinition | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
   const [selectedEditorNodeId, setSelectedEditorNodeId] = useState<string | null>(null);
+  const [backtestWorkflowId, setBacktestWorkflowId] = useState<string | null>(null);
+  const [backtestCreateNonce, setBacktestCreateNonce] = useState(0);
 
   const [presets, setPresets] = useState<StudioPresetSummary[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -2462,6 +2466,17 @@ function StudioWorkbenchPage() {
     }
   };
 
+  const openBacktestModalForWorkflow = () => {
+    if (!selectedWorkflowId) {
+      return;
+    }
+    setBacktestWorkflowId(selectedWorkflowId);
+    setBacktestCreateNonce((current) => current + 1);
+    startTransition(() => {
+      dispatch(setActiveView('backtests'));
+    });
+  };
+
   const handleCheckCompatibility = async (): Promise<StudioCompatibilityCheckResponse | null> => {
     if (!selectedWorkflowId) {
       return null;
@@ -3873,15 +3888,7 @@ function StudioWorkbenchPage() {
           <button type="button" className={styles.secondaryButton} onClick={handleRunWorkflow} disabled={runningWorkflow}>
             {runningWorkflow ? 'Queueing...' : 'Run Workflow'}
           </button>
-          <button
-            type="button"
-            className={styles.secondaryButton}
-            onClick={() => {
-              const target = selectedWorkflowId ? `/backtests?workflowId=${encodeURIComponent(selectedWorkflowId)}` : '/backtests';
-              window.location.href = target;
-            }}
-            disabled={!selectedWorkflowId}
-          >
+          <button type="button" className={styles.secondaryButton} onClick={openBacktestModalForWorkflow} disabled={!selectedWorkflowId}>
             Backtest
           </button>
           <button
@@ -5549,16 +5556,6 @@ function StudioWorkbenchPage() {
               <span>{item.label}</span>
             </button>
           ))}
-          <button
-            type="button"
-            className={styles.railButton}
-            onClick={() => {
-              window.location.href = '/backtests';
-            }}
-          >
-            <strong>BT</strong>
-            <span>Backtests</span>
-          </button>
         </div>
         <div className={styles.railBadge}>{DEFAULT_USER_LABEL} / {workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID}</div>
       </aside>
@@ -5589,6 +5586,13 @@ function StudioWorkbenchPage() {
         {!loading && activeView === 'releases' ? releaseView : null}
         {!loading && activeView === 'runtime' ? runtimeView : null}
         {!loading && activeView === 'agents' ? agentsView : null}
+        {!loading && activeView === 'backtests' ? (
+          <StudioBacktestsPage
+            embedded
+            initialWorkflowId={backtestWorkflowId ?? selectedWorkflowId}
+            autoOpenCreateKey={backtestCreateNonce}
+          />
+        ) : null}
       </main>
       {workflowSourceModal}
       {workflowVersionsModal}

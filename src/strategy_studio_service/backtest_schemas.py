@@ -24,6 +24,7 @@ class StudioBacktestDataSource(BaseModel):
 
     type: Literal["studio_cache", "market_data_service", "uploaded_dataset"] = "studio_cache"
     dataset_id: str | None = Field(default=None, alias="datasetId")
+    root_path: str = Field(default="data/market-data", alias="rootPath")
     require_complete_coverage: bool = Field(default=True, alias="requireCompleteCoverage")
     bars: list[StudioBacktestBar] = Field(default_factory=list)
 

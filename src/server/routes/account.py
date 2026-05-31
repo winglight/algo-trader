@@ -21,6 +21,7 @@ from src.server.account import (
     AccountSummaryResponse,
 )
 from src.server.discovery import ServiceDiscovery, ServiceDiscoveryError, ServiceInstance
+from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 
 LOGGER = logging.getLogger(__name__)
@@ -137,6 +138,7 @@ async def _invalidate_account_client(request: Request) -> None:
 async def _get_account_client(
     request: Request,
 ) -> tuple[AccountServiceClient | None, str | None]:
+    require_service_license(request, "account", label="account")
     state = request.app.state
     client = getattr(state, "account_client", None)
     previous_timeout = getattr(state, "account_client_timeout", None)

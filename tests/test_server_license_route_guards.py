@@ -9,8 +9,13 @@ from starlette.requests import Request
 from src.common.license_state import LocalLicenseManager
 from src.server.routes import agents as agents_routes
 from src.server.routes import audit as audit_routes
+from src.server.routes import account as account_routes
 from src.server.routes import llm as llm_routes
+from src.server.routes import market as market_routes
+from src.server.routes import orders as orders_routes
+from src.server.routes import risk as risk_routes
 from src.server.routes import simulation as simulation_routes
+from src.server.routes import strategy as strategy_routes
 from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
 
@@ -87,3 +92,40 @@ def test_simulation_client_requires_local_license(tmp_path, monkeypatch: pytest.
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.detail == "simulation feature_not_licensed"
+
+
+@pytest.mark.asyncio
+async def test_account_routes_require_local_license(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    request = _request_with_license_manager(_manager_without_services(tmp_path))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await account_routes._get_account_client(request)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "account feature_not_licensed"
+
+
+@pytest.mark.parametrize(
+    ("getter", "expected_detail"),
+    [
+        (orders_routes._get_orders_client, "orders feature_not_licensed"),
+        (market_routes._get_market_client, "market data feature_not_licensed"),
+        (risk_routes._get_risk_client, "risk feature_not_licensed"),
+        (strategy_routes._get_strategy_client, "strategy feature_not_licensed"),
+    ],
+)
+def test_core_trading_service_clients_require_local_license(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    getter,
+    expected_detail: str,
+) -> None:
+    monkeypatch.setenv("ATI_ENABLE_LOCAL_LICENSE", "1")
+    request = _request_with_license_manager(_manager_without_services(tmp_path))
+
+    with pytest.raises(HTTPException) as exc_info:
+        getter(request)
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == expected_detail

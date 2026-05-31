@@ -22,6 +22,7 @@ from src.server.orders import (
     OrderServiceUnavailable,
     OrderSyncResponse,
 )
+from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.account import (
     AccountPosition,
@@ -202,6 +203,7 @@ def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _get_orders_client(request: Request) -> OrderServiceClient:
+    require_service_license(request, "orders", label="orders")
     client = getattr(request.app.state, "orders_client", None)
     if client is None:
         raise HTTPException(

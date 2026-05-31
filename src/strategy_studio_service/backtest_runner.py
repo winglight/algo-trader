@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.market_data.storage import HistoricalDataProvider
 
 from .backtest_schemas import (
     StudioBacktestBatchCreateRequest,
@@ -261,11 +262,10 @@ class StudioBacktestRunner:
                 workflow_id=request.workflow_id,
                 inline_workflow=None,
             )
-            bars = self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
+            bars = await self._load_bars(request)
             if not bars:
                 raise ValueError(
-                    "No historical bars available. Provide dataSource.type=uploaded_dataset with bars, "
-                    "or configure a Studio cache data adapter."
+                    "No historical bars available in data/market-data for the requested symbol/timeframe/date range."
                 )
             state.bars = bars
             state.summary.total_bars = len(bars)
@@ -330,12 +330,14 @@ class StudioBacktestRunner:
             if position is not None:
                 self._update_excursion(position, float(bar["close"]))
                 if ee_spec is not None and position.ee_context is not None:
+                    position.ee_context.state_metrics.holding_bars += 1
                     decision = evaluate_ee(
                         ee_spec,
                         position.ee_context,
                         EEMarketSnapshot(
                             price=float(bar["close"]),
                             timestamp=current_time.isoformat(),
+                            atr=self._estimate_atr(bars, index, ee_spec),
                             barIndex=index,
                         ),
                     )
@@ -540,6 +542,39 @@ class StudioBacktestRunner:
         )
         return None, cash + pnl
 
+    def _estimate_atr(self, bars: list[dict[str, Any]], index: int, ee_spec: ExitEngineSpec) -> float | None:
+        period = self._extract_atr_period(ee_spec)
+        if period <= 0 or index <= 0:
+            return None
+        start = max(1, index - period + 1)
+        true_ranges: list[float] = []
+        for cursor in range(start, index + 1):
+            current = bars[cursor]
+            previous = bars[cursor - 1]
+            high = float(current["high"])
+            low = float(current["low"])
+            previous_close = float(previous["close"])
+            true_ranges.append(
+                max(
+                    high - low,
+                    abs(high - previous_close),
+                    abs(low - previous_close),
+                )
+            )
+        if not true_ranges:
+            return None
+        return sum(true_ranges) / len(true_ranges)
+
+    def _extract_atr_period(self, ee_spec: ExitEngineSpec) -> int:
+        strategy_spec = ee_spec.strategy_ee_spec
+        if strategy_spec is None:
+            return 0
+        for rule in [*strategy_spec.layers.risk, *strategy_spec.layers.profit]:
+            period = rule.params.get("atrPeriod")
+            if period is not None:
+                return max(int(period), 1)
+        return 14
+
     def _build_report(self, run_id: str, workflow: Any) -> StudioBacktestReportResponse:
         state = self._state(run_id)
         request = state.request
@@ -618,6 +653,36 @@ class StudioBacktestRunner:
             notes=[],
             generatedAt=generated_at,
         )
+
+    async def _load_bars(self, request: StudioBacktestRunCreateRequest) -> list[dict[str, Any]]:
+        if request.data_source.type == "uploaded_dataset":
+            return self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
+        if request.data_source.type == "studio_cache":
+            provider = HistoricalDataProvider(request.data_source.root_path)
+            records = await provider.fetch_bars(
+                request.symbols[0],
+                timeframe=f"bar_{request.timeframe}",
+                start=request.start_time,
+                end=request.end_time,
+            )
+            bars: list[dict[str, Any]] = []
+            for item in records:
+                timestamp = item.get("timestamp")
+                if isinstance(timestamp, str):
+                    timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                if isinstance(timestamp, datetime):
+                    bars.append(
+                        {
+                            "timestamp": timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC),
+                            "open": float(item.get("open") or 0),
+                            "high": float(item.get("high") or 0),
+                            "low": float(item.get("low") or 0),
+                            "close": float(item.get("close") or 0),
+                            "volume": float(item.get("volume") or 0),
+                        }
+                    )
+            return bars
+        return []
 
     def _load_uploaded_bars(
         self,

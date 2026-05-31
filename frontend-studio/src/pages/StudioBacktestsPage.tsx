@@ -9,6 +9,7 @@ import {
   deleteBacktestRun,
   fetchBacktestReport,
   fetchBacktestRuns,
+  fetchWorkflowDetail,
   fetchWorkflows,
   previewBacktestBatch,
   type StudioBacktestCompareEntry,
@@ -20,6 +21,13 @@ import {
 import styles from './StudioBacktestsPage.module.css';
 
 type SortField = 'index' | 'position' | 'holding' | 'pnl';
+type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
+
+interface StudioBacktestsPageProps {
+  embedded?: boolean;
+  initialWorkflowId?: string | null;
+  autoOpenCreateKey?: number;
+}
 
 const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const pctFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2, style: 'percent' });
@@ -62,6 +70,93 @@ const formatDuration = (seconds: number): string => {
 const compact = (value?: string | null): string => {
   if (!value) return '-';
   return value.length > 18 ? `${value.slice(0, 10)}...${value.slice(-5)}` : value;
+};
+
+const toDateInput = (date: Date): string => date.toISOString().slice(0, 10);
+
+const defaultDateRange = () => {
+  const end = new Date();
+  const start = new Date(end);
+  start.setFullYear(start.getFullYear() - 1);
+  return { start: toDateInput(start), end: toDateInput(end) };
+};
+
+const workflowTimeframe = (workflow?: StudioWorkflowSummary | null): string => {
+  const raw = workflow as unknown as { executionProfile?: { timeframe?: string | null }; primaryTimeframe?: string | null };
+  return raw?.executionProfile?.timeframe || raw?.primaryTimeframe || '1m';
+};
+
+const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unknown>, workflowId: string, timeframe: string) => {
+  const hardStopPoints = Number(params.hardStopPoints || 8);
+  const takeProfitRR = Number(params.takeProfitRR || 1.5);
+  const atrPeriod = Number(params.atrPeriod || 14);
+  const atrMultiplier = Number(params.atrMultiplier || 2);
+  const maxHoldingBars = Number(params.maxHoldingBars || 0);
+  const riskRules =
+    type === 'fixed'
+      ? [
+          {
+            ruleId: 'hard_stop.fixed_points',
+            layer: 'risk',
+            type: 'hardStop',
+            enabled: true,
+            params: { value: hardStopPoints, orderType: 'stop' }
+          }
+        ]
+      : [
+          {
+            ruleId: 'hard_stop.atr_multiple',
+            layer: 'risk',
+            type: 'hardStop',
+            enabled: true,
+            params: { atrPeriod, atrMultiplier, orderType: 'stop' }
+          }
+        ];
+  const profitRules =
+    type === 'trail_atr'
+      ? [
+          {
+            ruleId: 'trailing_stop.atr',
+            layer: 'profit',
+            type: 'trailingStop',
+            enabled: true,
+            params: { atrPeriod, atrMultiplier, activateAtRR: Number(params.activateAtRR || 1), monotonic: true }
+          }
+        ]
+      : [
+          {
+            ruleId: 'take_profit.rr',
+            layer: 'profit',
+            type: 'takeProfit',
+            enabled: true,
+            params: { rr: takeProfitRR, action: 'exit_position', orderType: 'limit' }
+          }
+        ];
+  const stateRules =
+    maxHoldingBars > 0
+      ? [
+          {
+            ruleId: 'time_stop.not_profitable',
+            layer: 'state',
+            type: 'timeStop',
+            enabled: true,
+            params: { maxHoldingBars }
+          }
+        ]
+      : [];
+  return {
+    schemaVersion: 'ee.v2',
+    eeSpecId: `ee.${workflowId}.${type}`,
+    enabled: true,
+    mode: 'strategy_first',
+    fallbackPolicy: { whenStrategyEEMissing: 'fail', whenRuleUnsupported: 'fail' },
+    strategyEESpec: {
+      scope: 'strategy_position',
+      runtime: { evaluationFrequency: 'on_bar_close', timeframe, priceSource: 'close' },
+      layers: { risk: riskRules, profit: profitRules, state: stateRules },
+      arbitration: { profitLayerMayOnlyTightenRisk: true }
+    }
+  };
 };
 
 function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string, unknown>>; color?: string }) {
@@ -181,8 +276,9 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
   return undefined;
 }
 
-export default function StudioBacktestsPage() {
+export default function StudioBacktestsPage({ embedded = false, initialWorkflowId = null, autoOpenCreateKey = 0 }: StudioBacktestsPageProps) {
   const [searchParams] = useSearchParams();
+  const initialDates = useMemo(() => defaultDateRange(), []);
   const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -199,14 +295,20 @@ export default function StudioBacktestsPage() {
   const [tradePage, setTradePage] = useState(1);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState({
-    workflowId: searchParams.get('workflowId') ?? '',
+    workflowId: initialWorkflowId ?? searchParams.get('workflowId') ?? '',
     symbols: 'MNQ',
     timeframe: '1m',
-    startTime: '',
-    endTime: '',
+    startTime: initialDates.start,
+    endTime: initialDates.end,
     initialCash: '100000',
-    eeSource: 'spec',
-    barsJson: ''
+    exitType: 'fixed' as ExitScenarioType,
+    hardStopPoints: '8',
+    takeProfitRR: '1.5',
+    atrPeriod: '14',
+    atrMultiplier: '2',
+    activateAtRR: '1',
+    maxHoldingBars: '0',
+    batchExitTypes: ['fixed', 'atr', 'trail_atr'] as ExitScenarioType[]
   });
   const [batchPreview, setBatchPreview] = useState<Array<Record<string, unknown>>>([]);
 
@@ -231,6 +333,39 @@ export default function StudioBacktestsPage() {
       setForm((current) => ({ ...current, workflowId }));
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if (initialWorkflowId) {
+      setWorkflowFilter(initialWorkflowId);
+      setForm((current) => ({ ...current, workflowId: initialWorkflowId }));
+      setModalOpen(autoOpenCreateKey > 0);
+    }
+  }, [autoOpenCreateKey, initialWorkflowId]);
+
+  const applyWorkflowDefaults = useCallback(async (workflowId: string) => {
+    if (!workflowId) return;
+    try {
+      const detail = await fetchWorkflowDetail(workflowId);
+      const timeframe =
+        detail.workflow.executionProfile?.timeframe ||
+        detail.workflow.universeSpec?.primaryTimeframe ||
+        '1m';
+      const symbols =
+        detail.workflow.universeSpec?.symbols?.length
+          ? detail.workflow.universeSpec.symbols.join(',')
+          : detail.workflow.executionProfile?.symbol || 'MNQ';
+      setForm((current) => ({ ...current, workflowId, timeframe, symbols }));
+    } catch {
+      const workflow = workflows.find((item) => item.workflowId === workflowId);
+      setForm((current) => ({ ...current, workflowId, timeframe: workflowTimeframe(workflow), symbols: current.symbols || 'MNQ' }));
+    }
+  }, [workflows]);
+
+  useEffect(() => {
+    if (form.workflowId) {
+      void applyWorkflowDefaults(form.workflowId);
+    }
+  }, [applyWorkflowDefaults, form.workflowId]);
 
   useEffect(() => {
     if (!selectedRunId) return undefined;
@@ -327,21 +462,18 @@ export default function StudioBacktestsPage() {
 
   const submitRun = async () => {
     setError(null);
-    let bars: unknown[] = [];
-    if (form.barsJson.trim()) {
-      bars = JSON.parse(form.barsJson) as unknown[];
-    }
+    const overrideSpec = buildExitEngineSpec(form.exitType, form, form.workflowId, form.timeframe);
     const payload = {
       workflowId: form.workflowId,
       name: workflows.find((item) => item.workflowId === form.workflowId)?.name,
       symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
       timeframe: form.timeframe,
-      startTime: form.startTime,
-      endTime: form.endTime,
-      dataSource: { type: 'uploaded_dataset', bars, requireCompleteCoverage: true },
+      startTime: `${form.startTime}T00:00:00Z`,
+      endTime: `${form.endTime}T23:59:59Z`,
+      dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
       execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
       risk: { enabled: false },
-      exitEngine: { source: form.eeSource }
+      exitEngine: { source: 'inline', overrideId: form.exitType, overrideSpec }
     };
     const response = await createBacktestRun(payload);
     setModalOpen(false);
@@ -354,21 +486,22 @@ export default function StudioBacktestsPage() {
       workflowId: form.workflowId,
       symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
       timeframes: [form.timeframe],
-      windows: [{ startTime: form.startTime, endTime: form.endTime }],
-      exitEngineVariants: [{ id: 'spec', source: 'spec' }, { id: 'inline', source: 'inline' }],
+      windows: [{ startTime: `${form.startTime}T00:00:00Z`, endTime: `${form.endTime}T23:59:59Z` }],
+      exitEngineVariants: form.batchExitTypes.map((type) => ({
+        id: type,
+        source: 'inline',
+        overrideId: type,
+        overrideSpec: buildExitEngineSpec(type, form, form.workflowId, form.timeframe)
+      })),
       parameterGrid: {}
     });
     setBatchPreview(response.candidates);
   };
 
   const createPreviewBatch = async () => {
-    let bars: unknown[] = [];
-    if (form.barsJson.trim()) {
-      bars = JSON.parse(form.barsJson) as unknown[];
-    }
     const items = batchPreview.map((candidate) => ({
       ...candidate,
-      dataSource: { type: 'uploaded_dataset', bars, requireCompleteCoverage: true },
+      dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
       execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
       risk: { enabled: false }
     }));
@@ -422,7 +555,7 @@ export default function StudioBacktestsPage() {
   };
 
   return (
-    <div className={styles.page}>
+    <div className={clsx(styles.page, embedded && styles.embeddedPage)}>
       <aside className={styles.sidebar}>
         <div className={styles.sidebarHeader}>
           <div className={styles.titleRow}>
@@ -694,7 +827,7 @@ export default function StudioBacktestsPage() {
             <div className={styles.cardHeader}>
               <div>
                 <div className={styles.cardTitle}>Create Backtest</div>
-                <p className={styles.subtitle}>Uploaded bars are required until Studio cache is configured.</p>
+                <p className={styles.subtitle}>Uses local K-line cache under data/market-data.</p>
               </div>
               <button className={styles.secondaryButton} type="button" onClick={() => setModalOpen(false)}>
                 Close
@@ -703,7 +836,7 @@ export default function StudioBacktestsPage() {
             <div className={styles.formGrid}>
               <label>
                 Workflow
-                <select value={form.workflowId} onChange={(event) => setForm((current) => ({ ...current, workflowId: event.target.value }))}>
+                <select value={form.workflowId} onChange={(event) => void applyWorkflowDefaults(event.target.value)}>
                   <option value="">Select workflow</option>
                   {workflows.map((workflow) => (
                     <option key={workflow.workflowId} value={workflow.workflowId}>
@@ -718,7 +851,7 @@ export default function StudioBacktestsPage() {
               </label>
               <label>
                 Timeframe
-                <input value={form.timeframe} onChange={(event) => setForm((current) => ({ ...current, timeframe: event.target.value }))} />
+                <input value={form.timeframe} readOnly />
               </label>
               <label>
                 Initial Cash
@@ -726,28 +859,66 @@ export default function StudioBacktestsPage() {
               </label>
               <label>
                 Start
-                <input type="datetime-local" value={form.startTime} onChange={(event) => setForm((current) => ({ ...current, startTime: event.target.value }))} />
+                <input type="date" value={form.startTime} onChange={(event) => setForm((current) => ({ ...current, startTime: event.target.value }))} />
               </label>
               <label>
                 End
-                <input type="datetime-local" value={form.endTime} onChange={(event) => setForm((current) => ({ ...current, endTime: event.target.value }))} />
+                <input type="date" value={form.endTime} onChange={(event) => setForm((current) => ({ ...current, endTime: event.target.value }))} />
               </label>
               <label>
-                EE Source
-                <select value={form.eeSource} onChange={(event) => setForm((current) => ({ ...current, eeSource: event.target.value }))}>
-                  <option value="spec">Spec</option>
-                  <option value="inline">Inline</option>
+                Exit Type
+                <select value={form.exitType} onChange={(event) => setForm((current) => ({ ...current, exitType: event.target.value as ExitScenarioType }))}>
+                  <option value="fixed">Fixed RR</option>
+                  <option value="atr">ATR Target</option>
+                  <option value="trail_atr">Trailing ATR</option>
                 </select>
               </label>
-              <label className={styles.formWide}>
-                Uploaded bars JSON
-                <textarea
-                  rows={8}
-                  value={form.barsJson}
-                  onChange={(event) => setForm((current) => ({ ...current, barsJson: event.target.value }))}
-                  placeholder='[{"timestamp":"2026-01-01T14:30:00Z","open":100,"high":101,"low":99,"close":100.5,"volume":10}]'
-                />
+              <label>
+                Hard Stop Points
+                <input type="number" step="0.25" value={form.hardStopPoints} onChange={(event) => setForm((current) => ({ ...current, hardStopPoints: event.target.value }))} />
               </label>
+              <label>
+                Take Profit RR
+                <input type="number" step="0.1" value={form.takeProfitRR} onChange={(event) => setForm((current) => ({ ...current, takeProfitRR: event.target.value }))} />
+              </label>
+              <label>
+                ATR Period
+                <input type="number" value={form.atrPeriod} onChange={(event) => setForm((current) => ({ ...current, atrPeriod: event.target.value }))} />
+              </label>
+              <label>
+                ATR Multiplier
+                <input type="number" step="0.1" value={form.atrMultiplier} onChange={(event) => setForm((current) => ({ ...current, atrMultiplier: event.target.value }))} />
+              </label>
+              <label>
+                Trail Activate RR
+                <input type="number" step="0.1" value={form.activateAtRR} onChange={(event) => setForm((current) => ({ ...current, activateAtRR: event.target.value }))} />
+              </label>
+              <label>
+                Max Holding Bars
+                <input type="number" value={form.maxHoldingBars} onChange={(event) => setForm((current) => ({ ...current, maxHoldingBars: event.target.value }))} />
+              </label>
+              <div className={styles.formWide}>
+                <div className={styles.scenarioTitle}>Batch EE variants</div>
+                <div className={styles.checkboxGrid}>
+                  {(['fixed', 'atr', 'trail_atr'] as ExitScenarioType[]).map((type) => (
+                    <label key={type} className={styles.checkboxLabel}>
+                      <input
+                        type="checkbox"
+                        checked={form.batchExitTypes.includes(type)}
+                        onChange={(event) => {
+                          setForm((current) => ({
+                            ...current,
+                            batchExitTypes: event.target.checked
+                              ? Array.from(new Set([...current.batchExitTypes, type]))
+                              : current.batchExitTypes.filter((item) => item !== type)
+                          }));
+                        }}
+                      />
+                      {type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}
+                    </label>
+                  ))}
+                </div>
+              </div>
             </div>
             <div className={styles.actionRow}>
               <button className={styles.secondaryButton} type="button" disabled={!form.workflowId} onClick={() => void previewBatch()}>

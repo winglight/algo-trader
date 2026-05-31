@@ -1,6 +1,6 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
 
-type StudioView = 'workspace' | 'workflow-market' | 'spec-market' | 'releases' | 'runtime' | 'agents';
+type StudioView = 'workspace' | 'workflow-market' | 'spec-market' | 'releases' | 'runtime' | 'agents' | 'backtests';
 
 interface StudioShellState {
   activeView: StudioView;
