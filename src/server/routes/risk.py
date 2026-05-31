@@ -35,6 +35,7 @@ from src.server.risk import (
     RiskServiceResponseError,
     RiskServiceUnavailable,
 )
+from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 
 __all__ = ["router", "compat_router"]
@@ -45,6 +46,7 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _get_risk_client(request: Request) -> RiskServiceClient:
+    require_service_license(request, "risk", label="risk")
     client = getattr(request.app.state, "risk_client", None)
     if client is None:
         raise HTTPException(

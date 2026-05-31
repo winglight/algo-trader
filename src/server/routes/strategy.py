@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 from src.server.strategy import (
     StrategyDetailResponse,
@@ -909,6 +910,7 @@ async def _watchlist_fallback_request(
 
 
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
+    require_service_license(request, "strategy", label="strategy")
     client = getattr(request.app.state, "strategy_client", None)
     if client is None :
         ensure = getattr(request.app.state, "ensure_runtime_dependencies", None)

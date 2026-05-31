@@ -38,6 +38,7 @@ from src.market_data.config import _coerce_supported_bar_timeframe
 from src.common.market_data import resolve_interval_spec
 from src.common.schemas import build_subscription_item_id
 from src.server.market_subscriptions import MarketSubscriptionCoordinator, SubscriptionRecord
+from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 from .account import _get_account_client
 
@@ -50,6 +51,7 @@ compat_router = APIRouter(prefix="/api", tags=["market-data"], include_in_schema
 
 
 def _get_market_client(request: Request) -> MarketDataServiceClient:
+    require_service_license(request, "market_data", label="market data")
     client = getattr(request.app.state, "market_data_client", None)
     if client is None:
         raise HTTPException(
