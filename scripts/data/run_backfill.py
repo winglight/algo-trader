@@ -74,6 +74,8 @@ _INDEX_FUTURE_ROOTS: tuple[str, ...] = (
     "M2K",
 )
 
+_QUARTERLY_CONTRACT_MONTHS: tuple[int, ...] = (3, 6, 9, 12)
+
 
 class ConsoleHub:
     """Simple hub that prints backfill progress events to stdout."""
@@ -158,6 +160,26 @@ def _quarter_month_start(now: datetime) -> datetime:
     if month in (7, 8):
         return datetime(year, 6, 1, tzinfo=timezone.utc)
     return datetime(year, 9, 1, tzinfo=timezone.utc)
+
+
+def _third_friday(year: int, month: int) -> datetime:
+    first_day = datetime(year, month, 1, tzinfo=timezone.utc)
+    days_until_friday = (4 - first_day.weekday()) % 7
+    first_friday = first_day + timedelta(days=days_until_friday)
+    return first_friday + timedelta(days=14)
+
+
+def _nearest_index_future_contract_month(reference: datetime) -> str:
+    """Return the quarterly futures contract month active for a historical chunk."""
+
+    reference_utc = reference.astimezone(timezone.utc)
+    year = reference_utc.year
+    while True:
+        for month in _QUARTERLY_CONTRACT_MONTHS:
+            expiry = _third_friday(year, month)
+            if reference_utc <= expiry:
+                return f"{year}{month:02d}"
+        year += 1
 
 
 def _resolve_ib_settings(args: argparse.Namespace) -> IBGatewaySettings:
@@ -682,7 +704,14 @@ async def run_backfill(
                                 local_symbol=args.ib_local_symbol,
                                 primary_exchange=args.ib_primary_exchange,
                                 trading_class=args.ib_trading_class,
-                                expiry=args.ib_expiry,
+                                expiry=(
+                                    args.ib_expiry
+                                    or (
+                                        _nearest_index_future_contract_month(end_utc)
+                                        if _is_index_future_symbol(target.symbol)
+                                        else None
+                                    )
+                                ),
                             )
                             await manager.append_log(
                                 target.id,
@@ -1249,6 +1278,7 @@ def main() -> None:
     if not timeframes:
         parser.error("No valid timeframe provided")
 
+    failed_timeframes: list[str] = []
     for tf in timeframes:
         args.timeframe = tf
         print(f"\n=== Processing timeframe: {tf} ===")
@@ -1256,6 +1286,7 @@ def main() -> None:
             interval = _parse_timeframe_interval(args.timeframe)
         except ValueError as exc:
             print(f"Error parsing timeframe {tf}: {exc}")
+            failed_timeframes.append(tf)
             continue
 
         current_start = start
@@ -1263,6 +1294,11 @@ def main() -> None:
             asyncio.run(run_backfill(args, current_start, end, interval))
         except Exception as exc:
             print(f"Failed to backfill {tf}: {exc}")
+            failed_timeframes.append(tf)
+
+    if failed_timeframes:
+        print(f"Backfill script failed for timeframe(s): {', '.join(failed_timeframes)}")
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
