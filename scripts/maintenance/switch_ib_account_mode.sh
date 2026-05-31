@@ -103,6 +103,25 @@ run_cmd() {
   fi
 }
 
+replace_compose_env_ref() {
+  local file_path="$1"
+  local compose_key="$2"
+  local target_env_key="$3"
+  local tmp_file
+
+  tmp_file="$(mktemp)"
+  awk -v compose_key="${compose_key}" -v target_env_key="${target_env_key}" '
+    {
+      pattern = "^[[:space:]]+" compose_key ": \\$\\{[^}]+\\}$"
+      if ($0 ~ pattern) {
+        sub(/\$\{[^}]+\}/, "${" target_env_key "}")
+      }
+      print
+    }
+  ' "${file_path}" > "${tmp_file}"
+  mv "${tmp_file}" "${file_path}"
+}
+
 upsert_env_key() {
   local file_path="$1"
   local key="$2"
@@ -136,8 +155,8 @@ else
   echo "- IB credentials source: ${TARGET_USER_KEY}/${TARGET_PASSWORD_KEY}"
   echo "- IB gateway port: ${TARGET_PORT}"
 
-  perl -0pi -e "s#^(\s+TWS_USERID:\s+)\$\{[^}]+\}#\${1}\$\{${TARGET_USER_KEY}\}#m" "${MIDDLE_COMPOSE_PATH}"
-  perl -0pi -e "s#^(\s+TWS_PASSWORD:\s+)\$\{[^}]+\}#\${1}\$\{${TARGET_PASSWORD_KEY}\}#m" "${MIDDLE_COMPOSE_PATH}"
+  replace_compose_env_ref "${MIDDLE_COMPOSE_PATH}" "TWS_USERID" "${TARGET_USER_KEY}"
+  replace_compose_env_ref "${MIDDLE_COMPOSE_PATH}" "TWS_PASSWORD" "${TARGET_PASSWORD_KEY}"
 
   upsert_env_key "${MIDDLE_ENV_PATH}" "TRADING_MODE" "${MODE}"
   upsert_env_key "${ROOT_ENV_PATH}" "IB_GATEWAY_PORT" "${TARGET_PORT}"
