@@ -27,6 +27,8 @@ router = APIRouter(prefix="/data/market", tags=["market-data"])
 
 
 _ENTITLEMENT_SAFE_ROOTS = ("MNQ", "MES", "M2K", "MYM", "ES", "NQ")
+_INDEX_FUTURE_ROOTS = ("ES", "MES", "NQ", "MNQ", "YM", "MYM", "RTY", "M2K")
+_IB_FUTURE_HISTORY_MAX_DAYS = 730
 
 # 指数期货根符号集合（包含微型与常规合约），用于有效期起始日期对齐
 RUN_BACKFILL_SCRIPT = "scripts/data/run_backfill.py"
@@ -672,6 +674,13 @@ def _symbol_root(value: str) -> str:
     return re.sub(r"\d+.*", "", value.upper())
 
 
+def _is_index_future_symbol(value: str) -> bool:
+    token = (value or "").strip().upper()
+    if token.startswith("FUT:"):
+        token = token[4:]
+    return _symbol_root(token) in _INDEX_FUTURE_ROOTS
+
+
 def _resolve_preferred_symbol_from_symbols(
     symbols: list[str], configured: str | None
 ) -> str | None:
@@ -1128,6 +1137,17 @@ async def enqueue_history_backfill(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="end must be greater than start",
         )
+    if _is_index_future_symbol(symbol):
+        min_start = datetime.now(timezone.utc) - timedelta(days=_IB_FUTURE_HISTORY_MAX_DAYS)
+        if start < min_start:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "IB historical futures bars are limited to the most recent "
+                    f"{_IB_FUTURE_HISTORY_MAX_DAYS // 365} years; choose a start date "
+                    f"on or after {min_start.date().isoformat()}."
+                ),
+            )
 
     backfill_client_id = payload.ib_client_id if payload.ib_client_id is not None else 101
     fallback_ids = payload.ib_client_id_fallbacks
