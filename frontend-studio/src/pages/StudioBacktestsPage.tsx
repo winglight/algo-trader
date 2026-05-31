@@ -6,7 +6,7 @@ import {
   compareBacktests,
   createBacktestBatch,
   createBacktestRun,
-  deleteBacktestRun,
+  deleteBacktestRuns,
   fetchBacktestLogs,
   fetchBacktestReport,
   fetchBacktestRuns,
@@ -24,6 +24,12 @@ import styles from './StudioBacktestsPage.module.css';
 
 type SortField = 'index' | 'position' | 'holding' | 'pnl';
 type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
+
+type BacktestStreamPayload = {
+  run?: StudioBacktestRunSummary;
+  recentLogs?: StudioBacktestLogEntry[];
+  messages?: StudioBacktestLogEntry[];
+};
 
 interface StudioBacktestsPageProps {
   embedded?: boolean;
@@ -79,6 +85,11 @@ const formatAxisTime = (value?: string | number | null): string => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+const formatRange = (start?: string | null, end?: string | null): string | null => {
+  if (!start || !end) return null;
+  return `${formatTime(start)} - ${formatTime(end)}`;
 };
 
 const toDateInput = (date: Date): string => date.toISOString().slice(0, 10);
@@ -464,22 +475,41 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     if (!selectedRunId) return undefined;
     const selected = runs.find((item) => item.runId === selectedRunId);
     if (selected?.status === 'running' || selected?.status === 'queued') {
+      setReport(null);
+      setSelectedLogs([]);
       const source = new EventSource(buildBacktestStreamUrl(selectedRunId));
-      source.addEventListener('progress', (event) => {
-        const payload = JSON.parse((event as MessageEvent).data) as { run?: StudioBacktestRunSummary };
+      const applyPayload = (payload: BacktestStreamPayload) => {
         if (payload.run) {
           setRuns((current) => current.map((item) => (item.runId === payload.run?.runId ? payload.run : item)));
         }
+        const logs = payload.recentLogs ?? payload.messages ?? [];
+        if (logs.length) {
+          setSelectedLogs(logs);
+        }
+      };
+      source.addEventListener('progress', (event) => {
+        applyPayload(JSON.parse((event as MessageEvent).data) as BacktestStreamPayload);
       });
-      source.addEventListener('done', () => {
+      source.addEventListener('done', (event) => {
+        const payload = JSON.parse((event as MessageEvent).data) as BacktestStreamPayload;
+        applyPayload(payload);
         source.close();
-        void loadRuns();
+        if (payload.run?.status === 'completed') {
+          fetchBacktestReport(selectedRunId)
+            .then(setReport)
+            .catch(() => setReport(null));
+        } else {
+          setReport(null);
+        }
+        fetchBacktestLogs(selectedRunId)
+          .then((response) => setSelectedLogs(response.items))
+          .catch(() => undefined);
       });
       source.onerror = () => source.close();
       return () => source.close();
     }
     return undefined;
-  }, [loadRuns, runs, selectedRunId]);
+  }, [selectedRunId]);
 
   useEffect(() => {
     if (!selectedRunId) {
@@ -487,9 +517,15 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       setSelectedLogs([]);
       return;
     }
+    const selected = runs.find((item) => item.runId === selectedRunId);
+    if (selected?.status === 'running' || selected?.status === 'queued') {
+      setReport(null);
+      setLoading(false);
+      setCompare(null);
+      return;
+    }
     setLoading(true);
     setCompare(null);
-    const selected = runs.find((item) => item.runId === selectedRunId);
     const logsPromise = fetchBacktestLogs(selectedRunId)
       .then((response) => setSelectedLogs(response.items))
       .catch(() => setSelectedLogs([]));
@@ -521,8 +557,10 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     });
     return Array.from(groups.entries());
   }, [filteredRuns]);
+  const allVisibleSelected = filteredRuns.length > 0 && filteredRuns.every((run) => selectedIds.has(run.runId));
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
+  const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
   const trades = report?.tradeList ?? [];
   const sortedTrades = useMemo(() => {
     const withIndex = trades.map((trade, index) => ({ trade, index }));
@@ -557,6 +595,18 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       const next = new Set(current);
       if (next.has(runId)) next.delete(runId);
       else next.add(runId);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((current) => {
+      const next = new Set(current);
+      if (allVisibleSelected) {
+        filteredRuns.forEach((run) => next.delete(run.runId));
+      } else {
+        filteredRuns.forEach((run) => next.add(run.runId));
+      }
       return next;
     });
   };
@@ -680,8 +730,13 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   };
 
   const deleteSelected = async () => {
-    for (const runId of selectedIds) {
-      await deleteBacktestRun(runId);
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    await deleteBacktestRuns(ids);
+    if (selectedRunId && selectedIds.has(selectedRunId)) {
+      setSelectedRunId(null);
+      setReport(null);
+      setSelectedLogs([]);
     }
     setSelectedIds(new Set());
     await loadRuns();
@@ -713,6 +768,15 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
           </div>
         </div>
         <div className={styles.filters}>
+          <label className={styles.selectAllRow}>
+            <input
+              type="checkbox"
+              checked={allVisibleSelected}
+              disabled={!filteredRuns.length}
+              onChange={toggleSelectAllVisible}
+            />
+            <span>Select all visible ({filteredRuns.length})</span>
+          </label>
           <div className={styles.filterRow}>
             <label>Workflow</label>
             <select value={workflowFilter} onChange={(event) => setWorkflowFilter(event.target.value)}>
@@ -949,6 +1013,36 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
               </pre>
             </div>
           </div>
+        ) : selectedRun?.status === 'running' || selectedRun?.status === 'queued' ? (
+          <div className={styles.content}>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
+                  <div className={styles.cardTitle}>{selectedRun.strategyName}</div>
+                  <div className={styles.runMeta}>
+                    <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
+                    <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
+                    <span className={styles.tag}>{selectedRun.timeframe}</span>
+                    {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
+                    <span className={styles.tag}>EE {selectedRun.eeVariantId ?? '-'}</span>
+                    <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
+                  </div>
+                </div>
+              </div>
+              <div className={styles.progressTrack}>
+                <div className={styles.progressFill} style={{ width: `${Math.round(selectedRun.progress * 100)}%` }} />
+              </div>
+              <p className={styles.subtitle}>
+                {selectedRun.statusMessage ?? 'Backtest running.'} {selectedRun.processedBars}/{selectedRun.totalBars} bars
+              </p>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardTitle}>Live Logs</div>
+              <pre className={styles.logs}>
+                {selectedLogs.map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'Waiting for backend events...'}
+              </pre>
+            </div>
+          </div>
         ) : selectedRun?.status === 'failed' || selectedRun?.status === 'cancelled' ? (
           <div className={styles.content}>
             <div className={styles.card}>
@@ -959,6 +1053,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
                     <span className={styles.tag}>{selectedRun.timeframe}</span>
+                    {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
                     <span className={styles.tag}>EE {selectedRun.eeVariantId ?? '-'}</span>
                     <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
                   </div>

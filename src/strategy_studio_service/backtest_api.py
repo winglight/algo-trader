@@ -13,6 +13,8 @@ from .backtest_schemas import (
     StudioBacktestBatchPreviewRequest,
     StudioBacktestBatchPreviewResponse,
     StudioBacktestBatchResponse,
+    StudioBacktestBulkDeleteRequest,
+    StudioBacktestBulkDeleteResponse,
     StudioBacktestCompareRequest,
     StudioBacktestCompareResponse,
     StudioBacktestLogsResponse,
@@ -121,6 +123,15 @@ async def cancel_backtest_run(run_id: str, request: Request) -> StudioBacktestRu
 async def delete_backtest_run(run_id: str, request: Request) -> Response:
     _runner(request).delete_run(run_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/strategy-studio/backtests/runs/delete", response_model=StudioBacktestBulkDeleteResponse)
+async def delete_backtest_runs(
+    payload: StudioBacktestBulkDeleteRequest,
+    request: Request,
+) -> StudioBacktestBulkDeleteResponse:
+    deleted = _runner(request).delete_runs(payload.run_ids)
+    return StudioBacktestBulkDeleteResponse(deleted=deleted, total=len(deleted))
 
 
 @router.get("/strategy-studio/backtests/runs/{run_id}/logs", response_model=StudioBacktestLogsResponse)

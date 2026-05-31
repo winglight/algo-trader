@@ -6,9 +6,12 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import re
+import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import product
+from pathlib import Path
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -64,11 +67,14 @@ class _RunState:
 
 
 class StudioBacktestRunner:
-    """Runs Studio workflow backtests and keeps run artifacts in memory."""
+    """Runs Studio workflow backtests and persists run artifacts to local files."""
 
     def __init__(self, studio_service: Any) -> None:
         self._studio_service = studio_service
         self._runs: dict[str, _RunState] = {}
+        self._storage_root = Path("data/strategy-studio/backtests")
+        self._storage_root.mkdir(parents=True, exist_ok=True)
+        self._load_persisted_runs()
 
     def list_runs(self, workflow_id: str | None = None) -> list[StudioBacktestRunSummary]:
         items = [state.summary for state in self._runs.values()]
@@ -119,6 +125,8 @@ class StudioBacktestRunner:
             strategyName=request.name or workflow.name,
             symbols=request.symbols,
             timeframe=request.timeframe,
+            startTime=request.start_time,
+            endTime=request.end_time,
             eeVariantId=request.exit_engine.override_id or request.exit_engine.source,
             status="queued",
             progress=0.0,
@@ -138,6 +146,7 @@ class StudioBacktestRunner:
         )
         state = _RunState(request=request, summary=summary)
         self._runs[run_id] = state
+        self._persist_state(run_id, include_request=True)
         state.task = asyncio.create_task(self._run(run_id))
         return summary
 
@@ -149,12 +158,28 @@ class StudioBacktestRunner:
         state.summary.status_message = "Backtest cancelled."
         state.summary.finished_at = datetime.now(UTC)
         state.summary.updated_at = state.summary.finished_at
+        self._persist_state(run_id)
         return state.summary
 
     def delete_run(self, run_id: str) -> None:
         state = self._runs.pop(run_id, None)
         if state is not None and state.task is not None and not state.task.done():
             state.task.cancel()
+        run_dir = self._run_dir(run_id)
+        if run_dir.exists():
+            shutil.rmtree(run_dir)
+
+    def delete_runs(self, run_ids: list[str]) -> list[str]:
+        deleted: list[str] = []
+        for run_id in run_ids:
+            try:
+                persisted = self._run_dir(run_id).exists()
+            except KeyError:
+                continue
+            if run_id in self._runs or persisted:
+                self.delete_run(run_id)
+                deleted.append(run_id)
+        return deleted
 
     def progress_payload(self, run_id: str) -> dict[str, Any]:
         state = self._state(run_id)
@@ -257,21 +282,55 @@ class StudioBacktestRunner:
         request = state.request
         try:
             await self._set_status(run_id, "running", 0.02, "Loading workflow and bars.")
+            loading_done = asyncio.Event()
+            loading_heartbeat = asyncio.create_task(
+                self._heartbeat_status(
+                    run_id,
+                    loading_done,
+                    "Loading workflow and bars",
+                    start_progress=0.02,
+                    end_progress=0.08,
+                )
+            )
             workflow = self._studio_service._resolve_workflow_definition(
                 workspace=None,
                 workflow_id=request.workflow_id,
                 inline_workflow=None,
             )
-            bars = await self._load_bars(request)
+            try:
+                bars = await self._load_bars(request)
+            finally:
+                loading_done.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await loading_heartbeat
             if not bars:
                 raise ValueError(
                     "No historical bars available in data/market-data for the requested symbol/timeframe/date range."
                 )
             state.bars = bars
             state.summary.total_bars = len(bars)
+            state.summary.status_message = f"Loaded {len(bars)} bars."
+            state.summary.progress = 0.08
+            state.summary.updated_at = datetime.now(UTC)
+            await self._notify(run_id)
             ee_spec = self._resolve_ee_spec(workflow, request)
             await self._append_log(run_id, "info", "Backtest replay started", {"bars": len(bars)})
-            await self._replay(run_id, workflow, bars, ee_spec)
+            replay_done = asyncio.Event()
+            replay_heartbeat = asyncio.create_task(
+                self._heartbeat_status(
+                    run_id,
+                    replay_done,
+                    "Replaying workflow bars",
+                    start_progress=0.08,
+                    end_progress=0.95,
+                )
+            )
+            try:
+                await self._replay(run_id, workflow, bars, ee_spec)
+            finally:
+                replay_done.set()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await replay_heartbeat
             report = self._build_report(run_id, workflow)
             state.report = report
             state.summary.status = "completed"
@@ -283,12 +342,14 @@ class StudioBacktestRunner:
             state.summary.total_pnl = float(report.execution.get("totalPnl") or 0)
             state.summary.win_rate = float(report.trades.get("winRate") or 0)
             await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
+            self._persist_state(run_id, include_report=True)
             await self._notify(run_id)
         except asyncio.CancelledError:
             state.summary.status = "cancelled"
             state.summary.finished_at = datetime.now(UTC)
             state.summary.updated_at = state.summary.finished_at
             state.summary.status_message = "Backtest cancelled."
+            self._persist_state(run_id)
             await self._notify(run_id)
         except Exception as exc:
             state.summary.status = "failed"
@@ -298,6 +359,7 @@ class StudioBacktestRunner:
             state.summary.status_message = "Backtest failed."
             state.summary.error = str(exc)
             await self._append_log(run_id, "error", str(exc), {})
+            self._persist_state(run_id)
             await self._notify(run_id)
 
     async def _replay(
@@ -413,12 +475,22 @@ class StudioBacktestRunner:
             "symbol": request.symbols[0],
             "timeframe": request.timeframe,
         }
-        run = await self._studio_service._workflow_engine.run(
-            workflow,
-            inputs=inputs,
-            variables=variables,
-        )
+        run = await asyncio.to_thread(self._run_workflow_bar_sync, workflow, inputs, variables)
         return run.output
+
+    def _run_workflow_bar_sync(
+        self,
+        workflow: Any,
+        inputs: dict[str, Any],
+        variables: dict[str, Any],
+    ) -> Any:
+        return asyncio.run(
+            self._studio_service._workflow_engine.run(
+                workflow,
+                inputs=inputs,
+                variables=variables,
+            )
+        )
 
     def _apply_signal(
         self,
@@ -658,31 +730,36 @@ class StudioBacktestRunner:
         if request.data_source.type == "uploaded_dataset":
             return self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
         if request.data_source.type == "studio_cache":
-            provider = HistoricalDataProvider(request.data_source.root_path)
-            records = await provider.fetch_bars(
+            return await asyncio.to_thread(self._load_cached_bars, request)
+        return []
+
+    def _load_cached_bars(self, request: StudioBacktestRunCreateRequest) -> list[dict[str, Any]]:
+        provider = HistoricalDataProvider(request.data_source.root_path)
+        records = asyncio.run(
+            provider.fetch_bars(
                 request.symbols[0],
                 timeframe=f"bar_{request.timeframe}",
                 start=request.start_time,
                 end=request.end_time,
             )
-            bars: list[dict[str, Any]] = []
-            for item in records:
-                timestamp = item.get("timestamp")
-                if isinstance(timestamp, str):
-                    timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                if isinstance(timestamp, datetime):
-                    bars.append(
-                        {
-                            "timestamp": timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC),
-                            "open": float(item.get("open") or 0),
-                            "high": float(item.get("high") or 0),
-                            "low": float(item.get("low") or 0),
-                            "close": float(item.get("close") or 0),
-                            "volume": float(item.get("volume") or 0),
-                        }
-                    )
-            return bars
-        return []
+        )
+        bars: list[dict[str, Any]] = []
+        for item in records:
+            timestamp = item.get("timestamp")
+            if isinstance(timestamp, str):
+                timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if isinstance(timestamp, datetime):
+                bars.append(
+                    {
+                        "timestamp": timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=UTC),
+                        "open": float(item.get("open") or 0),
+                        "high": float(item.get("high") or 0),
+                        "low": float(item.get("low") or 0),
+                        "close": float(item.get("close") or 0),
+                        "volume": float(item.get("volume") or 0),
+                    }
+                )
+        return bars
 
     def _load_uploaded_bars(
         self,
@@ -772,11 +849,112 @@ class StudioBacktestRunner:
             state.logs = state.logs[-500:]
         await self._notify(run_id)
 
+    async def _heartbeat_status(
+        self,
+        run_id: str,
+        done: asyncio.Event,
+        label: str,
+        *,
+        start_progress: float,
+        end_progress: float,
+    ) -> None:
+        started = datetime.now(UTC)
+        while not done.is_set():
+            try:
+                await asyncio.wait_for(done.wait(), timeout=5.0)
+                break
+            except asyncio.TimeoutError:
+                state = self._state(run_id)
+                elapsed = max((datetime.now(UTC) - started).total_seconds(), 0.0)
+                progress = min(end_progress, start_progress + (elapsed / 120.0) * (end_progress - start_progress))
+                state.summary.progress = max(state.summary.progress, progress)
+                suffix = ""
+                if state.summary.total_bars:
+                    suffix = f" {state.summary.processed_bars}/{state.summary.total_bars} bars."
+                state.summary.status_message = f"{label} ({int(elapsed)}s elapsed).{suffix}"
+                state.summary.updated_at = datetime.now(UTC)
+                await self._append_log(run_id, "info", state.summary.status_message, {})
+
     async def _notify(self, run_id: str) -> None:
         state = self._state(run_id)
         state.stream_version += 1
+        self._persist_state(run_id)
         async with state.condition:
             state.condition.notify_all()
+
+    def _load_persisted_runs(self) -> None:
+        for run_dir in sorted(self._storage_root.glob("sbt_*")):
+            if not run_dir.is_dir():
+                continue
+            try:
+                request = StudioBacktestRunCreateRequest.model_validate_json((run_dir / "request.json").read_text())
+                summary = StudioBacktestRunSummary.model_validate_json((run_dir / "summary.json").read_text())
+                logs_path = run_dir / "logs.json"
+                trades_path = run_dir / "trades.json"
+                report_path = run_dir / "report.json"
+                logs = [
+                    StudioBacktestLogEntry.model_validate(item)
+                    for item in json.loads(logs_path.read_text())
+                ] if logs_path.exists() else []
+                trades = [
+                    StudioBacktestTradeRecord.model_validate(item)
+                    for item in json.loads(trades_path.read_text())
+                ] if trades_path.exists() else []
+                report = (
+                    StudioBacktestReportResponse.model_validate_json(report_path.read_text())
+                    if report_path.exists()
+                    else None
+                )
+                if summary.status in {"queued", "running"}:
+                    summary.status = "cancelled"
+                    summary.progress = 1.0
+                    summary.status_message = "Backtest interrupted by service restart."
+                    summary.finished_at = summary.finished_at or datetime.now(UTC)
+                    summary.updated_at = datetime.now(UTC)
+                    logs.append(
+                        StudioBacktestLogEntry(
+                            timestamp=datetime.now(UTC),
+                            level="warn",
+                            message="Backtest interrupted by service restart.",
+                            context={},
+                        )
+                    )
+                summary.start_time = summary.start_time or request.start_time
+                summary.end_time = summary.end_time or request.end_time
+                self._runs[summary.run_id] = _RunState(
+                    request=request,
+                    summary=summary,
+                    logs=logs,
+                    trades=trades,
+                    report=report,
+                )
+                self._persist_state(summary.run_id, include_request=True, include_report=report is not None)
+            except Exception:
+                continue
+
+    def _persist_state(self, run_id: str, *, include_request: bool = False, include_report: bool = False) -> None:
+        state = self._runs.get(run_id)
+        if state is None:
+            return
+        run_dir = self._run_dir(run_id)
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self._write_json(run_dir / "summary.json", state.summary.model_dump(mode="json", by_alias=True))
+        self._write_json(run_dir / "logs.json", [item.model_dump(mode="json", by_alias=True) for item in state.logs])
+        self._write_json(run_dir / "trades.json", [item.model_dump(mode="json", by_alias=True) for item in state.trades])
+        if include_request or not (run_dir / "request.json").exists():
+            self._write_json(run_dir / "request.json", state.request.model_dump(mode="json", by_alias=True))
+        if include_report and state.report is not None:
+            self._write_json(run_dir / "report.json", state.report.model_dump(mode="json", by_alias=True))
+
+    def _run_dir(self, run_id: str) -> Path:
+        if not re.fullmatch(r"sbt_[A-Za-z0-9_-]+", run_id):
+            raise KeyError("invalid_run_id")
+        return self._storage_root / run_id
+
+    def _write_json(self, path: Path, payload: Any) -> None:
+        tmp = path.with_suffix(f"{path.suffix}.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(path)
 
     def _state(self, run_id: str) -> _RunState:
         state = self._runs.get(run_id)

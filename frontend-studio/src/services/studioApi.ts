@@ -436,6 +436,8 @@ export interface StudioBacktestRunSummary {
   strategyName: string;
   symbols: string[];
   timeframe: string;
+  startTime?: string | null;
+  endTime?: string | null;
   eeVariantId?: string | null;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   progress: number;
@@ -1323,6 +1325,13 @@ export function deleteBacktestRun(runId: string) {
         throw new StudioApiError(parseErrorText(text), response.status);
       });
     }
+  });
+}
+
+export function deleteBacktestRuns(runIds: string[]) {
+  return requestJson<{ deleted: string[]; total: number }>('/strategy-studio/backtests/runs/delete', {
+    method: 'POST',
+    body: JSON.stringify({ runIds })
   });
 }
 

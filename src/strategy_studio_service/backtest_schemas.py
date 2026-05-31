@@ -128,6 +128,8 @@ class StudioBacktestRunSummary(BaseModel):
     strategy_name: str = Field(alias="strategyName")
     symbols: list[str] = Field(default_factory=list)
     timeframe: str
+    start_time: datetime | None = Field(default=None, alias="startTime")
+    end_time: datetime | None = Field(default=None, alias="endTime")
     ee_variant_id: str | None = Field(default=None, alias="eeVariantId")
     status: Literal["queued", "running", "completed", "failed", "cancelled"]
     progress: float = Field(ge=0.0, le=1.0)
@@ -274,3 +276,12 @@ class StudioBacktestBatchResponse(BaseModel):
     run_ids: list[str] = Field(default_factory=list, alias="runIds")
     status: str
     total: int
+
+
+class StudioBacktestBulkDeleteRequest(BaseModel):
+    run_ids: list[str] = Field(default_factory=list, alias="runIds", min_length=1)
+
+
+class StudioBacktestBulkDeleteResponse(BaseModel):
+    deleted: list[str] = Field(default_factory=list)
+    total: int = 0
