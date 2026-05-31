@@ -7,12 +7,14 @@ import {
   createBacktestBatch,
   createBacktestRun,
   deleteBacktestRun,
+  fetchBacktestLogs,
   fetchBacktestReport,
   fetchBacktestRuns,
   fetchWorkflowDetail,
   fetchWorkflows,
   previewBacktestBatch,
   type StudioBacktestCompareEntry,
+  type StudioBacktestLogEntry,
   type StudioBacktestReport,
   type StudioBacktestRunSummary,
   type StudioBacktestTradeRecord,
@@ -72,6 +74,13 @@ const compact = (value?: string | null): string => {
   return value.length > 18 ? `${value.slice(0, 10)}...${value.slice(-5)}` : value;
 };
 
+const formatAxisTime = (value?: string | number | null): string => {
+  if (value == null) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
 const toDateInput = (date: Date): string => date.toISOString().slice(0, 10);
 
 const defaultDateRange = () => {
@@ -86,13 +95,24 @@ const workflowTimeframe = (workflow?: StudioWorkflowSummary | null): string => {
   return raw?.executionProfile?.timeframe || raw?.primaryTimeframe || '1m';
 };
 
+const timeframeMinutes = (timeframe: string): number => {
+  const match = timeframe.trim().toLowerCase().match(/^(\d+)(m|h|d)$/);
+  if (!match) return 1;
+  const value = Number(match[1] || 1);
+  const unit = match[2];
+  if (unit === 'h') return value * 60;
+  if (unit === 'd') return value * 1440;
+  return value;
+};
+
 const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unknown>, workflowId: string, timeframe: string) => {
-  const hardStopPoints = Number(params.hardStopPoints || 8);
-  const takeProfitRR = Number(params.takeProfitRR || 1.5);
+  const offsetPrice = Number(params.offsetPrice || 8);
+  const profitLossRatio = Number(params.profitLossRatio || 2);
   const atrPeriod = Number(params.atrPeriod || 14);
   const atrMultiplier = Number(params.atrMultiplier || 2);
-  const maxHoldingBars = Number(params.maxHoldingBars || 0);
-  const riskRules =
+  const maxHoldingMinutes = Number(params.maxHoldingMinutes || 0);
+  const maxHoldingBars = maxHoldingMinutes > 0 ? Math.max(1, Math.ceil(maxHoldingMinutes / timeframeMinutes(timeframe))) : 0;
+  const riskRules: Array<Record<string, unknown>> =
     type === 'fixed'
       ? [
           {
@@ -100,7 +120,7 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
             layer: 'risk',
             type: 'hardStop',
             enabled: true,
-            params: { value: hardStopPoints, orderType: 'stop' }
+            params: { value: offsetPrice, orderType: 'stop' }
           }
         ]
       : [
@@ -112,6 +132,15 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
             params: { atrPeriod, atrMultiplier, orderType: 'stop' }
           }
         ];
+  if (maxHoldingBars > 0) {
+    riskRules.push({
+      ruleId: 'time_stop.not_profitable',
+      layer: 'risk',
+      type: 'timeStop',
+      enabled: true,
+      params: { maxHoldingBars, maxHoldingMinutes }
+    });
+  }
   const profitRules =
     type === 'trail_atr'
       ? [
@@ -129,21 +158,9 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
             layer: 'profit',
             type: 'takeProfit',
             enabled: true,
-            params: { rr: takeProfitRR, action: 'exit_position', orderType: 'limit' }
+            params: { rr: profitLossRatio, action: 'exit_position', orderType: 'limit' }
           }
         ];
-  const stateRules =
-    maxHoldingBars > 0
-      ? [
-          {
-            ruleId: 'time_stop.not_profitable',
-            layer: 'state',
-            type: 'timeStop',
-            enabled: true,
-            params: { maxHoldingBars }
-          }
-        ]
-      : [];
   return {
     schemaVersion: 'ee.v2',
     eeSpecId: `ee.${workflowId}.${type}`,
@@ -153,111 +170,187 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
     strategyEESpec: {
       scope: 'strategy_position',
       runtime: { evaluationFrequency: 'on_bar_close', timeframe, priceSource: 'close' },
-      layers: { risk: riskRules, profit: profitRules, state: stateRules },
+      layers: { risk: riskRules, profit: profitRules, state: [] },
       arbitration: { profitLayerMayOnlyTightenRisk: true }
     }
   };
 };
 
 function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string, unknown>>; color?: string }) {
+  const [zoom, setZoom] = useState(8);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const values = points
-    .map((item, index) => ({ x: index, y: asNumber(item.value), label: String(item.time ?? '') }))
+    .map((item, index) => ({ index, y: asNumber(item.value), label: String(item.time ?? item.timestamp ?? '') }))
     .filter((item) => Number.isFinite(item.y));
   if (values.length < 2) {
     return <div className={styles.empty}>No curve data.</div>;
   }
-  const min = Math.min(...values.map((item) => item.y));
-  const max = Math.max(...values.map((item) => item.y));
+  const height = 340;
+  const chartHeight = height - 60;
+  const leftPad = 68;
+  const rightPad = 28;
+  const topPad = 20;
+  const width = Math.max(900, values.length * zoom + leftPad + rightPad);
+  const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / zoom) - 2);
+  const visibleEnd = Math.min(values.length - 1, Math.ceil((scrollLeft + 980) / zoom) + 2);
+  const visibleValues = values.slice(visibleStart, visibleEnd + 1);
+  const rawMin = Math.min(...visibleValues.map((item) => item.y));
+  const rawMax = Math.max(...visibleValues.map((item) => item.y));
+  const pad = Math.max((rawMax - rawMin) * 0.08, Math.abs(rawMax || rawMin) * 0.002, 1);
+  const min = rawMin - pad;
+  const max = rawMax + pad;
   const span = max - min || 1;
-  const width = 900;
-  const height = 300;
-  const path = values
-    .map((item, index) => {
-      const x = (index / Math.max(values.length - 1, 1)) * (width - 40) + 20;
-      const y = height - 24 - ((item.y - min) / span) * (height - 52);
-      return `${index === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
+  const path = visibleValues
+    .map((item) => {
+      const x = leftPad + item.index * zoom;
+      const y = topPad + chartHeight - ((item.y - min) / span) * chartHeight;
+      return `${item.index === visibleValues[0]?.index ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
     })
     .join(' ');
+  const yTicks = Array.from({ length: 5 }, (_, index) => min + (span * index) / 4);
+  const xStep = Math.max(1, Math.ceil(140 / zoom));
+  const xTicks = visibleValues.filter((item) => item.index % xStep === 0);
   return (
-    <svg className={styles.chartSvg} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="equity curve">
-      <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
-      {[0, 1, 2, 3].map((line) => (
-        <line key={line} x1="20" x2={width - 20} y1={32 + line * 64} y2={32 + line * 64} stroke="#e2e8f0" />
-      ))}
-      <path d={path} fill="none" stroke={color} strokeWidth="2.5" />
-      <text x="22" y="22" fontSize="12" fill="#52657a">
-        {formatMoney(max)}
-      </text>
-      <text x="22" y={height - 8} fontSize="12" fill="#52657a">
-        {formatMoney(min)}
-      </text>
-    </svg>
+    <div className={styles.interactiveChart}>
+      <div className={styles.chartToolbar}>
+        <span>{formatAxisTime(values[visibleStart]?.label)} - {formatAxisTime(values[visibleEnd]?.label)}</span>
+        <div className={styles.chartButtons}>
+          <button type="button" onClick={() => setZoom((current) => Math.max(3, current - 2))}>-</button>
+          <button type="button" onClick={() => setZoom(8)}>Fit</button>
+          <button type="button" onClick={() => setZoom((current) => Math.min(28, current + 2))}>+</button>
+        </div>
+      </div>
+      <div className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+        <svg className={styles.chartSvg} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="equity curve">
+          <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
+          {yTicks.map((tick) => {
+            const y = topPad + chartHeight - ((tick - min) / span) * chartHeight;
+            return (
+              <g key={tick}>
+                <line x1={leftPad} x2={width - rightPad} y1={y} y2={y} stroke="#e2e8f0" />
+                <text x={leftPad - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#52657a">{formatMoney(tick)}</text>
+              </g>
+            );
+          })}
+          {xTicks.map((tick) => {
+            const x = leftPad + tick.index * zoom;
+            return (
+              <g key={`${tick.index}-${tick.label}`}>
+                <line x1={x} x2={x} y1={topPad} y2={topPad + chartHeight} stroke="#f1f5f9" />
+                <text x={x} y={height - 14} textAnchor="middle" fontSize="11" fill="#52657a">{formatAxisTime(tick.label)}</text>
+              </g>
+            );
+          })}
+          <path d={path} fill="none" stroke={color} strokeWidth="2.5" />
+        </svg>
+      </div>
+    </div>
   );
 }
 
 function CandleChart({ report }: { report: StudioBacktestReport }) {
+  const [zoom, setZoom] = useState(10);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const bars = report.chart?.bars ?? [];
   const markers = report.chart?.markers ?? [];
   if (!bars.length) {
     return <div className={styles.empty}>No K-line data.</div>;
   }
-  const width = 980;
-  const height = 320;
-  const lows = bars.map((bar) => asNumber(bar.low));
-  const highs = bars.map((bar) => asNumber(bar.high));
-  const min = Math.min(...lows);
-  const max = Math.max(...highs);
+  const height = 380;
+  const chartHeight = height - 66;
+  const leftPad = 70;
+  const rightPad = 30;
+  const topPad = 20;
+  const candleGap = zoom;
+  const candleWidth = Math.max(3, Math.min(14, zoom * 0.72));
+  const width = Math.max(980, bars.length * candleGap + leftPad + rightPad);
+  const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / candleGap) - 3);
+  const visibleEnd = Math.min(bars.length - 1, Math.ceil((scrollLeft + 980) / candleGap) + 3);
+  const visibleBars = bars.slice(visibleStart, visibleEnd + 1);
+  const rawMin = Math.min(...visibleBars.map((bar) => asNumber(bar.low)));
+  const rawMax = Math.max(...visibleBars.map((bar) => asNumber(bar.high)));
+  const pad = Math.max((rawMax - rawMin) * 0.08, Math.abs(rawMax || rawMin) * 0.001, 1);
+  const min = rawMin - pad;
+  const max = rawMax + pad;
   const span = max - min || 1;
-  const xFor = (index: number) => 26 + (index / Math.max(bars.length - 1, 1)) * (width - 52);
-  const yFor = (price: number) => height - 24 - ((price - min) / span) * (height - 52);
+  const xFor = (index: number) => leftPad + index * candleGap;
+  const yFor = (price: number) => topPad + chartHeight - ((price - min) / span) * chartHeight;
   const markerByTime = new Map<string, Array<Record<string, unknown>>>();
   markers.forEach((marker) => {
     const key = String(marker.time ?? '');
     markerByTime.set(key, [...(markerByTime.get(key) ?? []), marker]);
   });
+  const yTicks = Array.from({ length: 6 }, (_, index) => min + (span * index) / 5);
+  const xStep = Math.max(1, Math.ceil(150 / candleGap));
   return (
-    <svg className={styles.chartSvg} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="candlestick chart">
-      <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
-      {[0, 1, 2, 3].map((line) => (
-        <line key={line} x1="24" x2={width - 24} y1={34 + line * 64} y2={34 + line * 64} stroke="#e2e8f0" />
-      ))}
-      {bars.map((bar, index) => {
-        const x = xFor(index);
-        const open = asNumber(bar.open);
-        const close = asNumber(bar.close);
-        const high = asNumber(bar.high);
-        const low = asNumber(bar.low);
-        const up = close >= open;
-        const bodyY = Math.min(yFor(open), yFor(close));
-        const bodyHeight = Math.max(Math.abs(yFor(open) - yFor(close)), 2);
-        const timeKey = new Date(bar.timestamp).toISOString();
-        const ownMarkers = markerByTime.get(timeKey) ?? markerByTime.get(bar.timestamp) ?? [];
-        return (
-          <g key={`${bar.timestamp}-${index}`}>
-            <line x1={x} x2={x} y1={yFor(high)} y2={yFor(low)} stroke={up ? '#16803c' : '#c02626'} />
-            <rect x={x - 3} y={bodyY} width="6" height={bodyHeight} fill={up ? '#16a34a' : '#dc2626'} />
-            {ownMarkers.map((marker, markerIndex) => {
-              const price = asNumber(marker.price ?? close, close);
-              const isExit = String(marker.text ?? '').toLowerCase().includes('exit');
+    <div className={styles.interactiveChart}>
+      <div className={styles.chartToolbar}>
+        <span>{formatAxisTime(bars[visibleStart]?.timestamp)} - {formatAxisTime(bars[visibleEnd]?.timestamp)}</span>
+        <div className={styles.chartButtons}>
+          <button type="button" onClick={() => setZoom((current) => Math.max(4, current - 2))}>-</button>
+          <button type="button" onClick={() => setZoom(10)}>Fit</button>
+          <button type="button" onClick={() => setZoom((current) => Math.min(34, current + 2))}>+</button>
+        </div>
+      </div>
+      <div className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+        <svg className={styles.chartSvg} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="candlestick chart">
+          <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
+          {yTicks.map((tick) => {
+            const y = yFor(tick);
+            return (
+              <g key={tick}>
+                <line x1={leftPad} x2={width - rightPad} y1={y} y2={y} stroke="#e2e8f0" />
+                <text x={leftPad - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#52657a">{numberFmt.format(tick)}</text>
+              </g>
+            );
+          })}
+          {visibleBars.map((bar, offset) => {
+            const index = visibleStart + offset;
+            const x = xFor(index);
+            if (index % xStep === 0) {
               return (
-                <g key={markerIndex}>
-                  <circle cx={x} cy={yFor(price) + (isExit ? -10 : 10)} r="5" fill={String(marker.color ?? '#2563eb')} />
-                  <text x={x + 7} y={yFor(price) + (isExit ? -8 : 14)} fontSize="10" fill="#172033">
-                    {String(marker.text ?? '')}
-                  </text>
+                <g key={`tick-${bar.timestamp}-${index}`}>
+                  <line x1={x} x2={x} y1={topPad} y2={topPad + chartHeight} stroke="#f1f5f9" />
+                  <text x={x} y={height - 14} textAnchor="middle" fontSize="11" fill="#52657a">{formatAxisTime(bar.timestamp)}</text>
                 </g>
               );
-            })}
-          </g>
-        );
-      })}
-      <text x="24" y="22" fontSize="12" fill="#52657a">
-        High {numberFmt.format(max)}
-      </text>
-      <text x="24" y={height - 8} fontSize="12" fill="#52657a">
-        Low {numberFmt.format(min)}
-      </text>
-    </svg>
+            }
+            return null;
+          })}
+          {visibleBars.map((bar, offset) => {
+            const index = visibleStart + offset;
+            const x = xFor(index);
+            const open = asNumber(bar.open);
+            const close = asNumber(bar.close);
+            const high = asNumber(bar.high);
+            const low = asNumber(bar.low);
+            const up = close >= open;
+            const bodyY = Math.min(yFor(open), yFor(close));
+            const bodyHeight = Math.max(Math.abs(yFor(open) - yFor(close)), 2);
+            const timeKey = new Date(bar.timestamp).toISOString();
+            const ownMarkers = markerByTime.get(timeKey) ?? markerByTime.get(bar.timestamp) ?? [];
+            return (
+              <g key={`${bar.timestamp}-${index}`}>
+                <line x1={x} x2={x} y1={yFor(high)} y2={yFor(low)} stroke={up ? '#16803c' : '#c02626'} />
+                <rect x={x - candleWidth / 2} y={bodyY} width={candleWidth} height={bodyHeight} fill={up ? '#16a34a' : '#dc2626'} />
+                {ownMarkers.map((marker, markerIndex) => {
+                  const price = asNumber(marker.price ?? close, close);
+                  const isExit = String(marker.text ?? '').toLowerCase().includes('exit');
+                  return (
+                    <g key={markerIndex}>
+                      <circle cx={x} cy={yFor(price) + (isExit ? -10 : 10)} r="5" fill={String(marker.color ?? '#2563eb')} />
+                      <text x={x + 7} y={yFor(price) + (isExit ? -8 : 14)} fontSize="10" fill="#172033">
+                        {String(marker.text ?? '')}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    </div>
   );
 }
 
@@ -284,6 +377,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [report, setReport] = useState<StudioBacktestReport | null>(null);
+  const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -301,14 +395,13 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     startTime: initialDates.start,
     endTime: initialDates.end,
     initialCash: '100000',
-    exitType: 'fixed' as ExitScenarioType,
-    hardStopPoints: '8',
-    takeProfitRR: '1.5',
+    offsetPrice: '40',
+    profitLossRatio: '2',
     atrPeriod: '14',
     atrMultiplier: '2',
     activateAtRR: '1',
-    maxHoldingBars: '0',
-    batchExitTypes: ['fixed', 'atr', 'trail_atr'] as ExitScenarioType[]
+    maxHoldingMinutes: '0',
+    selectedExitTypes: [] as ExitScenarioType[]
   });
   const [batchPreview, setBatchPreview] = useState<Array<Record<string, unknown>>>([]);
 
@@ -391,15 +484,23 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   useEffect(() => {
     if (!selectedRunId) {
       setReport(null);
+      setSelectedLogs([]);
       return;
     }
     setLoading(true);
     setCompare(null);
-    fetchBacktestReport(selectedRunId)
-      .then(setReport)
-      .catch(() => setReport(null))
-      .finally(() => setLoading(false));
-  }, [selectedRunId]);
+    const selected = runs.find((item) => item.runId === selectedRunId);
+    const logsPromise = fetchBacktestLogs(selectedRunId)
+      .then((response) => setSelectedLogs(response.items))
+      .catch(() => setSelectedLogs([]));
+    const reportPromise =
+      selected?.status === 'failed' || selected?.status === 'cancelled'
+        ? Promise.resolve(setReport(null))
+        : fetchBacktestReport(selectedRunId)
+            .then(setReport)
+            .catch(() => setReport(null));
+    Promise.all([logsPromise, reportPromise]).finally(() => setLoading(false));
+  }, [runs, selectedRunId]);
 
   const filteredRuns = useMemo(
     () =>
@@ -462,7 +563,39 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
 
   const submitRun = async () => {
     setError(null);
-    const overrideSpec = buildExitEngineSpec(form.exitType, form, form.workflowId, form.timeframe);
+    const exitTypes = form.selectedExitTypes;
+    if (!exitTypes.length) {
+      setError('Select at least one EE rule.');
+      return;
+    }
+    if (exitTypes.length > 1) {
+      const response = await previewBacktestBatch({
+        workflowId: form.workflowId,
+        symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
+        timeframes: [form.timeframe],
+        windows: [{ startTime: `${form.startTime}T00:00:00Z`, endTime: `${form.endTime}T23:59:59Z` }],
+        exitEngineVariants: exitTypes.map((type) => ({
+          id: type,
+          source: 'inline',
+          overrideId: type,
+          overrideSpec: buildExitEngineSpec(type, form, form.workflowId, form.timeframe)
+        })),
+        parameterGrid: {}
+      });
+      const items = response.candidates.map((candidate) => ({
+        ...candidate,
+        dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
+        execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
+        risk: { enabled: false }
+      }));
+      await createBacktestBatch({ workflowId: form.workflowId, items, startImmediately: true });
+      setModalOpen(false);
+      setBatchPreview([]);
+      await loadRuns();
+      return;
+    }
+    const exitType = exitTypes[0];
+    const overrideSpec = buildExitEngineSpec(exitType, form, form.workflowId, form.timeframe);
     const payload = {
       workflowId: form.workflowId,
       name: workflows.find((item) => item.workflowId === form.workflowId)?.name,
@@ -473,7 +606,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
       execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
       risk: { enabled: false },
-      exitEngine: { source: 'inline', overrideId: form.exitType, overrideSpec }
+      exitEngine: { source: 'inline', overrideId: exitType, overrideSpec }
     };
     const response = await createBacktestRun(payload);
     setModalOpen(false);
@@ -487,7 +620,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
       timeframes: [form.timeframe],
       windows: [{ startTime: `${form.startTime}T00:00:00Z`, endTime: `${form.endTime}T23:59:59Z` }],
-      exitEngineVariants: form.batchExitTypes.map((type) => ({
+      exitEngineVariants: form.selectedExitTypes.map((type) => ({
         id: type,
         source: 'inline',
         overrideId: type,
@@ -709,6 +842,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                     <span className={styles.tag}>{String(report.universe.symbols ?? '')}</span>
                     <span className={styles.tag}>{String(report.universe.timeframe ?? '')}</span>
                     <span className={styles.tag}>EE {String(report.exitEngine.variantId ?? '-')}</span>
+                    <span className={styles.tag}>{formatAxisTime(String(report.window.startTime ?? ''))} - {formatAxisTime(String(report.window.endTime ?? ''))}</span>
                     <span className={styles.tag}>Run {compact(report.runId)}</span>
                     <span className={styles.tag}>Spec {compact(String(report.workflow.specHash ?? ''))}</span>
                   </div>
@@ -811,7 +945,31 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
             <div className={styles.card}>
               <div className={styles.cardTitle}>Progress And Logs</div>
               <pre className={styles.logs}>
-                {(report.logs ?? []).map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'No logs.'}
+                {(selectedLogs.length ? selectedLogs : report.logs ?? []).map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'No logs.'}
+              </pre>
+            </div>
+          </div>
+        ) : selectedRun?.status === 'failed' || selectedRun?.status === 'cancelled' ? (
+          <div className={styles.content}>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
+                  <div className={styles.cardTitle}>{selectedRun.strategyName}</div>
+                  <div className={styles.runMeta}>
+                    <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
+                    <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
+                    <span className={styles.tag}>{selectedRun.timeframe}</span>
+                    <span className={styles.tag}>EE {selectedRun.eeVariantId ?? '-'}</span>
+                    <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
+                  </div>
+                </div>
+              </div>
+              <p className={styles.subtitle}>{selectedRun.error ?? selectedRun.statusMessage ?? 'Backtest did not produce a report.'}</p>
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardTitle}>Logs</div>
+              <pre className={styles.logs}>
+                {selectedLogs.map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'No logs.'}
               </pre>
             </div>
           </div>
@@ -865,70 +1023,94 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                 End
                 <input type="date" value={form.endTime} onChange={(event) => setForm((current) => ({ ...current, endTime: event.target.value }))} />
               </label>
-              <label>
-                Exit Type
-                <select value={form.exitType} onChange={(event) => setForm((current) => ({ ...current, exitType: event.target.value as ExitScenarioType }))}>
-                  <option value="fixed">Fixed RR</option>
-                  <option value="atr">ATR Target</option>
-                  <option value="trail_atr">Trailing ATR</option>
-                </select>
-              </label>
-              <label>
-                Hard Stop Points
-                <input type="number" step="0.25" value={form.hardStopPoints} onChange={(event) => setForm((current) => ({ ...current, hardStopPoints: event.target.value }))} />
-              </label>
-              <label>
-                Take Profit RR
-                <input type="number" step="0.1" value={form.takeProfitRR} onChange={(event) => setForm((current) => ({ ...current, takeProfitRR: event.target.value }))} />
-              </label>
-              <label>
-                ATR Period
-                <input type="number" value={form.atrPeriod} onChange={(event) => setForm((current) => ({ ...current, atrPeriod: event.target.value }))} />
-              </label>
-              <label>
-                ATR Multiplier
-                <input type="number" step="0.1" value={form.atrMultiplier} onChange={(event) => setForm((current) => ({ ...current, atrMultiplier: event.target.value }))} />
-              </label>
-              <label>
-                Trail Activate RR
-                <input type="number" step="0.1" value={form.activateAtRR} onChange={(event) => setForm((current) => ({ ...current, activateAtRR: event.target.value }))} />
-              </label>
-              <label>
-                Max Holding Bars
-                <input type="number" value={form.maxHoldingBars} onChange={(event) => setForm((current) => ({ ...current, maxHoldingBars: event.target.value }))} />
-              </label>
               <div className={styles.formWide}>
-                <div className={styles.scenarioTitle}>Batch EE variants</div>
-                <div className={styles.checkboxGrid}>
+                <div className={styles.scenarioTitle}>EE rules</div>
+                <div className={styles.eeRuleGrid}>
                   {(['fixed', 'atr', 'trail_atr'] as ExitScenarioType[]).map((type) => (
-                    <label key={type} className={styles.checkboxLabel}>
-                      <input
-                        type="checkbox"
-                        checked={form.batchExitTypes.includes(type)}
-                        onChange={(event) => {
-                          setForm((current) => ({
-                            ...current,
-                            batchExitTypes: event.target.checked
-                              ? Array.from(new Set([...current.batchExitTypes, type]))
-                              : current.batchExitTypes.filter((item) => item !== type)
-                          }));
-                        }}
-                      />
-                      {type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}
-                    </label>
+                    <div key={type} className={clsx(styles.eeRuleCard, form.selectedExitTypes.includes(type) && styles.eeRuleCardActive)}>
+                      <label className={styles.eeRuleToggle}>
+                        <input
+                          type="checkbox"
+                          checked={form.selectedExitTypes.includes(type)}
+                          onChange={(event) => {
+                            setForm((current) => ({
+                              ...current,
+                              selectedExitTypes: event.target.checked
+                                ? Array.from(new Set([...current.selectedExitTypes, type]))
+                                : current.selectedExitTypes.filter((item) => item !== type)
+                            }));
+                          }}
+                        />
+                        <span>{type === 'fixed' ? 'Fixed RR' : type === 'atr' ? 'ATR Target' : 'Trailing ATR'}</span>
+                      </label>
+                      {form.selectedExitTypes.includes(type) ? (
+                        <div className={styles.eeRuleFields}>
+                          {type === 'fixed' ? (
+                            <>
+                              <label>
+                                Offset Price
+                                <input type="number" step="0.25" value={form.offsetPrice} onChange={(event) => setForm((current) => ({ ...current, offsetPrice: event.target.value }))} />
+                              </label>
+                              <label>
+                                Profit/Loss Ratio
+                                <input type="number" step="0.1" value={form.profitLossRatio} onChange={(event) => setForm((current) => ({ ...current, profitLossRatio: event.target.value }))} />
+                              </label>
+                            </>
+                          ) : null}
+                          {type === 'atr' ? (
+                            <>
+                              <label>
+                                ATR Period
+                                <input type="number" value={form.atrPeriod} onChange={(event) => setForm((current) => ({ ...current, atrPeriod: event.target.value }))} />
+                              </label>
+                              <label>
+                                ATR Multiplier
+                                <input type="number" step="0.1" value={form.atrMultiplier} onChange={(event) => setForm((current) => ({ ...current, atrMultiplier: event.target.value }))} />
+                              </label>
+                              <label>
+                                Profit/Loss Ratio
+                                <input type="number" step="0.1" value={form.profitLossRatio} onChange={(event) => setForm((current) => ({ ...current, profitLossRatio: event.target.value }))} />
+                              </label>
+                            </>
+                          ) : null}
+                          {type === 'trail_atr' ? (
+                            <>
+                              <label>
+                                ATR Period
+                                <input type="number" value={form.atrPeriod} onChange={(event) => setForm((current) => ({ ...current, atrPeriod: event.target.value }))} />
+                              </label>
+                              <label>
+                                ATR Multiplier
+                                <input type="number" step="0.1" value={form.atrMultiplier} onChange={(event) => setForm((current) => ({ ...current, atrMultiplier: event.target.value }))} />
+                              </label>
+                              <label>
+                                Trail Activate RR
+                                <input type="number" step="0.1" value={form.activateAtRR} onChange={(event) => setForm((current) => ({ ...current, activateAtRR: event.target.value }))} />
+                              </label>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                   ))}
                 </div>
               </div>
+              {form.selectedExitTypes.length ? (
+                <label>
+                  Max Holding Duration (minutes)
+                  <input type="number" value={form.maxHoldingMinutes} onChange={(event) => setForm((current) => ({ ...current, maxHoldingMinutes: event.target.value }))} />
+                </label>
+              ) : null}
             </div>
             <div className={styles.actionRow}>
-              <button className={styles.secondaryButton} type="button" disabled={!form.workflowId} onClick={() => void previewBatch()}>
+              <button className={styles.secondaryButton} type="button" disabled={!form.workflowId || !form.selectedExitTypes.length} onClick={() => void previewBatch()}>
                 Preview Batch
               </button>
               <button className={styles.secondaryButton} type="button" disabled={!batchPreview.length} onClick={() => void createPreviewBatch()}>
                 Run Previewed Batch ({batchPreview.length})
               </button>
-              <button className={styles.primaryButton} type="button" disabled={!form.workflowId} onClick={() => void submitRun().catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))}>
-                Run Backtest
+              <button className={styles.primaryButton} type="button" disabled={!form.workflowId || !form.selectedExitTypes.length} onClick={() => void submitRun().catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)))}>
+                {form.selectedExitTypes.length > 1 ? `Run ${form.selectedExitTypes.length} Backtests` : 'Run Backtest'}
               </button>
             </div>
             {batchPreview.length ? (
