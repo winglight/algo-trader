@@ -746,6 +746,8 @@ def _build_run_backfill_command(
         fallback_value,
         "--ib-historical-timeout",
         "180",
+        "--ib-contract-details-timeout",
+        "30",
         "--ib-request-pause",
         "10",
         "--ib-sub-span-days",
@@ -1138,14 +1140,14 @@ async def enqueue_history_backfill(
             detail="end must be greater than start",
         )
     if _is_index_future_symbol(symbol):
-        min_start = datetime.now(timezone.utc) - timedelta(days=_IB_FUTURE_HISTORY_MAX_DAYS)
-        if start < min_start:
+        min_start_date = (datetime.now(timezone.utc) - timedelta(days=_IB_FUTURE_HISTORY_MAX_DAYS)).date()
+        if start.date() < min_start_date:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=(
                     "IB historical futures bars are limited to the most recent "
                     f"{_IB_FUTURE_HISTORY_MAX_DAYS // 365} years; choose a start date "
-                    f"on or after {min_start.date().isoformat()}."
+                    f"on or after {min_start_date.isoformat()}."
                 ),
             )
 

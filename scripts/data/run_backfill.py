@@ -404,6 +404,9 @@ def _build_retry_command(
             parts.extend(["--ib-connect-timeout", str(args.ib_connect_timeout)])
         if args.ib_historical_timeout is not None:
             parts.extend(["--ib-historical-timeout", str(args.ib_historical_timeout)])
+        ib_contract_details_timeout = getattr(args, "ib_contract_details_timeout", None)
+        if ib_contract_details_timeout is not None:
+            parts.extend(["--ib-contract-details-timeout", str(ib_contract_details_timeout)])
         if args.ib_read_only:
             parts.append("--ib-read-only")
         if args.ib_account:
@@ -593,6 +596,15 @@ async def run_backfill(
     normalizer: PriceNormalizer | None = None
     bar_what_to_show = "TRADES"
     bar_use_rth = False
+    configured_contract_details_timeout = getattr(args, "ib_contract_details_timeout", None)
+    contract_details_timeout = max(
+        1.0,
+        float(
+            configured_contract_details_timeout
+            if configured_contract_details_timeout is not None
+            else 30.0
+        ),
+    )
     if args.direct_ib:
         if not args.ib_verbose:
             for name in ("ib_async", "ib_async.wrapper", "ib_async.client"):
@@ -732,9 +744,28 @@ async def run_backfill(
                                 candidates = _build_contract_qualification_candidates(contract)
                                 details = None
                                 for index, candidate in enumerate(candidates):
-                                    details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
-                                        lambda ib, _c=candidate: ib.reqContractDetailsAsync(_c)
-                                    )
+                                    try:
+                                        await manager.append_log(
+                                            target.id,
+                                            "Requesting IB contract details "
+                                            f"(candidate {index + 1}/{len(candidates)}, "
+                                            f"timeout={contract_details_timeout:.1f}s): "
+                                            f"{_contract_debug_snapshot(candidate)}",
+                                        )
+                                        details = await asyncio.wait_for(
+                                            ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
+                                                lambda ib, _c=candidate: ib.reqContractDetailsAsync(_c)
+                                            ),
+                                            timeout=contract_details_timeout,
+                                        )
+                                    except asyncio.TimeoutError:
+                                        await manager.append_log(
+                                            target.id,
+                                            "IB contract details request timed out "
+                                            f"after {contract_details_timeout:.1f}s "
+                                            f"(candidate {index + 1}/{len(candidates)})",
+                                        )
+                                        details = None
                                     if details:
                                         if index > 0:
                                             await manager.append_log(
@@ -801,11 +832,28 @@ async def run_backfill(
                                                 trading_class=retry_trading_class,
                                                 expiry=args.ib_retry_expiry,
                                             )
-                                            retry_details = await ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
-                                                lambda ib: ib.reqContractDetailsAsync(
-                                                    retry_contract
-                                                )
+                                            await manager.append_log(
+                                                target.id,
+                                                "Requesting IB fallback contract details "
+                                                f"(timeout={contract_details_timeout:.1f}s): "
+                                                f"{_contract_debug_snapshot(retry_contract)}",
                                             )
+                                            try:
+                                                retry_details = await asyncio.wait_for(
+                                                    ib_client._execute_with_reconnect_async(  # type: ignore[attr-defined]
+                                                        lambda ib: ib.reqContractDetailsAsync(
+                                                            retry_contract
+                                                        )
+                                                    ),
+                                                    timeout=contract_details_timeout,
+                                                )
+                                            except asyncio.TimeoutError:
+                                                await manager.append_log(
+                                                    target.id,
+                                                    "IB fallback contract details request timed out "
+                                                    f"after {contract_details_timeout:.1f}s",
+                                                )
+                                                retry_details = None
                                             if retry_details:
                                                 retry_contract = retry_details[0].contract
                                                 await manager.append_log(
@@ -1175,6 +1223,12 @@ def main() -> None:
         help="IB historical request timeout in seconds for direct IB backfill.",
     )
     parser.add_argument(
+        "--ib-contract-details-timeout",
+        type=float,
+        default=30.0,
+        help="IB contract details request timeout in seconds for direct IB backfill.",
+    )
+    parser.add_argument(
         "--ib-retry-attempts",
         type=int,
         default=3,
@@ -1263,6 +1317,8 @@ def main() -> None:
         parser.error("--chunk-delay must be non-negative")
     if args.ib_retry_attempts <= 0:
         parser.error("--ib-retry-attempts must be positive")
+    if args.ib_contract_details_timeout <= 0:
+        parser.error("--ib-contract-details-timeout must be positive")
     if args.ib_retry_delay < 0:
         parser.error("--ib-retry-delay must be non-negative")
     if args.ib_retry_backoff < 1:
