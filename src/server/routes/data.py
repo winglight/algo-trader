@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 import shlex
 import subprocess
@@ -1114,8 +1114,8 @@ async def enqueue_history_backfill(
             detail="symbol must be provided",
         )
 
-    timeframe = (payload.timeframe or "bar_1m").strip()
-    if not timeframe.startswith("bar_"):
+    timeframe = _bar_data_type_from_timeframe(payload.timeframe or "bar_1m")
+    if not timeframe:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Only bar timeframes are supported for historical backfill",
