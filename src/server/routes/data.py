@@ -124,6 +124,12 @@ class CacheScanRequest(BaseModel):
         None,
         description="Optional timeframe for lazy day scanning",
     )
+    year: int | None = Field(
+        None,
+        ge=1970,
+        le=2200,
+        description="Optional visible calendar year to scan first",
+    )
 
 
 def _normalise_bar_timeframe(data_type: str) -> str | None:
@@ -211,6 +217,25 @@ def _entry_daily_counts(entry: Any) -> dict[str, int]:
     return _read_daily_counts(path)
 
 
+def _entry_complete_day_statuses(entry: Any) -> dict[str, str]:
+    start = getattr(entry, "start", None)
+    end = getattr(entry, "end", None)
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return {}
+    start_day = start.astimezone(UTC).date()
+    end_day = end.astimezone(UTC).date()
+    if end_day < start_day:
+        return {}
+    statuses: dict[str, str] = {}
+    current = start_day
+    while current <= end_day:
+        key = current.isoformat()
+        if _is_weekday_key(key):
+            statuses[key] = "complete"
+        current += timedelta(days=1)
+    return statuses
+
+
 def _status_from_daily_counts(daily_counts: dict[str, int], *, year: int | None = None) -> list[dict[str, str]]:
     filtered = {
         day: count
@@ -240,8 +265,11 @@ def _summarise_cache_entries(entries: list[Any]) -> dict[str, Any]:
         symbol = str(entry.symbol).strip()
         if not symbol:
             continue
-        daily_counts = _entry_daily_counts(entry)
-        if not daily_counts:
+        complete_days = _entry_complete_day_statuses(entry)
+        if not complete_days:
+            daily_counts = _entry_daily_counts(entry)
+            complete_days = {day: "complete" for day, count in daily_counts.items() if count > 0}
+        if not complete_days:
             continue
         symbol_payload = symbol_map.setdefault(
             symbol,
@@ -266,14 +294,14 @@ def _summarise_cache_entries(entries: list[Any]) -> dict[str, Any]:
         timeframe_payload["file_count"] += 1
         timeframe_payload["total_size"] += int(entry.size_bytes or 0)
 
-        for day_key in sorted(daily_counts):
+        for day_key in sorted(complete_days):
             year_key = day_key[:4]
             year = int(year_key)
             year_payload = timeframe_payload["years"].setdefault(
                 year_key,
                 {"year": year, "days": {}},
             )
-            year_payload["days"][day_key] = "partial"
+            year_payload["days"][day_key] = "complete"
 
     symbols: list[dict[str, Any]] = []
     for symbol_payload in symbol_map.values():
@@ -434,6 +462,7 @@ async def _run_cache_scan_job(
     refresh: bool,
     symbol: str | None = None,
     timeframe: str | None = None,
+    year: int | None = None,
 ) -> None:
     catalog = _get_catalog(request)
     normalized_symbol = symbol.strip() if isinstance(symbol, str) else None
@@ -450,6 +479,7 @@ async def _run_cache_scan_job(
             {
                 "symbol": normalized_symbol,
                 "timeframe": normalized_timeframe,
+                "year": year,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             },
         )
@@ -532,22 +562,28 @@ async def _run_cache_scan_job(
         for entry in sorted(entries, key=lambda item: str(getattr(item, "path", ""))):
             totals["file_count"] += 1
             totals["total_size"] += int(getattr(entry, "size_bytes", 0) or 0)
-            daily_counts = await asyncio.to_thread(_entry_daily_counts, entry)
-            for day_key in sorted(daily_counts):
+            for day_key, status in sorted(_entry_complete_day_statuses(entry).items()):
                 try:
-                    year = int(day_key[:4])
+                    item_year = int(day_key[:4])
                 except ValueError:
                     continue
-                by_year.setdefault(year, {})[day_key] = "partial"
+                by_year.setdefault(item_year, {})[day_key] = status
 
-        for year, day_map in sorted(by_year.items(), reverse=True):
+        def _year_priority(item: tuple[int, dict[str, str]]) -> tuple[int, int]:
+            item_year = item[0]
+            if year is not None and item_year == year:
+                return (0, -item_year)
+            return (1, -item_year)
+
+        ordered_years = sorted(by_year.items(), key=_year_priority)
+        for item_year, day_map in ordered_years:
             await _broadcast_cache_scan(
                 request,
                 "days",
                 _cache_scan_days_payload(
                     symbol=normalized_symbol,
                     timeframe=normalized_timeframe,
-                    year=year,
+                    year=item_year,
                     days=[
                         {"date": day, "status": status}
                         for day, status in sorted(day_map.items())
@@ -557,6 +593,45 @@ async def _run_cache_scan_job(
                 ),
             )
 
+        counted_by_year: dict[int, dict[str, int]] = {}
+        for entry in sorted(
+            entries,
+            key=lambda item: (
+                0
+                if year is not None
+                and isinstance(getattr(item, "start", None), datetime)
+                and getattr(item, "start").astimezone(UTC).year == year
+                else 1,
+                str(getattr(item, "path", "")),
+            ),
+        ):
+            daily_counts = await asyncio.to_thread(_entry_daily_counts, entry)
+            touched_years: set[int] = set()
+            for day_key, count in daily_counts.items():
+                try:
+                    item_year = int(day_key[:4])
+                except ValueError:
+                    continue
+                year_counts = counted_by_year.setdefault(item_year, {})
+                year_counts[day_key] = year_counts.get(day_key, 0) + count
+                touched_years.add(item_year)
+            for item_year in sorted(touched_years, key=lambda value: (value != year, -value)):
+                await _broadcast_cache_scan(
+                    request,
+                    "days",
+                    _cache_scan_days_payload(
+                        symbol=normalized_symbol,
+                        timeframe=normalized_timeframe,
+                        year=item_year,
+                        days=_status_from_daily_counts(
+                            counted_by_year.get(item_year, {}),
+                            year=item_year,
+                        ),
+                        file_count=totals["file_count"],
+                        total_size=totals["total_size"],
+                    ),
+                )
+
         refreshed_at = catalog.last_refreshed
         await _broadcast_cache_scan(
             request,
@@ -565,6 +640,7 @@ async def _run_cache_scan_job(
                 "scope": "days",
                 "symbol": normalized_symbol,
                 "timeframe": normalized_timeframe,
+                "year": year,
                 "last_refreshed": refreshed_at.isoformat() if refreshed_at else None,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             },
@@ -1011,6 +1087,7 @@ async def request_cache_scan(
             refresh=bool(payload.refresh) if payload else False,
             symbol=payload.symbol if payload else None,
             timeframe=payload.timeframe if payload else None,
+            year=payload.year if payload else None,
         ),
     )
     return {
