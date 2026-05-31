@@ -9,6 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
+from src.server.license import require_service_license
 from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(prefix="/llm", tags=["llm"])
@@ -96,6 +97,7 @@ def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 
 async def _proxy_request(request: Request, path: str) -> Response:
+    require_service_license(request, "agents", label="agents")
     base_url, timeout, warning = await _resolve_service_url(request)
     if not base_url:
         raise HTTPException(
