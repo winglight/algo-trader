@@ -7,6 +7,8 @@ import json
 import os
 import platform
 import secrets
+import urllib.error
+import urllib.request
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +25,8 @@ DEFAULT_OFFLINE_GRACE_HOURS = 24
 DEFAULT_EULA_VERSION = "draft-2026-05-08"
 
 SERVICE_NAME_ALIASES = {
+    "core": "api",
+    "studio": "strategy_studio",
     "strategy-studio": "strategy_studio",
     "strategy_studio": "strategy_studio",
     "strategy-spec": "strategy_spec",
@@ -62,12 +66,48 @@ BOOTSTRAP_ALLOWED_SERVICES = [
     "service-watchdog",
 ]
 
+CLOUD_TO_LOCAL_SERVICE_MAP = {
+    "core": ["api", "account", "frontend", "service-watchdog"],
+    "market_data": ["market_data"],
+    "orders": ["orders"],
+    "risk": ["risk"],
+    "strategy": ["strategy"],
+    "studio": ["strategy_studio", "strategy_spec"],
+    "agents": ["agents"],
+    "audit": ["audit"],
+    "simulation": ["simulation"],
+}
+
 
 def local_license_controls_enabled() -> bool:
     """Keep local license controls disabled until the cloud platform is ready."""
 
     token = str(os.getenv("ATI_ENABLE_LOCAL_LICENSE", "0")).strip().lower()
     return token in {"1", "true", "yes", "on"}
+
+
+def cloud_license_sync_enabled() -> bool:
+    token = str(os.getenv("ATI_CLOUD_LICENSE_SYNC_ENABLED", "0")).strip().lower()
+    return token in {"1", "true", "yes", "on"}
+
+
+def default_cloud_gateway_url() -> str:
+    return (
+        os.getenv("ATI_CLOUD_GATEWAY_URL")
+        or os.getenv("CLOUD_GATEWAY_URL")
+        or "http://127.0.0.1:8200"
+    ).rstrip("/")
+
+
+def default_cloud_session_token() -> str:
+    return os.getenv("ATI_CLOUD_SESSION_TOKEN") or ""
+
+
+def default_cloud_session_cookie_name() -> str:
+    return os.getenv("ATI_CLOUD_SESSION_COOKIE_NAME") or os.getenv(
+        "CLOUD_SESSION_COOKIE_NAME",
+        "ati_cloud_session",
+    )
 
 
 def _utc_now() -> datetime:
@@ -224,6 +264,49 @@ def _service_policies(allowed_services: list[str]) -> dict[str, dict[str, Any]]:
     }
 
 
+def _local_services_from_cloud(cloud_services: list[Any]) -> list[str]:
+    result: list[str] = []
+    for item in cloud_services:
+        token = normalize_service_name(str(item))
+        mapped = CLOUD_TO_LOCAL_SERVICE_MAP.get(token, [token])
+        for service in mapped:
+            normalized = normalize_service_name(service)
+            if normalized and normalized not in result:
+                result.append(normalized)
+    return result
+
+
+def _cloud_runtime_lease_to_local(
+    *,
+    state: Mapping[str, Any],
+    environment: Mapping[str, Any],
+    lease: Mapping[str, Any],
+) -> dict[str, Any]:
+    allowed_services = _local_services_from_cloud(list(lease.get("allowedServices") or []))
+    now = _utc_now()
+    return {
+        "iss": "ati-cloud-platform",
+        "aud": "ati-local-runtime",
+        "sub": str(environment.get("id") or lease.get("environmentId") or ""),
+        "tenant_id": str(environment.get("tenantId") or lease.get("tenantId") or ""),
+        "user_id": str(environment.get("userId") or lease.get("userId") or ""),
+        "cloud_lease_id": str(lease.get("id") or ""),
+        "license_status": str(lease.get("status") or "active"),
+        "allowed_services": allowed_services,
+        "entitlements": dict(lease.get("entitlements") or {}),
+        "machine_fingerprint_hash": state.get("machine_fingerprint_hash"),
+        "issued_at": str(lease.get("createdAt") or now.isoformat()),
+        "expires_at": str(lease.get("expiresAt") or now.isoformat()),
+        "offline_hard_deadline_at": str(
+            lease.get("offlineHardDeadlineAt") or (now + timedelta(hours=DEFAULT_OFFLINE_GRACE_HOURS)).isoformat()
+        ),
+        "last_heartbeat_at": lease.get("lastHeartbeatAt"),
+        "renewed_at": lease.get("renewedAt"),
+        "token_version": 1,
+        "jti": str(lease.get("id") or f"lease_{uuid4().hex[:16]}"),
+    }
+
+
 def _default_state() -> dict[str, Any]:
     install_secret = ensure_install_secret()
     now = _utc_now()
@@ -263,6 +346,16 @@ def _default_state() -> dict[str, Any]:
             "live_publishable_key": "",
             "live_secret_configured": False,
             "webhook_configured": False,
+        },
+        "cloud_authorization": {
+            "enabled": False,
+            "gateway_url": "",
+            "environment_id": None,
+            "runtime_lease_id": None,
+            "session_token": None,
+            "last_sync_at": None,
+            "last_heartbeat_at": None,
+            "last_error": None,
         },
         "waiting_list": [],
         "notification_events": [],
@@ -410,8 +503,92 @@ class LocalLicenseManager:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    def _cloud_request(
+        self,
+        method: str,
+        path: str,
+        *,
+        base_url: str,
+        session_token: str,
+        json_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        if not session_token:
+            raise PermissionError("cloud_session_token_required")
+        body = None
+        headers = {
+            "content-type": "application/json",
+            "cookie": f"{default_cloud_session_cookie_name()}={session_token}",
+        }
+        if json_payload is not None:
+            body = json.dumps(json_payload).encode("utf-8")
+        request = urllib.request.Request(
+            f"{base_url.rstrip('/')}{path}",
+            data=body,
+            headers=headers,
+            method=method.upper(),
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                payload = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise PermissionError(f"cloud_request_failed:{exc.code}:{detail}") from exc
+        except urllib.error.URLError as exc:
+            raise ConnectionError(f"cloud_request_failed:{exc.reason}") from exc
+        if not payload:
+            return {}
+        parsed = json.loads(payload)
+        if not isinstance(parsed, dict):
+            raise ValueError("cloud_response_not_object")
+        return parsed
+
+    def _apply_cloud_runtime_lease(
+        self,
+        state: Mapping[str, Any],
+        *,
+        base_url: str,
+        session_token: str | None = None,
+        environment: Mapping[str, Any],
+        lease: Mapping[str, Any],
+        operation: str,
+    ) -> dict[str, Any]:
+        mutable = dict(state)
+        local_lease = _cloud_runtime_lease_to_local(
+            state=mutable,
+            environment=environment,
+            lease=lease,
+        )
+        allowed_services = list(local_lease.get("allowed_services") or [])
+        mutable["environment_id"] = local_lease["sub"]
+        mutable["runtime_lease"] = local_lease
+        mutable["allowed_services"] = allowed_services
+        mutable["license_state"] = "active"
+        mutable["activation_required"] = False
+        mutable["last_online_at"] = _utc_now().isoformat()
+        mutable["cloud_authorization"] = {
+            "enabled": True,
+            "gateway_url": base_url,
+            "environment_id": local_lease["sub"],
+            "runtime_lease_id": local_lease["cloud_lease_id"],
+            "session_token": session_token
+            if session_token is not None
+            else dict(mutable.get("cloud_authorization") or {}).get("session_token"),
+            "last_sync_at": _utc_now().isoformat(),
+            "last_heartbeat_at": local_lease.get("last_heartbeat_at"),
+            "last_operation": operation,
+            "last_error": None,
+        }
+        self.save_state(mutable)
+        return self.snapshot()
+
     def snapshot(self) -> dict[str, Any]:
-        return self.load_state()
+        state = self.load_state()
+        cloud_authorization = dict(state.get("cloud_authorization") or {})
+        if cloud_authorization.get("session_token"):
+            cloud_authorization["session_token"] = None
+            cloud_authorization["session_token_present"] = True
+            state["cloud_authorization"] = cloud_authorization
+        return state
 
     def is_service_allowed(
         self,
@@ -423,14 +600,23 @@ class LocalLicenseManager:
             return True
         state = self.load_state()
         license_state = str(state.get("license_state") or "unbound")
+        normalized_service = normalize_service_name(service_name)
+        bootstrap_allowed = {
+            normalize_service_name(str(item)) for item in BOOTSTRAP_ALLOWED_SERVICES
+        }
         if license_state in {"expired_hard", "revoked"}:
             return False
         if purpose == "registration" and license_state == "grace_offline":
             return False
+        if purpose == "registration" and normalized_service not in bootstrap_allowed:
+            if license_state not in {"active", "trialing"}:
+                return False
+            if not isinstance(state.get("runtime_lease"), Mapping):
+                return False
         allowed = {
             normalize_service_name(str(item)) for item in state.get("allowed_services") or []
         }
-        return normalize_service_name(service_name) in allowed
+        return normalized_service in allowed
 
     def should_force_shutdown(self) -> bool:
         if not local_license_controls_enabled():
@@ -591,6 +777,8 @@ class LocalLicenseManager:
         return self.save_state(state)
 
     def complete_onboarding(self, *, session_id: str | None, username: str | None) -> dict[str, Any]:
+        if cloud_license_sync_enabled():
+            return self.sync_with_cloud(username=username)
         state = self.load_state()
         now = _utc_now()
         subscription = dict(state.get("subscription") or {})
@@ -632,8 +820,100 @@ class LocalLicenseManager:
         state["activation_session_id"] = session_id
         return self.save_state(state)
 
+    def sync_with_cloud(
+        self,
+        *,
+        username: str | None = None,
+        base_url: str | None = None,
+        session_token: str | None = None,
+    ) -> dict[str, Any]:
+        if not local_license_controls_enabled():
+            return self.load_state()
+        resolved_base_url = (base_url or default_cloud_gateway_url()).rstrip("/")
+        resolved_token = session_token if session_token is not None else default_cloud_session_token()
+        state = self.load_state()
+        fingerprint = str(state.get("machine_fingerprint_hash") or compute_machine_fingerprint())
+        try:
+            environment_response = self._cloud_request(
+                "POST",
+                "/cloud/me/local-environments",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                json_payload={
+                    "fingerprint": fingerprint,
+                    "name": platform.node().strip() or "Local environment",
+                    "metadata": {
+                        "installId": state.get("install_id"),
+                        "username": username or "",
+                    },
+                },
+            )
+            environment = environment_response.get("environment")
+            if not isinstance(environment, Mapping):
+                raise ValueError("cloud_environment_missing")
+            lease_response = self._cloud_request(
+                "POST",
+                "/cloud/license/runtime-lease",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                json_payload={"environmentId": environment.get("id")},
+            )
+            lease = lease_response.get("lease")
+            if not isinstance(lease, Mapping):
+                raise ValueError("cloud_lease_missing")
+            return self._apply_cloud_runtime_lease(
+                state,
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                environment=environment,
+                lease=lease,
+                operation="sync",
+            )
+        except Exception as exc:
+            failed = dict(state)
+            cloud_authorization = dict(failed.get("cloud_authorization") or {})
+            cloud_authorization.update(
+                {
+                    "enabled": True,
+                    "gateway_url": resolved_base_url,
+                    "last_error": str(exc),
+                    "last_sync_at": _utc_now().isoformat(),
+                }
+            )
+            failed["cloud_authorization"] = cloud_authorization
+            self.save_state(failed)
+            raise
+
     def renew_runtime_lease(self) -> dict[str, Any]:
         state = self.load_state()
+        cloud_authorization = dict(state.get("cloud_authorization") or {})
+        cloud_lease_id = str((state.get("runtime_lease") or {}).get("cloud_lease_id") or "")
+        if cloud_license_sync_enabled() and cloud_lease_id:
+            resolved_base_url = str(cloud_authorization.get("gateway_url") or default_cloud_gateway_url()).rstrip("/")
+            resolved_token = str(cloud_authorization.get("session_token") or default_cloud_session_token())
+            response = self._cloud_request(
+                "POST",
+                f"/cloud/license/runtime-lease/{cloud_lease_id}/renew",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                json_payload={},
+            )
+            lease = response.get("lease")
+            if not isinstance(lease, Mapping):
+                raise ValueError("cloud_lease_missing")
+            environment = {
+                "id": state.get("environment_id"),
+                "tenantId": (state.get("runtime_lease") or {}).get("tenant_id"),
+                "userId": (state.get("runtime_lease") or {}).get("user_id"),
+            }
+            return self._apply_cloud_runtime_lease(
+                state,
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                environment=environment,
+                lease=lease,
+                operation="renew",
+            )
         if not state.get("environment_id"):
             return state
         subscription = dict(state.get("subscription") or {})
@@ -663,6 +943,38 @@ class LocalLicenseManager:
         state["activation_required"] = False
         state["last_online_at"] = now.isoformat()
         return self.save_state(state)
+
+    def heartbeat_runtime_lease(self) -> dict[str, Any]:
+        state = self.load_state()
+        cloud_authorization = dict(state.get("cloud_authorization") or {})
+        cloud_lease_id = str((state.get("runtime_lease") or {}).get("cloud_lease_id") or "")
+        if cloud_license_sync_enabled() and cloud_lease_id:
+            resolved_base_url = str(cloud_authorization.get("gateway_url") or default_cloud_gateway_url()).rstrip("/")
+            resolved_token = str(cloud_authorization.get("session_token") or default_cloud_session_token())
+            response = self._cloud_request(
+                "POST",
+                f"/cloud/license/runtime-lease/{cloud_lease_id}/heartbeat",
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                json_payload={},
+            )
+            lease = response.get("lease")
+            if not isinstance(lease, Mapping):
+                raise ValueError("cloud_lease_missing")
+            environment = {
+                "id": state.get("environment_id"),
+                "tenantId": (state.get("runtime_lease") or {}).get("tenant_id"),
+                "userId": (state.get("runtime_lease") or {}).get("user_id"),
+            }
+            return self._apply_cloud_runtime_lease(
+                state,
+                base_url=resolved_base_url,
+                session_token=resolved_token,
+                environment=environment,
+                lease=lease,
+                operation="heartbeat",
+            )
+        return self.renew_runtime_lease()
 
     def revoke(self) -> dict[str, Any]:
         state = self.load_state()

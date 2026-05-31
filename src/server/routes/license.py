@@ -32,6 +32,11 @@ class OnboardingCompleteRequest(BaseModel):
     activation_session_id: str | None = None
 
 
+class CloudLicenseSyncRequest(BaseModel):
+    cloud_session_token: str = Field(..., min_length=1)
+    cloud_gateway_url: str | None = None
+
+
 class BillingIntervalRequest(BaseModel):
     billing_interval: str = Field(..., min_length=1, max_length=16)
 
@@ -232,6 +237,29 @@ async def activate_license_compat(
     return await activate_license(payload, request, user)
 
 
+@router.post("/license/cloud/sync", summary="Bind this environment to the cloud account and fetch runtime lease")
+async def sync_cloud_license(
+    payload: CloudLicenseSyncRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    manager = get_license_manager(request)
+    return manager.sync_with_cloud(
+        username=user.username,
+        base_url=payload.cloud_gateway_url,
+        session_token=payload.cloud_session_token,
+    )
+
+
+@compat_router.post("/license/cloud/sync", summary="Bind this environment to the cloud account and fetch runtime lease")
+async def sync_cloud_license_compat(
+    payload: CloudLicenseSyncRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    return await sync_cloud_license(payload, request, user)
+
+
 @router.post("/license/renew", summary="Renew the local runtime lease")
 async def renew_license(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)
@@ -246,7 +274,7 @@ async def renew_license_compat(request: Request) -> dict[str, Any]:
 @router.post("/license/heartbeat", summary="Record a local license heartbeat")
 async def heartbeat_license(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)
-    state = manager.renew_runtime_lease()
+    state = manager.heartbeat_runtime_lease()
     return {"ok": True, "license": state}
 
 
