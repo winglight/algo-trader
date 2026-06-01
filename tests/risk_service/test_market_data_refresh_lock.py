@@ -89,7 +89,7 @@ async def test_startup_does_not_block_on_market_data_subscription_sync() -> None
 
 
 @pytest.mark.asyncio
-async def test_refresh_releases_and_skips_subscriptions_when_market_is_closed() -> None:
+async def test_refresh_does_not_subscribe_fixed_rules_for_latest_price() -> None:
     class _MarketDataHelper:
         def __init__(self) -> None:
             self.ensure_calls: list[tuple[str, str | None]] = []
@@ -136,14 +136,14 @@ async def test_refresh_releases_and_skips_subscriptions_when_market_is_closed() 
     service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
 
     assert await service.refresh_market_data_subscriptions() is True
-    assert helper.ensure_calls == [("SPY", None)]
+    assert helper.ensure_calls == []
 
     next_open = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
     service._market_data_subscription_open = lambda _symbol, _now=None: (False, next_open)  # type: ignore[method-assign]
 
     assert await service.refresh_market_data_subscriptions() is True
-    assert helper.ensure_calls == [("SPY", None)]
-    assert helper.release_calls == [("SPY", None)]
+    assert helper.ensure_calls == []
+    assert helper.release_calls == []
 
 
 @pytest.mark.asyncio

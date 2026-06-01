@@ -252,7 +252,7 @@ class RiskDataMonitor:
         price_diagnostics = self._describe_price_diagnostics(price)
         if market_price is None:
             LOGGER.warning(
-                "Risk evaluation has no live ticker price | symbol=%s avg_cost=%s quantity=%s ticker_price=%s ticker_timestamp=%s ticker_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
+                "Risk evaluation has no live market-data price | symbol=%s avg_cost=%s quantity=%s market_data_price=%s market_data_timestamp=%s market_data_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
                 position.symbol,
                 position.avg_cost,
                 position.quantity,

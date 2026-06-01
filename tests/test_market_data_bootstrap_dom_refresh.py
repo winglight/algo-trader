@@ -193,7 +193,7 @@ async def test_ensure_subscription_replays_for_new_source_on_shared_stream() -> 
 
 
 @pytest.mark.asyncio
-async def test_ensure_subscription_replays_cached_source_without_extra_reference() -> None:
+async def test_ensure_subscription_reuses_cached_source_without_extra_reference() -> None:
     bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
     client = _TickerClient()
     bootstrapper._client = client  # type: ignore[assignment]
@@ -216,8 +216,8 @@ async def test_ensure_subscription_replays_cached_source_without_extra_reference
 
     assert first.success is True
     assert second.success is True
-    assert second.attempts == 1
-    assert client.start_calls == ["account-service", "account-service"]
+    assert second.attempts == 0
+    assert client.start_calls == ["account-service"]
     assert bootstrapper._subscriptions[key].count == 1
 
 

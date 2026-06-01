@@ -207,6 +207,15 @@ class _CachedBarsMarketDataClient:
         return SimpleNamespace(items=items)
 
 
+class _EmptyCachedBarsMarketDataClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        return SimpleNamespace(items=[])
+
+
 class _SubscriptionSnapshotClient:
     def __init__(self, snapshots: list[dict]) -> None:
         self.snapshots = snapshots
@@ -383,6 +392,66 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
     assert "mnq_5m_bars" in captured_inputs
     assert isinstance(captured_inputs["mnq_5m_bars"], list)
     assert len(captured_inputs["mnq_5m_bars"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_emit_runtime_signal_flow_continues_when_workflow_cache_is_empty() -> None:
+    repository = _RuntimeTriggerRepository(
+        {
+            "deployment_id": 18,
+            "package_id": 18,
+            "version_id": 18,
+            "package_key": "pkg-key",
+            "package_name": "Trend Coded Signal",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+            "runtime_state": {},
+        }
+    )
+    market_data_client = _EmptyCachedBarsMarketDataClient()
+    service = StrategySpecService(repository=repository, market_data_client=market_data_client)
+    workflow_was_run = False
+
+    async def _workflow_run(self, workflow, *, inputs=None, variables=None, run_id=None):
+        nonlocal workflow_was_run
+        workflow_was_run = True
+        assert inputs == {}
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={"runtimeSignals": [], "summary": {"action": "HOLD"}},
+            node_runs=[],
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    try:
+        service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+            workflow_id="wf-cache-empty",
+            execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+            nodes=[
+                SimpleNamespace(
+                    node_id="mnq_5m_bars",
+                    type="source.market_bars",
+                    enabled=True,
+                    config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
+                )
+            ],
+        )
+
+        await service._emit_runtime_signal_flow(
+            deployment=repository.deployment,
+            bundle=_bundle_stub(),
+        )
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert market_data_client.calls
+    assert market_data_client.calls[0]["source"] == "cache"
+    assert market_data_client.calls[0]["schedule_backfill"] is False
+    assert workflow_was_run is True
+    assert repository.deployment.get("runtime_state", {}).get("lastRuntimePendingInput") is None
+    assert not [event for event in repository.events if event["event_name"] == "workflow.input_waiting"]
 
 
 @pytest.mark.asyncio
@@ -779,7 +848,7 @@ async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_loop_waits_for_market_bar_cache_before_workflow_execution() -> None:
+async def test_runtime_loop_executes_when_market_bar_cache_is_not_preloaded() -> None:
     deployment = {
         "deployment_id": 5,
         "package_id": 5,
@@ -843,13 +912,18 @@ async def test_runtime_loop_waits_for_market_bar_cache_before_workflow_execution
 
     await service._run_deployment_once(5)
 
-    assert workflow_runs == []
+    assert workflow_runs == [
+        {
+            "symbol": "MNQ",
+            "timeframe": "5m",
+            "eventTimestamp": "2026-05-19T01:05:00+00:00",
+        }
+    ]
     assert queued_recoveries == []
-    pending_input = repository.deployment["runtime_state"]["lastRuntimePendingInput"]
-    assert pending_input["reason"] == "market_bar_cache_not_ready"
-    assert pending_input["symbols"] == ["MNQ"]
-    assert pending_input["timeframes"] == ["5m"]
-    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
+    assert repository.deployment["runtime_state"].get("lastRuntimePendingInput") is None
+    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") == {
+        "MNQ|bar_5m": "2026-05-19T01:05:00+00:00"
+    }
     assert not any(
         event["event_name"] == "strategy_spec.runtime.recoverable_error"
         for event in repository.events

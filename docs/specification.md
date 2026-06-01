@@ -83,6 +83,7 @@
 - **Market Data 服务**：管理行情订阅、推送 DOM 深度/逐笔/实时价格至 Redis 通道，并提供历史 K 线查询接口（详见《Market Data 服务订阅与数据处理实现说明》《Market Data 服务本地索引与补数协作实现说明》《Market Data 服务 API 与历史查询实现说明》《Market Data 服务主程序聚合与推送对接说明》《Market Data 服务前端集成与回退策略说明》与《Market Data 服务 IB 配置与环境生成说明》）。
   - `GET /healthz` 的 `status` 字段用于服务间就绪探测，当前仅反映服务本地依赖（如 provider/indexer）是否完成初始化；上游 IB 连接状态以诊断字段返回，不得直接改变 `status` 的就绪语义，避免主程序/Risk/Strategy 客户端将暂时性的上游波动误判为服务整体不可用。
   - `POST /market/history-cache/sync` 由 Strategy 服务启动阶段与 Strategy Spec 服务 deployment 生命周期调用，用于同步 Spec 策略所需的历史 K 线缓存目标；Market Data 服务按 `symbol + timeframe` 在 Redis 维护最近 1000 根 bars，并继续将新 bars 写入本地 Parquet。`GET /market/history-cache/status` 返回当前缓存目标、bar 数量与维护状态，主程序通过同名 `/market/history-cache/status` 代理给前端 DKT 弹窗展示。
+  - `GET /market/historical?source=cache` 是 Strategy Spec workflow 获取历史 K 线的热缓存接口，只读取 Redis history-cache，不触发本地 Parquet 查询、IB fallback 或 backfill 调度；当缓存为空时返回空 bars，由 workflow 节点按无数据输入继续执行或产出明确的节点结果。
   - `POST /market/subscription/start` 需保持幂等；当相同 `symbol + owner/source + stream` 的订阅已存在时，应优先复用并返回当前订阅状态，不得因重复“开始订阅”请求无条件强制重启已有流。
   - 新增期权相关接口：
     - `GET /market/options/capabilities`
@@ -99,7 +100,7 @@
   - Candle/Spec 策略必须直接订阅其实际需要的 K 线周期；Strategy 服务不得再默认把 `5m/15m/4h` 等请求折叠为 `1m/1h` 后在策略内本地聚合。
   - Strategy 服务启动时必须从 `StrategySpec.dataSubscriptionSpec.subscriptions` 提取 `bars` 依赖并异步同步到 Market Data history-cache；无法从旧策略直接判定历史 K 线依赖时，不注册该缓存目标，不得阻塞策略启动。
   - Strategy Service 必须消费 `studio.spec.deploy` 并将已部署 `StrategySpec` 挂载为运行中的策略实例；Strategy Studio workflow 不负责直接在工作台侧持续运行并产出实盘信号。
-  - Strategy Spec 服务在 deployment start/resume/update/stop/delete 时必须按 deployment owner 同步或清理 Market Data history-cache targets，缓存目标来源为 `StrategySpec.dataSubscriptionSpec.subscriptions` 中的 `bars` 项。
+  - Strategy Spec 服务在 deployment start/resume/update/stop/delete 时必须按 deployment owner 同步或清理 Market Data history-cache targets，缓存目标来源为 `StrategySpec.dataSubscriptionSpec.subscriptions` 中的 `bars` 项；运行 workflow 的 `source.market_bars` / `input.market_bars` 节点必须通过 `source=cache&schedule_backfill=false` 读取 Market Data 热缓存，不得因缺少预填充 bars 阻塞 deployment runtime。
 - **Strategy Studio 服务**：负责 AI 策略 setup 的前两段流程，即“选标的”和“生成 setup”，默认端口 `8112`，主程序通过 `/strategy-studio/*` 代理其接口。
   - Strategy Studio 在 `stage run` 中优先走 `market_data + LLM`；若 `market_data`、历史行情或 LLM 调用失败，则直接返回错误，并继续持久化 `stageRuns / audit / llm log id` 供页面与审计查看。
   - Strategy Studio 的上线链路是“生成/部署 `StrategySpec` -> 发布 `studio.spec.deploy` -> Strategy Service 运行 Spec 策略”；不得再依赖工作台直接持续运行 workflow 并向 `strategy_studio.trade_signals` 推送实盘信号。

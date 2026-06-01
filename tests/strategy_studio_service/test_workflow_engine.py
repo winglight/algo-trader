@@ -58,6 +58,53 @@ def _build_bars(count: int = 720) -> list[dict[str, object]]:
     return bars
 
 
+class _WorkflowMarketDataClient:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        return type(
+            "Response",
+            (),
+            {
+                "items": [
+                    type(
+                        "Bar",
+                        (),
+                        {
+                            "model_dump": lambda self, mode="json": {
+                                "timestamp": datetime(2026, 1, 1, tzinfo=UTC).isoformat(),
+                                "open": 1.0,
+                                "high": 2.0,
+                                "low": 1.0,
+                                "close": 1.5,
+                                "volume": 10.0,
+                            }
+                        },
+                    )()
+                ]
+            },
+        )()
+
+
+@pytest.mark.asyncio
+async def test_market_bars_node_reads_market_data_history_cache() -> None:
+    market_data_client = _WorkflowMarketDataClient()
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+
+    await engine._load_bars_from_api(
+        symbol="MNQ",
+        timeframe="5m",
+        start=datetime(2026, 1, 1, tzinfo=UTC),
+        end=datetime(2026, 1, 1, 1, tzinfo=UTC),
+    )
+
+    assert market_data_client.calls
+    assert market_data_client.calls[0]["source"] == "cache"
+    assert market_data_client.calls[0]["schedule_backfill"] is False
+
+
 @pytest.mark.asyncio
 async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")

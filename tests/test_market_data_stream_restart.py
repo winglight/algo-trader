@@ -1317,6 +1317,54 @@ async def test_fetch_ticker_snapshot_skips_ib_when_market_is_closed(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_fetch_ticker_snapshot_uses_cached_price_when_market_is_closed(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="SPY",
+        sec_type="STK",
+        exchange="SMART",
+        enable_ticker=True,
+        enable_dom=False,
+        enable_bars=False,
+    )
+    service._latest_ticker[config.subscription_id] = {
+        "subscription_id": config.subscription_id,
+        "symbol": "SPY",
+        "sec_type": "STK",
+        "exchange": "SMART",
+        "status": "ok",
+        "timestamp": "2026-05-29T20:00:00+00:00",
+        "last": 521.25,
+    }
+
+    ensure_ib_client = AsyncMock(side_effect=AssertionError("IB should not be called"))
+    monkeypatch.setattr(service, "_ensure_ib_client", ensure_ib_client)
+    monkeypatch.setattr(service, "_store_passive_config", AsyncMock())
+    monkeypatch.setattr(
+        service,
+        "_live_market_data_paused",
+        lambda **_: (True, 3600.0),
+    )
+
+    payload = await service._fetch_ticker_snapshot(
+        config=config,
+        is_active=False,
+        symbol="SPY",
+        sec_type="STK",
+        exchange="SMART",
+        currency="USD",
+        local_symbol=None,
+        snapshot=True,
+    )
+
+    assert payload is not None
+    assert payload["status"] == "ok"
+    assert payload["reason"] == "market_closed_cached"
+    assert payload["last"] == 521.25
+    ensure_ib_client.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_restart_stream_escalates_to_ib_restart_after_recent_service_restart(
     monkeypatch,
     tmp_path,

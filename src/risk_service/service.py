@@ -3532,8 +3532,6 @@ class RiskService:
             symbol = self._normalize_symbol(rule.symbol)
             if not symbol:
                 continue
-            ticker_bucket = targets.setdefault((symbol, None), set())
-            ticker_bucket.add(rule.id)
             timeframe = None
             target_timeframe = self._rule_atr_timeframe(rule)
             if target_timeframe is not None:
@@ -3913,6 +3911,8 @@ class RiskService:
 
     def _request_market_data_refresh(self) -> None:
         if self._market_data_helper is None or not self._market_data_owner_id:
+            return
+        if not self._collect_rule_subscription_targets() and not self._active_rule_subscriptions:
             return
         self._subscription_refresh_requested = True
         task = self._subscription_refresh_task

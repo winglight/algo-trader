@@ -2548,6 +2548,8 @@ class StrategyStudioWorkflowEngine:
             timeframe=timeframe,
             start=start,
             end=end,
+            source="cache",
+            schedule_backfill=False,
         )
         return _bars_to_dicts(response.items)
 
