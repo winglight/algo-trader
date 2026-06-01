@@ -3946,6 +3946,18 @@ class MarketDataService:
                 else:
                     staleness_seconds = max(0.0, (now - last_push).total_seconds())
                     stale = staleness_seconds > stream_timeout_seconds
+                if stale and stream == "latest_price":
+                    latency = _latest_price_latency_snapshot(
+                        latest_price_snapshot.get(subscription_id),
+                        now=now,
+                    )
+                    freshness_seconds = latency.get("freshness_seconds")
+                    if (
+                        isinstance(freshness_seconds, (int, float))
+                        and freshness_seconds <= stream_timeout_seconds
+                    ):
+                        staleness_seconds = freshness_seconds
+                        stale = False
                 if not stale:
                     continue
                 stale_streams.append(
@@ -6783,6 +6795,18 @@ class MarketDataService:
                         stale = (monotonic() - stream_started_at) > stream_timeout_seconds
                 else:
                     stale = last_push < cutoff
+                if stale and stream == "latest_price":
+                    latency = _latest_price_latency_snapshot(
+                        latest_price_snapshot.get(subscription_id),
+                        now=datetime.now(UTC),
+                    )
+                    freshness_seconds = latency.get("freshness_seconds")
+                    if (
+                        isinstance(freshness_seconds, (int, float))
+                        and freshness_seconds <= stream_timeout_seconds
+                    ):
+                        await self._mark_stream_push(subscription_id, "latest_price")
+                        stale = False
                 if stale:
                     if stream == "latest_price":
                         latest_price_details = self._latest_price_staleness_reason(
@@ -6833,7 +6857,7 @@ class MarketDataService:
             latest_price_timeout = float(
                 getattr(self.settings, "latest_price_max_delay_seconds", 1.0) or 1.0
             )
-            return max(0.5, min(timeout_seconds, latest_price_timeout))
+            return max(timeout_seconds, latest_price_timeout)
         if stream != "bars":
             return timeout_seconds
         try:
