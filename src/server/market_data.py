@@ -3373,6 +3373,19 @@ class MarketDataServiceClient:
             )
         return dict(response)
 
+    async def list_history_cache_status(self) -> list[Mapping[str, Any]]:
+        response = await self._request(
+            "GET",
+            "/market/history-cache/status",
+            expect_mapping=False,
+        )
+        if isinstance(response, Sequence) and not isinstance(response, (str, bytes, bytearray)):
+            return [dict(item) for item in response if isinstance(item, Mapping)]
+        raise MarketDataServiceResponseError(
+            500,
+            "Market data service returned an invalid history cache status list",
+        )
+
     def _update_subscription_cache_entry(
         self,
         subscription_id: str,

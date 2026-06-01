@@ -4291,6 +4291,14 @@ class MarketDataService:
                 self._bar_watermarks.pop(handle.config.subscription_id, None)
 
         await self._write_bars_to_redis(handle, trimmed_bars, timeframe)
+        history_cache_manager = getattr(self, "_history_cache_manager", None)
+        if history_cache_manager is not None and trimmed_bars:
+            with suppress(Exception):
+                await history_cache_manager.append_bars(
+                    symbol=handle.config.symbol,
+                    timeframe=timeframe,
+                    bars=trimmed_bars,
+                )
 
         if new_bars:
             await self._persist_bars(handle, new_bars)
@@ -4647,6 +4655,14 @@ class MarketDataService:
         if is_new_bar:
             await self._persist_bars(handle, [bar_dict])
         await self._append_bars_to_redis(handle, [bar_dict], timeframe=timeframe)
+        history_cache_manager = getattr(self, "_history_cache_manager", None)
+        if history_cache_manager is not None:
+            with suppress(Exception):
+                await history_cache_manager.append_bars(
+                    symbol=handle.config.symbol,
+                    timeframe=timeframe,
+                    bars=[bar_dict],
+                )
         await self._publish(handle.config.bar_channel_name(self.settings), payload)
         await self._mark_stream_push(handle.config.subscription_id, "bars")
         if is_new_bar:

@@ -466,6 +466,25 @@ class MarketDataSubscriptionStopRequest(BaseModel):
         return self.model_dump(include=allowed_fields, exclude_none=True)
 
 
+class MarketDataHistoryCacheTarget(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    symbol: str = Field(..., min_length=1)
+    timeframe: str = Field(..., min_length=1)
+    source: str | None = Field(None)
+    strategy_id: str | None = Field(None)
+    subscription_id: str | None = Field(None)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class MarketDataHistoryCacheSyncRequest(BaseModel):
+    owner_id: str = Field("strategy-service", min_length=1)
+    remove_missing: bool = Field(True)
+    targets: list[MarketDataHistoryCacheTarget] = Field(default_factory=list)
+
+    def to_payload(self) -> dict[str, Any]:
+        return self.model_dump(exclude_none=True)
+
+
 class MarketDataSubscriptionStatusSubscriber(BaseModel):
     model_config = ConfigDict(extra="allow")
     owner_id: str = Field(...)
@@ -1571,6 +1590,34 @@ class MarketDataServiceClient:
                 for cache_key in matching_keys:
                     _apply(cache_key)
         return result
+
+    async def sync_history_cache_targets(
+        self,
+        payload: MarketDataHistoryCacheSyncRequest | Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        body = (
+            payload.to_payload()
+            if isinstance(payload, MarketDataHistoryCacheSyncRequest)
+            else dict(payload)
+        )
+        response = await self._request(
+            "POST",
+            "/market/history-cache/sync",
+            json=body,
+        )
+        return response if isinstance(response, Mapping) else {"status": "accepted"}
+
+    async def list_history_cache_status(self) -> list[Mapping[str, Any]]:
+        response = await self._request(
+            "GET",
+            "/market/history-cache/status",
+            expect_mapping=False,
+        )
+        if isinstance(response, Sequence) and not isinstance(response, (str, bytes, bytearray)):
+            return [dict(item) for item in response if isinstance(item, Mapping)]
+        raise MarketDataServiceResponseError(
+            500, "Market data service returned an invalid history cache status list"
+        )
 
     async def list_subscriptions(
         self, *, include_historical: bool = True

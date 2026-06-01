@@ -84,6 +84,8 @@ from src.common.market_data.bootstrap import (
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
 from src.common.market_data.api import (
+    MarketDataHistoryCacheSyncRequest,
+    MarketDataHistoryCacheTarget,
     MarketDataServiceClient,
     MarketDataServiceUnavailable,
     MarketDataServiceResponseError,
@@ -7384,6 +7386,55 @@ class StrategyServiceResources:
             desired,
             metadata_provider=self._strategy_metadata_payload,
         )
+
+    async def sync_history_cache_targets(self) -> bool:
+        bootstrapper = self.market_data_bootstrapper
+        client = getattr(bootstrapper, "_client", None) if bootstrapper is not None else None
+        if client is None or not hasattr(client, "sync_history_cache_targets"):
+            return False
+
+        targets: list[MarketDataHistoryCacheTarget] = []
+        seen: set[tuple[str, str, str]] = set()
+        for strategy in self.manager.iter_strategies():
+            if not strategy.enabled:
+                continue
+            spec = getattr(strategy, "_spec_document", None)
+            data_subscription_spec = getattr(spec, "data_subscription_spec", None)
+            subscriptions = getattr(data_subscription_spec, "subscriptions", None)
+            if not subscriptions:
+                continue
+            for item in subscriptions:
+                if getattr(item, "stream", None) != "bars":
+                    continue
+                symbol = str(getattr(item, "symbol", "") or "").strip().upper()
+                timeframe = _coerce_supported_bar_timeframe(
+                    str(getattr(item, "timeframe", "") or "")
+                )
+                if not symbol or not timeframe:
+                    continue
+                dedupe_key = (strategy.name, symbol, timeframe)
+                if dedupe_key in seen:
+                    continue
+                seen.add(dedupe_key)
+                metadata = getattr(item, "metadata", None)
+                targets.append(
+                    MarketDataHistoryCacheTarget(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        source=strategy.name,
+                        strategy_id=strategy.name,
+                        subscription_id=getattr(item, "subscription_id", None),
+                        metadata=dict(metadata) if isinstance(metadata, Mapping) else {},
+                    )
+                )
+
+        request = MarketDataHistoryCacheSyncRequest(
+            owner_id=_MARKET_DATA_OWNER_ID,
+            remove_missing=True,
+            targets=targets,
+        )
+        await client.sync_history_cache_targets(request)
+        return True
 
     def subscription_health_metrics(self) -> Mapping[str, int]:
         coordinator = self.subscription_coordinator

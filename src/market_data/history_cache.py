@@ -1,0 +1,397 @@
+"""Redis-backed history bar cache maintained by the market data service."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from src.market_data.config import _coerce_supported_bar_timeframe
+from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
+from src.redis_client.manager import RedisClientManager
+from src.redis_client.serialization import deserialize_message, serialize_message
+
+LOGGER = logging.getLogger(__name__)
+
+_TARGETS_HASH_KEY = "market:history_cache:targets"
+_STATUS_HASH_KEY = "market:history_cache:status"
+_BAR_KEY_PREFIX = "market:history_cache:bars"
+_DEFAULT_MAX_BARS = 1000
+
+
+@dataclass(slots=True, frozen=True)
+class HistoryCacheTarget:
+    symbol: str
+    timeframe: str
+    owner_id: str = "strategy-service"
+    source: str | None = None
+    strategy_id: str | None = None
+    subscription_id: str | None = None
+    metadata: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return target_key(self.symbol, self.timeframe)
+
+
+def normalize_timeframe(value: str | None) -> str | None:
+    return _coerce_supported_bar_timeframe(value)
+
+
+def target_key(symbol: str, timeframe: str) -> str:
+    return f"{symbol.strip().upper()}:{timeframe.strip().lower()}"
+
+
+def redis_bar_key(symbol: str, timeframe: str) -> str:
+    return f"{_BAR_KEY_PREFIX}:{target_key(symbol, timeframe)}"
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if isinstance(value, str) and value:
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
+def _timeframe_interval(timeframe: str) -> timedelta:
+    token = timeframe.strip().lower().removeprefix("bar_")
+    if len(token) < 2:
+        return timedelta(minutes=1)
+    try:
+        value = int(token[:-1])
+    except ValueError:
+        return timedelta(minutes=1)
+    unit = token[-1]
+    factors = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+    return timedelta(seconds=max(1, value) * factors.get(unit, 60))
+
+
+def _normalise_bar(record: Mapping[str, Any], *, symbol: str) -> dict[str, Any] | None:
+    timestamp = _parse_timestamp(record.get("timestamp"))
+    if timestamp is None:
+        return None
+    try:
+        return {
+            "symbol": str(record.get("symbol") or symbol).strip().upper(),
+            "timestamp": timestamp.astimezone(UTC).isoformat(),
+            "open": float(record.get("open")),
+            "high": float(record.get("high")),
+            "low": float(record.get("low")),
+            "close": float(record.get("close")),
+            "volume": float(record.get("volume") or 0.0),
+        }
+    except (TypeError, ValueError):
+        return None
+
+
+def _merge_bars(
+    existing: Iterable[Mapping[str, Any]],
+    incoming: Iterable[Mapping[str, Any]],
+    *,
+    max_bars: int,
+    symbol: str,
+) -> list[dict[str, Any]]:
+    by_ts: dict[str, dict[str, Any]] = {}
+    for sequence in (existing, incoming):
+        for record in sequence:
+            normalised = _normalise_bar(record, symbol=symbol)
+            if normalised is None:
+                continue
+            by_ts[normalised["timestamp"]] = normalised
+    ordered = [by_ts[key] for key in sorted(by_ts)]
+    return ordered[-max(1, max_bars) :]
+
+
+class HistoryCacheManager:
+    """Maintain strategy-requested historical bars in Redis and Parquet."""
+
+    def __init__(
+        self,
+        *,
+        redis_manager: RedisClientManager | None,
+        provider: HistoricalDataProvider,
+        max_bars: int = _DEFAULT_MAX_BARS,
+        fetcher: Callable[..., Awaitable[list[dict[str, Any]]]] | None = None,
+    ) -> None:
+        self._redis_manager = redis_manager
+        self._provider = provider
+        self._max_bars = max(1, int(max_bars or _DEFAULT_MAX_BARS))
+        self._fetcher = fetcher
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._lock = asyncio.Lock()
+
+    async def sync_targets(
+        self,
+        targets: Iterable[HistoryCacheTarget],
+        *,
+        owner_id: str,
+        remove_missing: bool = True,
+    ) -> dict[str, Any]:
+        client = await self._redis_client()
+        if client is None:
+            return {"status": "redis_unavailable", "targets": 0}
+
+        normalized = [target for target in targets if target.symbol and target.timeframe]
+        desired_keys = {target.key for target in normalized}
+        existing = await self._load_targets(client)
+        now = datetime.now(UTC).isoformat()
+
+        for target in normalized:
+            payload = existing.get(target.key) or {
+                "symbol": target.symbol.strip().upper(),
+                "timeframe": target.timeframe,
+                "owners": {},
+                "created_at": now,
+            }
+            owners = payload.setdefault("owners", {})
+            owners[owner_id] = {
+                "source": target.source,
+                "strategy_id": target.strategy_id,
+                "subscription_id": target.subscription_id,
+                "metadata": dict(target.metadata or {}),
+                "updated_at": now,
+            }
+            payload["updated_at"] = now
+            existing[target.key] = payload
+
+        if remove_missing:
+            for key, payload in list(existing.items()):
+                owners = payload.get("owners")
+                if not isinstance(owners, dict) or owner_id not in owners:
+                    continue
+                if key in desired_keys:
+                    continue
+                owners.pop(owner_id, None)
+                payload["updated_at"] = now
+                if owners:
+                    existing[key] = payload
+                else:
+                    existing.pop(key, None)
+                    await client.hdel(_STATUS_HASH_KEY, key)
+
+        if existing:
+            await client.hset(
+                _TARGETS_HASH_KEY,
+                mapping={key: json.dumps(value, separators=(",", ":")) for key, value in existing.items()},
+            )
+        raw_keys = await client.hkeys(_TARGETS_HASH_KEY)
+        existing_keys = {
+            key.decode() if isinstance(key, bytes) else str(key)
+            for key in (raw_keys or [])
+        }
+        stale_keys = existing_keys - set(existing)
+        if stale_keys:
+            await client.hdel(_TARGETS_HASH_KEY, *stale_keys)
+
+        for target in normalized:
+            self.ensure_warm(target.symbol, target.timeframe)
+        return {"status": "accepted", "targets": len(normalized)}
+
+    def ensure_warm(self, symbol: str, timeframe: str) -> None:
+        task = asyncio.create_task(
+            self._warm_target(symbol.strip().upper(), timeframe),
+            name=f"market-history-cache-warm-{symbol}-{timeframe}",
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def append_bars(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        bars: Iterable[Mapping[str, Any]],
+    ) -> None:
+        client = await self._redis_client()
+        if client is None:
+            return
+        key = target_key(symbol, timeframe)
+        if not await client.hexists(_TARGETS_HASH_KEY, key):
+            return
+        await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=bars)
+
+    async def status(self) -> list[dict[str, Any]]:
+        client = await self._redis_client()
+        if client is None:
+            return []
+        targets = await self._load_targets(client)
+        raw_status_values = await client.hgetall(_STATUS_HASH_KEY)
+        raw_status = {
+            key.decode() if isinstance(key, bytes) else str(key): value
+            for key, value in (raw_status_values or {}).items()
+        }
+        results: list[dict[str, Any]] = []
+        for key, target in targets.items():
+            status_payload: dict[str, Any] = {}
+            raw = raw_status.get(key)
+            if raw:
+                try:
+                    decoded = json.loads(raw)
+                    if isinstance(decoded, dict):
+                        status_payload = decoded
+                except json.JSONDecodeError:
+                    status_payload = {"status": "invalid_status_payload"}
+            bar_count = await client.llen(redis_bar_key(target["symbol"], target["timeframe"]))
+            results.append(
+                {
+                    **target,
+                    "key": key,
+                    "cache_key": redis_bar_key(target["symbol"], target["timeframe"]),
+                    "bar_count": int(bar_count or 0),
+                    "max_bars": self._max_bars,
+                    **status_payload,
+                }
+            )
+        results.sort(key=lambda item: (str(item.get("symbol")), str(item.get("timeframe"))))
+        return results
+
+    async def shutdown(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+
+    async def _warm_target(self, symbol: str, timeframe: str) -> None:
+        client = await self._redis_client()
+        if client is None:
+            return
+        async with self._lock:
+            now = datetime.now(UTC)
+            interval = _timeframe_interval(timeframe)
+            start = now - (interval * (self._max_bars + 5))
+            records: list[dict[str, Any]] = []
+            source = "parquet"
+            try:
+                cached = await self._provider.fetch_bars(symbol, timeframe, start=start, end=now)
+                records = [
+                    normalised
+                    for item in cached
+                    if (normalised := _normalise_bar(item, symbol=symbol)) is not None
+                ]
+            except DataUnavailableError:
+                records = []
+            except Exception:
+                LOGGER.exception("Failed to load parquet bars for history cache")
+                records = []
+
+            if len(records) < self._max_bars and self._fetcher is not None:
+                source = "ib"
+                try:
+                    fetched = await self._fetcher(symbol, timeframe=timeframe, start=start, end=now)
+                    records = _merge_bars(records, fetched, max_bars=self._max_bars, symbol=symbol)
+                    if fetched:
+                        parquet_records = []
+                        for item in fetched:
+                            normalised = _normalise_bar(item, symbol=symbol)
+                            if normalised is None:
+                                continue
+                            parsed_timestamp = _parse_timestamp(normalised["timestamp"])
+                            if parsed_timestamp is None:
+                                continue
+                            parquet_records.append({**normalised, "timestamp": parsed_timestamp})
+                        if parquet_records:
+                            await self._provider.cache_bars(symbol, parquet_records, timeframe=timeframe)
+                except Exception as exc:
+                    await self._write_status(
+                        client,
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        status="degraded",
+                        reason=str(exc),
+                        source=source,
+                        bars=len(records),
+                    )
+                    return
+
+            await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=records)
+            await self._write_status(
+                client,
+                symbol=symbol,
+                timeframe=timeframe,
+                status="ready" if records else "empty",
+                reason=None,
+                source=source,
+                bars=len(records),
+            )
+
+    async def _write_bars(
+        self,
+        client: Any,
+        *,
+        symbol: str,
+        timeframe: str,
+        incoming: Iterable[Mapping[str, Any]],
+    ) -> None:
+        key = redis_bar_key(symbol, timeframe)
+        existing_payloads = await client.lrange(key, -self._max_bars, -1)
+        existing: list[dict[str, Any]] = []
+        for payload in existing_payloads or []:
+            try:
+                decoded = deserialize_message(payload)
+            except Exception:
+                continue
+            if isinstance(decoded, Mapping):
+                existing.append(dict(decoded))
+        merged = _merge_bars(existing, incoming, max_bars=self._max_bars, symbol=symbol)
+        pipe = client.pipeline()
+        pipe.delete(key)
+        if merged:
+            pipe.rpush(key, *[serialize_message(item) for item in merged])
+            pipe.ltrim(key, -self._max_bars, -1)
+        await pipe.execute()
+
+    async def _write_status(
+        self,
+        client: Any,
+        *,
+        symbol: str,
+        timeframe: str,
+        status: str,
+        reason: str | None,
+        source: str,
+        bars: int,
+    ) -> None:
+        payload = {
+            "status": status,
+            "reason": reason,
+            "source": source,
+            "bars": bars,
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        await client.hset(
+            _STATUS_HASH_KEY,
+            target_key(symbol, timeframe),
+            json.dumps(payload, separators=(",", ":")),
+        )
+
+    async def _load_targets(self, client: Any) -> dict[str, dict[str, Any]]:
+        raw = await client.hgetall(_TARGETS_HASH_KEY)
+        result: dict[str, dict[str, Any]] = {}
+        for key, value in (raw or {}).items():
+            key_text = key.decode() if isinstance(key, bytes) else str(key)
+            try:
+                decoded = json.loads(value)
+            except (TypeError, json.JSONDecodeError):
+                continue
+            if isinstance(decoded, dict):
+                result[key_text] = decoded
+        return result
+
+    async def _redis_client(self) -> Any | None:
+        if self._redis_manager is None:
+            return None
+        try:
+            return await self._redis_manager.get_client()
+        except Exception:
+            LOGGER.exception("Failed to acquire Redis client for history cache")
+            return None

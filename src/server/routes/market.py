@@ -1673,4 +1673,24 @@ async def resubscribe_market_subscriptions(
         raise _handle_response_error(exc) from exc
 
 
+@router.get(
+    "/history-cache/status",
+    summary="List market data history cache targets",
+)
+async def list_history_cache_status(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> list[Mapping[str, Any]]:
+    client = _get_market_client(request)
+    try:
+        return await client.list_history_cache_status()
+    except MarketDataServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except MarketDataServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 compat_router.include_router(router)

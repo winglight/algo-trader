@@ -18,6 +18,7 @@ if TYPE_CHECKING:  # pragma: no cover - hints only
     from .config import MarketDataServiceSettings
     from .persistence import ParquetPersistenceWorker
     from .service import MarketDataService
+    from .history_cache import HistoryCacheManager
 
 __all__ = ["MarketDataApiResources"]
 
@@ -38,6 +39,7 @@ class MarketDataApiResources:
     ib_client_supervisor: IBClientSupervisor | None = None
     redis_pubsub: "PubSubChannel | None" = None
     persistence_worker: "ParquetPersistenceWorker | None" = None
+    history_cache_manager: "HistoryCacheManager | None" = None
     auto_start_market_data_service: bool = False
 
     def __post_init__(self) -> None:

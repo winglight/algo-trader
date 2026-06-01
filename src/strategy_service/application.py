@@ -1279,7 +1279,20 @@ def create_app(
 
         async def _seed_market_data_subscriptions() -> bool:
             try:
-                return await resources.seed_market_data_subscriptions()
+                seeded = await resources.seed_market_data_subscriptions()
+                async def _sync_history_cache_targets() -> None:
+                    try:
+                        await resources.sync_history_cache_targets()
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to sync strategy history cache targets"
+                        )
+
+                asyncio.create_task(
+                    _sync_history_cache_targets(),
+                    name="strategy-history-cache-sync",
+                )
+                return seeded
             except Exception:
                 LOGGER.exception(
                     "Failed to seed strategy market data subscriptions after helper initialised"

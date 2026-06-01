@@ -48,6 +48,7 @@ from .persistence import ParquetPersistenceWorker
 from .query import MarketDataQueryService
 from .resources import MarketDataApiResources
 from .service import MarketDataService
+from .history_cache import HistoryCacheManager
 from .routes import include_routes
 from .storage import HistoricalDataProvider, LocalDataIndexer
 
@@ -395,6 +396,16 @@ def create_app(
         resources.market_data_service = market_service
         app.state.market_data_service = market_service
         app.state.ib_client_supervisor = resources.ib_client_supervisor
+        history_cache_manager = resources.history_cache_manager
+        if history_cache_manager is None:
+            history_cache_manager = HistoryCacheManager(
+                redis_manager=active_redis_manager,
+                provider=provider,
+                fetcher=market_service.fetch_direct_bars,
+            )
+            resources.history_cache_manager = history_cache_manager
+        setattr(market_service, "_history_cache_manager", history_cache_manager)
+        app.state.history_cache_manager = history_cache_manager
 
         if resources.auto_start_market_data_service:
             try:
@@ -426,6 +437,11 @@ def create_app(
                     await resources.market_data_service.shutdown()
                 except Exception:  # pragma: no cover - defensive cleanup
                     LOGGER.exception("Failed to shut down market data streaming service")
+            if resources.history_cache_manager is not None:
+                try:
+                    await resources.history_cache_manager.shutdown()
+                except Exception:  # pragma: no cover - defensive cleanup
+                    LOGGER.exception("Failed to shut down history cache manager")
             if logger_handle is not None:
                 close = getattr(logger_handle, "close", None)
                 if callable(close):

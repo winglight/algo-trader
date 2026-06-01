@@ -34,6 +34,8 @@ from src.common.schemas import (
 )
 from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
 from src.common.market_data.api import MarketDataServiceClient
+from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
+from src.common.market_data.api import MarketDataHistoryCacheTarget
 from src.common.market_data.api import MarketDataServiceResponseError
 from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
@@ -188,6 +190,7 @@ class StrategySpecService:
                     if updated is not None:
                         deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
+                await self._sync_history_cache_targets(deployment)
                 await self._ensure_market_data_subscriptions(
                     deployment,
                     collect_history_snapshot=False,
@@ -246,6 +249,7 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
+                await self._sync_history_cache_targets(projected)
                 await self._ensure_market_data_subscriptions(
                     projected,
                     raise_on_failure=True,
@@ -349,6 +353,101 @@ class StrategySpecService:
                 }
             )
         return bindings
+
+    def _build_history_cache_targets(
+        self,
+        bundle: StrategyPackageBundle,
+        deployment: Mapping[str, Any],
+    ) -> list[MarketDataHistoryCacheTarget]:
+        symbol_override = self._string_or_none(deployment.get("symbol_override"))
+        resolved_primary_symbol = self._resolve_deployment_symbol(bundle, symbol_override)
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        package_id = int(deployment.get("package_id") or 0)
+        version_id = int(deployment.get("version_id") or 0)
+        package_key = str(getattr(bundle.manifest, "package_key", "") or "").strip()
+        spec_hash = str(
+            bundle.normalized_spec.spec_hash
+            or bundle.release_metadata.spec_hash
+            or ""
+        ).strip()
+        targets: list[MarketDataHistoryCacheTarget] = []
+        seen: set[tuple[str, str]] = set()
+        for item in bundle.normalized_spec.data_subscription_spec.subscriptions:
+            if item.stream != "bars":
+                continue
+            symbol = str(resolved_primary_symbol or item.symbol or "").strip().upper()
+            timeframe = str(item.timeframe or "").strip()
+            if not symbol or not timeframe:
+                continue
+            key = (symbol, timeframe.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            metadata = dict(item.metadata or {})
+            metadata.update(
+                {
+                    "deploymentId": deployment_id,
+                    "packageId": package_id,
+                    "versionId": version_id,
+                    "packageKey": package_key,
+                    "specHash": spec_hash,
+                    "historyLookback": item.history_lookback,
+                }
+            )
+            targets.append(
+                MarketDataHistoryCacheTarget(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
+                    strategy_id=f"spec-deployment:{deployment_id}" if deployment_id else None,
+                    subscription_id=build_subscription_item_id(
+                        item.stream,
+                        symbol,
+                        item.timeframe,
+                    ),
+                    metadata=metadata,
+                )
+            )
+        return targets
+
+    async def _sync_history_cache_targets(
+        self,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle | None = None,
+        *,
+        clear: bool = False,
+    ) -> None:
+        if self._market_data_client is None:
+            return
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return
+        targets: list[MarketDataHistoryCacheTarget] = []
+        if not clear:
+            active_bundle = bundle or await self._get_version_bundle_or_raise(
+                int(deployment["version_id"])
+            )
+            targets = self._build_history_cache_targets(active_bundle, deployment)
+        request = MarketDataHistoryCacheSyncRequest(
+            owner_id=self._deployment_owner_id(deployment_id),
+            remove_missing=True,
+            targets=targets,
+        )
+        try:
+            await asyncio.wait_for(
+                self._market_data_client.sync_history_cache_targets(request),
+                timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            LOGGER.warning(
+                "Timed out syncing Strategy Spec history cache targets",
+                extra={"deployment_id": deployment_id, "target_count": len(targets)},
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to sync Strategy Spec history cache targets",
+                extra={"deployment_id": deployment_id, "target_count": len(targets)},
+            )
 
     def _build_runtime_state(
         self,
@@ -1449,6 +1548,7 @@ class StrategySpecService:
         subscription_bindings = list(deployment.get("subscription_bindings") or [])
         if not subscription_bindings:
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
+        await self._sync_history_cache_targets(deployment, bundle)
         runtime_state = dict(deployment.get("runtime_state") or {})
         last_ensured_at = self._parse_datetime(runtime_state.get("subscriptionsEnsuredAt"))
         if (
@@ -2959,9 +3059,12 @@ class StrategySpecService:
         return None if row is None else StrategySpecDeploymentSummary.model_validate(row)
 
     async def delete_deployment(self, deployment_id: int) -> None:
+        current = await self.repository.get_deployment(deployment_id)
         deleted = await self.repository.delete_deployment(deployment_id)
         if not deleted:
             raise KeyError("deployment not found")
+        if current is not None:
+            await self._sync_history_cache_targets(current, clear=True)
 
     async def update_deployment(
         self,
@@ -3051,7 +3154,10 @@ class StrategySpecService:
             },
         )
         if str(row.get("status") or "") == "running":
+            await self._sync_history_cache_targets(row, bundle)
             await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
+        elif str(current.get("status") or "") == "running":
+            await self._sync_history_cache_targets(row, clear=True)
         await self._publish_runtime_update(row, reason="deployment_updated")
         return StrategySpecDeploymentSummary.model_validate(row)
 
@@ -3411,6 +3517,7 @@ class StrategySpecService:
         bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
         await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
         subscription_bindings = self._build_subscription_bindings(bundle, row)
+        await self._sync_history_cache_targets(row, bundle)
         await self._start_market_data_subscriptions(
             deployment=row,
             subscription_bindings=subscription_bindings,
@@ -3473,6 +3580,7 @@ class StrategySpecService:
             deployment=row,
             subscription_bindings=list(row.get("subscription_bindings") or []),
         )
+        await self._sync_history_cache_targets(row, bundle, clear=True)
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
