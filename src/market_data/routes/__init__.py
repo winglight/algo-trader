@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from .market import router as market_router
 from .scanner import router as scanner_router
 from .subscription import router as subscription_router
+from .history_cache import router as history_cache_router
 from .system import router as system_router
 
 __all__ = ["include_routes"]
@@ -18,5 +19,5 @@ def include_routes(app: FastAPI) -> None:
     app.include_router(market_router)
     app.include_router(scanner_router)
     app.include_router(subscription_router)
+    app.include_router(history_cache_router)
     app.include_router(system_router)
-
