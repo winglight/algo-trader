@@ -735,6 +735,28 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
         }
     ]
 
+    class _HistoryCacheManager:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, object]] = []
+
+        async def read_bars(
+            self,
+            *,
+            symbol: str,
+            timeframe: str,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> list[dict[str, object]]:
+            self.calls.append(
+                {
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "start": start,
+                    "end": end,
+                }
+            )
+            return cached_items
+
     class _QueryService:
         async def fetch_range(
             self,
@@ -744,12 +766,18 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
             start: datetime | None = None,
             end: datetime | None = None,
         ) -> list[dict[str, object]]:
-            assert symbol == "MNQ"
-            assert timeframe == "bar_5m"
-            return cached_items
+            raise AssertionError("source=cache must read market history cache")
 
     provider = SimpleNamespace(cache_bars=AsyncMock())
-    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
+    history_cache_manager = _HistoryCacheManager()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                resources=SimpleNamespace(provider=provider),
+                history_cache_manager=history_cache_manager,
+            )
+        )
+    )
     schedule_backfill = AsyncMock()
     fetch_ib_bars = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=[]))
     supplement_latest = AsyncMock(return_value=[])
@@ -778,9 +806,17 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
     )
 
     assert payload["count"] == len(cached_items)
+    assert history_cache_manager.calls == [
+        {
+            "symbol": "MNQ",
+            "timeframe": "bar_5m",
+            "start": now - timedelta(minutes=30),
+            "end": now,
+        }
+    ]
     fetch_ib_bars.assert_not_awaited()
     supplement_latest.assert_not_awaited()
-    schedule_backfill.assert_awaited_once()
+    schedule_backfill.assert_not_awaited()
     provider.cache_bars.assert_not_awaited()
 
 

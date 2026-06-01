@@ -194,6 +194,29 @@ def _subscriber_source_present(
     return False
 
 
+def _record_source_present_for_streams(
+    record: "_SubscriptionRecord",
+    *,
+    target_source: str,
+    streams: FrozenSet[str],
+) -> bool:
+    if _subscriber_source_present(record.subscribers, target_source=target_source):
+        return True
+    stream_subscribers: list[Sequence[Mapping[str, Any]]] = []
+    if "dom" in streams:
+        stream_subscribers.append(record.dom_subscribers)
+    if "ticker" in streams:
+        stream_subscribers.append(record.ticker_subscribers)
+    if "latest_price" in streams:
+        stream_subscribers.append(record.latest_price_subscribers)
+    if "bar" in streams:
+        stream_subscribers.append(record.bar_subscribers)
+    return all(
+        _subscriber_source_present(subscribers, target_source=target_source)
+        for subscribers in stream_subscribers
+    )
+
+
 def _resolve_enable_flag(value: Any, default: bool) -> bool:
     if isinstance(value, bool):
         return value
@@ -799,9 +822,10 @@ class MarketDataSubscriptionBootstrapper:
             async with self._lock:
                 record = self._subscriptions.get(subscription_key)
                 if record is not None:
-                    source_already_present = _subscriber_source_present(
-                        record.subscribers,
+                    source_already_present = _record_source_present_for_streams(
+                        record,
                         target_source=normalized_source,
+                        streams=requested_streams,
                     )
                     increment_reference = not (
                         requested_streams.issubset(record.streams)
@@ -809,6 +833,21 @@ class MarketDataSubscriptionBootstrapper:
                     )
 
             if record is not None:
+                if not increment_reference:
+                    return SubscriptionEnsureResult(
+                        success=True,
+                        subscription_id=record.subscription_id,
+                        attempts=0,
+                        enabled_streams=record.streams,
+                        symbol_state=record.symbol_state,
+                        subscribers=list(record.subscribers),
+                        dom_subscribers=list(record.dom_subscribers),
+                        ticker_subscribers=list(record.ticker_subscribers),
+                        latest_price_subscribers=list(record.latest_price_subscribers),
+                        bar_subscribers=list(record.bar_subscribers),
+                        historical_bars=[],
+                    )
+
                 async def _restart() -> _T:
                     request = self._build_start_request(
                         subscription_id=record.subscription_id,

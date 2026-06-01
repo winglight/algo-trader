@@ -219,6 +219,43 @@ class HistoryCacheManager:
             return
         await self._write_bars(client, symbol=symbol, timeframe=timeframe, incoming=bars)
 
+    async def read_bars(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+        start: datetime | None = None,
+        end: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        client = await self._redis_client()
+        if client is None:
+            return []
+        key = redis_bar_key(symbol, timeframe)
+        payloads = await client.lrange(key, 0, -1)
+        start_utc = start.astimezone(UTC) if start and start.tzinfo else start.replace(tzinfo=UTC) if start else None
+        end_utc = end.astimezone(UTC) if end and end.tzinfo else end.replace(tzinfo=UTC) if end else None
+        bars: list[dict[str, Any]] = []
+        for payload in payloads or []:
+            try:
+                decoded = deserialize_message(payload)
+            except Exception:
+                continue
+            if not isinstance(decoded, Mapping):
+                continue
+            normalised = _normalise_bar(decoded, symbol=symbol)
+            if normalised is None:
+                continue
+            timestamp = _parse_timestamp(normalised.get("timestamp"))
+            if timestamp is None:
+                continue
+            if start_utc is not None and timestamp < start_utc:
+                continue
+            if end_utc is not None and timestamp > end_utc:
+                continue
+            bars.append(normalised)
+        bars.sort(key=lambda item: item["timestamp"])
+        return bars
+
     async def status(self) -> list[dict[str, Any]]:
         client = await self._redis_client()
         if client is None:

@@ -936,6 +936,36 @@ def _build_historical_response(
     }
 
 
+async def _load_history_cache_records(
+    request: Request,
+    *,
+    symbol: str,
+    timeframe: str,
+    start: datetime | None,
+    end: datetime | None,
+) -> list[dict[str, Any]]:
+    manager = getattr(request.app.state, "history_cache_manager", None)
+    if manager is None:
+        return []
+    read_bars = getattr(manager, "read_bars", None)
+    if read_bars is None:
+        return []
+    try:
+        records = await read_bars(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+        )
+    except Exception:
+        LOGGER.exception(
+            "Failed to read market history cache",
+            extra={"symbol": symbol, "timeframe": timeframe},
+        )
+        return []
+    return [dict(item) for item in records if isinstance(item, Mapping)]
+
+
 def _historical_backfill_task_key(
     symbol: str,
     timeframe: str,
@@ -1965,6 +1995,21 @@ async def get_historical(
                 end=end,
             )
         cache_only = source_value == "cache"
+        if cache_only:
+            items = await _load_history_cache_records(
+                request,
+                symbol=symbol,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+            )
+            return _build_historical_response(
+                symbol=symbol,
+                timeframe=timeframe_value,
+                items=items,
+                start=start,
+                end=end,
+            )
         try:
             items = await service.fetch_range(
                 symbol,

@@ -359,20 +359,27 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
         deployment: Mapping[str, Any],
     ) -> list[MarketDataHistoryCacheTarget]:
+        manifest = getattr(bundle, "manifest", None)
+        normalized_spec = getattr(bundle, "normalized_spec", None)
+        data_subscription_spec = getattr(normalized_spec, "data_subscription_spec", None)
+        subscriptions = getattr(data_subscription_spec, "subscriptions", None)
+        if manifest is None or normalized_spec is None or subscriptions is None:
+            return []
         symbol_override = self._string_or_none(deployment.get("symbol_override"))
         resolved_primary_symbol = self._resolve_deployment_symbol(bundle, symbol_override)
         deployment_id = int(deployment.get("deployment_id") or 0)
         package_id = int(deployment.get("package_id") or 0)
         version_id = int(deployment.get("version_id") or 0)
-        package_key = str(getattr(bundle.manifest, "package_key", "") or "").strip()
+        package_key = str(getattr(manifest, "package_key", "") or "").strip()
+        release_metadata = getattr(bundle, "release_metadata", None)
         spec_hash = str(
-            bundle.normalized_spec.spec_hash
-            or bundle.release_metadata.spec_hash
+            getattr(normalized_spec, "spec_hash", None)
+            or getattr(release_metadata, "spec_hash", None)
             or ""
         ).strip()
         targets: list[MarketDataHistoryCacheTarget] = []
         seen: set[tuple[str, str]] = set()
-        for item in bundle.normalized_spec.data_subscription_spec.subscriptions:
+        for item in subscriptions:
             if item.stream != "bars":
                 continue
             symbol = str(resolved_primary_symbol or item.symbol or "").strip().upper()
@@ -419,13 +426,19 @@ class StrategySpecService:
     ) -> None:
         if self._market_data_client is None:
             return
+        sync_targets = getattr(self._market_data_client, "sync_history_cache_targets", None)
+        if sync_targets is None:
+            return
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return
         targets: list[MarketDataHistoryCacheTarget] = []
         if not clear:
+            version_id = deployment.get("version_id")
+            if bundle is None and version_id is None:
+                return
             active_bundle = bundle or await self._get_version_bundle_or_raise(
-                int(deployment["version_id"])
+                int(version_id)
             )
             targets = self._build_history_cache_targets(active_bundle, deployment)
         request = MarketDataHistoryCacheSyncRequest(
@@ -435,12 +448,23 @@ class StrategySpecService:
         )
         try:
             await asyncio.wait_for(
-                self._market_data_client.sync_history_cache_targets(request),
+                sync_targets(request),
                 timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
             LOGGER.warning(
                 "Timed out syncing Strategy Spec history cache targets",
+                extra={"deployment_id": deployment_id, "target_count": len(targets)},
+            )
+        except MarketDataServiceResponseError as exc:
+            if exc.status_code == 404:
+                LOGGER.warning(
+                    "Market data history cache sync endpoint is unavailable",
+                    extra={"deployment_id": deployment_id, "target_count": len(targets)},
+                )
+                return
+            LOGGER.exception(
+                "Failed to sync Strategy Spec history cache targets",
                 extra={"deployment_id": deployment_id, "target_count": len(targets)},
             )
         except Exception:
@@ -648,112 +672,6 @@ class StrategySpecService:
                 "Failed to record recoverable runtime error for Strategy Spec deployment %s",
                 deployment_id,
             )
-
-    async def _record_market_bar_cache_wait(
-        self,
-        deployment: Mapping[str, Any],
-        *,
-        missing_inputs: list[dict[str, str | None]],
-    ) -> Mapping[str, Any]:
-        deployment_id = int(deployment["deployment_id"])
-        now = datetime.now(timezone.utc)
-        symbols = sorted(
-            {
-                str(item.get("symbol") or "").strip().upper()
-                for item in missing_inputs
-                if item.get("symbol")
-            }
-        )
-        timeframes = sorted(
-            {
-                str(item.get("timeframe") or "").strip()
-                for item in missing_inputs
-                if item.get("timeframe")
-            }
-        )
-        runtime_state = dict(deployment.get("runtime_state") or {})
-        runtime_state["lastRuntimePendingInput"] = {
-            "reason": "market_bar_cache_not_ready",
-            "symbols": symbols,
-            "timeframes": timeframes,
-            "recordedAt": now.isoformat(),
-        }
-        try:
-            updated = await self.repository.update_deployment_runtime(
-                deployment_id,
-                runtime_state=runtime_state,
-                heartbeat_at=now,
-            )
-            updated = updated or {**dict(deployment), "runtime_state": runtime_state}
-        except Exception:
-            LOGGER.exception(
-                "Failed to persist market bar cache wait state for Strategy Spec deployment %s",
-                deployment_id,
-            )
-            updated = {**dict(deployment), "runtime_state": runtime_state}
-        try:
-            await self.repository.record_event(
-                package_id=int(deployment["package_id"]),
-                version_id=int(deployment["version_id"]),
-                deployment_id=deployment_id,
-                run_id=deployment.get("run_id"),
-                event_scope="runtime",
-                event_type="runtime",
-                event_name="workflow.input_waiting",
-                trace_type="workflow_input",
-                trace_id=f"deployment:{deployment_id}:market-bar-cache-wait:{int(now.timestamp())}",
-                severity="warning",
-                payload=runtime_state["lastRuntimePendingInput"],
-                occurred_at=now.isoformat(),
-            )
-        except Exception:
-            LOGGER.exception(
-                "Failed to record market bar cache wait event for Strategy Spec deployment %s",
-                deployment_id,
-            )
-        return updated
-
-    @staticmethod
-    def _workflow_missing_market_bar_inputs(
-        workflow: StrategyStudioWorkflowDefinition,
-        workflow_inputs: Mapping[str, Any],
-    ) -> list[dict[str, str | None]]:
-        global_bars = workflow_inputs.get("bars")
-        has_global_bars = isinstance(global_bars, list) and bool(global_bars)
-        missing: list[dict[str, str | None]] = []
-        for node in list(getattr(workflow, "nodes", []) or []):
-            if not bool(getattr(node, "enabled", True)):
-                continue
-            node_type = str(getattr(node, "type", "") or "")
-            if node_type not in {"source.market_bars", "input.market_bars"}:
-                continue
-            node_id = str(getattr(node, "node_id", "") or "")
-            node_bars = workflow_inputs.get(node_id)
-            has_node_bars = isinstance(node_bars, list) and bool(node_bars)
-            node_config = getattr(node, "config", {})
-            config_bars = node_config.get("bars") if isinstance(node_config, Mapping) else None
-            has_config_bars = isinstance(config_bars, list) and bool(config_bars)
-            if has_global_bars or has_node_bars or has_config_bars:
-                continue
-            node_symbol = node_config.get("symbol") if isinstance(node_config, Mapping) else None
-            node_timeframe = node_config.get("timeframe") if isinstance(node_config, Mapping) else None
-            missing.append(
-                {
-                    "nodeId": node_id,
-                    "nodeType": node_type,
-                    "symbol": str(
-                        node_symbol
-                        or workflow.execution_profile.symbol
-                        or ""
-                    ).strip().upper() or None,
-                    "timeframe": str(
-                        node_timeframe
-                        or workflow.execution_profile.timeframe
-                        or ""
-                    ).strip() or None,
-                }
-            )
-        return missing
 
     async def _run_deployment_once(self, deployment_id: int) -> None:
         deployment = await self.repository.get_deployment(deployment_id)
@@ -1940,16 +1858,6 @@ class StrategySpecService:
             deployment=deployment,
             end_at=self._parse_utc_datetime(trigger_timestamp) if trigger_timestamp else None,
         )
-        missing_market_bar_inputs = self._workflow_missing_market_bar_inputs(
-            workflow,
-            workflow_inputs,
-        )
-        if missing_market_bar_inputs:
-            deployment = await self._record_market_bar_cache_wait(
-                deployment,
-                missing_inputs=missing_market_bar_inputs,
-            )
-            return deployment
         workflow_run = await workflow_engine.run(
             workflow,
             inputs=workflow_inputs,

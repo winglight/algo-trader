@@ -2072,6 +2072,7 @@ class _SubscriptionHandle:
                         sec_type=self.config.sec_type,
                     )
                     if paused:
+                        await self.service._publish_closed_market_price_snapshot(self)
                         LOGGER.info(
                             "Price stream paused outside market hours for %s (retry_in=%.1fs)",
                             self.config.subscription_id,
@@ -5478,11 +5479,13 @@ class MarketDataService:
             sec_type=snapshot_config.sec_type,
         )
         if paused:
-            placeholder = self._build_placeholder_snapshot(
-                snapshot_config,
-                kind="ticker",
-                reason="market_closed",
-            )
+            placeholder = await self._closed_market_price_snapshot(snapshot_config)
+            if placeholder is None:
+                placeholder = self._build_placeholder_snapshot(
+                    snapshot_config,
+                    kind="ticker",
+                    reason="market_closed",
+                )
             latest_price_placeholder = _build_latest_price_payload(
                 placeholder,
                 observed_at=datetime.now(UTC),
@@ -5662,6 +5665,83 @@ class MarketDataService:
         if not is_active:
             await self._store_passive_config(snapshot_config)
         return payload
+
+    async def _closed_market_price_snapshot(
+        self,
+        config: MarketDataSubscription,
+    ) -> dict[str, Any] | None:
+        async with self._state_lock:
+            ticker_payload = self._latest_ticker.get(config.subscription_id)
+            latest_price_payload = self._latest_price.get(config.subscription_id)
+        if isinstance(ticker_payload, Mapping):
+            cached = dict(ticker_payload)
+            price, _source = _derive_latest_price_from_ticker_payload(cached)
+            if price is not None:
+                cached["status"] = "ok"
+                cached["reason"] = "market_closed_cached"
+                return cached
+        if not isinstance(latest_price_payload, Mapping):
+            return None
+        price = latest_price_payload.get("price")
+        if not isinstance(price, (int, float)) or not math.isfinite(float(price)):
+            return None
+        timestamp = (
+            latest_price_payload.get("timestamp")
+            or latest_price_payload.get("observed_at")
+        )
+        return {
+            "subscription_id": config.subscription_id,
+            "symbol": config.symbol,
+            "sec_type": config.sec_type,
+            "exchange": config.exchange,
+            "currency": config.currency,
+            "local_symbol": config.local_symbol
+            or latest_price_payload.get("local_symbol")
+            or latest_price_payload.get("localSymbol"),
+            "contract_id": latest_price_payload.get("contract_id")
+            or latest_price_payload.get("con_id"),
+            "status": "ok",
+            "reason": "market_closed_cached",
+            "timestamp": timestamp,
+            "bid": latest_price_payload.get("bid"),
+            "ask": latest_price_payload.get("ask"),
+            "last": float(price),
+            "close": latest_price_payload.get("close"),
+            "bid_size": None,
+            "ask_size": None,
+            "last_size": None,
+            "mid_price": latest_price_payload.get("mid_price"),
+            "spread": latest_price_payload.get("spread"),
+            "open": latest_price_payload.get("open"),
+            "high": latest_price_payload.get("high"),
+            "low": latest_price_payload.get("low"),
+            "volume": latest_price_payload.get("volume"),
+        }
+
+    async def _publish_closed_market_price_snapshot(
+        self,
+        handle: _SubscriptionHandle,
+    ) -> bool:
+        payload = await self._closed_market_price_snapshot(handle.config)
+        if payload is None:
+            return False
+        latest_price_payload = _build_latest_price_payload(
+            payload,
+            observed_at=datetime.now(UTC),
+        )
+        async with self._state_lock:
+            self._latest_ticker[handle.config.subscription_id] = dict(payload)
+            self._latest_price[handle.config.subscription_id] = latest_price_payload
+        if handle.config.enable_ticker:
+            await self._publish(handle.config.ticker_channel_name(self.settings), payload)
+            await self._mark_stream_push(handle.config.subscription_id, "ticker")
+        if getattr(handle.config, "enable_latest_price", False):
+            await self._publish(
+                handle.config.latest_price_channel_name(self.settings),
+                latest_price_payload,
+            )
+            await self._mark_stream_push(handle.config.subscription_id, "latest_price")
+        return True
 
     def _build_placeholder_snapshot(
         self,
