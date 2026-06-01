@@ -565,6 +565,7 @@ async def _fetch_subscription_status(
     *,
     subscription_id: str,
     symbol: str,
+    include_historical: bool = True,
 ) -> SubscriptionStatus:
     snapshot = await _locate_snapshot(
         service, subscription_id=subscription_id, symbol=symbol
@@ -576,7 +577,11 @@ async def _fetch_subscription_status(
         )
     historical_bars = (
         await service.get_historical_bars(snapshot.config.subscription_id)
-        if snapshot.config.enable_bars and snapshot.config.subscription_id
+        if (
+            include_historical
+            and snapshot.config.enable_bars
+            and snapshot.config.subscription_id
+        )
         else None
     )
     return _snapshot_to_status(snapshot, historical_bars=historical_bars)
@@ -840,6 +845,7 @@ async def start_subscription(
             service,
             subscription_id=last_result.subscription_id,
             symbol=symbol_key,
+            include_historical=False,
         )
         status_payload.status = last_result.status
         return status_payload
@@ -1040,6 +1046,10 @@ async def stop_subscription(
 
 @router.get("/subscription", response_model=list[SubscriptionStatus])
 async def list_subscriptions(
+    include_historical: bool = Query(
+        True,
+        description="Include cached historical bars for bar subscriptions.",
+    ),
     service: MarketDataService = Depends(_get_service),
 ) -> list[SubscriptionStatus]:
     snapshots = await service.list_active()
@@ -1047,7 +1057,11 @@ async def list_subscriptions(
     for snapshot in snapshots:
         historical_bars = (
             await service.get_historical_bars(snapshot.config.subscription_id)
-            if snapshot.config.enable_bars and snapshot.config.subscription_id
+            if (
+                include_historical
+                and snapshot.config.enable_bars
+                and snapshot.config.subscription_id
+            )
             else None
         )
         states.append(_snapshot_to_status(snapshot, historical_bars=historical_bars))

@@ -16,10 +16,16 @@ from src.common.schemas import (
     StageGraphSpec,
     StrategySpecDocument,
     StrategySpecMetadata,
+    build_subscription_item_id,
 )
 from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.service import StrategyStudioService
+
+
+def test_subscription_item_id_uses_market_data_bar_format() -> None:
+    assert build_subscription_item_id("bars", "mnq", "5m") == "MNQ|bar_5m"
+    assert build_subscription_item_id("bars", "MNQ", "bar_5m") == "MNQ|bar_5m"
 
 
 def _spec(exit_engine_spec: dict) -> StrategySpecDocument:
@@ -28,7 +34,7 @@ def _spec(exit_engine_spec: dict) -> StrategySpecDocument:
         dataSubscriptionSpec=DataSubscriptionSpec(
             subscriptions=[
                 DataSubscriptionTargetSpec(
-                    subscriptionId="MNQ:bars:5m",
+                    subscriptionId="MNQ|bar_5m",
                     symbol="MNQ",
                     stream="bars",
                     timeframe="5m",

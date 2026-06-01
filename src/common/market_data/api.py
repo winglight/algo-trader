@@ -1569,9 +1569,17 @@ class MarketDataServiceClient:
                     _apply(cache_key)
         return result
 
-    async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
+    async def list_subscriptions(
+        self, *, include_historical: bool = True
+    ) -> list[MarketDataSubscriptionConfig]:
+        params = None
+        if not include_historical:
+            params = {"include_historical": "false"}
         response = await self._request(
-            "GET", "/market/subscription", expect_mapping=False
+            "GET",
+            "/market/subscription",
+            params=params,
+            expect_mapping=False,
         )
         if not isinstance(response, Sequence):
             raise MarketDataServiceResponseError(
@@ -1610,7 +1618,14 @@ class MarketDataServiceClient:
             entry.pop("streams", None)
             entry.pop("features", None)
             entry.pop("active_streams", None)
-            rebuilt_cache[config.symbol] = entry
+            config_subscription_id = self._select_first_non_empty(
+                [
+                    getattr(config, "subscription_id", None),
+                    getattr(config, "subscriptionId", None),
+                    config.symbol,
+                ]
+            )
+            rebuilt_cache[config_subscription_id or config.symbol] = entry
         self._subscription_cache = rebuilt_cache
         return configs
 

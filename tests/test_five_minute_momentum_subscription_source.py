@@ -77,7 +77,7 @@ def test_stage_graph_spec_strategy_uses_spec_subscriptions_directly() -> None:
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:5m",
+                            "subscriptionId": "MNQ|bar_5m",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "5m",
@@ -124,7 +124,7 @@ async def test_stage_graph_spec_strategy_infers_futures_contract_metadata() -> N
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:5m",
+                            "subscriptionId": "MNQ|bar_5m",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "5m",
@@ -193,7 +193,7 @@ async def test_stage_graph_spec_strategy_accepts_nested_signal_output() -> None:
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:5m",
+                            "subscriptionId": "MNQ|bar_5m",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "5m",
@@ -261,7 +261,7 @@ async def test_stage_graph_spec_strategy_ignores_historical_only_signal_output()
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:5m",
+                            "subscriptionId": "MNQ|bar_5m",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "5m",
@@ -319,7 +319,7 @@ async def test_stage_graph_spec_strategy_dedupes_same_closed_bar_runs() -> None:
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:5m",
+                            "subscriptionId": "MNQ|bar_5m",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "5m",
@@ -425,7 +425,7 @@ async def test_stage_graph_spec_strategy_runs_without_prefilled_local_bars() -> 
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:1h",
+                            "subscriptionId": "MNQ|bar_1h",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "1h",
@@ -487,7 +487,7 @@ async def test_stage_graph_spec_strategy_does_not_inline_cached_bars_into_market
                 "dataSubscriptionSpec": {
                     "subscriptions": [
                         {
-                            "subscriptionId": "MNQ:bars:5m",
+                            "subscriptionId": "MNQ|bar_5m",
                             "symbol": "MNQ",
                             "stream": "bars",
                             "timeframe": "5m",

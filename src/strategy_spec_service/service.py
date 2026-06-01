@@ -105,7 +105,8 @@ _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
-_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 1.5
+_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 0.35
+_MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS = 60.0
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
@@ -147,6 +148,7 @@ class StrategySpecService:
         self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
         self._require_bundle_signature = bool(require_bundle_signature)
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
+        self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._task_lock = asyncio.Lock()
 
     @property
@@ -157,8 +159,12 @@ class StrategySpecService:
 
     async def shutdown(self) -> None:
         async with self._task_lock:
-            tasks = list(self._deployment_tasks.values())
+            tasks = [
+                *self._deployment_tasks.values(),
+                *self._subscription_recovery_tasks.values(),
+            ]
             self._deployment_tasks.clear()
+            self._subscription_recovery_tasks.clear()
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -181,7 +187,10 @@ class StrategySpecService:
                     if updated is not None:
                         deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
-                await self._ensure_market_data_subscriptions(deployment)
+                await self._ensure_market_data_subscriptions(
+                    deployment,
+                    collect_history_snapshot=False,
+                )
                 await self._ensure_runtime_task(deployment_id)
             except asyncio.CancelledError:
                 raise
@@ -224,7 +233,7 @@ class StrategySpecService:
     async def synchronize_running_market_data_subscriptions(self) -> bool:
         if self._market_data_client is None:
             return True
-        running_deployments: list[dict[str, Any]] = []
+        synced = True
         for deployment in await self.repository.list_deployments():
             if str(deployment.get("status") or "").strip().lower() != "running":
                 continue
@@ -236,28 +245,20 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
-                ensured = await self._ensure_market_data_subscriptions(projected)
-                running_deployments.append(ensured)
+                await self._ensure_market_data_subscriptions(
+                    projected,
+                    raise_on_failure=True,
+                    collect_history_snapshot=False,
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:
+                synced = False
                 LOGGER.exception(
                     "Failed to synchronize market-data subscriptions for Strategy Spec deployment %s",
                     deployment_id,
                 )
-                running_deployments.append(dict(deployment))
-        if not running_deployments:
-            return True
-        snapshots = await self._load_market_data_subscription_snapshots()
-        if not snapshots:
-            return False
-        return all(
-            self._deployment_market_data_subscriptions_present(
-                deployment,
-                snapshots=snapshots,
-            )
-            for deployment in running_deployments
-        )
+        return synced
 
     @classmethod
     def _should_resume_deployment(cls, deployment: Mapping[str, Any]) -> bool:
@@ -548,12 +549,57 @@ class StrategySpecService:
                 deployment_id,
             )
 
+    @staticmethod
+    def _workflow_missing_market_bar_inputs(
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_inputs: Mapping[str, Any],
+    ) -> list[dict[str, str | None]]:
+        global_bars = workflow_inputs.get("bars")
+        has_global_bars = isinstance(global_bars, list) and bool(global_bars)
+        missing: list[dict[str, str | None]] = []
+        for node in list(getattr(workflow, "nodes", []) or []):
+            if not bool(getattr(node, "enabled", True)):
+                continue
+            node_type = str(getattr(node, "type", "") or "")
+            if node_type not in {"source.market_bars", "input.market_bars"}:
+                continue
+            node_id = str(getattr(node, "node_id", "") or "")
+            node_bars = workflow_inputs.get(node_id)
+            has_node_bars = isinstance(node_bars, list) and bool(node_bars)
+            node_config = getattr(node, "config", {})
+            config_bars = node_config.get("bars") if isinstance(node_config, Mapping) else None
+            has_config_bars = isinstance(config_bars, list) and bool(config_bars)
+            if has_global_bars or has_node_bars or has_config_bars:
+                continue
+            node_symbol = node_config.get("symbol") if isinstance(node_config, Mapping) else None
+            node_timeframe = node_config.get("timeframe") if isinstance(node_config, Mapping) else None
+            missing.append(
+                {
+                    "nodeId": node_id,
+                    "nodeType": node_type,
+                    "symbol": str(
+                        node_symbol
+                        or workflow.execution_profile.symbol
+                        or ""
+                    ).strip().upper() or None,
+                    "timeframe": str(
+                        node_timeframe
+                        or workflow.execution_profile.timeframe
+                        or ""
+                    ).strip() or None,
+                }
+            )
+        return missing
+
     async def _run_deployment_once(self, deployment_id: int) -> None:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             return
         deployment = await self._ensure_runtime_projection(deployment)
-        deployment = await self._ensure_market_data_subscriptions(deployment)
+        deployment = await self._ensure_market_data_subscriptions(
+            deployment,
+            collect_history_snapshot=False,
+        )
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         pending_triggers = await self._resolve_pending_bar_triggers(
             deployment=deployment,
@@ -1066,6 +1112,8 @@ class StrategySpecService:
         *,
         deployment: dict[str, Any],
         subscription_bindings: list[dict[str, Any]],
+        raise_on_failure: bool = False,
+        collect_history_snapshot: bool = True,
     ) -> dict[str, Any]:
         if self._market_data_client is None:
             return deployment
@@ -1078,6 +1126,7 @@ class StrategySpecService:
         event_occurred_at = datetime.now(timezone.utc).isoformat()
         normalized_bindings = [dict(item) for item in subscription_bindings]
         updated_ids: dict[str, str] = {}
+        failures: list[str] = []
         for binding in normalized_bindings:
             stream = str(binding.get("stream") or "").strip().lower()
             symbol = str(binding.get("symbol") or "").strip().upper()
@@ -1143,7 +1192,7 @@ class StrategySpecService:
                     },
                     occurred_at=event_occurred_at,
                 )
-                if stream == "bars":
+                if stream == "bars" and collect_history_snapshot:
                     historical_bars = list(response.historical_bars or [])
                     requested_lookback = str(binding.get("historyLookback") or "").strip() or None
                     first_bar_at = None
@@ -1188,6 +1237,7 @@ class StrategySpecService:
                         occurred_at=event_occurred_at,
                     )
             except Exception as exc:
+                failures.append(f"{requested_subscription_id}: {exc}")
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -1210,34 +1260,60 @@ class StrategySpecService:
                     },
                     occurred_at=event_occurred_at,
                 )
+        updated_deployment = deployment
         if started_any or updated_ids:
             runtime_state = dict(deployment.get("runtime_state") or {})
-            runtime_state["subscriptionsStartedAt"] = datetime.now(timezone.utc).isoformat()
+            ensured_at = datetime.now(timezone.utc).isoformat()
+            runtime_state["subscriptionsStartedAt"] = ensured_at
+            runtime_state["subscriptionsEnsuredAt"] = ensured_at
             runtime_state["subscriptionOwnerId"] = owner_id
             runtime_state["subscriptionSource"] = _MARKET_DATA_SUBSCRIPTION_SOURCE
-            deployment = {
+            updated_deployment = {
                 **deployment,
                 "runtime_state": runtime_state,
                 "subscription_bindings": normalized_bindings,
             }
-            return await self._persist_subscription_binding_updates(
-                deployment,
+            updated_deployment = await self._persist_subscription_binding_updates(
+                updated_deployment,
                 normalized_bindings,
                 id_aliases=updated_ids,
             )
-        return deployment
+        if failures and raise_on_failure:
+            raise MarketDataServiceUnavailable(
+                "Failed to start Strategy Spec market-data subscriptions: "
+                + "; ".join(failures)
+            )
+        return updated_deployment
 
     async def _ensure_market_data_subscriptions(
         self,
         deployment: dict[str, Any],
+        *,
+        raise_on_failure: bool = False,
+        collect_history_snapshot: bool = True,
+        force: bool = False,
     ) -> dict[str, Any]:
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
         subscription_bindings = list(deployment.get("subscription_bindings") or [])
         if not subscription_bindings:
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        last_ensured_at = self._parse_datetime(runtime_state.get("subscriptionsEnsuredAt"))
+        if (
+            not force
+            and
+            not raise_on_failure
+            and last_ensured_at is not None
+            and (
+                datetime.now(timezone.utc) - last_ensured_at
+            ).total_seconds() < _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS
+        ):
+            return deployment
         return await self._start_market_data_subscriptions(
             deployment=deployment,
             subscription_bindings=subscription_bindings,
+            raise_on_failure=raise_on_failure,
+            collect_history_snapshot=collect_history_snapshot,
         )
 
     async def _stop_market_data_subscriptions(
@@ -1603,6 +1679,37 @@ class StrategySpecService:
             workflow=workflow,
             deployment=deployment,
         )
+        missing_market_bar_inputs = self._workflow_missing_market_bar_inputs(
+            workflow,
+            workflow_inputs,
+        )
+        if missing_market_bar_inputs:
+            deployment_id = int(deployment["deployment_id"])
+            self._queue_market_data_subscription_recovery(deployment_id)
+            symbols = sorted(
+                {
+                    str(item.get("symbol") or "").strip().upper()
+                    for item in missing_market_bar_inputs
+                    if item.get("symbol")
+                }
+            )
+            timeframes = sorted(
+                {
+                    str(item.get("timeframe") or "").strip()
+                    for item in missing_market_bar_inputs
+                    if item.get("timeframe")
+                }
+            )
+            await self._record_recoverable_runtime_error(
+                deployment,
+                MarketDataServiceUnavailable(
+                    "Market bars cache is not ready for workflow execution; "
+                    f"waiting for market-data subscription recovery "
+                    f"(symbols={','.join(symbols) or 'unknown'}, "
+                    f"timeframes={','.join(timeframes) or 'unknown'})"
+                ),
+            )
+            return deployment
         workflow_run = await workflow_engine.run(
             workflow,
             inputs=workflow_inputs,
@@ -1633,7 +1740,7 @@ class StrategySpecService:
             severity="info" if workflow_run.status == "completed" else "error",
             payload=evaluation_payload,
         )
-        if workflow_run.status == "completed" and trigger is not None:
+        if trigger is not None:
             deployment = await self._record_processed_bar_trigger(deployment, trigger)
         if workflow_run.status != "completed" or not isinstance(workflow_run.output, Mapping):
             return deployment
@@ -3339,11 +3446,17 @@ class StrategySpecService:
             return {}
         try:
             subscriptions = await asyncio.wait_for(
-                self._market_data_client.list_subscriptions(),
+                self._market_data_client.list_subscriptions(include_historical=False),
                 timeout=_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS,
             )
+        except (asyncio.TimeoutError, MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+            LOGGER.warning(
+                "Unable to load market-data subscription snapshots: %s",
+                exc,
+            )
+            return {}
         except Exception:
-            LOGGER.exception("Failed to load market-data subscription snapshots")
+            LOGGER.exception("Unexpected failure loading market-data subscription snapshots")
             return {}
         snapshots: dict[str, dict[str, Any]] = {}
         for item in subscriptions:
@@ -3396,8 +3509,8 @@ class StrategySpecService:
         subscription_id = str(binding.get("subscriptionId") or "").strip() or "unknown"
         if snapshot is None:
             return (
-                f"market-data 中未找到当前订阅 {subscription_id}。可先重启该 deployment；"
-                "若仍缺失，再检查 market-data 服务是否已丢失该订阅。"
+                f"market-data 中未找到当前订阅 {subscription_id}，系统已触发自动恢复；"
+                "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
             )
         if stream != "bars":
             return None
@@ -3538,6 +3651,72 @@ class StrategySpecService:
             )
         return summaries
 
+    def _trigger_missing_market_data_subscription_recovery(
+        self,
+        deployment: dict[str, Any],
+        *,
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> bool:
+        if self._market_data_client is None:
+            return False
+        if str(deployment.get("status") or "").strip().lower() != "running":
+            return False
+        if self._deployment_market_data_subscriptions_present(
+            deployment,
+            snapshots=snapshots,
+        ):
+            return False
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return False
+        return self._queue_market_data_subscription_recovery(deployment_id)
+
+    def _queue_market_data_subscription_recovery(self, deployment_id: int) -> bool:
+        if self._market_data_client is None:
+            return False
+        if deployment_id <= 0:
+            return False
+        existing = self._subscription_recovery_tasks.get(deployment_id)
+        if existing is not None and not existing.done():
+            return True
+        LOGGER.warning(
+            "Queueing recovery for missing Strategy Spec market-data subscriptions for deployment %s",
+            deployment_id,
+        )
+        task = asyncio.create_task(
+            self._recover_missing_market_data_subscriptions(deployment_id),
+            name=f"strategy-spec-subscription-recovery-{deployment_id}",
+        )
+        self._subscription_recovery_tasks[deployment_id] = task
+
+        def _forget_completed_subscription_recovery(completed: asyncio.Task[None]) -> None:
+            if self._subscription_recovery_tasks.get(deployment_id) is completed:
+                self._subscription_recovery_tasks.pop(deployment_id, None)
+
+        task.add_done_callback(_forget_completed_subscription_recovery)
+        return True
+
+    async def _recover_missing_market_data_subscriptions(self, deployment_id: int) -> None:
+        try:
+            deployment = await self.repository.get_deployment(deployment_id)
+            if deployment is None:
+                return
+            if str(deployment.get("status") or "").strip().lower() != "running":
+                return
+            await self._ensure_market_data_subscriptions(
+                deployment,
+                raise_on_failure=True,
+                collect_history_snapshot=False,
+                force=True,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception(
+                "Failed to recover missing Strategy Spec market-data subscriptions for deployment %s",
+                deployment_id,
+            )
+
     async def get_runtime_log_groups(
         self,
         deployment_id: int,
@@ -3548,19 +3727,14 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError(deployment_id)
-        if str(deployment["status"]) == "running":
-            deployment = await self._ensure_runtime_projection(
-                deployment,
-                project_events=False,
-            )
-            await self._project_order_events(
-                deployment=deployment,
-                run_id=str(deployment.get("run_id") or f"spec-deployment-{deployment_id}"),
-            )
         subscription_snapshots = (
             await self._load_market_data_subscription_snapshots()
             if str(deployment.get("status") or "") == "running"
             else {}
+        )
+        self._trigger_missing_market_data_subscription_recovery(
+            deployment,
+            snapshots=subscription_snapshots,
         )
 
         group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
@@ -3827,11 +4001,6 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError("deployment not found")
-        if str(deployment["status"]) == "running":
-            deployment = await self._ensure_runtime_projection(
-                deployment,
-                project_events=False,
-            )
         return await self._build_performance_detail(
             scope="deployment",
             deployment=deployment,
