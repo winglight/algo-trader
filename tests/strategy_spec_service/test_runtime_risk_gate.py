@@ -659,12 +659,24 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
-    market_data_client = _FakeMarketDataClient(
-        {"MNQ|bar_5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:05:00+00:00",
+                    "time": "2026-05-19T01:05:00+00:00",
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                }
+            ]
+        }
     )
     service = StrategySpecService(
         repository=repository,
-        market_data_client=market_data_client,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
     )
 
     async def _ensure_runtime_projection(current: dict):
@@ -698,8 +710,16 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
     assert workflow_runs[0]["timeframe"] == "5m"
     assert workflow_runs[0]["eventTimestamp"] == "2026-05-19T01:05:00+00:00"
 
-    market_data_client.latest_by_subscription["MNQ|bar_5m"] = datetime(
-        2026, 5, 19, 1, 10, tzinfo=timezone.utc
+    redis_manager.client.lists[history_cache_bar_key("MNQ", "bar_5m")].append(
+        {
+            "timestamp": "2026-05-19T01:10:00+00:00",
+            "time": "2026-05-19T01:10:00+00:00",
+            "open": 1,
+            "high": 1,
+            "low": 1,
+            "close": 1,
+            "volume": 1,
+        }
     )
     await service._run_deployment_once(3)
 
@@ -711,9 +731,9 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
 
 @pytest.mark.asyncio
-async def test_runtime_loop_force_refreshes_stale_latest_bar_after_interval() -> None:
+async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() -> None:
     processed_at = datetime.now(timezone.utc) - timedelta(minutes=10)
-    refreshed_at = datetime.now(timezone.utc).replace(microsecond=0)
+    cached_at = datetime.now(timezone.utc).replace(microsecond=0)
     deployment = {
         "deployment_id": 35,
         "package_id": 3,
@@ -742,13 +762,24 @@ async def test_runtime_loop_force_refreshes_stale_latest_bar_after_interval() ->
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
-    market_data_client = _RefreshingLatestBarMarketDataClient(
-        {"MNQ|bar_5m": processed_at},
-        {"MNQ|bar_5m": refreshed_at},
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": cached_at.isoformat(),
+                    "time": cached_at.isoformat(),
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                }
+            ]
+        }
     )
     service = StrategySpecService(
         repository=repository,
-        market_data_client=market_data_client,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
     )
 
     async def _ensure_runtime_projection(current: dict):
@@ -777,10 +808,9 @@ async def test_runtime_loop_force_refreshes_stale_latest_bar_after_interval() ->
 
     await service._run_deployment_once(35)
 
-    assert market_data_client.force_refresh_calls == [("MNQ", "MNQ|bar_5m")]
-    assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m", "eventTimestamp": refreshed_at.isoformat()}]
+    assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m", "eventTimestamp": cached_at.isoformat()}]
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
-        "MNQ|bar_5m": refreshed_at.isoformat()
+        "MNQ|bar_5m": cached_at.isoformat()
     }
 
 
@@ -810,12 +840,24 @@ async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
-    market_data_client = _FakeMarketDataClient(
-        {"MNQ|bar_5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:05:00+00:00",
+                    "time": "2026-05-19T01:05:00+00:00",
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                }
+            ]
+        }
     )
     service = StrategySpecService(
         repository=repository,
-        market_data_client=market_data_client,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
     )
 
     async def _ensure_runtime_projection(current: dict):
@@ -877,12 +919,24 @@ async def test_runtime_loop_executes_when_market_bar_cache_is_not_preloaded() ->
         ],
     }
     repository = _RuntimeTriggerRepository(deployment)
-    market_data_client = _FakeMarketDataClient(
-        {"MNQ|bar_5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+    redis_manager = _FakeRedisManager(
+        {
+            history_cache_bar_key("MNQ", "bar_5m"): [
+                {
+                    "timestamp": "2026-05-19T01:05:00+00:00",
+                    "time": "2026-05-19T01:05:00+00:00",
+                    "open": 1,
+                    "high": 1,
+                    "low": 1,
+                    "close": 1,
+                    "volume": 1,
+                }
+            ]
+        }
     )
     service = StrategySpecService(
         repository=repository,
-        market_data_client=market_data_client,
+        redis_manager=redis_manager,  # type: ignore[arg-type]
     )
     queued_recoveries: list[int] = []
     workflow_runs: list[dict] = []

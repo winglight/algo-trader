@@ -3532,6 +3532,8 @@ class RiskService:
             symbol = self._normalize_symbol(rule.symbol)
             if not symbol:
                 continue
+            price_key = (symbol, None)
+            targets.setdefault(price_key, set()).add(rule.id)
             timeframe = None
             target_timeframe = self._rule_atr_timeframe(rule)
             if target_timeframe is not None:

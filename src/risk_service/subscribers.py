@@ -62,14 +62,20 @@ class RiskDataMonitor:
             self._settings.market_data_channel_prefix,
             self._settings.market_data_bar_channel,
         )
+        if bar_channel and not any(char in bar_channel for char in ("*", "?")) and not bar_channel.endswith("-*"):
+            bar_channel = f"{bar_channel}-*"
+        LOGGER.info(
+            "Starting risk data monitor subscriptions | latest_price_channel=%s bar_channel=%s positions_channel=%s",
+            latest_price_channel or "",
+            bar_channel or "",
+            positions_channel or "",
+        )
         if latest_price_channel:
             self._tasks.append(
                 asyncio.create_task(
                     self._consume_prices(latest_price_channel), name="risk-price-subscriber"
                 )
             )
-        if bar_channel and not any(char in bar_channel for char in ("*", "?")) and not bar_channel.endswith("-*"):
-            bar_channel = f"{bar_channel}-*"
         if bar_channel:
             self._tasks.append(
                 asyncio.create_task(

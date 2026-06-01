@@ -1,8 +1,11 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+import asyncio
 
 import pytest
 
 from src.risk_service.config import RiskServiceSettings
+from src.risk_service.application import _resolve_market_data_redis_channel
 from src.risk_service.service import RiskService
 from src.risk_service.state import PositionState, PriceState, RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor, _price_matches_position
@@ -79,3 +82,59 @@ async def test_risk_monitor_skips_closed_market_position_without_live_price() ->
     await monitor._evaluate_position(position, None)
 
     assert evaluated == []
+
+
+def test_risk_market_data_channel_resolution_prefers_latest_price_pattern() -> None:
+    config = SimpleNamespace(
+        redis=SimpleNamespace(
+            channels={"latest_price": "market.price.latest"},
+            channel_patterns={"latest_price": "market.price.latest-*"},
+        )
+    )
+
+    assert (
+        _resolve_market_data_redis_channel(
+            config,
+            "latest_price",
+            "fallback.latest",
+            prefer_pattern=True,
+        )
+        == "market.price.latest-*"
+    )
+
+
+@pytest.mark.asyncio
+async def test_risk_monitor_subscribes_latest_price_pattern_channel() -> None:
+    settings = RiskServiceSettings(
+        market_data_latest_price_channel="market.price.latest-*",
+        market_data_bar_channel="",
+        account_positions_channel="",
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    pubsub = _RecordingPubSub()
+    monitor = RiskDataMonitor(settings, service, pubsub=pubsub, state_store=store)  # type: ignore[arg-type]
+
+    await monitor.start()
+    await asyncio.sleep(0)
+    await monitor.stop()
+
+    assert pubsub.channels == ["market.price.latest-*"]
+
+
+class _RecordingPubSub:
+    def __init__(self) -> None:
+        self.channels: list[str] = []
+
+    async def listen(self, channel: str):
+        self.channels.append(channel)
+        return _NeverListener()
+
+
+class _NeverListener:
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        await asyncio.sleep(3600)
+        raise StopAsyncIteration

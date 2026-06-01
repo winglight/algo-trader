@@ -930,12 +930,6 @@ class StrategySpecService:
         ]
         if not bar_bindings:
             return None
-        if self._market_data_client is None:
-            LOGGER.warning(
-                "Skipping strategy spec runtime evaluation because market data client is unavailable",
-                extra={"deployment_id": deployment.get("deployment_id")},
-            )
-            return []
         runtime_state = dict(deployment.get("runtime_state") or {})
         processed_timestamps = dict(runtime_state.get("lastProcessedBarTimestamps") or {})
         bootstrap_evaluated_at = self._parse_utc_datetime(runtime_state.get("bootstrapEvaluatedAt"))
@@ -949,28 +943,21 @@ class StrategySpecService:
             market_data_subscription_id = (
                 self._canonical_market_data_subscription_id(binding) or subscription_id
             )
-            try:
-                latest_bar = await self._market_data_client.fetch_latest_bar(
-                    symbol,
-                    subscription_id=market_data_subscription_id,
-                    force_refresh=False,
-                )
-            except MarketDataServiceResponseError as exc:
-                if exc.status_code == 404:
-                    LOGGER.info(
-                        "Skipping strategy spec trigger because no latest bar is available yet",
-                        extra={
-                            "deployment_id": deployment.get("deployment_id"),
-                            "subscription_id": subscription_id,
-                            "market_data_subscription_id": market_data_subscription_id,
-                            "symbol": symbol,
-                            "timeframe": binding.get("timeframe"),
-                        },
-                    )
-                    continue
-                raise
-            latest_at = latest_bar.timestamp
+            latest_at = await self._load_latest_cached_bar_timestamp(
+                symbol=symbol,
+                timeframe=str(binding.get("timeframe") or ""),
+            )
             if latest_at is None:
+                LOGGER.info(
+                    "Skipping strategy spec trigger because no cached latest bar is available yet",
+                    extra={
+                        "deployment_id": deployment.get("deployment_id"),
+                        "subscription_id": subscription_id,
+                        "market_data_subscription_id": market_data_subscription_id,
+                        "symbol": symbol,
+                        "timeframe": binding.get("timeframe"),
+                    },
+                )
                 continue
             resolved_latest_bar = True
             latest_at = (
@@ -979,26 +966,6 @@ class StrategySpecService:
                 else latest_at.astimezone(timezone.utc)
             )
             processed_at = self._parse_utc_datetime(processed_timestamps.get(subscription_id))
-            interval_delta = self._timeframe_interval_delta(str(binding.get("timeframe") or ""))
-            if (
-                processed_at is not None
-                and latest_at <= processed_at
-                and interval_delta is not None
-                and datetime.now(timezone.utc) - processed_at >= interval_delta
-            ):
-                latest_bar = await self._market_data_client.fetch_latest_bar(
-                    symbol,
-                    subscription_id=market_data_subscription_id,
-                    force_refresh=True,
-                )
-                if latest_bar.timestamp is not None:
-                    refreshed_latest_at = (
-                        latest_bar.timestamp.replace(tzinfo=timezone.utc)
-                        if latest_bar.timestamp.tzinfo is None
-                        else latest_bar.timestamp.astimezone(timezone.utc)
-                    )
-                    if refreshed_latest_at > latest_at:
-                        latest_at = refreshed_latest_at
             if processed_at is not None and latest_at <= processed_at:
                 continue
             pending.append(
@@ -1018,6 +985,21 @@ class StrategySpecService:
         if not pending and not resolved_latest_bar and not processed_timestamps and bootstrap_evaluated_at is None:
             return None
         return pending
+
+    async def _load_latest_cached_bar_timestamp(
+        self,
+        *,
+        symbol: str,
+        timeframe: str,
+    ) -> datetime | None:
+        bars = await self._history_bar_cache.read_bars(
+            symbol=symbol,
+            timeframe=timeframe,
+            limit=1,
+        )
+        if not bars:
+            return None
+        return self._parse_utc_datetime(bars[-1].get("timestamp") or bars[-1].get("time"))
 
     async def _record_processed_bar_trigger(
         self,
