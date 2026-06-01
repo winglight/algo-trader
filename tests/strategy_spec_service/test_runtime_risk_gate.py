@@ -108,9 +108,18 @@ class _ResumeRepository(_FakeRepository):
     def __init__(self, deployments: list[dict]) -> None:
         super().__init__()
         self.deployments = deployments
+        self.status_updates: list[tuple[int, str]] = []
 
     async def list_deployments(self):
         return list(self.deployments)
+
+    async def update_deployment_status(self, deployment_id: int, *, status: str):
+        self.status_updates.append((deployment_id, status))
+        for deployment in self.deployments:
+            if int(deployment["deployment_id"]) == int(deployment_id):
+                deployment["status"] = status
+                return deployment
+        return None
 
 
 class _FakeMarketDataClient:
@@ -622,6 +631,86 @@ async def test_resume_running_deployments_continues_after_single_failure() -> No
     await service.resume_running_deployments()
 
     assert resumed == [8, 800]
+
+
+@pytest.mark.asyncio
+async def test_resume_running_deployments_recovers_active_error_deployments() -> None:
+    repository = _ResumeRepository(
+        [
+            {
+                "deployment_id": 11,
+                "status": "error",
+                "started_at": "2026-05-29T20:00:00+00:00",
+                "stopped_at": None,
+                "runtime_state": {"status": "running"},
+            },
+            {
+                "deployment_id": 12,
+                "status": "error",
+                "started_at": "2026-05-29T20:00:00+00:00",
+                "stopped_at": "2026-05-29T20:05:00+00:00",
+                "runtime_state": {"status": "stopped"},
+            },
+        ]
+    )
+    service = StrategySpecService(repository=repository)
+    resumed: list[int] = []
+
+    async def _ensure_runtime_projection(deployment: dict):
+        resumed.append(int(deployment["deployment_id"]))
+        return deployment
+
+    async def _ensure_market_data_subscriptions(deployment: dict):
+        resumed.append(int(deployment["deployment_id"]) * 10)
+        return deployment
+
+    async def _ensure_runtime_task(deployment_id: int):
+        resumed.append(deployment_id * 100)
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+
+    await service.resume_running_deployments()
+
+    assert repository.status_updates == [(11, "running")]
+    assert resumed == [11, 110, 1100]
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_keeps_running_deployment_on_market_data_error() -> None:
+    deployment = {
+        "deployment_id": 21,
+        "package_id": 2,
+        "version_id": 3,
+        "status": "running",
+        "run_id": "spec-deployment-21",
+        "runtime_state": {"status": "running"},
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+    service._runtime_heartbeat_interval_seconds = 0.01
+
+    calls = 0
+
+    async def _run_deployment_once(_deployment_id: int):
+        nonlocal calls
+        calls += 1
+        deployment["status"] = "stopped"
+        raise MarketDataServiceResponseError(503, "market closed (reason=market_closed)")
+
+    service._run_deployment_once = _run_deployment_once  # type: ignore[method-assign]
+
+    await service._run_deployment_loop(21)
+
+    assert calls == 1
+    assert deployment["runtime_state"]["lastRuntimeRecoverableError"]["message"] == (
+        "market closed (reason=market_closed) (status=503)"
+    )
+    assert any(
+        event["event_name"] == "strategy_spec.runtime.recoverable_error"
+        for event in repository.events
+    )
 
 
 @pytest.mark.asyncio
