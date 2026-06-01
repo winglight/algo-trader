@@ -798,7 +798,6 @@ class StrategyStudioWorkflowListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     items: list[StrategyStudioWorkflowSummary]
-    selected_workflow_id: str | None = Field(default=None, alias="selectedWorkflowId")
 
 
 class StrategyStudioWorkflowDetailResponse(BaseModel):

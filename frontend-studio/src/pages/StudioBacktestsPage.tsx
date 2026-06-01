@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 import {
@@ -85,6 +85,13 @@ const formatAxisTime = (value?: string | number | null): string => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+};
+
+const formatAxisDate = (value?: string | number | null): string => {
+  if (value == null) return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 };
 
 const formatRange = (start?: string | null, end?: string | null): string | null => {
@@ -196,6 +203,17 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
 function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string, unknown>>; color?: string }) {
   const [zoom, setZoom] = useState(8);
   const [scrollLeft, setScrollLeft] = useState(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState(980);
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return undefined;
+    const update = () => setViewportWidth(Math.max(320, node.clientWidth));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const values = points
     .map((item, index) => ({ index, y: asNumber(item.value), label: String(item.time ?? item.timestamp ?? '') }))
     .filter((item) => Number.isFinite(item.y));
@@ -209,7 +227,7 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
   const topPad = 20;
   const width = Math.max(900, values.length * zoom + leftPad + rightPad);
   const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / zoom) - 2);
-  const visibleEnd = Math.min(values.length - 1, Math.ceil((scrollLeft + 980) / zoom) + 2);
+  const visibleEnd = Math.min(values.length - 1, Math.ceil((scrollLeft + viewportWidth) / zoom) + 2);
   const visibleValues = values.slice(visibleStart, visibleEnd + 1);
   const rawMin = Math.min(...visibleValues.map((item) => item.y));
   const rawMax = Math.max(...visibleValues.map((item) => item.y));
@@ -225,19 +243,19 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
     })
     .join(' ');
   const yTicks = Array.from({ length: 5 }, (_, index) => min + (span * index) / 4);
-  const xStep = Math.max(1, Math.ceil(140 / zoom));
+  const xStep = Math.max(1, Math.ceil(110 / zoom));
   const xTicks = visibleValues.filter((item) => item.index % xStep === 0);
   return (
     <div className={styles.interactiveChart}>
       <div className={styles.chartToolbar}>
-        <span>{formatAxisTime(values[visibleStart]?.label)} - {formatAxisTime(values[visibleEnd]?.label)}</span>
+        <span>{formatAxisDate(values[visibleStart]?.label)} - {formatAxisDate(values[visibleEnd]?.label)}</span>
         <div className={styles.chartButtons}>
           <button type="button" onClick={() => setZoom((current) => Math.max(3, current - 2))}>-</button>
           <button type="button" onClick={() => setZoom(8)}>Fit</button>
           <button type="button" onClick={() => setZoom((current) => Math.min(28, current + 2))}>+</button>
         </div>
       </div>
-      <div className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+      <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
         <svg className={styles.chartSvg} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="equity curve">
           <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
           {yTicks.map((tick) => {
@@ -254,7 +272,7 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
             return (
               <g key={`${tick.index}-${tick.label}`}>
                 <line x1={x} x2={x} y1={topPad} y2={topPad + chartHeight} stroke="#f1f5f9" />
-                <text x={x} y={height - 14} textAnchor="middle" fontSize="11" fill="#52657a">{formatAxisTime(tick.label)}</text>
+                <text x={x} y={height - 14} textAnchor="middle" fontSize="11" fill="#52657a">{formatAxisDate(tick.label)}</text>
               </g>
             );
           })}
@@ -268,6 +286,17 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
 function CandleChart({ report }: { report: StudioBacktestReport }) {
   const [zoom, setZoom] = useState(10);
   const [scrollLeft, setScrollLeft] = useState(0);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [viewportWidth, setViewportWidth] = useState(980);
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return undefined;
+    const update = () => setViewportWidth(Math.max(320, node.clientWidth));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const bars = report.chart?.bars ?? [];
   const markers = report.chart?.markers ?? [];
   if (!bars.length) {
@@ -282,7 +311,7 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
   const candleWidth = Math.max(3, Math.min(14, zoom * 0.72));
   const width = Math.max(980, bars.length * candleGap + leftPad + rightPad);
   const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / candleGap) - 3);
-  const visibleEnd = Math.min(bars.length - 1, Math.ceil((scrollLeft + 980) / candleGap) + 3);
+  const visibleEnd = Math.min(bars.length - 1, Math.ceil((scrollLeft + viewportWidth) / candleGap) + 3);
   const visibleBars = bars.slice(visibleStart, visibleEnd + 1);
   const rawMin = Math.min(...visibleBars.map((bar) => asNumber(bar.low)));
   const rawMax = Math.max(...visibleBars.map((bar) => asNumber(bar.high)));
@@ -294,7 +323,7 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
   const yFor = (price: number) => topPad + chartHeight - ((price - min) / span) * chartHeight;
   const markerByTime = new Map<string, Array<Record<string, unknown>>>();
   markers.forEach((marker) => {
-    const key = String(marker.time ?? '');
+    const key = String(new Date(String(marker.time ?? '')).getTime());
     markerByTime.set(key, [...(markerByTime.get(key) ?? []), marker]);
   });
   const yTicks = Array.from({ length: 6 }, (_, index) => min + (span * index) / 5);
@@ -309,7 +338,7 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
           <button type="button" onClick={() => setZoom((current) => Math.min(34, current + 2))}>+</button>
         </div>
       </div>
-      <div className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+      <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
         <svg className={styles.chartSvg} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="candlestick chart">
           <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
           {yTicks.map((tick) => {
@@ -344,8 +373,8 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
             const up = close >= open;
             const bodyY = Math.min(yFor(open), yFor(close));
             const bodyHeight = Math.max(Math.abs(yFor(open) - yFor(close)), 2);
-            const timeKey = new Date(bar.timestamp).toISOString();
-            const ownMarkers = markerByTime.get(timeKey) ?? markerByTime.get(bar.timestamp) ?? [];
+            const timeKey = String(new Date(bar.timestamp).getTime());
+            const ownMarkers = markerByTime.get(timeKey) ?? [];
             return (
               <g key={`${bar.timestamp}-${index}`}>
                 <line x1={x} x2={x} y1={yFor(high)} y2={yFor(low)} stroke={up ? '#16803c' : '#c02626'} />
@@ -353,10 +382,14 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
                 {ownMarkers.map((marker, markerIndex) => {
                   const price = asNumber(marker.price ?? close, close);
                   const isExit = String(marker.text ?? '').toLowerCase().includes('exit');
+                  const markerY = yFor(price) + (isExit ? -12 : 12);
+                  const points = isExit
+                    ? `${x - 7},${markerY - 6} ${x + 7},${markerY - 6} ${x},${markerY + 7}`
+                    : `${x - 7},${markerY + 6} ${x + 7},${markerY + 6} ${x},${markerY - 7}`;
                   return (
                     <g key={markerIndex}>
-                      <circle cx={x} cy={yFor(price) + (isExit ? -10 : 10)} r="5" fill={String(marker.color ?? '#2563eb')} />
-                      <text x={x + 7} y={yFor(price) + (isExit ? -8 : 14)} fontSize="10" fill="#172033">
+                      <polygon points={points} fill={String(marker.color ?? '#2563eb')} stroke="#ffffff" strokeWidth="1" />
+                      <text x={x + 8} y={markerY + 4} fontSize="10" fill="#172033">
                         {String(marker.text ?? '')}
                       </text>
                     </g>
@@ -412,6 +445,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     startTime: initialDates.start,
     endTime: initialDates.end,
     initialCash: '100000',
+    defaultQuantity: '1',
     offsetPrice: '40',
     profitLossRatio: '2',
     atrPeriod: '14',
@@ -641,7 +675,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       const items = response.candidates.map((candidate) => ({
         ...candidate,
         dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
-        execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
+        execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), flattenAtEnd: true },
         risk: { enabled: false }
       }));
       await createBacktestBatch({ workflowId: form.workflowId, items, startImmediately: true });
@@ -660,7 +694,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       startTime: `${form.startTime}T00:00:00Z`,
       endTime: `${form.endTime}T23:59:59Z`,
       dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
-      execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
+      execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), flattenAtEnd: true },
       risk: { enabled: false },
       exitEngine: { source: 'inline', overrideId: exitType, overrideSpec }
     };
@@ -691,7 +725,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     const items = batchPreview.map((candidate) => ({
       ...candidate,
       dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
-      execution: { initialCash: Number(form.initialCash), flattenAtEnd: true },
+      execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), flattenAtEnd: true },
       risk: { enabled: false }
     }));
     await createBacktestBatch({ workflowId: form.workflowId, items, startImmediately: true });
@@ -1115,6 +1149,10 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
               <label>
                 Initial Cash
                 <input value={form.initialCash} onChange={(event) => setForm((current) => ({ ...current, initialCash: event.target.value }))} />
+              </label>
+              <label>
+                Order Quantity
+                <input type="number" min="1" step="1" value={form.defaultQuantity} onChange={(event) => setForm((current) => ({ ...current, defaultQuantity: event.target.value }))} />
               </label>
               <label>
                 Start

@@ -35,6 +35,7 @@ from src.common.schemas import (
 from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataServiceResponseError
+from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.common.market_data.api import MarketDataSubscriptionStopRequest
 from src.redis_client.pubsub import PubSubChannel
@@ -168,10 +169,17 @@ class StrategySpecService:
 
     async def resume_running_deployments(self) -> None:
         for deployment in await self.repository.list_deployments():
-            if str(deployment.get("status") or "") != "running":
+            if not self._should_resume_deployment(deployment):
                 continue
             deployment_id = int(deployment["deployment_id"])
             try:
+                if str(deployment.get("status") or "").strip().lower() != "running":
+                    updated = await self.repository.update_deployment_status(
+                        deployment_id,
+                        status="running",
+                    )
+                    if updated is not None:
+                        deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
                 await self._ensure_market_data_subscriptions(deployment)
                 await self._ensure_runtime_task(deployment_id)
@@ -182,6 +190,22 @@ class StrategySpecService:
                     "Failed to resume Strategy Spec deployment %s",
                     deployment_id,
                 )
+
+    @classmethod
+    def _should_resume_deployment(cls, deployment: Mapping[str, Any]) -> bool:
+        status = str(deployment.get("status") or "").strip().lower()
+        if status == "running":
+            return True
+        if status != "error":
+            return False
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        if str(runtime_state.get("status") or "").strip().lower() == "running":
+            return True
+        started_at = cls._parse_datetime(deployment.get("started_at"))
+        if started_at is None:
+            return False
+        stopped_at = cls._parse_datetime(deployment.get("stopped_at"))
+        return stopped_at is None or stopped_at < started_at
 
     async def _get_version_bundle_or_raise(self, version_id: int) -> StrategyPackageBundle:
         bundle = await self.repository.get_version_bundle(version_id)
@@ -354,7 +378,16 @@ class StrategySpecService:
                 deployment = await self.repository.get_deployment(deployment_id)
                 if deployment is None or str(deployment.get("status") or "") != "running":
                     return
-                await self._run_deployment_once(deployment_id)
+                try:
+                    await self._run_deployment_once(deployment_id)
+                except (MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
+                    if not self._is_recoverable_runtime_error(exc):
+                        raise
+                    await self._record_recoverable_runtime_error(
+                        deployment,
+                        exc,
+                    )
+                    continue
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -390,6 +423,62 @@ class StrategySpecService:
                 current = self._deployment_tasks.get(deployment_id)
                 if current is asyncio.current_task():
                     self._deployment_tasks.pop(deployment_id, None)
+
+    @staticmethod
+    def _is_recoverable_runtime_error(exc: Exception) -> bool:
+        if isinstance(exc, MarketDataServiceUnavailable):
+            return True
+        if not isinstance(exc, MarketDataServiceResponseError):
+            return False
+        return exc.status_code in {404, 408, 429, 500, 502, 503, 504}
+
+    async def _record_recoverable_runtime_error(
+        self,
+        deployment: Mapping[str, Any],
+        exc: Exception,
+    ) -> None:
+        deployment_id = int(deployment["deployment_id"])
+        now = datetime.now(timezone.utc)
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        runtime_state["lastRuntimeRecoverableError"] = {
+            "message": str(exc),
+            "recordedAt": now.isoformat(),
+        }
+        try:
+            await self.repository.update_deployment_runtime(
+                deployment_id,
+                runtime_state=runtime_state,
+                heartbeat_at=now,
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to persist recoverable runtime error for Strategy Spec deployment %s",
+                deployment_id,
+            )
+        try:
+            await self.repository.record_event(
+                package_id=int(deployment["package_id"]),
+                version_id=int(deployment["version_id"]),
+                deployment_id=deployment_id,
+                run_id=deployment.get("run_id"),
+                event_scope="runtime",
+                event_type="runtime",
+                event_name="strategy_spec.runtime.recoverable_error",
+                trace_type="deployment",
+                trace_id=f"deployment:{deployment_id}:recoverable-runtime-error:{int(now.timestamp())}",
+                severity="warning",
+                payload={
+                    "deploymentId": deployment_id,
+                    "message": str(exc),
+                    "status": deployment.get("status"),
+                },
+                occurred_at=now.isoformat(),
+            )
+        except Exception:
+            LOGGER.exception(
+                "Failed to record recoverable runtime error for Strategy Spec deployment %s",
+                deployment_id,
+            )
 
     async def _run_deployment_once(self, deployment_id: int) -> None:
         deployment = await self.repository.get_deployment(deployment_id)

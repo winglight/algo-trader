@@ -730,14 +730,8 @@ class StrategyStudioService:
         return self._workspace_store.list_workspaces()
 
     def list_workflows(self) -> StrategyStudioWorkflowListResponse:
-        selected_workspace_id = self._workspace_store.selected_workspace_id
         workspaces = self._workspace_store.list_workspace_models()
-        selected_workspace = next(
-            (workspace for workspace in workspaces if workspace.workspace_id == selected_workspace_id),
-            None,
-        )
         items: list[StrategyStudioWorkflowSummary] = []
-        selected_workflow_id: str | None = None
         for workspace in workspaces:
             for workflow in workspace.workflow_definitions:
                 binding = (
@@ -761,12 +755,8 @@ class StrategyStudioService:
                         updatedAt=self._workspace_store.updated_at,
                     )
                 )
-        if selected_workspace is not None:
-            selected_workflow_id = selected_workspace.selected_workflow_id
         items.sort(key=lambda item: item.name.lower())
-        if selected_workflow_id is None and items:
-            selected_workflow_id = items[0].workflow_id
-        return StrategyStudioWorkflowListResponse(items=items, selectedWorkflowId=selected_workflow_id)
+        return StrategyStudioWorkflowListResponse(items=items)
 
     def get_workflow(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
@@ -4272,8 +4262,8 @@ class StrategyStudioService:
             if normalized_workspace.workflow_definitions:
                 return normalized_workspace.workflow_definitions[0].model_copy(deep=True)
         list_response = self.list_workflows()
-        if list_response.selected_workflow_id:
-            _, workflow = self._find_workflow(list_response.selected_workflow_id)
+        if list_response.items:
+            _, workflow = self._find_workflow(list_response.items[0].workflow_id)
             return workflow
         raise KeyError(workflow_id or "workflow")
 

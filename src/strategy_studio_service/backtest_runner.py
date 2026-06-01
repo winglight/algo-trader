@@ -16,6 +16,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.pricing_defaults import resolve_index_future_point_value
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.market_data.storage import HistoricalDataProvider
 
@@ -45,6 +46,9 @@ class _OpenPosition:
     entry_time: datetime
     entry_price: float
     ee_context: EEContext | None = None
+    stop_loss: float | None = None
+    take_profit: float | None = None
+    entry_bar_index: int = 0
     mae: float = 0.0
     mfe: float = 0.0
 
@@ -97,7 +101,10 @@ class StudioBacktestRunner:
     def get_report(self, run_id: str) -> StudioBacktestReportResponse:
         state = self._state(run_id)
         if state.report is None:
-            raise KeyError("report_not_ready")
+            report_path = self._run_dir(run_id) / "report.json"
+            if not report_path.exists():
+                raise KeyError("report_not_ready")
+            state.report = StudioBacktestReportResponse.model_validate_json(report_path.read_text())
         return state.report
 
     async def create_run(self, request: StudioBacktestRunCreateRequest) -> StudioBacktestRunSummary:
@@ -385,6 +392,7 @@ class StudioBacktestRunner:
         state = self._state(run_id)
         request = state.request
         cash = request.execution.initial_cash
+        point_value = self._point_value(request.symbols[0])
         equity_peak = cash
         position: _OpenPosition | None = None
         pending_signal: Mapping[str, Any] | None = None
@@ -415,16 +423,29 @@ class StudioBacktestRunner:
                     state=state,
                     signal=pending_signal,
                     bar=bar,
+                    bar_index=index,
                     fill_price=fill_price,
                     cash=cash,
                     position=position,
                     ee_spec=ee_spec,
+                    point_value=point_value,
                 )
                 pending_signal = None
             if position is not None:
                 self._update_excursion(position, float(bar["close"]))
+                position, cash = self._close_if_stop_or_target_hit(
+                    state=state,
+                    position=position,
+                    bar=bar,
+                    cash=cash,
+                    point_value=point_value,
+                )
+            if position is not None:
                 if ee_spec is not None and position.ee_context is not None:
                     position.ee_context.state_metrics.holding_bars += 1
+                    position.ee_context.state_metrics.holding_seconds = int(
+                        max((current_time - position.entry_time).total_seconds(), 0.0)
+                    )
                     decision = evaluate_ee(
                         ee_spec,
                         position.ee_context,
@@ -443,10 +464,16 @@ class StudioBacktestRunner:
                             bar=bar,
                             price=float(decision.action.target_price or bar["close"]),
                             cash=cash,
+                            point_value=point_value,
                             reason=decision.action.reason,
                             ee_rule_id=decision.source.rule_id,
                         )
                     elif action in {"PLACE_STOP", "MOVE_STOP", "PLACE_TAKE_PROFIT"}:
+                        if decision.action.target_price is not None:
+                            if action in {"PLACE_STOP", "MOVE_STOP"}:
+                                position.stop_loss = float(decision.action.target_price)
+                            elif action == "PLACE_TAKE_PROFIT":
+                                position.take_profit = float(decision.action.target_price)
                         state.markers.append(
                             {
                                 "time": current_time.isoformat(),
@@ -469,7 +496,7 @@ class StudioBacktestRunner:
             open_value = 0.0
             if position is not None:
                 multiplier = 1 if position.side == "LONG" else -1
-                open_value = (float(bar["close"]) - position.entry_price) * position.quantity * multiplier
+                open_value = (float(bar["close"]) - position.entry_price) * position.quantity * multiplier * point_value
             equity = cash + open_value
             equity_peak = max(equity_peak, equity)
             state.equity_curve.append({"time": current_time.isoformat(), "value": equity})
@@ -494,6 +521,7 @@ class StudioBacktestRunner:
                 bar=bars[-1],
                 price=float(bars[-1]["close"]),
                 cash=cash,
+                point_value=point_value,
                 reason="flatten_at_end",
                 ee_rule_id=None,
             )
@@ -540,14 +568,16 @@ class StudioBacktestRunner:
         state: _RunState,
         signal: Mapping[str, Any],
         bar: dict[str, Any],
+        bar_index: int,
         fill_price: float,
         cash: float,
         position: _OpenPosition | None,
         ee_spec: ExitEngineSpec | None,
+        point_value: float,
     ) -> tuple[_OpenPosition | None, float]:
         intent = str(signal.get("intent") or signal.get("action") or "").upper()
         side = str(signal.get("side") or signal.get("action") or "").upper()
-        quantity = float(signal.get("quantity") or signal.get("qty") or 1)
+        quantity = float(signal.get("quantity") or signal.get("qty") or state.request.execution.default_quantity or 1)
         if side in {"BUY", "LONG"}:
             normalized_side = "LONG"
         elif side in {"SELL", "SHORT"}:
@@ -561,6 +591,7 @@ class StudioBacktestRunner:
                 bar=bar,
                 price=fill_price,
                 cash=cash,
+                point_value=point_value,
                 reason=str(signal.get("reason") or "strategy_close"),
                 ee_rule_id=None,
             )
@@ -571,6 +602,7 @@ class StudioBacktestRunner:
                 bar=bar,
                 price=fill_price,
                 cash=cash,
+                point_value=point_value,
                 reason=str(signal.get("reason") or "strategy_reverse"),
                 ee_rule_id=None,
             )
@@ -600,17 +632,17 @@ class StudioBacktestRunner:
                 "price": fill_price,
             }
         )
-        return (
-            _OpenPosition(
-                symbol=state.request.symbols[0],
-                side=normalized_side,
-                quantity=quantity,
-                entry_time=entry_time,
-                entry_price=fill_price,
-                ee_context=ee_context,
-            ),
-            cash,
+        new_position = _OpenPosition(
+            symbol=state.request.symbols[0],
+            side=normalized_side,
+            quantity=quantity,
+            entry_time=entry_time,
+            entry_price=fill_price,
+            ee_context=ee_context,
+            entry_bar_index=bar_index,
         )
+        self._initialize_exit_targets(new_position, ee_spec, state.bars, bar_index)
+        return new_position, cash
 
     def _close_position(
         self,
@@ -620,12 +652,13 @@ class StudioBacktestRunner:
         bar: dict[str, Any],
         price: float,
         cash: float,
+        point_value: float,
         reason: str,
         ee_rule_id: str | None,
     ) -> tuple[None, float]:
         exit_time = bar["timestamp"]
         multiplier = 1 if position.side == "LONG" else -1
-        pnl = (price - position.entry_price) * position.quantity * multiplier
+        pnl = (price - position.entry_price) * position.quantity * multiplier * point_value
         trade = StudioBacktestTradeRecord(
             tradeId=f"trade_{len(state.trades) + 1:04d}",
             symbol=position.symbol,
@@ -655,6 +688,125 @@ class StudioBacktestRunner:
             }
         )
         return None, cash + pnl
+
+    def _close_if_stop_or_target_hit(
+        self,
+        *,
+        state: _RunState,
+        position: _OpenPosition,
+        bar: dict[str, Any],
+        cash: float,
+        point_value: float,
+    ) -> tuple[_OpenPosition | None, float]:
+        if position.stop_loss is None and position.take_profit is None:
+            return position, cash
+        high = float(bar.get("high") or 0.0)
+        low = float(bar.get("low") or 0.0)
+        open_price = float(bar.get("open") or 0.0)
+        if high < low:
+            high, low = low, high
+        stop_loss = position.stop_loss
+        take_profit = position.take_profit
+        if position.side == "LONG":
+            if stop_loss is not None and low <= stop_loss:
+                fill = max(low, min(high, min(stop_loss, open_price)))
+                return self._close_position(
+                    state=state,
+                    position=position,
+                    bar=bar,
+                    price=float(fill),
+                    cash=cash,
+                    point_value=point_value,
+                    reason="stop_loss",
+                    ee_rule_id="stop_loss",
+                )
+            if take_profit is not None and high >= take_profit:
+                fill = max(low, min(high, max(take_profit, open_price)))
+                return self._close_position(
+                    state=state,
+                    position=position,
+                    bar=bar,
+                    price=float(fill),
+                    cash=cash,
+                    point_value=point_value,
+                    reason="take_profit",
+                    ee_rule_id="take_profit",
+                )
+        else:
+            if stop_loss is not None and high >= stop_loss:
+                fill = max(low, min(high, max(stop_loss, open_price)))
+                return self._close_position(
+                    state=state,
+                    position=position,
+                    bar=bar,
+                    price=float(fill),
+                    cash=cash,
+                    point_value=point_value,
+                    reason="stop_loss",
+                    ee_rule_id="stop_loss",
+                )
+            if take_profit is not None and low <= take_profit:
+                fill = max(low, min(high, min(take_profit, open_price)))
+                return self._close_position(
+                    state=state,
+                    position=position,
+                    bar=bar,
+                    price=float(fill),
+                    cash=cash,
+                    point_value=point_value,
+                    reason="take_profit",
+                    ee_rule_id="take_profit",
+                )
+        return position, cash
+
+    def _initialize_exit_targets(
+        self,
+        position: _OpenPosition,
+        ee_spec: ExitEngineSpec | None,
+        bars: list[dict[str, Any]],
+        index: int,
+    ) -> None:
+        if ee_spec is None or ee_spec.strategy_ee_spec is None or position.ee_context is None:
+            return
+        initial_risk: float | None = None
+        for rule in ee_spec.strategy_ee_spec.layers.risk:
+            if not rule.enabled:
+                continue
+            if rule.rule_id == "hard_stop.fixed_points":
+                value = float(rule.params.get("value") or rule.params.get("points") or 0)
+                if value > 0:
+                    initial_risk = value
+                    break
+            elif rule.rule_id == "hard_stop.atr_multiple":
+                atr = self._estimate_atr(bars, index, ee_spec)
+                multiplier = float(rule.params.get("atrMultiplier") or rule.params.get("multiplier") or 0)
+                if atr is not None and multiplier > 0:
+                    initial_risk = atr * multiplier
+                    break
+        if initial_risk is None or initial_risk <= 0:
+            return
+        if position.side == "LONG":
+            position.stop_loss = position.entry_price - initial_risk
+        else:
+            position.stop_loss = position.entry_price + initial_risk
+        position.ee_context.risk.initial_stop_price = position.stop_loss
+        position.ee_context.risk.initial_risk_points = abs(initial_risk)
+        position.ee_context.risk.current_stop_price = position.stop_loss
+        for rule in ee_spec.strategy_ee_spec.layers.profit:
+            if not rule.enabled or rule.rule_id != "take_profit.rr":
+                continue
+            rr = float(rule.params.get("rr") or 0)
+            if rr <= 0:
+                continue
+            if position.side == "LONG":
+                position.take_profit = position.entry_price + initial_risk * rr
+            else:
+                position.take_profit = position.entry_price - initial_risk * rr
+            break
+
+    @staticmethod
+    def _point_value(symbol: str) -> float:
+        return float(resolve_index_future_point_value(symbol) or 1.0)
 
     def _estimate_atr(self, bars: list[dict[str, Any]], index: int, ee_spec: ExitEngineSpec) -> float | None:
         period = self._extract_atr_period(ee_spec)
@@ -1041,8 +1193,6 @@ class StudioBacktestRunner:
         adverse = -favorable
         position.mfe = max(position.mfe, favorable)
         position.mae = max(position.mae, adverse)
-        if position.ee_context is not None:
-            position.ee_context.state_metrics.holding_bars += 1
 
     async def _set_status(self, run_id: str, status: str, progress: float, message: str) -> None:
         state = self._state(run_id)
@@ -1114,7 +1264,6 @@ class StudioBacktestRunner:
                 summary = StudioBacktestRunSummary.model_validate_json((run_dir / "summary.json").read_text())
                 logs_path = run_dir / "logs.json"
                 trades_path = run_dir / "trades.json"
-                report_path = run_dir / "report.json"
                 logs = [
                     StudioBacktestLogEntry.model_validate(item)
                     for item in json.loads(logs_path.read_text())
@@ -1123,11 +1272,6 @@ class StudioBacktestRunner:
                     StudioBacktestTradeRecord.model_validate(item)
                     for item in json.loads(trades_path.read_text())
                 ] if trades_path.exists() else []
-                report = (
-                    StudioBacktestReportResponse.model_validate_json(report_path.read_text())
-                    if report_path.exists()
-                    else None
-                )
                 if summary.status in {"queued", "running"}:
                     summary.status = "cancelled"
                     summary.progress = (
@@ -1153,9 +1297,9 @@ class StudioBacktestRunner:
                     summary=summary,
                     logs=logs,
                     trades=trades,
-                    report=report,
+                    report=None,
                 )
-                self._persist_state(summary.run_id, include_request=True, include_report=report is not None)
+                self._persist_state(summary.run_id, include_request=True)
             except Exception:
                 continue
 

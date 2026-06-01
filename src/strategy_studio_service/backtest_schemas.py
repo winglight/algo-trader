@@ -47,6 +47,7 @@ class StudioBacktestExecutionConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
     initial_cash: float = Field(default=100000.0, alias="initialCash")
+    default_quantity: float = Field(default=1.0, alias="defaultQuantity")
     currency: str = "USD"
     commission_model: str = Field(default="none", alias="commissionModel")
     slippage_model: StudioBacktestSlippageModel = Field(

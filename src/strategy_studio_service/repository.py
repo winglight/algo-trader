@@ -37,7 +37,6 @@ _DB_RUN_CONFIG_KEY = "strategy_studio.workflow_runs"
 _DB_RUN_DESCRIPTION = "Strategy Studio workflow runs"
 _DB_PRESET_CONFIG_KEY = "strategy_studio.workflow_presets"
 _DB_PRESET_DESCRIPTION = "Strategy Studio workflow presets"
-_DB_WORKFLOW_SELECTED_CONFIG_KEY = "strategy_studio.workflow_selected"
 _STUDIO_WORKSPACE_TABLE = "studio_workspace"
 _STUDIO_PRESET_TABLE = "studio_preset"
 
@@ -56,7 +55,6 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
                 tenant_id VARCHAR(191) NOT NULL,
                 name VARCHAR(255) NOT NULL,
                 strategy_name VARCHAR(255) NOT NULL,
-                selected_workflow_id VARCHAR(191) NULL,
                 is_selected TINYINT(1) NOT NULL DEFAULT 0,
                 workspace_json LONGTEXT NOT NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -84,25 +82,13 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
         workspaces, selected_workspace_id = _decode_workspace_payload(payload)
         if not workspaces:
             return
-        selected_row = await self.fetch_one(
-            "SELECT config_value FROM config WHERE config_key = ?",
-            (_DB_WORKFLOW_SELECTED_CONFIG_KEY,),
-        )
-        selected_workflow_id = None
-        if selected_row is not None:
-            selected_payload = _parse_config_value(selected_row.get("config_value"))
-            candidate = selected_payload.get("selectedWorkflowId")
-            if isinstance(candidate, str) and candidate.strip():
-                selected_workflow_id = candidate.strip()
-        if selected_workspace_id and selected_workflow_id and selected_workspace_id in workspaces:
-            workspaces[selected_workspace_id].selected_workflow_id = selected_workflow_id
         await self.save(workspaces, selected_workspace_id=selected_workspace_id)
 
     async def load(self) -> tuple[dict[str, StrategyStudioWorkspace], str | None, str | None] | None:
         rows = await self.fetch_all(
             f"""
             SELECT workspace_id, owner_user_id, tenant_id, name, strategy_name,
-                   selected_workflow_id, is_selected, workspace_json, updated_at
+                   is_selected, workspace_json, updated_at
             FROM {_STUDIO_WORKSPACE_TABLE}
             ORDER BY updated_at DESC, workspace_id ASC
             """
@@ -123,7 +109,7 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
                 "tenantId": row.get("tenant_id"),
                 "name": row.get("name"),
                 "strategyName": row.get("strategy_name"),
-                "selectedWorkflowId": row.get("selected_workflow_id"),
+                "selectedWorkflowId": None,
             }
             try:
                 workspace = StrategyStudioWorkspace.model_validate(payload)
@@ -154,18 +140,17 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
         current_ids = set(workspaces)
         for workspace in workspaces.values():
             payload = workspace.model_dump(by_alias=True)
+            payload.pop("selectedWorkflowId", None)
             await self.execute(
                 f"""
                 INSERT INTO {_STUDIO_WORKSPACE_TABLE}
-                (workspace_id, owner_user_id, tenant_id, name, strategy_name, selected_workflow_id,
-                 is_selected, workspace_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (workspace_id, owner_user_id, tenant_id, name, strategy_name, is_selected, workspace_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     owner_user_id = VALUES(owner_user_id),
                     tenant_id = VALUES(tenant_id),
                     name = VALUES(name),
                     strategy_name = VALUES(strategy_name),
-                    selected_workflow_id = VALUES(selected_workflow_id),
                     is_selected = VALUES(is_selected),
                     workspace_json = VALUES(workspace_json)
                 """,
@@ -175,7 +160,6 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
                     workspace.tenant_id,
                     workspace.name,
                     workspace.strategy_name,
-                    workspace.selected_workflow_id,
                     1 if workspace.workspace_id == selected_workspace_id else 0,
                     json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
                 ),
@@ -274,33 +258,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 updated_at = _normalize_timestamp(row.get("updated_at"))
         if not items:
             return None
-        selected_row = await self.fetch_one(
-            f"""
-            SELECT selected_workflow_id
-            FROM {_STUDIO_WORKSPACE_TABLE}
-            WHERE is_selected = 1
-            ORDER BY updated_at DESC, workspace_id ASC
-            LIMIT 1
-            """
-        )
-        selected_workflow_id = None
-        if selected_row is not None:
-            selected_workflow_id = str(selected_row.get("selected_workflow_id") or "").strip() or None
-        return items, selected_workflow_id, updated_at
-
-    async def save_selected_workflow_id(
-        self,
-        workspace_id: str,
-        workflow_id: str | None,
-    ) -> None:
-        await self.execute(
-            """
-            UPDATE studio_workspace
-            SET selected_workflow_id = ?
-            WHERE workspace_id = ?
-            """,
-            (workflow_id, workspace_id),
-        )
+        return items, None, updated_at
 
     async def save_workflow(
         self,
@@ -397,7 +355,6 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     "autosave",
                 ),
             )
-        await self.save_selected_workflow_id(source_workspace_id, workflow.workflow_id)
         row = await self.fetch_one(
             "SELECT updated_at FROM studio_workflow_definitions WHERE workflow_id = ?",
             (workflow.workflow_id,),
@@ -1194,7 +1151,8 @@ class StrategyStudioWorkflowDefinitionStore:
         record_version: bool = True,
     ) -> str:
         self._items[workflow.workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
-        self._selected_workflow_id = workflow.workflow_id
+        if self._selected_workflow_id not in self._items:
+            self._selected_workflow_id = workflow.workflow_id
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
             self._updated_at = await self._repository.save_workflow(
                 workflow,
@@ -1207,12 +1165,10 @@ class StrategyStudioWorkflowDefinitionStore:
     async def delete_workflow(self, workflow_id: str) -> bool:
         if workflow_id not in self._items:
             return False
-        _, source_workspace_id = self._items[workflow_id]
         del self._items[workflow_id]
         if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
             await self._repository.delete_workflow(workflow_id)
             self._ensure_selected_workflow()
-            await self._repository.save_selected_workflow_id(source_workspace_id, self._selected_workflow_id)
             self._updated_at = datetime.now(UTC).isoformat()
             return True
         self._ensure_selected_workflow()
@@ -1273,9 +1229,6 @@ class StrategyStudioWorkflowDefinitionStore:
 
     def _decode_payload(self, payload: Mapping[str, Any]) -> None:
         self._items = {}
-        selected_workflow_id = payload.get("selectedWorkflowId")
-        if isinstance(selected_workflow_id, str) and selected_workflow_id.strip():
-            self._selected_workflow_id = selected_workflow_id.strip()
         items = payload.get("items")
         if not isinstance(items, list):
             return
@@ -1296,7 +1249,6 @@ class StrategyStudioWorkflowDefinitionStore:
         self._ensure_selected_workflow()
         self._updated_at = datetime.now(UTC).isoformat()
         payload = {
-            "selectedWorkflowId": self._selected_workflow_id,
             "items": [
                 {
                     "workflow": workflow.model_dump(by_alias=True),

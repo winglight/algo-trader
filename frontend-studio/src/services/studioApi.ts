@@ -32,7 +32,6 @@ export interface StudioWorkflowSummary {
 
 export interface StudioWorkflowListResponse {
   items: StudioWorkflowSummary[];
-  selectedWorkflowId?: string | null;
 }
 
 export interface StudioWorkflowNodeDefinition {
@@ -228,7 +227,6 @@ export interface StudioWorkspaceDetail {
   name: string;
   strategyName: string;
   notes?: string | null;
-  selectedWorkflowId?: string | null;
   strategySpecHash?: string | null;
   strategySpecUpdatedAt?: string | null;
   binding?: {

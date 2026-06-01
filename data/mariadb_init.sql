@@ -146,7 +146,6 @@ CREATE TABLE IF NOT EXISTS studio_workspace (
     tenant_id VARCHAR(191) NOT NULL,
     name VARCHAR(255) NOT NULL,
     strategy_name VARCHAR(255) NOT NULL,
-    selected_workflow_id VARCHAR(191) NULL,
     is_selected TINYINT(1) NOT NULL DEFAULT 0,
     workspace_json LONGTEXT NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

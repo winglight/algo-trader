@@ -1264,7 +1264,6 @@ function StudioWorkbenchPage() {
     const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
     const effectiveWorkflowId =
       scopedWorkflows.find((item) => item.workflowId === selectedWorkflowId)?.workflowId ??
-      effectiveWorkspace.selectedWorkflowId ??
       scopedWorkflows[0]?.workflowId ??
       null;
 
