@@ -45,9 +45,25 @@ const asNumber = (value: unknown, fallback = 0): number => {
   return Number.isFinite(parsed) ? parsed : fallback;
 };
 
+const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
+
 const formatMoney = (value: unknown): string => {
   const parsed = asNumber(value);
   return `${parsed < 0 ? '-' : ''}$${numberFmt.format(Math.abs(parsed))}`;
+};
+
+const formatSignedPct = (value: number): string => {
+  if (!Number.isFinite(value)) return '-';
+  const sign = value > 0 ? '+' : '';
+  return `${sign}${pctFmt.format(value)}`;
+};
+
+const formatCompactNumber = (value: unknown): string => {
+  const parsed = asNumber(value);
+  if (Math.abs(parsed) >= 1_000_000_000) return `${numberFmt.format(parsed / 1_000_000_000)}B`;
+  if (Math.abs(parsed) >= 1_000_000) return `${numberFmt.format(parsed / 1_000_000)}M`;
+  if (Math.abs(parsed) >= 1_000) return `${numberFmt.format(parsed / 1_000)}K`;
+  return numberFmt.format(parsed);
 };
 
 const formatTime = (value?: string | null): string => {
@@ -92,6 +108,13 @@ const formatAxisDate = (value?: string | number | null): string => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   return `${date.getMonth() + 1}/${date.getDate()}`;
+};
+
+const dayKey = (value?: string | number | null): string => {
+  if (value == null) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
+  return date.toISOString().slice(0, 10);
 };
 
 const formatRange = (start?: string | null, end?: string | null): string | null => {
@@ -200,9 +223,10 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
   };
 };
 
-function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string, unknown>>; color?: string }) {
-  const [zoom, setZoom] = useState(8);
+function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Record<string, unknown>>; color?: string; focusTime?: string | null }) {
+  const [zoom, setZoom] = useState(46);
   const [scrollLeft, setScrollLeft] = useState(0);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState(980);
   useEffect(() => {
@@ -214,18 +238,47 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const values = points
-    .map((item, index) => ({ index, y: asNumber(item.value), label: String(item.time ?? item.timestamp ?? '') }))
-    .filter((item) => Number.isFinite(item.y));
-  if (values.length < 2) {
+  const dailyValues = Array.from(
+    points
+      .reduce((map, item) => {
+        const label = String(item.time ?? item.timestamp ?? '');
+        const key = dayKey(label);
+        const y = asNumber(item.value, Number.NaN);
+        if (key && Number.isFinite(y)) {
+          map.set(key, { y, label: key });
+        }
+        return map;
+      }, new Map<string, { y: number; label: string }>())
+      .entries()
+  )
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([, item], index, all) => {
+      const previous = all[index - 1]?.[1]?.y;
+      return {
+        index,
+        y: item.y,
+        label: item.label,
+        dayChangePct: previous && previous !== 0 ? (item.y - previous) / Math.abs(previous) : 0
+      };
+    });
+  const values = dailyValues;
+  useEffect(() => {
+    if (!focusTime || !scrollRef.current || !values.length) return;
+    const targetDay = dayKey(focusTime);
+    const target = values.find((item) => item.label === targetDay);
+    if (!target) return;
+    scrollRef.current.scrollLeft = Math.max(0, leftPad + target.index * zoom - viewportWidth / 2);
+  }, [focusTime, values, viewportWidth, zoom]);
+  if (!values.length) {
     return <div className={styles.empty}>No curve data.</div>;
   }
   const height = 340;
   const chartHeight = height - 60;
-  const leftPad = 68;
+  const axisWidth = 112;
+  const leftPad = 0;
   const rightPad = 28;
   const topPad = 20;
-  const width = Math.max(900, values.length * zoom + leftPad + rightPad);
+  const width = Math.max(viewportWidth, (values.length - 1) * zoom + leftPad + rightPad + 4);
   const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / zoom) - 2);
   const visibleEnd = Math.min(values.length - 1, Math.ceil((scrollLeft + viewportWidth) / zoom) + 2);
   const visibleValues = values.slice(visibleStart, visibleEnd + 1);
@@ -245,25 +298,63 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
   const yTicks = Array.from({ length: 5 }, (_, index) => min + (span * index) / 4);
   const xStep = Math.max(1, Math.ceil(110 / zoom));
   const xTicks = visibleValues.filter((item) => item.index % xStep === 0);
+  const hover = hoverIndex == null ? null : values[hoverIndex] ?? null;
+  const hoverX = hover ? leftPad + hover.index * zoom : 0;
+  const hoverY = hover ? topPad + chartHeight - ((hover.y - min) / span) * chartHeight : 0;
   return (
     <div className={styles.interactiveChart}>
       <div className={styles.chartToolbar}>
         <span>{formatAxisDate(values[visibleStart]?.label)} - {formatAxisDate(values[visibleEnd]?.label)}</span>
         <div className={styles.chartButtons}>
-          <button type="button" onClick={() => setZoom((current) => Math.max(3, current - 2))}>-</button>
-          <button type="button" onClick={() => setZoom(8)}>Fit</button>
-          <button type="button" onClick={() => setZoom((current) => Math.min(28, current + 2))}>+</button>
+          <button type="button" onClick={() => setZoom((current) => Math.max(1, current - 8))}>-</button>
+          <button type="button" onClick={() => setZoom(Math.max(1, (viewportWidth - rightPad - 4) / Math.max(values.length - 1, 1)))}>Fit</button>
+          <button type="button" onClick={() => setZoom((current) => Math.min(120, current + 8))}>+</button>
         </div>
       </div>
-      <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
-        <svg className={styles.chartSvg} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="equity curve">
+      <div className={styles.chartPlotRow}>
+        <svg className={styles.chartYAxis} width={axisWidth} height={height} viewBox={`0 0 ${axisWidth} ${height}`} aria-hidden="true">
+          <rect x="0" y="0" width={axisWidth} height={height} fill="#fbfdff" />
+          {yTicks.map((tick) => {
+            const y = topPad + chartHeight - ((tick - min) / span) * chartHeight;
+            return (
+              <g key={tick}>
+                <line x1={axisWidth - 1} x2={axisWidth} y1={y} y2={y} stroke="#e2e8f0" />
+                <text x={axisWidth - 12} y={y + 4} textAnchor="end" fontSize="11" fill="#52657a">{formatMoney(tick)}</text>
+              </g>
+            );
+          })}
+          {hover ? (
+            <g>
+              <line x1={0} x2={axisWidth} y1={hoverY} y2={hoverY} stroke="#64748b" strokeDasharray="3 4" />
+              <rect x="4" y={clamp(hoverY - 11, 2, height - 24)} width={axisWidth - 10} height="22" rx="4" fill="#ffffff" stroke="#cbd8e6" />
+              <text x={axisWidth - 12} y={clamp(hoverY + 4, 16, height - 8)} textAnchor="end" fontSize="11" fill="#172033" fontWeight="800">
+                {formatMoney(hover.y)}
+              </text>
+            </g>
+          ) : null}
+        </svg>
+        <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+        <svg
+          className={styles.chartSvg}
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label="equity curve"
+          onMouseLeave={() => setHoverIndex(null)}
+          onMouseMove={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x = event.clientX - rect.left;
+            const index = Math.max(0, Math.min(values.length - 1, Math.round((x - leftPad) / zoom)));
+            setHoverIndex(index);
+          }}
+        >
           <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
           {yTicks.map((tick) => {
             const y = topPad + chartHeight - ((tick - min) / span) * chartHeight;
             return (
               <g key={tick}>
                 <line x1={leftPad} x2={width - rightPad} y1={y} y2={y} stroke="#e2e8f0" />
-                <text x={leftPad - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#52657a">{formatMoney(tick)}</text>
               </g>
             );
           })}
@@ -277,15 +368,34 @@ function LineChart({ points, color = '#1667d9' }: { points: Array<Record<string,
             );
           })}
           <path d={path} fill="none" stroke={color} strokeWidth="2.5" />
+          {hover ? (
+            <g>
+              <circle cx={hoverX} cy={hoverY} r="5" fill="#ffffff" stroke={color} strokeWidth="2" />
+              <line x1={hoverX} x2={hoverX} y1={topPad} y2={topPad + chartHeight} stroke="#94a3b8" strokeDasharray="4 4" />
+              <line x1={leftPad} x2={width - rightPad} y1={hoverY} y2={hoverY} stroke="#94a3b8" strokeDasharray="4 4" />
+              <g transform={`translate(${clamp(hoverX - 34, 0, width - 76)}, ${height - 40})`}>
+                <rect width="76" height="22" rx="4" fill="#ffffff" stroke="#cbd8e6" />
+                <text x="38" y="15" textAnchor="middle" fontSize="11" fill="#172033" fontWeight="800">{formatAxisDate(hover.label)}</text>
+              </g>
+              <g transform={`translate(${Math.min(Math.max(hoverX + 12, leftPad), width - 210)}, ${Math.max(8, hoverY - 48)})`}>
+                <rect width="198" height="58" rx="5" fill="#0f172a" opacity="0.94" />
+                <text x="10" y="19" fontSize="11" fill="#dbeafe">{hover.label}</text>
+                <text x="10" y="37" fontSize="11" fill="#ffffff">Equity {formatMoney(hover.y)}</text>
+                <text x="10" y="51" fontSize="11" fill={hover.dayChangePct >= 0 ? '#86efac' : '#fecaca'}>Daily {formatSignedPct(hover.dayChangePct)}</text>
+              </g>
+            </g>
+          ) : null}
         </svg>
+        </div>
       </div>
     </div>
   );
 }
 
-function CandleChart({ report }: { report: StudioBacktestReport }) {
+function CandleChart({ report, focusTime }: { report: StudioBacktestReport; focusTime?: string | null }) {
   const [zoom, setZoom] = useState(10);
   const [scrollLeft, setScrollLeft] = useState(0);
+  const [hover, setHover] = useState<{ index: number; y: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidth, setViewportWidth] = useState(980);
   useEffect(() => {
@@ -298,18 +408,39 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
     return () => observer.disconnect();
   }, []);
   const bars = report.chart?.bars ?? [];
-  const markers = report.chart?.markers ?? [];
-  if (!bars.length) {
-    return <div className={styles.empty}>No K-line data.</div>;
-  }
   const height = 380;
   const chartHeight = height - 66;
-  const leftPad = 70;
+  const axisWidth = 112;
+  const leftPad = 0;
   const rightPad = 30;
   const topPad = 20;
   const candleGap = zoom;
   const candleWidth = Math.max(3, Math.min(14, zoom * 0.72));
-  const width = Math.max(980, bars.length * candleGap + leftPad + rightPad);
+  const barTimes = bars.map((bar) => new Date(bar.timestamp).getTime());
+  const nearestBarIndex = (timeValue: string): number => {
+    const target = new Date(timeValue).getTime();
+    if (!Number.isFinite(target) || !barTimes.length) return -1;
+    let bestIndex = 0;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    barTimes.forEach((time, index) => {
+      const distance = Math.abs(time - target);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestIndex = index;
+      }
+    });
+    return bestIndex;
+  };
+  useEffect(() => {
+    if (!focusTime || !scrollRef.current) return;
+    const targetIndex = nearestBarIndex(focusTime);
+    if (targetIndex < 0) return;
+    scrollRef.current.scrollLeft = Math.max(0, leftPad + targetIndex * candleGap - viewportWidth / 2);
+  }, [focusTime, barTimes, candleGap, viewportWidth]);
+  if (!bars.length) {
+    return <div className={styles.empty}>No K-line data.</div>;
+  }
+  const width = Math.max(viewportWidth, bars.length * candleGap + leftPad + rightPad);
   const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / candleGap) - 3);
   const visibleEnd = Math.min(bars.length - 1, Math.ceil((scrollLeft + viewportWidth) / candleGap) + 3);
   const visibleBars = bars.slice(visibleStart, visibleEnd + 1);
@@ -319,44 +450,115 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
   const min = rawMin - pad;
   const max = rawMax + pad;
   const span = max - min || 1;
+  const priceHeight = Math.round(chartHeight * 0.72);
+  const volumeTop = topPad + priceHeight + 24;
+  const volumeHeight = Math.max(48, chartHeight - priceHeight - 22);
   const xFor = (index: number) => leftPad + index * candleGap;
-  const yFor = (price: number) => topPad + chartHeight - ((price - min) / span) * chartHeight;
-  const markerByTime = new Map<string, Array<Record<string, unknown>>>();
-  markers.forEach((marker) => {
-    const key = String(new Date(String(marker.time ?? '')).getTime());
-    markerByTime.set(key, [...(markerByTime.get(key) ?? []), marker]);
+  const yFor = (price: number) => topPad + priceHeight - ((price - min) / span) * priceHeight;
+  const priceForY = (y: number): number => {
+    const ratio = clamp(y - topPad, 0, priceHeight) / priceHeight;
+    return max - span * ratio;
+  };
+  const markerByIndex = new Map<number, Array<Record<string, unknown>>>();
+  report.tradeList.forEach((trade) => {
+    const entryIndex = nearestBarIndex(trade.entryTime);
+    if (entryIndex >= 0) {
+      const marker = {
+        price: trade.entryPrice,
+        color: trade.side === 'LONG' ? '#16a34a' : '#dc2626',
+        text: `${trade.side} entry`,
+        isExit: false
+      };
+      markerByIndex.set(entryIndex, [...(markerByIndex.get(entryIndex) ?? []), marker]);
+    }
+    const exitIndex = nearestBarIndex(trade.exitTime);
+    if (exitIndex >= 0) {
+      const marker = {
+        price: trade.exitPrice,
+        color: trade.side === 'LONG' ? '#dc2626' : '#16a34a',
+        text: `exit ${formatMoney(trade.pnl)}`,
+        isExit: true
+      };
+      markerByIndex.set(exitIndex, [...(markerByIndex.get(exitIndex) ?? []), marker]);
+    }
   });
   const yTicks = Array.from({ length: 6 }, (_, index) => min + (span * index) / 5);
   const xStep = Math.max(1, Math.ceil(150 / candleGap));
+  const maxVolume = Math.max(1, ...visibleBars.map((bar) => asNumber(bar.volume, 0)));
+  const hoverBar = hover ? bars[hover.index] : null;
+  const hoverX = hover ? xFor(hover.index) : 0;
+  const hoverY = hover ? clamp(hover.y, topPad, volumeTop + volumeHeight) : 0;
+  const hoverPrice = hover ? priceForY(hoverY) : 0;
+  const hoverUp = hoverBar ? asNumber(hoverBar.close) >= asNumber(hoverBar.open) : true;
+  const hoverColor = hoverUp ? '#16a34a' : '#dc2626';
   return (
     <div className={styles.interactiveChart}>
       <div className={styles.chartToolbar}>
         <span>{formatAxisTime(bars[visibleStart]?.timestamp)} - {formatAxisTime(bars[visibleEnd]?.timestamp)}</span>
         <div className={styles.chartButtons}>
-          <button type="button" onClick={() => setZoom((current) => Math.max(4, current - 2))}>-</button>
-          <button type="button" onClick={() => setZoom(10)}>Fit</button>
+          <button type="button" onClick={() => setZoom((current) => Math.max(1, current - 2))}>-</button>
+          <button type="button" onClick={() => setZoom(Math.max(1, (viewportWidth - rightPad - 4) / Math.max(bars.length - 1, 1)))}>Fit</button>
           <button type="button" onClick={() => setZoom((current) => Math.min(34, current + 2))}>+</button>
         </div>
       </div>
-      <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
-        <svg className={styles.chartSvg} width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label="candlestick chart">
+      <div className={styles.chartPlotRow}>
+        <svg className={styles.chartYAxis} width={axisWidth} height={height} viewBox={`0 0 ${axisWidth} ${height}`} aria-hidden="true">
+          <rect x="0" y="0" width={axisWidth} height={height} fill="#fbfdff" />
+          {yTicks.map((tick) => {
+            const y = yFor(tick);
+            return (
+              <g key={tick}>
+                <line x1={axisWidth - 1} x2={axisWidth} y1={y} y2={y} stroke="#e2e8f0" />
+                <text x={axisWidth - 12} y={y + 4} textAnchor="end" fontSize="11" fill="#52657a">{numberFmt.format(tick)}</text>
+              </g>
+            );
+          })}
+          {hover ? (
+            <g>
+              <line x1={0} x2={axisWidth} y1={clamp(hoverY, topPad, topPad + priceHeight)} y2={clamp(hoverY, topPad, topPad + priceHeight)} stroke="#64748b" strokeDasharray="3 4" />
+              <rect x="4" y={clamp(hoverY - 11, 2, height - 24)} width={axisWidth - 10} height="22" rx="4" fill="#ffffff" stroke="#cbd8e6" />
+              <text x={axisWidth - 12} y={clamp(hoverY + 4, 16, height - 8)} textAnchor="end" fontSize="11" fill="#172033" fontWeight="800">
+                {numberFmt.format(hoverPrice)}
+              </text>
+            </g>
+          ) : null}
+          <line x1={0} x2={axisWidth} y1={volumeTop} y2={volumeTop} stroke="#e2e8f0" />
+          <text x={axisWidth - 12} y={volumeTop + 16} textAnchor="end" fontSize="10" fill="#64748b" fontWeight="700">Vol</text>
+        </svg>
+        <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+        <svg
+          className={styles.chartSvg}
+          width={width}
+          height={height}
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label="candlestick chart"
+          onMouseLeave={() => setHover(null)}
+          onMouseMove={(event) => {
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x = event.clientX - rect.left;
+            const y = event.clientY - rect.top;
+            const index = clamp(Math.round((x - leftPad) / candleGap), 0, bars.length - 1);
+            setHover({ index, y });
+          }}
+        >
           <rect x="0" y="0" width={width} height={height} fill="#fbfdff" />
           {yTicks.map((tick) => {
             const y = yFor(tick);
             return (
               <g key={tick}>
                 <line x1={leftPad} x2={width - rightPad} y1={y} y2={y} stroke="#e2e8f0" />
-                <text x={leftPad - 8} y={y + 4} textAnchor="end" fontSize="11" fill="#52657a">{numberFmt.format(tick)}</text>
               </g>
             );
           })}
+          <line x1={leftPad} x2={width - rightPad} y1={volumeTop} y2={volumeTop} stroke="#e2e8f0" />
           {visibleBars.map((bar, offset) => {
             const index = visibleStart + offset;
             const x = xFor(index);
             if (index % xStep === 0) {
               return (
                 <g key={`tick-${bar.timestamp}-${index}`}>
-                  <line x1={x} x2={x} y1={topPad} y2={topPad + chartHeight} stroke="#f1f5f9" />
+                  <line x1={x} x2={x} y1={topPad} y2={volumeTop + volumeHeight} stroke="#f1f5f9" />
                   <text x={x} y={height - 14} textAnchor="middle" fontSize="11" fill="#52657a">{formatAxisTime(bar.timestamp)}</text>
                 </g>
               );
@@ -373,15 +575,24 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
             const up = close >= open;
             const bodyY = Math.min(yFor(open), yFor(close));
             const bodyHeight = Math.max(Math.abs(yFor(open) - yFor(close)), 2);
-            const timeKey = String(new Date(bar.timestamp).getTime());
-            const ownMarkers = markerByTime.get(timeKey) ?? [];
+            const ownMarkers = markerByIndex.get(index) ?? [];
+            const volume = asNumber(bar.volume, 0);
+            const volumeBarHeight = maxVolume > 0 ? (volume / maxVolume) * (volumeHeight - 8) : 0;
+            const volumeY = volumeTop + volumeHeight - volumeBarHeight;
             return (
               <g key={`${bar.timestamp}-${index}`}>
                 <line x1={x} x2={x} y1={yFor(high)} y2={yFor(low)} stroke={up ? '#16803c' : '#c02626'} />
                 <rect x={x - candleWidth / 2} y={bodyY} width={candleWidth} height={bodyHeight} fill={up ? '#16a34a' : '#dc2626'} />
+                <rect
+                  x={x - candleWidth / 2}
+                  y={volumeY}
+                  width={candleWidth}
+                  height={Math.max(volumeBarHeight, 1)}
+                  fill={up ? 'rgba(22,163,74,0.34)' : 'rgba(220,38,38,0.34)'}
+                />
                 {ownMarkers.map((marker, markerIndex) => {
                   const price = asNumber(marker.price ?? close, close);
-                  const isExit = String(marker.text ?? '').toLowerCase().includes('exit');
+                  const isExit = marker.isExit === true;
                   const markerY = yFor(price) + (isExit ? -12 : 12);
                   const points = isExit
                     ? `${x - 7},${markerY - 6} ${x + 7},${markerY - 6} ${x},${markerY + 7}`
@@ -398,7 +609,33 @@ function CandleChart({ report }: { report: StudioBacktestReport }) {
               </g>
             );
           })}
+          {hover ? (
+            <g>
+              <line x1={hoverX} x2={hoverX} y1={topPad} y2={volumeTop + volumeHeight} stroke="#94a3b8" strokeDasharray="4 4" />
+              <line x1={leftPad} x2={width - rightPad} y1={clamp(hoverY, topPad, topPad + priceHeight)} y2={clamp(hoverY, topPad, topPad + priceHeight)} stroke="#94a3b8" strokeDasharray="4 4" />
+              <g transform={`translate(${clamp(hoverX - 56, 0, width - 112)}, ${height - 40})`}>
+                <rect width="112" height="22" rx="4" fill="#ffffff" stroke="#cbd8e6" />
+                <text x="56" y="15" textAnchor="middle" fontSize="11" fill="#172033" fontWeight="800">{formatAxisTime(hoverBar?.timestamp)}</text>
+              </g>
+              {hoverBar ? (
+                <g>
+                  <rect x="8" y="8" width="382" height="25" rx="5" fill="rgba(255,255,255,0.94)" stroke="#e2e8f0" />
+                  <text x="18" y="25" fontSize="11" fill="#52657a">O</text>
+                  <text x="32" y="25" fontSize="11" fill={hoverColor} fontWeight="800">{numberFmt.format(asNumber(hoverBar.open))}</text>
+                  <text x="88" y="25" fontSize="11" fill="#52657a">H</text>
+                  <text x="102" y="25" fontSize="11" fill={hoverColor} fontWeight="800">{numberFmt.format(asNumber(hoverBar.high))}</text>
+                  <text x="158" y="25" fontSize="11" fill="#52657a">L</text>
+                  <text x="172" y="25" fontSize="11" fill={hoverColor} fontWeight="800">{numberFmt.format(asNumber(hoverBar.low))}</text>
+                  <text x="228" y="25" fontSize="11" fill="#52657a">C</text>
+                  <text x="242" y="25" fontSize="11" fill={hoverColor} fontWeight="800">{numberFmt.format(asNumber(hoverBar.close))}</text>
+                  <text x="298" y="25" fontSize="11" fill="#52657a">Vol</text>
+                  <text x="324" y="25" fontSize="11" fill={hoverColor} fontWeight="800">{formatCompactNumber(hoverBar.volume ?? 0)}</text>
+                </g>
+              ) : null}
+            </g>
+          ) : null}
         </svg>
+        </div>
       </div>
     </div>
   );
@@ -421,6 +658,7 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
 
 export default function StudioBacktestsPage({ embedded = false, initialWorkflowId = null, autoOpenCreateKey = 0 }: StudioBacktestsPageProps) {
   const [searchParams] = useSearchParams();
+  const lastAutoOpenCreateKey = useRef(0);
   const initialDates = useMemo(() => defaultDateRange(), []);
   const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
@@ -437,6 +675,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const [sortField, setSortField] = useState<SortField>('index');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [tradePage, setTradePage] = useState(1);
+  const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState({
     workflowId: initialWorkflowId ?? searchParams.get('workflowId') ?? '',
@@ -482,9 +721,17 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     if (initialWorkflowId) {
       setWorkflowFilter(initialWorkflowId);
       setForm((current) => ({ ...current, workflowId: initialWorkflowId }));
-      setModalOpen(autoOpenCreateKey > 0);
     }
-  }, [autoOpenCreateKey, initialWorkflowId]);
+  }, [initialWorkflowId]);
+
+  useEffect(() => {
+    if (autoOpenCreateKey > lastAutoOpenCreateKey.current) {
+      lastAutoOpenCreateKey.current = autoOpenCreateKey;
+      setModalOpen(true);
+    } else {
+      lastAutoOpenCreateKey.current = autoOpenCreateKey;
+    }
+  }, [autoOpenCreateKey]);
 
   const applyWorkflowDefaults = useCallback(async (workflowId: string) => {
     if (!workflowId) return;
@@ -628,6 +875,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const selectRun = (runId: string) => {
     setSelectedRunId(runId);
     setTradePage(1);
+    setFocusedTradeTime(null);
   };
 
   const toggleSelected = (runId: string) => {
@@ -772,6 +1020,8 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const deleteSelected = async () => {
     const ids = Array.from(selectedIds);
     if (!ids.length) return;
+    const confirmed = window.confirm(`Delete ${ids.length} selected backtest${ids.length > 1 ? 's' : ''}? This cannot be undone.`);
+    if (!confirmed) return;
     await deleteBacktestRuns(ids);
     if (selectedRunId && selectedIds.has(selectedRunId)) {
       setSelectedRunId(null);
@@ -780,6 +1030,10 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     }
     setSelectedIds(new Set());
     await loadRuns();
+  };
+
+  const focusTrade = (trade: StudioBacktestTradeRecord) => {
+    setFocusedTradeTime(trade.entryTime);
   };
 
   return (
@@ -985,13 +1239,13 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
             <div className={styles.card}>
               <div className={styles.cardTitle}>Equity Curve</div>
               <div className={styles.chartBox}>
-                <LineChart points={report.curves.equity ?? []} />
+                <LineChart points={report.curves.equity ?? []} focusTime={focusedTradeTime} />
               </div>
             </div>
             <div className={styles.card}>
               <div className={styles.cardTitle}>K-line Signals</div>
               <div className={styles.chartBox}>
-                <CandleChart report={report} />
+                <CandleChart report={report} focusTime={focusedTradeTime} />
               </div>
             </div>
             <div className={styles.card}>
@@ -1027,7 +1281,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                   </thead>
                   <tbody>
                     {pageTrades.map(({ trade, index }) => (
-                      <tr key={trade.tradeId}>
+                      <tr key={trade.tradeId} onClick={() => focusTrade(trade)}>
                         <td>{index + 1}</td>
                         <td><span className={styles.tag}>{trade.side}</span></td>
                         <td>{numberFmt.format(trade.quantity)}</td>

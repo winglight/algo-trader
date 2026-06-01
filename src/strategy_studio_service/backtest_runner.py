@@ -177,7 +177,10 @@ class StudioBacktestRunner:
             state.task.cancel()
         run_dir = self._run_dir(run_id)
         if run_dir.exists():
-            shutil.rmtree(run_dir)
+            tombstone = self._storage_root / f".deleted_{run_id}_{uuid4().hex[:8]}"
+            run_dir.replace(tombstone)
+            with contextlib.suppress(RuntimeError):
+                asyncio.create_task(asyncio.to_thread(shutil.rmtree, tombstone, ignore_errors=True))
 
     def delete_runs(self, run_ids: list[str]) -> list[str]:
         deleted: list[str] = []
@@ -474,16 +477,6 @@ class StudioBacktestRunner:
                                 position.stop_loss = float(decision.action.target_price)
                             elif action == "PLACE_TAKE_PROFIT":
                                 position.take_profit = float(decision.action.target_price)
-                        state.markers.append(
-                            {
-                                "time": current_time.isoformat(),
-                                "position": "aboveBar" if position.side == "SHORT" else "belowBar",
-                                "color": "#64748b",
-                                "shape": "circle",
-                                "text": decision.source.rule_id or action,
-                                "price": decision.action.target_price,
-                            }
-                        )
             if signals is not None:
                 signal = signals[index]
             else:
@@ -1256,6 +1249,10 @@ class StudioBacktestRunner:
             state.condition.notify_all()
 
     def _load_persisted_runs(self) -> None:
+        for tombstone in self._storage_root.glob(".deleted_*"):
+            if tombstone.exists():
+                with contextlib.suppress(Exception):
+                    shutil.rmtree(tombstone, ignore_errors=True)
         for run_dir in sorted(self._storage_root.glob("sbt_*")):
             if not run_dir.is_dir():
                 continue

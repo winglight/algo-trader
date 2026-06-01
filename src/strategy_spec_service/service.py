@@ -191,6 +191,74 @@ class StrategySpecService:
                     deployment_id,
                 )
 
+    def _deployment_market_data_subscriptions_present(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> bool:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return True
+        owner_id = self._deployment_owner_id(deployment_id)
+        bindings = list(deployment.get("subscription_bindings") or [])
+        for binding in bindings:
+            if not isinstance(binding, Mapping):
+                continue
+            stream = str(binding.get("stream") or "").strip().lower()
+            subscription_id = self._canonical_market_data_subscription_id(binding)
+            if not subscription_id:
+                continue
+            snapshot = snapshots.get(subscription_id)
+            if not isinstance(snapshot, Mapping):
+                return False
+            subscriber = self._extract_market_data_subscriber(
+                snapshot,
+                stream=stream,
+                owner_id=owner_id,
+            )
+            if subscriber is None:
+                return False
+        return True
+
+    async def synchronize_running_market_data_subscriptions(self) -> bool:
+        if self._market_data_client is None:
+            return True
+        running_deployments: list[dict[str, Any]] = []
+        for deployment in await self.repository.list_deployments():
+            if str(deployment.get("status") or "").strip().lower() != "running":
+                continue
+            deployment_id = int(deployment.get("deployment_id") or 0)
+            if deployment_id <= 0:
+                continue
+            try:
+                projected = await self._ensure_runtime_projection(
+                    dict(deployment),
+                    project_events=False,
+                )
+                ensured = await self._ensure_market_data_subscriptions(projected)
+                running_deployments.append(ensured)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.exception(
+                    "Failed to synchronize market-data subscriptions for Strategy Spec deployment %s",
+                    deployment_id,
+                )
+                running_deployments.append(dict(deployment))
+        if not running_deployments:
+            return True
+        snapshots = await self._load_market_data_subscription_snapshots()
+        if not snapshots:
+            return False
+        return all(
+            self._deployment_market_data_subscriptions_present(
+                deployment,
+                snapshots=snapshots,
+            )
+            for deployment in running_deployments
+        )
+
     @classmethod
     def _should_resume_deployment(cls, deployment: Mapping[str, Any]) -> bool:
         status = str(deployment.get("status") or "").strip().lower()
@@ -2119,34 +2187,6 @@ class StrategySpecService:
                 payload=binding,
                 occurred_at=heartbeat_at.isoformat(),
             )
-        if str(deployment["status"]) == "running":
-            bucket = int(heartbeat_at.timestamp() // _RUNTIME_HEARTBEAT_BUCKET_SECONDS)
-            heartbeat_trace_id = f"{deployment_id}:{bucket}"
-            if not await self.repository.runtime_event_exists(
-                trace_type="deployment_heartbeat",
-                trace_id=heartbeat_trace_id,
-                event_name="deployment.heartbeat",
-            ):
-                await self.repository.record_event(
-                    package_id=package_id,
-                    version_id=version_id,
-                    deployment_id=deployment_id,
-                    run_id=run_id,
-                    event_scope="runtime",
-                    event_type="deployment",
-                    event_name="deployment.heartbeat",
-                    trace_type="deployment_heartbeat",
-                    trace_id=heartbeat_trace_id,
-                    severity="info",
-                    payload={
-                        "deploymentId": deployment_id,
-                        "runId": run_id,
-                        "status": deployment["status"],
-                        "heartbeatAt": heartbeat_at.isoformat(),
-                        "subscriptionBindingCount": len(subscription_bindings),
-                    },
-                    occurred_at=heartbeat_at.isoformat(),
-                )
         await self._project_order_events(deployment=deployment, run_id=run_id)
 
     async def _project_order_events(
@@ -3614,19 +3654,11 @@ class StrategySpecService:
     async def get_runtime_summary(self) -> StrategySpecRuntimeSummaryResponse:
         packages = await self.repository.list_packages()
         deployments = await self.repository.list_deployments()
-        normalized_deployments: list[dict[str, Any]] = []
-        for item in deployments:
-            if str(item["status"]) == "running":
-                normalized_deployments.append(
-                    await self._ensure_runtime_projection(item, project_events=False)
-                )
-            else:
-                normalized_deployments.append(item)
         events = await self.repository.list_runtime_events(limit=20)
-        active_count = sum(1 for item in normalized_deployments if str(item["status"]) == "running")
+        active_count = sum(1 for item in deployments if str(item["status"]) == "running")
         return StrategySpecRuntimeSummaryResponse(
             activeDeploymentCount=active_count,
-            deploymentCount=len(normalized_deployments),
+            deploymentCount=len(deployments),
             packageCount=len(packages),
             latestEvents=[StrategySpecRuntimeEventSummary.model_validate(item) for item in events],
         )

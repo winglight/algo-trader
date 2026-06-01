@@ -12,6 +12,9 @@ from src.database import BaseRepository
 
 __all__ = ["StrategySpecRepository"]
 
+_RUNTIME_EVENT_RETENTION_LIMIT = 5_000
+_RUNTIME_EVENT_PRUNE_INTERVAL = 200
+
 
 class StrategySpecRepository(BaseRepository):
     """Persist imported strategy packages and versions."""
@@ -293,6 +296,11 @@ class StrategySpecRepository(BaseRepository):
             "deployment_id, event_type, occurred_at, id",
         )
         await self._ensure_index(
+            "spec_runtime_events",
+            "idx_spec_runtime_events_occurred_id",
+            "occurred_at, id",
+        )
+        await self._ensure_index(
             "strategy_deployments",
             "idx_strategy_deployments_status_updated",
             "status, updated_at, id",
@@ -302,6 +310,7 @@ class StrategySpecRepository(BaseRepository):
             "idx_position_groups_deployment_updated",
             "deployment_id, updated_at, id",
         )
+        await self.prune_runtime_events(retain_limit=_RUNTIME_EVENT_RETENTION_LIMIT)
         await self._ensure_index(
             "orders",
             "idx_orders_spec_deployment_updated",
@@ -839,6 +848,8 @@ class StrategySpecRepository(BaseRepository):
         payload: dict[str, Any] | None = None,
         occurred_at: str | None = None,
     ) -> None:
+        if self._is_heartbeat_event(event_type=event_type, event_name=event_name):
+            return
         occurred_at_value = self._parse_utc_datetime(occurred_at)
         if occurred_at_value is None:
             occurred_at_value = self._format_datetime(datetime.now(timezone.utc))
@@ -869,6 +880,40 @@ class StrategySpecRepository(BaseRepository):
                 self._dump_json(payload or {}),
                 occurred_at_value,
             ),
+        )
+        await self._maybe_prune_runtime_events()
+
+    @staticmethod
+    def _is_heartbeat_event(*, event_type: str | None, event_name: str | None) -> bool:
+        normalized_name = str(event_name or "").strip().lower()
+        normalized_type = str(event_type or "").strip().lower()
+        return normalized_name == "deployment.heartbeat" or (
+            normalized_type == "deployment" and "heartbeat" in normalized_name
+        )
+
+    async def _maybe_prune_runtime_events(self) -> None:
+        counter = int(getattr(self, "_runtime_event_prune_counter", 0) or 0) + 1
+        if counter < _RUNTIME_EVENT_PRUNE_INTERVAL:
+            setattr(self, "_runtime_event_prune_counter", counter)
+            return
+        setattr(self, "_runtime_event_prune_counter", 0)
+        await self.prune_runtime_events(retain_limit=_RUNTIME_EVENT_RETENTION_LIMIT)
+
+    async def prune_runtime_events(self, *, retain_limit: int = _RUNTIME_EVENT_RETENTION_LIMIT) -> None:
+        limit = max(1, int(retain_limit))
+        await self.execute(
+            """
+            DELETE FROM spec_runtime_events
+            WHERE id NOT IN (
+                SELECT id FROM (
+                    SELECT id
+                    FROM spec_runtime_events
+                    ORDER BY occurred_at DESC, id DESC
+                    LIMIT ?
+                ) AS retained_runtime_events
+            )
+            """,
+            (limit,),
         )
 
     async def runtime_event_exists(

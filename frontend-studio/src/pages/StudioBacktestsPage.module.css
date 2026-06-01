@@ -333,9 +333,24 @@
   cursor: pointer;
 }
 
+.chartPlotRow {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  background: #fbfdff;
+}
+
+.chartYAxis {
+  display: block;
+  border-right: 1px solid #e3ebf4;
+  flex: none;
+  position: relative;
+  z-index: 2;
+}
+
 .chartScroll {
   overflow-x: auto;
   overflow-y: hidden;
+  min-width: 0;
 }
 
 .chartScroll::-webkit-scrollbar {
@@ -381,6 +396,10 @@
 
 .table tr:hover td {
   background: #f7fbff;
+}
+
+.table tbody tr {
+  cursor: pointer;
 }
 
 .logs {

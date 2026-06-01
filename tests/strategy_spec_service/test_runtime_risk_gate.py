@@ -175,6 +175,17 @@ class _CachedBarsMarketDataClient:
         return SimpleNamespace(items=items)
 
 
+class _SubscriptionSnapshotClient:
+    def __init__(self, snapshots: list[dict]) -> None:
+        self.snapshots = snapshots
+
+    async def list_subscriptions(self):
+        return [
+            SimpleNamespace(model_dump=lambda mode="python", payload=payload, exclude_none=True: payload)
+            for payload in self.snapshots
+        ]
+
+
 def _bundle_stub() -> SimpleNamespace:
     return SimpleNamespace(
         normalized_spec=SimpleNamespace(
@@ -675,6 +686,85 @@ async def test_resume_running_deployments_recovers_active_error_deployments() ->
 
     assert repository.status_updates == [(11, "running")]
     assert resumed == [11, 110, 1100]
+
+
+@pytest.mark.asyncio
+async def test_synchronize_running_market_data_subscriptions_requires_market_data_snapshot() -> None:
+    deployment = {
+        "deployment_id": 31,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    repository = _ResumeRepository([deployment])
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=_SubscriptionSnapshotClient([]),
+    )
+    ensured: list[int] = []
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return current
+
+    async def _ensure_market_data_subscriptions(current: dict):
+        ensured.append(int(current["deployment_id"]))
+        return current
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+
+    assert await service.synchronize_running_market_data_subscriptions() is False
+    assert ensured == [31]
+
+
+@pytest.mark.asyncio
+async def test_synchronize_running_market_data_subscriptions_accepts_owner_snapshot() -> None:
+    deployment = {
+        "deployment_id": 32,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ:bars:5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    repository = _ResumeRepository([deployment])
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=_SubscriptionSnapshotClient(
+            [
+                {
+                    "subscription_id": "MNQ|bar_5m",
+                    "bar_subscribers": [
+                        {
+                            "owner_id": "spec-deployment:32",
+                            "subscribed_at": "2026-06-01T00:00:00+00:00",
+                        }
+                    ],
+                }
+            ]
+        ),
+    )
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return current
+
+    async def _ensure_market_data_subscriptions(current: dict):
+        return current
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+
+    assert await service.synchronize_running_market_data_subscriptions() is True
 
 
 @pytest.mark.asyncio

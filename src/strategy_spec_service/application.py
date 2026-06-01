@@ -51,6 +51,7 @@ __all__ = ["app", "create_app"]
 
 LOGGER = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes", "on"}
+_DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS = 5.0
 
 
 def _parse_bool(value: str | None) -> bool | None:
@@ -224,6 +225,7 @@ def create_app(
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
         app.state.resume_running_deployments_task = None
+        app.state.market_data_subscription_sync_task = None
 
         if audit_reporter is not None:
             await audit_reporter.start()
@@ -382,6 +384,36 @@ def create_app(
             app.state.resume_running_deployments_task = asyncio.create_task(
                 _resume_running_deployments()
             )
+            if market_data_client is not None:
+                async def _sync_market_data_subscriptions_until_ready() -> None:
+                    try:
+                        retry_interval = max(
+                            _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
+                            float(settings.runtime_heartbeat_interval_seconds),
+                        )
+                    except (TypeError, ValueError):
+                        retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS
+                    while True:
+                        try:
+                            synced = (
+                                await app.state.strategy_spec_service
+                                .synchronize_running_market_data_subscriptions()
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            synced = False
+                            LOGGER.exception(
+                                "Failed to synchronize Strategy Spec market-data subscriptions"
+                            )
+                        if synced:
+                            return
+                        await asyncio.sleep(retry_interval)
+
+                app.state.market_data_subscription_sync_task = asyncio.create_task(
+                    _sync_market_data_subscriptions_until_ready(),
+                    name="strategy-spec-market-data-sync",
+                )
 
         yield
 
@@ -391,6 +423,14 @@ def create_app(
                 resume_task.cancel()
             try:
                 await resume_task
+            except asyncio.CancelledError:
+                pass
+        sync_task = getattr(app.state, "market_data_subscription_sync_task", None)
+        if isinstance(sync_task, asyncio.Task):
+            if not sync_task.done():
+                sync_task.cancel()
+            try:
+                await sync_task
             except asyncio.CancelledError:
                 pass
 

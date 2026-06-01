@@ -269,7 +269,8 @@ CREATE TABLE IF NOT EXISTS spec_runtime_events (
     event_name VARCHAR(128) NOT NULL,
     severity VARCHAR(16) NOT NULL DEFAULT 'info',
     payload_json LONGTEXT NULL,
-    occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    occurred_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_spec_runtime_events_occurred_id (occurred_at, id)
 );
 
 CREATE TABLE IF NOT EXISTS orders (
