@@ -7,10 +7,11 @@ import json
 from typing import Any, Mapping
 
 from fastapi import FastAPI, Request
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .audit import AuditEventReporter
 
-__all__ = ["install_audit_http_middleware"]
+__all__ = ["AuditHTTPMiddleware", "install_audit_http_middleware"]
 
 
 def _derive_stage(path: str) -> str:
@@ -138,27 +139,57 @@ def install_audit_http_middleware(
     if reporter is None or not reporter.enabled:
         return
 
-    @app.middleware("http")
-    async def _audit_http_requests(request: Request, call_next):  # type: ignore[no-redef]
+    app.add_middleware(AuditHTTPMiddleware, service=service, reporter=reporter)
+
+
+class AuditHTTPMiddleware:
+    """Emit audit events without Starlette BaseHTTPMiddleware call_next wrapping."""
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        service: str,
+        reporter: AuditEventReporter,
+    ) -> None:
+        self.app = app
+        self.service = service
+        self.reporter = reporter
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope)
         start = time.perf_counter()
-        state_request_id = getattr(request.state, "request_id", None)
-        request_id = str(state_request_id).strip() if state_request_id else None
-        correlation_id = (
-            request.headers.get("x-request-id")
-            or request.headers.get("x-correlation-id")
-            or request_id
-        )
         stage = _derive_stage(request.url.path)
         method = request.method.upper()
         route = request.url.path
         caller = _derive_caller(request)
         query_params = {key: value for key, value in request.query_params.multi_items()}
+        status_code = 0
+        body_chunks: list[bytes] = []
+        body_bytes_captured = 0
+
+        async def audit_send(message: Message) -> None:
+            nonlocal body_bytes_captured, status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message.get("status") or 0)
+            elif message["type"] == "http.response.body" and status_code >= 400:
+                body = message.get("body", b"")
+                if isinstance(body, bytes) and body_bytes_captured < 2000:
+                    chunk = body[: 2000 - body_bytes_captured]
+                    body_chunks.append(chunk)
+                    body_bytes_captured += len(chunk)
+            await send(message)
 
         try:
-            response = await call_next(request)
+            await self.app(scope, receive, audit_send)
         except Exception as exc:
             latency_ms = (time.perf_counter() - start) * 1000.0
-            reporter.emit_nowait(
+            request_id, correlation_id = self._request_ids(request)
+            self.reporter.emit_nowait(
                 event_name="http.request.failed",
                 stage=stage,
                 level="error",
@@ -179,11 +210,11 @@ def install_audit_http_middleware(
             raise
 
         latency_ms = (time.perf_counter() - start) * 1000.0
-        status_code = int(getattr(response, "status_code", 0) or 0)
+        request_id, correlation_id = self._request_ids(request)
         level = "error" if status_code >= 500 else "warn" if status_code >= 400 else "info"
-        detail = _extract_error_detail(response) if status_code >= 400 else None
+        detail = _extract_error_detail_from_body(body_chunks) if status_code >= 400 else None
         failure_category = _classify_failure(stage, status_code, detail)
-        reporter.emit_nowait(
+        self.reporter.emit_nowait(
             event_name="http.request.failed" if status_code >= 400 else "http.request.completed",
             stage=stage,
             level=level,
@@ -201,4 +232,23 @@ def install_audit_http_middleware(
                 **caller,
             },
         )
-        return response
+
+    @staticmethod
+    def _request_ids(request: Request) -> tuple[str | None, str | None]:
+        state_request_id = getattr(request.state, "request_id", None)
+        request_id = str(state_request_id).strip() if state_request_id else None
+        correlation_id = (
+            request.headers.get("x-request-id")
+            or request.headers.get("x-correlation-id")
+            or request_id
+        )
+        return request_id, correlation_id
+
+
+def _extract_error_detail_from_body(body_chunks: list[bytes]) -> str | None:
+    if not body_chunks:
+        return None
+    body = b"".join(body_chunks)
+    if not body:
+        return None
+    return _extract_error_detail(type("_AuditBodyResponse", (), {"body": body})())

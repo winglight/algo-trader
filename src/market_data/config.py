@@ -114,7 +114,7 @@ _MARKET_DATA_SERVICE_BASELINE: Mapping[str, object] = {
     "stream_watchdog_interval": 5.0,
     "stream_watchdog_timeout": 30.0,
     "stream_watchdog_restart_threshold": 0,
-    "latest_price_max_delay_seconds": 1.0,
+    "latest_price_max_delay_seconds": 300.0,
     "bootstrap_retry_delay_seconds": 15.0,
     "service_self_restart_enabled": False,
     "service_self_restart_cooldown_seconds": 21600.0,

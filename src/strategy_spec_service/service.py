@@ -113,6 +113,9 @@ _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
 _MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 0.75
 _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS = 60.0
+_MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS = 60.0
+_MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS = 900.0
+_MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR = 0.6
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
@@ -157,6 +160,7 @@ class StrategySpecService:
         self._require_bundle_signature = bool(require_bundle_signature)
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
+        self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._task_lock = asyncio.Lock()
 
     @property
@@ -1051,7 +1055,7 @@ class StrategySpecService:
 
     @staticmethod
     def _timeframe_interval_delta(timeframe: str | None) -> timedelta | None:
-        token = str(timeframe or "").strip().lower()
+        token = str(timeframe or "").strip().lower().removeprefix("bar_")
         if not token:
             return None
         match = re.match(r"^(?P<value>\d+)(?P<unit>s|m|h|d|w)$", token)
@@ -1068,6 +1072,23 @@ class StrategySpecService:
         if factor is None:
             return None
         return timedelta(seconds=value * factor)
+
+    @classmethod
+    def _bar_binding_update_due(
+        cls,
+        binding: Mapping[str, Any],
+        *,
+        reference_at: datetime | None,
+        now: datetime,
+    ) -> bool:
+        if reference_at is None:
+            return True
+        interval = cls._timeframe_interval_delta(
+            str(binding.get("timeframe") or "").strip()
+        )
+        if interval is None:
+            return True
+        return now - reference_at >= interval
 
     def _runtime_projection_is_stale(self, deployment: Mapping[str, Any]) -> bool:
         if str(deployment.get("status") or "") != "running":
@@ -3661,6 +3682,7 @@ class StrategySpecService:
         historical_count: int,
         has_live_push: bool,
         sibling_push_detected: bool,
+        update_due: bool = True,
     ) -> str | None:
         stream = str(binding.get("stream") or "").strip().lower()
         timeframe = str(binding.get("timeframe") or "").strip() or "unknown"
@@ -3671,6 +3693,8 @@ class StrategySpecService:
                 "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
             )
         if stream != "bars":
+            return None
+        if not update_due:
             return None
         if historical_count <= 0 and not has_live_push:
             reason = (
@@ -3758,13 +3782,25 @@ class StrategySpecService:
                 subscriber.get("pushed_at") if isinstance(subscriber, Mapping) else None
             )
             has_live_push = pushed_at is not None
+            bar_update_due = (
+                self._bar_binding_update_due(
+                    binding,
+                    reference_at=pushed_at or subscribed_at,
+                    now=now_utc,
+                )
+                if stream == "bars"
+                else False
+            )
             occurred_at = pushed_at or last_heartbeat_at or subscribed_at or now_utc
             severity = "info"
             event_name = "subscription.active"
             if stream == "bars":
-                if has_live_push:
+                if not bar_update_due:
                     event_name = "subscription.active"
                     severity = "info"
+                elif has_live_push:
+                    severity = "warning"
+                    event_name = "subscription.stale"
                 elif historical_count <= 0:
                     severity = "warning"
                     event_name = "historical.bars.unavailable"
@@ -3776,6 +3812,7 @@ class StrategySpecService:
                 historical_count=historical_count,
                 has_live_push=has_live_push,
                 sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
+                update_due=bar_update_due,
             )
             summaries.append(
                 {
@@ -3818,7 +3855,7 @@ class StrategySpecService:
                         ),
                         "subscribedAt": subscribed_at.isoformat() if subscribed_at else None,
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
-                        "status": "active" if has_live_push else "idle",
+                        "status": "stale" if stream == "bars" and bar_update_due else "active" if has_live_push else "idle",
                         "reason": reason,
                     },
                     "occurred_at": occurred_at.isoformat(),
@@ -3919,7 +3956,7 @@ class StrategySpecService:
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return False
-        return self._queue_market_data_subscription_recovery(deployment_id)
+        return self._queue_market_data_subscription_recovery(deployment)
 
     def _trigger_missing_historical_bars_recovery(
         self,
@@ -3952,25 +3989,53 @@ class StrategySpecService:
             )
             if subscriber is None:
                 continue
-            if self._parse_datetime(subscriber.get("pushed_at")) is not None:
+            pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
+            subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
+            if not self._bar_binding_update_due(
+                binding,
+                reference_at=pushed_at or subscribed_at,
+                now=datetime.now(timezone.utc),
+            ):
                 continue
             history = history_snapshots.get(subscription_id)
-            if isinstance(history, Mapping) and int(history.get("count") or 0) > 0:
+            if (
+                pushed_at is None
+                and isinstance(history, Mapping)
+                and int(history.get("count") or 0) > 0
+            ):
                 continue
-            return self._queue_market_data_subscription_recovery(deployment_id)
+            return self._queue_market_data_subscription_recovery(deployment)
         return False
 
-    def _queue_market_data_subscription_recovery(self, deployment_id: int) -> bool:
+    def _queue_market_data_subscription_recovery(
+        self,
+        deployment: Mapping[str, Any],
+    ) -> bool:
         if self._market_data_client is None:
             return False
+        deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
             return False
         existing = self._subscription_recovery_tasks.get(deployment_id)
         if existing is not None and not existing.done():
             return True
+        now = datetime.now(timezone.utc)
+        cooldown_seconds = self._market_data_subscription_recovery_interval_seconds(
+            deployment
+        )
+        last_queued_at = self._subscription_recovery_queued_at.get(deployment_id)
+        if last_queued_at is not None:
+            elapsed = (now - last_queued_at).total_seconds()
+            if elapsed < cooldown_seconds:
+                return False
+        self._subscription_recovery_queued_at[deployment_id] = now
         LOGGER.warning(
             "Queueing recovery for missing Strategy Spec market-data subscriptions for deployment %s",
             deployment_id,
+            extra={
+                "deployment_id": deployment_id,
+                "cooldown_seconds": cooldown_seconds,
+            },
         )
         task = asyncio.create_task(
             self._recover_missing_market_data_subscriptions(deployment_id),
@@ -3984,6 +4049,55 @@ class StrategySpecService:
 
         task.add_done_callback(_forget_completed_subscription_recovery)
         return True
+
+    @classmethod
+    def _market_data_subscription_recovery_interval_seconds(
+        cls,
+        deployment: Mapping[str, Any],
+    ) -> float:
+        intervals: list[float] = []
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if not isinstance(binding, Mapping):
+                continue
+            if str(binding.get("stream") or "").strip().lower() != "bars":
+                continue
+            seconds = cls._subscription_timeframe_seconds(
+                str(binding.get("timeframe") or "").strip()
+            )
+            if seconds is not None:
+                intervals.append(seconds)
+        if not intervals:
+            return _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS
+        return max(
+            _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS,
+            min(
+                _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS,
+                min(intervals) * _MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR,
+            ),
+        )
+
+    @staticmethod
+    def _subscription_timeframe_seconds(value: str) -> float | None:
+        token = value.strip().lower().removeprefix("bar_")
+        if len(token) < 2:
+            return None
+        unit = token[-1]
+        try:
+            amount = int(token[:-1])
+        except ValueError:
+            return None
+        if amount <= 0:
+            return None
+        factor = {
+            "s": 1,
+            "m": 60,
+            "h": 3600,
+            "d": 86400,
+            "w": 604800,
+        }.get(unit)
+        if factor is None:
+            return None
+        return float(amount * factor)
 
     async def _recover_missing_market_data_subscriptions(self, deployment_id: int) -> None:
         try:

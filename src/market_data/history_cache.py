@@ -127,6 +127,7 @@ class HistoryCacheManager:
         self._max_bars = max(1, int(max_bars or _DEFAULT_MAX_BARS))
         self._fetcher = fetcher
         self._tasks: set[asyncio.Task[None]] = set()
+        self._warm_tasks_by_key: dict[str, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
 
     async def sync_targets(
@@ -143,6 +144,12 @@ class HistoryCacheManager:
         normalized = [target for target in targets if target.symbol and target.timeframe]
         desired_keys = {target.key for target in normalized}
         existing = await self._load_targets(client)
+        existing_keys = set(existing)
+        raw_status_values = await client.hgetall(_STATUS_HASH_KEY)
+        status_keys = {
+            key.decode() if isinstance(key, bytes) else str(key)
+            for key in (raw_status_values or {})
+        }
         now = datetime.now(UTC).isoformat()
 
         for target in normalized:
@@ -184,25 +191,68 @@ class HistoryCacheManager:
                 mapping={key: json.dumps(value, separators=(",", ":")) for key, value in existing.items()},
             )
         raw_keys = await client.hkeys(_TARGETS_HASH_KEY)
-        existing_keys = {
+        persisted_keys = {
             key.decode() if isinstance(key, bytes) else str(key)
             for key in (raw_keys or [])
         }
-        stale_keys = existing_keys - set(existing)
+        stale_keys = persisted_keys - set(existing)
         if stale_keys:
             await client.hdel(_TARGETS_HASH_KEY, *stale_keys)
 
         for target in normalized:
-            self.ensure_warm(target.symbol, target.timeframe)
+            should_warm = await self._should_warm_target(
+                client,
+                target,
+                existing_keys=existing_keys,
+                status_keys=status_keys,
+            )
+            if should_warm:
+                self.ensure_warm(target.symbol, target.timeframe)
         return {"status": "accepted", "targets": len(normalized)}
 
     def ensure_warm(self, symbol: str, timeframe: str) -> None:
+        key = target_key(symbol, timeframe)
+        existing = self._warm_tasks_by_key.get(key)
+        if existing is not None and not existing.done():
+            return
         task = asyncio.create_task(
             self._warm_target(symbol.strip().upper(), timeframe),
             name=f"market-history-cache-warm-{symbol}-{timeframe}",
         )
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._warm_tasks_by_key[key] = task
+
+        def _discard(completed: asyncio.Task[None]) -> None:
+            self._tasks.discard(completed)
+            if self._warm_tasks_by_key.get(key) is completed:
+                self._warm_tasks_by_key.pop(key, None)
+
+        task.add_done_callback(_discard)
+
+    async def _should_warm_target(
+        self,
+        client: Any,
+        target: HistoryCacheTarget,
+        *,
+        existing_keys: set[str],
+        status_keys: set[str],
+    ) -> bool:
+        key = target.key
+        existing = self._warm_tasks_by_key.get(key)
+        if existing is not None and not existing.done():
+            return False
+        try:
+            bar_count = int(
+                await client.llen(redis_bar_key(target.symbol, target.timeframe)) or 0
+            )
+        except Exception:
+            LOGGER.exception("Failed to inspect history cache bar count")
+            return False
+        if bar_count > 0:
+            return False
+        if key not in existing_keys:
+            return True
+        return key not in status_keys
 
     async def append_bars(
         self,

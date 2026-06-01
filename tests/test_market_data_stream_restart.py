@@ -406,7 +406,9 @@ async def test_health_snapshot_ignores_stale_streams_when_market_closed(monkeypa
 
 @pytest.mark.asyncio
 async def test_stream_watchdog_restarts_latest_price_only_streams() -> None:
-    service = MarketDataService(MarketDataServiceSettings())
+    service = MarketDataService(
+        MarketDataServiceSettings(latest_price_max_delay_seconds=30.0)
+    )
     service._ib_client = SimpleNamespace(
         connection_state_snapshot=lambda: {"connected": True}
     )
@@ -718,7 +720,12 @@ def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> No
 
 @pytest.mark.asyncio
 async def test_health_snapshot_reports_stale_latest_price_stream(monkeypatch) -> None:
-    service = MarketDataService(MarketDataServiceSettings(stream_watchdog_timeout=30.0))
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            stream_watchdog_timeout=30.0,
+            latest_price_max_delay_seconds=30.0,
+        )
+    )
     service._ib_client = SimpleNamespace(
         connection_state_snapshot=lambda: {"connected": True}
     )

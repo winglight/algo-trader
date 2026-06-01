@@ -122,6 +122,17 @@ def evaluate_order_v2(
     legacy_events: Sequence[RiskEvent] = (),
 ) -> RiskDecision:
     spec = record.risk_management_spec
+    legacy_blocking_events = tuple(
+        event
+        for event in legacy_events
+        if any(action.action is RiskActionType.BLOCK_ORDER for action in event.actions)
+    )
+    if legacy_blocking_events:
+        return RiskDecision(
+            permitted=False,
+            reason="; ".join(event.message for event in legacy_blocking_events),
+            events=legacy_blocking_events,
+        )
     if spec is None or not spec.enabled:
         return _blocked(
             rule_id="risk.spec.missing",
