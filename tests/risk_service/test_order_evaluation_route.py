@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from src.common.orders import OrderSide
+from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.routes.evaluation import evaluate_order, evaluate_pre_entry
 from src.risk_service.schemas import OrderEvaluationPayload, PreEntryEvaluationPayload
 
@@ -24,9 +26,10 @@ class _RiskServiceStub:
 
 
 class _RiskServiceV2Stub:
-    def __init__(self) -> None:
+    def __init__(self, preview_events=()) -> None:
         self.evaluate_calls = 0
         self.preview_calls = 0
+        self.preview_events = tuple(preview_events)
 
     async def resolve_current_position(self, _symbol: str) -> float | None:
         return 0.0
@@ -37,7 +40,7 @@ class _RiskServiceV2Stub:
 
     async def preview_order_events(self, _context):
         self.preview_calls += 1
-        return ()
+        return self.preview_events
 
 
 class _SpecRuntimeRegistryStub:
@@ -163,6 +166,63 @@ async def test_evaluate_order_uses_strategy_spec_v2_without_handling_legacy_even
     assert risk_service.preview_calls == 1
     assert risk_service.evaluate_calls == 0
     assert len(registry.registered) == 1
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_blocks_when_legacy_asset_position_limit_fires() -> None:
+    legacy_event = RiskEvent(
+        rule_id="asset.spy.position",
+        symbol="SPY",
+        message="Projected position 60.00 exceeds net limit 50.00",
+        level=RiskEventLevel.CRITICAL,
+        created_at=datetime.now(timezone.utc),
+        metrics={
+            "current_position": 50.0,
+            "requested_quantity": 10.0,
+            "projected_position": 60.0,
+        },
+        actions=(
+            RiskAction(
+                action=RiskActionType.BLOCK_ORDER,
+                symbol="SPY",
+                side=OrderSide.BUY,
+                quantity=10.0,
+                description="Block order to maintain position limits",
+            ),
+        ),
+    )
+    risk_service = _RiskServiceV2Stub(preview_events=(legacy_event,))
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=_SpecRuntimeRegistryStub(),
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="SPY",
+        side=OrderSide.BUY,
+        quantity=10.0,
+        current_position=50.0,
+        workflowId="wf-spy",
+        strategyId="pkg-spy",
+        specHash="hash-spy",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-spy",
+            "enabled": True,
+            "rules": {"order": []},
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert response.reason == "Projected position 60.00 exceeds net limit 50.00"
+    assert response.events[0].id == "asset.spy.position"
+    assert risk_service.preview_calls == 1
+    assert risk_service.evaluate_calls == 0
 
 
 @pytest.mark.asyncio

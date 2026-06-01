@@ -597,43 +597,40 @@ class RiskService:
             return None
 
         expected_subscription_id = f"{normalized_symbol}|{source_stream}"
-        for attempt in range(12):
-            try:
-                subscriptions = await helper.list_subscriptions()
-            except MarketDataServiceUnavailable as exc:
-                LOGGER.warning(
-                    "Subscription ATR seed unavailable for %s (%s): %s",
-                    normalized_symbol,
-                    target_timeframe,
-                    exc,
-                )
-                return None
-            except Exception:
-                LOGGER.exception(
-                    "Failed to read market-data subscriptions for ATR seed on %s (%s)",
-                    normalized_symbol,
-                    target_timeframe,
-                )
-                return None
+        try:
+            subscriptions = await helper.list_subscriptions()
+        except MarketDataServiceUnavailable as exc:
+            LOGGER.warning(
+                "Subscription ATR seed unavailable for %s (%s): %s",
+                normalized_symbol,
+                target_timeframe,
+                exc,
+            )
+            return None
+        except Exception:
+            LOGGER.exception(
+                "Failed to read market-data subscriptions for ATR seed on %s (%s)",
+                normalized_symbol,
+                target_timeframe,
+            )
+            return None
 
-            for subscription in subscriptions:
-                raw_subscription_id = getattr(subscription, "subscription_id", None)
-                subscription_id = str(raw_subscription_id).strip() if raw_subscription_id else ""
-                if subscription_id.lower() != expected_subscription_id.lower():
-                    continue
-                bars = self._coerce_bar_payloads(getattr(subscription, "historical_bars", None))
-                if not bars:
-                    continue
-                atr = await store.update_atr_from_bars(
-                    normalized_symbol,
-                    bars,
-                    source_timeframe=source_timeframe,
-                    target_timeframe=target_timeframe,
-                )
-                if atr is not None:
-                    return atr
-            if attempt < 11:
-                await asyncio.sleep(1.0)
+        for subscription in subscriptions:
+            raw_subscription_id = getattr(subscription, "subscription_id", None)
+            subscription_id = str(raw_subscription_id).strip() if raw_subscription_id else ""
+            if subscription_id.lower() != expected_subscription_id.lower():
+                continue
+            bars = self._coerce_bar_payloads(getattr(subscription, "historical_bars", None))
+            if not bars:
+                continue
+            atr = await store.update_atr_from_bars(
+                normalized_symbol,
+                bars,
+                source_timeframe=source_timeframe,
+                target_timeframe=target_timeframe,
+            )
+            if atr is not None:
+                return atr
         return None
 
     async def _seed_atr_from_market_data(

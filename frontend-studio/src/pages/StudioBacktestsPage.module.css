@@ -421,6 +421,26 @@
   cursor: pointer;
 }
 
+.sortHeaderButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sortIndicator {
+  min-width: 12px;
+  color: #8796aa;
+  font-size: 11px;
+}
+
 .table tr:hover td {
   background: #f7fbff;
 }

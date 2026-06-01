@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from src.market_data.history_cache import HistoryCacheManager, HistoryCacheTarget, redis_bar_key
+
+
+class _FakePipeline:
+    def delete(self, key: str) -> "_FakePipeline":
+        return self
+
+    def rpush(self, key: str, *values: Any) -> "_FakePipeline":
+        return self
+
+    def ltrim(self, key: str, start: int, end: int) -> "_FakePipeline":
+        return self
+
+    async def execute(self) -> None:
+        return None
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.hashes: dict[str, dict[str, Any]] = {}
+        self.lists: dict[str, list[Any]] = {}
+
+    async def hgetall(self, key: str) -> dict[str, Any]:
+        return dict(self.hashes.get(key, {}))
+
+    async def hset(
+        self,
+        key: str,
+        field: str | None = None,
+        value: Any | None = None,
+        mapping: dict[str, Any] | None = None,
+    ) -> None:
+        bucket = self.hashes.setdefault(key, {})
+        if mapping is not None:
+            bucket.update(mapping)
+        elif field is not None:
+            bucket[field] = value
+
+    async def hkeys(self, key: str) -> list[str]:
+        return list(self.hashes.get(key, {}))
+
+    async def hdel(self, key: str, *fields: str) -> None:
+        bucket = self.hashes.setdefault(key, {})
+        for field in fields:
+            bucket.pop(field, None)
+
+    async def hexists(self, key: str, field: str) -> bool:
+        return field in self.hashes.get(key, {})
+
+    async def llen(self, key: str) -> int:
+        return len(self.lists.get(key, []))
+
+    async def lrange(self, key: str, start: int, end: int) -> list[Any]:
+        return list(self.lists.get(key, []))
+
+    def pipeline(self) -> _FakePipeline:
+        return _FakePipeline()
+
+
+class _FakeRedisManager:
+    def __init__(self, client: _FakeRedis) -> None:
+        self.client = client
+
+    async def get_client(self) -> _FakeRedis:
+        return self.client
+
+
+class _FakeProvider:
+    async def fetch_bars(self, *args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
+
+
+@pytest.mark.asyncio
+async def test_history_cache_sync_warms_new_target_only_once() -> None:
+    redis = _FakeRedis()
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis),
+        provider=_FakeProvider(),
+        fetcher=None,
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def _warm(symbol: str, timeframe: str) -> None:
+        calls.append((symbol, timeframe))
+        redis.hashes.setdefault("market:history_cache:status", {})[
+            f"{symbol}:{timeframe}"
+        ] = "{}"
+
+    manager._warm_target = _warm  # type: ignore[method-assign]
+
+    target = HistoryCacheTarget(symbol="MNQ", timeframe="bar_5m", owner_id="spec:1")
+    await manager.sync_targets([target], owner_id="spec:1")
+    await asyncio.gather(*list(manager._tasks))
+    await manager.sync_targets([target], owner_id="spec:1")
+    await asyncio.gather(*list(manager._tasks))
+
+    assert calls == [("MNQ", "bar_5m")]
+
+
+@pytest.mark.asyncio
+async def test_history_cache_sync_warms_existing_target_without_status_once() -> None:
+    redis = _FakeRedis()
+    redis.hashes["market:history_cache:targets"] = {
+        "MNQ:bar_5m": json.dumps({"symbol": "MNQ", "timeframe": "bar_5m", "owners": {}})
+    }
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis),
+        provider=_FakeProvider(),
+        fetcher=None,
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def _warm(symbol: str, timeframe: str) -> None:
+        calls.append((symbol, timeframe))
+        redis.hashes.setdefault("market:history_cache:status", {})[
+            f"{symbol}:{timeframe}"
+        ] = "{}"
+
+    manager._warm_target = _warm  # type: ignore[method-assign]
+
+    target = HistoryCacheTarget(symbol="MNQ", timeframe="bar_5m", owner_id="spec:1")
+    await manager.sync_targets([target], owner_id="spec:1")
+    await asyncio.gather(*list(manager._tasks))
+    await manager.sync_targets([target], owner_id="spec:1")
+    await asyncio.gather(*list(manager._tasks))
+
+    assert calls == [("MNQ", "bar_5m")]
+    assert redis_bar_key("MNQ", "bar_5m") not in redis.lists

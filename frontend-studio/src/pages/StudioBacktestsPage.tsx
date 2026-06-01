@@ -26,9 +26,47 @@ import {
 import styles from './StudioBacktestsPage.module.css';
 
 type SortField = 'index' | 'position' | 'holding' | 'pnl';
+type SortDirection = 'asc' | 'desc';
+type CompareSortKey =
+  | 'runId'
+  | 'strategyName'
+  | 'symbols'
+  | 'eeVariantId'
+  | 'totalReturn'
+  | 'totalPnl'
+  | 'maxDrawdown'
+  | 'winRate'
+  | 'profitFactor'
+  | 'totalTrades'
+  | 'avgHoldingSeconds'
+  | 'largestLoss';
+type CompareNumericKey = Extract<
+  CompareSortKey,
+  'totalReturn' | 'totalPnl' | 'maxDrawdown' | 'winRate' | 'profitFactor' | 'totalTrades' | 'avgHoldingSeconds' | 'largestLoss'
+>;
+type CompareColumn = {
+  key: CompareSortKey;
+  label: string;
+  numeric?: boolean;
+};
 type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
 const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
 const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
+const COMPARE_COLUMNS: CompareColumn[] = [
+  { key: 'runId', label: 'Run' },
+  { key: 'strategyName', label: 'Workflow' },
+  { key: 'symbols', label: 'Symbol' },
+  { key: 'eeVariantId', label: 'EE' },
+  { key: 'totalReturn', label: 'Return', numeric: true },
+  { key: 'totalPnl', label: 'PnL', numeric: true },
+  { key: 'maxDrawdown', label: 'Max DD', numeric: true },
+  { key: 'winRate', label: 'Win Rate', numeric: true },
+  { key: 'profitFactor', label: 'Profit Factor', numeric: true },
+  { key: 'totalTrades', label: 'Trades', numeric: true },
+  { key: 'avgHoldingSeconds', label: 'Avg Hold', numeric: true },
+  { key: 'largestLoss', label: 'Largest Loss', numeric: true }
+];
+const COMPARE_NUMERIC_KEYS = COMPARE_COLUMNS.filter((column): column is CompareColumn & { key: CompareNumericKey } => Boolean(column.numeric)).map((column) => column.key);
 
 type BacktestStreamPayload = {
   run?: StudioBacktestRunSummary;
@@ -49,6 +87,14 @@ const asNumber = (value: unknown, fallback = 0): number => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 };
+
+const compareSortValue = (item: StudioBacktestCompareEntry, key: CompareSortKey): string | number => {
+  if (key === 'symbols') return item.symbols.join(', ');
+  if (key === 'eeVariantId') return item.eeVariantId ?? '';
+  return item[key];
+};
+
+const compareNumericValue = (item: StudioBacktestCompareEntry, key: CompareNumericKey): number => asNumber(item[key]);
 
 const clamp = (value: number, min: number, max: number): number => Math.min(Math.max(value, min), max);
 
@@ -952,6 +998,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const [symbolFilter, setSymbolFilter] = useState('');
   const [sortField, setSortField] = useState<SortField>('index');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const [compareSort, setCompareSort] = useState<{ key: CompareSortKey; direction: SortDirection } | null>(null);
   const [tradePage, setTradePage] = useState(1);
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -1225,6 +1272,37 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   }, [sortDir, sortField, trades]);
   const pageTrades = sortedTrades;
   const pageCount = Math.max(1, Math.ceil((tradeTotal || sortedTrades.length) / 12));
+  const sortedCompare = useMemo(() => {
+    if (!compareSort || !compare) return compare;
+    const direction = compareSort.direction === 'asc' ? 1 : -1;
+    return compare
+      .map((item, index) => ({ item, index }))
+      .sort((left, right) => {
+        const leftValue = compareSortValue(left.item, compareSort.key);
+        const rightValue = compareSortValue(right.item, compareSort.key);
+        if (typeof leftValue === 'number' && typeof rightValue === 'number') {
+          const numericDiff = leftValue - rightValue;
+          return numericDiff === 0 ? left.index - right.index : numericDiff * direction;
+        }
+        const textDiff = String(leftValue).localeCompare(String(rightValue), undefined, { numeric: true, sensitivity: 'base' });
+        return textDiff === 0 ? left.index - right.index : textDiff * direction;
+      })
+      .map(({ item }) => item);
+  }, [compare, compareSort]);
+  const compareExtremes = useMemo(() => {
+    if (!compare?.length) return new Map<CompareNumericKey, { min: number; max: number }>();
+    const extremes = new Map<CompareNumericKey, { min: number; max: number }>();
+    COMPARE_NUMERIC_KEYS.forEach((key) => {
+      const values = compare.map((item) => compareNumericValue(item, key)).filter((value) => Number.isFinite(value));
+      if (values.length < 2) return;
+      const min = Math.min(...values);
+      const max = Math.max(...values);
+      if (min !== max) {
+        extremes.set(key, { min, max });
+      }
+    });
+    return extremes;
+  }, [compare]);
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -1233,6 +1311,23 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       setSortField(field);
       setSortDir('asc');
     }
+  };
+
+  const toggleCompareSort = (key: CompareSortKey) => {
+    setCompareSort((current) => {
+      if (!current || current.key !== key) return { key, direction: 'desc' };
+      if (current.direction === 'desc') return { key, direction: 'asc' };
+      return null;
+    });
+  };
+
+  const compareValueClass = (item: StudioBacktestCompareEntry, key: CompareNumericKey) => {
+    const extremes = compareExtremes.get(key);
+    if (!extremes) return undefined;
+    const value = compareNumericValue(item, key);
+    if (value === extremes.max) return styles.positive;
+    if (value === extremes.min) return styles.negative;
+    return undefined;
   };
 
   const selectRun = (runId: string) => {
@@ -1349,6 +1444,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     const ids = Array.from(selectedIds);
     if (!ids.length) return;
     const response = await compareBacktests(ids);
+    setCompareSort(null);
     setCompare(response.items);
     setReport(null);
   };
@@ -1517,7 +1613,14 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div className={styles.cardTitle}>Comparison</div>
-                <button className={styles.secondaryButton} type="button" onClick={() => setCompare(null)}>
+                <button
+                  className={styles.secondaryButton}
+                  type="button"
+                  onClick={() => {
+                    setCompare(null);
+                    setCompareSort(null);
+                  }}
+                >
                   Close
                 </button>
               </div>
@@ -1525,35 +1628,33 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                 <table className={styles.table}>
                   <thead>
                     <tr>
-                      <th>Run</th>
-                      <th>Workflow</th>
-                      <th>Symbol</th>
-                      <th>EE</th>
-                      <th>Return</th>
-                      <th>PnL</th>
-                      <th>Max DD</th>
-                      <th>Win Rate</th>
-                      <th>Profit Factor</th>
-                      <th>Trades</th>
-                      <th>Avg Hold</th>
-                      <th>Largest Loss</th>
+                      {COMPARE_COLUMNS.map((column) => (
+                        <th key={column.key}>
+                          <button className={styles.sortHeaderButton} type="button" onClick={() => toggleCompareSort(column.key)}>
+                            <span>{column.label}</span>
+                            <span className={styles.sortIndicator}>
+                              {compareSort?.key === column.key ? (compareSort.direction === 'desc' ? '↓' : '↑') : '↕'}
+                            </span>
+                          </button>
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {compare.map((item) => (
+                    {sortedCompare?.map((item) => (
                       <tr key={item.runId}>
                         <td>{compact(item.runId)}</td>
                         <td>{item.strategyName}</td>
                         <td>{item.symbols.join(',')} {runTimeframeLabel(item)}</td>
                         <td>{item.eeVariantId ?? '-'}</td>
-                        <td className={item.totalReturn >= 0 ? styles.positive : styles.negative}>{pctFmt.format(item.totalReturn)}</td>
-                        <td className={item.totalPnl >= 0 ? styles.positive : styles.negative}>{formatMoney(item.totalPnl)}</td>
-                        <td className={styles.negative}>{formatMoney(item.maxDrawdown)}</td>
-                        <td>{pctFmt.format(item.winRate)}</td>
-                        <td>{numberFmt.format(item.profitFactor)}</td>
-                        <td>{item.totalTrades}</td>
-                        <td>{formatDuration(item.avgHoldingSeconds)}</td>
-                        <td className={styles.negative}>{formatMoney(item.largestLoss)}</td>
+                        <td className={compareValueClass(item, 'totalReturn')}>{pctFmt.format(item.totalReturn)}</td>
+                        <td className={compareValueClass(item, 'totalPnl')}>{formatMoney(item.totalPnl)}</td>
+                        <td className={compareValueClass(item, 'maxDrawdown')}>{formatMoney(item.maxDrawdown)}</td>
+                        <td className={compareValueClass(item, 'winRate')}>{pctFmt.format(item.winRate)}</td>
+                        <td className={compareValueClass(item, 'profitFactor')}>{numberFmt.format(item.profitFactor)}</td>
+                        <td className={compareValueClass(item, 'totalTrades')}>{item.totalTrades}</td>
+                        <td className={compareValueClass(item, 'avgHoldingSeconds')}>{formatDuration(item.avgHoldingSeconds)}</td>
+                        <td className={compareValueClass(item, 'largestLoss')}>{formatMoney(item.largestLoss)}</td>
                       </tr>
                     ))}
                   </tbody>
