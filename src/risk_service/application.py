@@ -717,9 +717,23 @@ def create_app(
                 return
             if not await _ensure_market_data_helper() or market_data_helper is None:
                 return
-            throttles = dict(rule_throttles)
+            throttles = {
+                (
+                    "latest_price"
+                    if str(key).strip().lower() in {"ticker", "tick", "ticks"}
+                    else str(key).strip().lower()
+                ): value
+                for key, value in dict(rule_throttles).items()
+                if isinstance(key, str) and str(key).strip()
+            }
             stream_keys = {
-                ("bar" if name in {"bar", "bars"} else name)
+                (
+                    "bar"
+                    if name in {"bar", "bars"}
+                    else "latest_price"
+                    if name in {"ticker", "tick", "ticks"}
+                    else name
+                )
                 for name in (
                     str(key).strip().lower()
                     for key in throttles.keys()

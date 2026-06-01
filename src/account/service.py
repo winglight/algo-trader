@@ -17,6 +17,7 @@ except Exception:  # pragma: no cover - executed when redis is unavailable
     redis_exceptions = None  # type: ignore[assignment]
 
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
+from src.common.market_hours import is_market_open, next_market_open
 from src.common.pricing_defaults import (
     resolve_index_future_point_value,
     resolve_crypto_future_multiplier,
@@ -1707,12 +1708,36 @@ class AccountDataService:
                     key, positions
                 )
 
+            closed_market_symbols: set[str] = set()
+
             async def _ensure_latest_price_stream(
                 key: str,
                 *,
                 source_symbol: str,
                 metadata: Mapping[str, Any],
             ) -> _MarketDataSubscriptionRecord | None:
+                snapshots = snapshot_map.get(source_symbol) or snapshot_map.get(key) or tuple()
+                market_open, next_open = self._market_data_subscription_open(
+                    key,
+                    snapshots,
+                )
+                if not market_open:
+                    closed_market_symbols.add(key)
+                    self._cancel_market_subscription_retry_task(key)
+                    self._market_data_failure_state.pop(key, None)
+                    LOGGER.debug(
+                        "Skipping account market data subscription for %s; market is closed",
+                        key,
+                        extra={
+                            "event": "account.market_data.subscription_skipped",
+                            "reason": "market_closed",
+                            "symbol": key,
+                            "next_open_at": (
+                                next_open.isoformat() if next_open is not None else ""
+                            ),
+                        },
+                    )
+                    return None
                 if not self._can_attempt_market_subscription(key):
                     self._schedule_market_subscription_retry(key)
                     return None
@@ -1798,6 +1823,22 @@ class AccountDataService:
                 )
                 if ensured_record is not None:
                     self._market_data_subscriptions[key] = ensured_record
+                elif key in closed_market_symbols:
+                    if record is not None:
+                        try:
+                            await helper.release_subscription(
+                                owner,
+                                key,
+                                None,
+                                source="account-service",
+                                streams=stream_keys,
+                            )
+                        except Exception:
+                            LOGGER.exception(
+                                "Failed to release closed-market market data subscription for %s",
+                                key,
+                            )
+                    self._market_data_subscriptions.pop(key, None)
                 elif record is not None:
                     self._market_data_subscriptions[key] = _MarketDataSubscriptionRecord(
                         symbol=record.symbol or source_symbol,
@@ -2089,6 +2130,31 @@ class AccountDataService:
 
     def _latest_price_channel_for_symbol(self, symbol: str) -> str:
         return f"{self._latest_price_channel_prefix}-{symbol.strip().upper()}"
+
+    def _market_data_subscription_open(
+        self,
+        symbol: str,
+        snapshots: Sequence[PositionSnapshot] | None = None,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[bool, datetime | None]:
+        moment = now or datetime.now(timezone.utc)
+        exchange = None
+        sec_type = None
+        if snapshots:
+            for snapshot in snapshots:
+                if snapshot.exchange and exchange is None:
+                    exchange = snapshot.exchange
+                if snapshot.sec_type and sec_type is None:
+                    sec_type = snapshot.sec_type
+                if exchange and sec_type:
+                    break
+        if is_market_open(moment, symbol=symbol, exchange=exchange, sec_type=sec_type):
+            return True, None
+        return (
+            False,
+            next_market_open(moment, symbol=symbol, exchange=exchange, sec_type=sec_type),
+        )
 
     def _can_attempt_market_subscription(self, key: str) -> bool:
         state = self._market_data_failure_state.get(key)

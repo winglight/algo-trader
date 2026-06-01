@@ -177,12 +177,13 @@ async def test_refresh_subscription_records_refresh_without_marking_recovered():
 
 
 @pytest.mark.asyncio
-async def test_reconcile_once_refreshes_missing_ticker_stream() -> None:
+async def test_reconcile_once_refreshes_missing_latest_price_stream(monkeypatch) -> None:
+    monkeypatch.setattr("src.strategy.resources.is_market_open", lambda *_args, **_kwargs: True)
     bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
     coord = StrategyMarketDataCoordinator(
         bootstrapper,
         owner_id="strategy-service",
-        throttles={"ticker": 0.5},
+        throttles={"latest_price": 0.5},
     )
     capture = _CaptureRefreshClient()
     coord._reconciliation_client = capture
@@ -191,20 +192,20 @@ async def test_reconcile_once_refreshes_missing_ticker_stream() -> None:
     demand = StrategySubscriptionDemand(
         symbol="M2K",
         timeframe=None,
-        streams=frozenset({"ticker"}),
-        channels={"ticker": "market.ticker-M2K"},
+        streams=frozenset({"latest_price"}),
+        channels={"latest_price": "market.price.latest-M2K"},
     )
     key = ("M2K", None)
     coord._strategy_targets[strategy_id] = {key: demand}
     coord._subscription_counts[key] = StrategyMarketDataCoordinator._SubscriptionState(
         total=1,
-        stream_counts={"ticker": 1},
+        stream_counts={"latest_price": 1},
         active_streams=frozenset(),
-        channels={"ticker": "market.ticker-M2K"},
+        channels={"latest_price": "market.price.latest-M2K"},
         subscription_id="M2K",
         subscribers={
             strategy_id: StrategyMarketDataCoordinator._SubscriberInfo(
-                streams=frozenset({"ticker"}),
+                streams=frozenset({"latest_price"}),
                 metadata={"strategy_name": strategy_id},
             )
         },
@@ -215,7 +216,8 @@ async def test_reconcile_once_refreshes_missing_ticker_stream() -> None:
     assert capture.list_calls == 1
     assert capture.start_calls == 1
     assert capture.last_request is not None
-    assert capture.last_request.enable_ticker is True
+    assert capture.last_request.enable_ticker is False
+    assert capture.last_request.enable_latest_price is True
     assert capture.last_request.force_restart is False
 
 
@@ -332,3 +334,19 @@ def test_news_llm_trade_strategy_does_not_create_market_data_targets():
     strategy.set_dependencies(dom_channel="market.dom")
 
     assert resources.derive_subscription_targets(strategy) == ()
+
+
+def test_ticker_stream_requirement_creates_latest_price_target():
+    resources = StrategyServiceResources()
+    strategy = types.SimpleNamespace(
+        name="TickerLegacy",
+        strategy_type="custom",
+        symbol="SPY",
+        required_market_data_streams=("ticker",),
+    )
+
+    targets = resources.derive_subscription_targets(strategy)
+
+    assert len(targets) == 1
+    assert targets[0].symbol == "SPY"
+    assert targets[0].streams == frozenset({"latest_price"})

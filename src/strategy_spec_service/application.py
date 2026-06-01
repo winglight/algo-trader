@@ -366,6 +366,7 @@ def create_app(
             orders_client=orders_client,
             risk_client=risk_client,
             market_data_client=market_data_client,
+            redis_manager=redis_manager,
             event_publisher=redis_publisher,
             runtime_heartbeat_interval_seconds=settings.runtime_heartbeat_interval_seconds,
             bundle_signature_key_id=settings.bundle_signature_key_id,

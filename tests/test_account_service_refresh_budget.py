@@ -141,10 +141,29 @@ class _RetryingMarketDataHelper:
             )
         return SubscriptionEnsureResult(
             success=True,
-            subscription_id="ticker-mes",
+            subscription_id="latest-price-mes",
             attempts=self.ensure_calls,
-            enabled_streams=frozenset({"ticker"}),
-            ticker_subscribers=[{"channel": "market.ticker-MES"}],
+            enabled_streams=frozenset({"latest_price"}),
+            latest_price_subscribers=[{"channel": "market.price.latest-MES"}],
+        )
+
+    async def release_subscription(self, *args, **kwargs) -> None:
+        self.release_calls += 1
+
+
+class _AlwaysReadyMarketDataHelper:
+    def __init__(self) -> None:
+        self.ensure_calls = 0
+        self.release_calls = 0
+
+    async def ensure_subscription(self, *args, **kwargs) -> SubscriptionEnsureResult:
+        self.ensure_calls += 1
+        return SubscriptionEnsureResult(
+            success=True,
+            subscription_id="latest-price-spy",
+            attempts=1,
+            enabled_streams=frozenset({"latest_price"}),
+            latest_price_subscribers=[{"channel": "market.price.latest-SPY"}],
         )
 
     async def release_subscription(self, *args, **kwargs) -> None:
@@ -260,6 +279,65 @@ def test_account_startup_does_not_block_on_ib_warmup() -> None:
         release_warmup.set()
         await asyncio.wait_for(startup_task, timeout=0.2)
         assert service._ib_startup_task is None
+
+    asyncio.run(_run())
+
+
+def test_account_market_data_subscription_skips_when_market_is_closed() -> None:
+    async def _run() -> None:
+        helper = _RetryingMarketDataHelper()
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        service.configure_market_data_helper(helper, owner_id="account-service")
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (False, None)  # type: ignore[method-assign]
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="SPY",
+            sec_type="STK",
+            exchange="SMART",
+            currency="USD",
+            position=1.0,
+            avg_cost=500.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+
+        await service._sync_market_data_subscriptions({"SPY": (position,)})
+
+        assert helper.ensure_calls == 0
+
+    asyncio.run(_run())
+
+
+def test_account_releases_latest_price_subscription_when_market_closes() -> None:
+    async def _run() -> None:
+        helper = _AlwaysReadyMarketDataHelper()
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        service.configure_market_data_helper(helper, owner_id="account-service")
+        position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="SPY",
+            sec_type="STK",
+            exchange="SMART",
+            currency="USD",
+            position=1.0,
+            avg_cost=500.0,
+            price_scale=1.0,
+            price_scale_source="test",
+        )
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (True, None)  # type: ignore[method-assign]
+
+        await service._sync_market_data_subscriptions({"SPY": (position,)})
+        assert helper.ensure_calls == 1
+        assert service.get_market_data_subscriptions()["count"] == 1
+
+        service._market_data_subscription_open = lambda *_args, **_kwargs: (False, None)  # type: ignore[method-assign]
+        await service._sync_market_data_subscriptions({"SPY": (position,)})
+
+        assert helper.ensure_calls == 1
+        assert helper.release_calls == 1
+        assert service.get_market_data_subscriptions()["count"] == 0
 
     asyncio.run(_run())
 
@@ -622,7 +700,7 @@ def test_market_data_subscription_retries_after_rejection() -> None:
         assert helper.ensure_calls >= 2
         assert subscriptions["count"] == 1
         assert subscriptions["items"][0]["symbol"] == "MES"
-        assert subscriptions["items"][0]["subscription_id"] == "ticker-mes"
+        assert subscriptions["items"][0]["subscription_id"] == "latest-price-mes"
 
         await service.shutdown()
 
