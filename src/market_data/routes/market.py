@@ -1896,6 +1896,7 @@ async def get_historical(
     start: datetime | None = Query(None, description="Inclusive start timestamp"),
     end: datetime | None = Query(None, description="Inclusive end timestamp"),
     source: str | None = Query(None, description="Preferred data source (e.g. ib)"),
+    schedule_backfill: bool = Query(True, description="Schedule backfill tasks when cached data has gaps"),
     timezone: str | None = Query(None, description="Explicit timezone for IB date-time (e.g. America/New_York)"),
     stream: bool = Query(False, description="Use streaming response with heartbeats to prevent timeouts"),
     service: MarketDataQueryService = Depends(_get_query_service),
@@ -1978,7 +1979,7 @@ async def get_historical(
                     request_start=start,
                     request_end=end,
                 )
-                if missing_ranges:
+                if schedule_backfill and missing_ranges:
                     await _schedule_historical_backfill_tasks(
                         request,
                         symbol=symbol,
@@ -2019,18 +2020,19 @@ async def get_historical(
                 )
         except MarketDataQueryError as exc:
             if cache_only and _should_use_ib_fallback(exc):
-                await _schedule_historical_backfill_tasks(
-                    request,
-                    symbol=symbol,
-                    timeframe=timeframe_value,
-                    ranges=_detect_historical_gap_ranges(
+                if schedule_backfill:
+                    await _schedule_historical_backfill_tasks(
+                        request,
+                        symbol=symbol,
                         timeframe=timeframe_value,
-                        items=[],
-                        request_start=start,
-                        request_end=end,
-                    ),
-                    timezone=timezone,
-                )
+                        ranges=_detect_historical_gap_ranges(
+                            timeframe=timeframe_value,
+                            items=[],
+                            request_start=start,
+                            request_end=end,
+                        ),
+                        timezone=timezone,
+                    )
                 return _build_historical_response(
                     symbol=symbol,
                     timeframe=timeframe_value,

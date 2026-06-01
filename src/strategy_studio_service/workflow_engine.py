@@ -1394,16 +1394,26 @@ class StrategyStudioWorkflowEngine:
     ) -> dict[str, Any]:
         config = dict(node.config)
         runtime_bars = context.inputs.get(node.node_id) or context.inputs.get("bars")
-        bars = runtime_bars if isinstance(runtime_bars, Sequence) and not isinstance(runtime_bars, (str, bytes)) else config.get("bars")
+        runtime_payload = runtime_bars if isinstance(runtime_bars, Mapping) else None
+        runtime_payload_bars = runtime_payload.get("bars") if runtime_payload is not None else None
+        bars = (
+            runtime_payload_bars
+            if isinstance(runtime_payload_bars, Sequence) and not isinstance(runtime_payload_bars, (str, bytes))
+            else runtime_bars
+            if isinstance(runtime_bars, Sequence) and not isinstance(runtime_bars, (str, bytes))
+            else config.get("bars")
+        )
         symbol = _normalize_symbol(
-            context.variables.get("symbol")
+            (runtime_payload or {}).get("symbol")
+            or context.variables.get("symbol")
             or context.inputs.get("symbol")
             or config.get("symbol")
             or context.workflow.execution_profile.symbol
         )
         timeframe = (
             str(
-                context.variables.get("timeframe")
+                (runtime_payload or {}).get("timeframe")
+                or context.variables.get("timeframe")
                 or context.inputs.get("timeframe")
                 or config.get("timeframe")
                 or context.workflow.execution_profile.timeframe

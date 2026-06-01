@@ -47,6 +47,7 @@ from .schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowRunListResponse,
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowNodeRunListResponse,
     StrategyStudioArtifactPreviewResponse,
@@ -953,6 +954,17 @@ async def resolve_workflow_bindings(
         return _get_service(request).resolve_workflow_bindings(workflow_id, inline_workflow=payload.workflow)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
+@router.get(
+    "/strategy-studio/runs",
+    response_model=StrategyStudioWorkflowRunListResponse,
+)
+async def list_workflow_runs(
+    request: Request,
+    workflow_id: str | None = None,
+) -> StrategyStudioWorkflowRunListResponse:
+    return _get_service(request).list_workflow_runs(workflow_id=workflow_id)
 
 
 @router.get(

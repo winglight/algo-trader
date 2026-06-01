@@ -1238,6 +1238,7 @@ class MarketDataServiceClient:
         end: datetime | None = None,
         source: str | None = None,
         force_ib: bool | None = None,
+        schedule_backfill: bool | None = None,
     ) -> MarketDataRangeResponse:
         params: dict[str, Any] = {"symbol": symbol}
         if timeframe:
@@ -1251,6 +1252,8 @@ class MarketDataServiceClient:
             source_value = "ib"
         if source_value:
             params["source"] = source_value
+        if schedule_backfill is not None:
+            params["schedule_backfill"] = "true" if schedule_backfill else "false"
 
         payload = await self._request("GET", "/market/historical", params=params)
         try:

@@ -2,12 +2,13 @@
 
 - 后台运行环境：`conda activate py311`
 - 主程序默认运行方式：本地docker容器运行（代码挂载在容器中，所以不需要重新build镜像）
-  - 运行环境是：后端和基础服务在docker容器，前端在命令行运行。
+  - 运行环境是：后端、基础服务、主程序前端、云端 Studio 前端均在 docker 容器中运行。
   - 后台重启/启动方法：`docker compose -f docker/docker-compose.yml restart`
-  - 前端启动方法：`./scripts/run/frontend.sh dev`
+  - 主程序前端启动/重启方法：`docker compose -f docker/docker-compose.yml up -d frontend` 或 `docker compose -f docker/docker-compose.yml restart frontend`
+  - 云端 Studio 前端启动/重启方法：`docker compose -f docker/docker-compose.yml up -d frontend-studio` 或 `docker compose -f docker/docker-compose.yml restart frontend-studio`
 - 主程序直接运行方式：本地命令行运行
   - 后台启动方法：`./scripts/run/backend.sh restart`
-  - 前端启动方法：`./scripts/run/frontend.sh dev`
+  - 前端仍默认使用 docker 容器运行：`docker compose -f docker/docker-compose.yml up -d frontend frontend-studio`
 - AI/NEWS服务前后端运行方式：
   - 运行环境是本地docker：`docker compose -f docker/docker-compose.ai-model-ops.yml restart`
   - 前端本地命令行启动方法：`./scripts/run/frontend_model_ops.sh dev`
@@ -66,9 +67,17 @@
 
 ## 前端脚本用法
 
-- 开发启动：`./scripts/run/frontend.sh dev`（默认端口 `5173`，可用 `PORT` 变量覆盖；见 `scripts/run/frontend.sh:65-68`）。
-- 预览生产包：`./scripts/run/frontend.sh preview`（默认端口 `4173`，用 `PREVIEW_PORT` 覆盖；见 `scripts/run/frontend.sh:73-75`）。
-- 构建与检查：`./scripts/run/frontend.sh build`、`./scripts/run/frontend.sh lint`、`./scripts/run/frontend.sh check`。
+- 主程序前端开发运行：默认通过 docker compose 的 `frontend` 服务运行，访问 `http://127.0.0.1:5173`。
+  - 启动：`docker compose -f docker/docker-compose.yml up -d frontend`
+  - 重启：`docker compose -f docker/docker-compose.yml restart frontend`
+  - 容器名：`algo-trader-frontend`
+- 云端 Studio 前端开发运行：默认通过 docker compose 的 `frontend-studio` 服务运行，访问 `http://127.0.0.1:5174`。
+  - 启动：`docker compose -f docker/docker-compose.yml up -d frontend-studio`
+  - 重启：`docker compose -f docker/docker-compose.yml restart frontend-studio`
+  - 容器名：`algo-trader-frontend-studio`
+- 本地前端脚本仅用于必要的构建、检查或人工明确要求的本地调试；不要作为默认开发启动方式。
+  - 主程序前端检查：`./scripts/run/frontend.sh build`、`./scripts/run/frontend.sh lint`、`./scripts/run/frontend.sh check`。
+  - 云端 Studio 前端检查：`./scripts/run/frontend_studio.sh build`、`./scripts/run/frontend_studio.sh lint`、`./scripts/run/frontend_studio.sh check`。
 
 ## 环境变量与安全
 

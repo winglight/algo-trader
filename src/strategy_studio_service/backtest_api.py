@@ -77,6 +77,21 @@ async def get_backtest_run(run_id: str, request: Request) -> StudioBacktestRunRe
     return StudioBacktestRunResponse(run=run)
 
 
+@router.post(
+    "/strategy-studio/backtests/runs/{run_id}/rerun",
+    response_model=StudioBacktestRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def rerun_backtest_run(run_id: str, request: Request) -> StudioBacktestRunResponse:
+    try:
+        run = await _runner(request).rerun(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return StudioBacktestRunResponse(run=run)
+
+
 @router.get("/strategy-studio/backtests/runs/{run_id}/stream")
 async def stream_backtest_run(run_id: str, request: Request) -> StreamingResponse:
     runner = _runner(request)

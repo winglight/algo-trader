@@ -112,6 +112,7 @@ export interface StudioWorkflowDefinition {
     duration?: string | null;
     timezone?: string | null;
     maxConcurrency?: number | null;
+    subscriptionTargets?: StudioSubscriptionTargetDefinition[];
   };
   workflowConfig?: StudioWorkflowConfigDefinition;
   universeSpec?: StudioUniverseSpecDefinition;
@@ -404,6 +405,10 @@ export interface StudioWorkflowRunResponse {
   run: StudioWorkflowRunState;
 }
 
+export interface StudioWorkflowRunListResponse {
+  items: StudioWorkflowRunState[];
+}
+
 export interface StudioWorkflowNodeRunListResponse {
   runId: string;
   items: StudioWorkflowNodeRun[];
@@ -434,6 +439,7 @@ export interface StudioBacktestRunSummary {
   strategyName: string;
   symbols: string[];
   timeframe: string;
+  timeframes?: string[];
   startTime?: string | null;
   endTime?: string | null;
   eeVariantId?: string | null;
@@ -506,6 +512,7 @@ export interface StudioBacktestReport {
   orders: Record<string, unknown>;
   trades: Record<string, unknown>;
   exitEngine: Record<string, unknown>;
+  request?: Record<string, unknown>;
   curves: Record<string, Array<Record<string, unknown>>>;
   chart: {
     bars?: StudioBacktestBar[];
@@ -1221,6 +1228,12 @@ export function fetchWorkflowRun(runId: string) {
   return requestJson<StudioWorkflowRunState>(`/strategy-studio/runs/${encodeURIComponent(runId)}`);
 }
 
+export function fetchWorkflowRuns(params: { workflowId?: string | null } = {}) {
+  return requestJson<StudioWorkflowRunListResponse>(
+    `/strategy-studio/runs${buildQuery({ workflow_id: params.workflowId })}`
+  );
+}
+
 export function fetchWorkflowRunNodes(runId: string) {
   return requestJson<StudioWorkflowNodeRunListResponse>(`/strategy-studio/runs/${encodeURIComponent(runId)}/nodes`);
 }
@@ -1300,6 +1313,13 @@ export function createBacktestRun(payload: Record<string, unknown>) {
 export function fetchBacktestRun(runId: string) {
   return requestJson<StudioBacktestRunResponse>(
     `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}`
+  );
+}
+
+export function rerunBacktestRun(runId: string) {
+  return requestJson<StudioBacktestRunResponse>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/rerun`,
+    { method: 'POST' }
   );
 }
 

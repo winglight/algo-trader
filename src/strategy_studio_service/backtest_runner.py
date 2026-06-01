@@ -16,7 +16,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
-from src.common.pricing_defaults import resolve_index_future_point_value
+from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.market_data.storage import HistoricalDataProvider
 
@@ -45,6 +45,11 @@ from .workflow_engine import (
     _rsi_series as _engine_rsi_series,
 )
 
+BACKTEST_MARKET_TIMEZONE = "America/New_York"
+IBKR_DEFAULT_FUTURES_COMMISSION = 0.85
+IBKR_DEFAULT_MICRO_FUTURES_COMMISSION = 0.62
+MICRO_FUTURES_ROOTS = {"MES", "MNQ", "MYM", "M2K"}
+
 
 @dataclass
 class _OpenPosition:
@@ -61,6 +66,23 @@ class _OpenPosition:
     mfe: float = 0.0
 
 
+@dataclass(frozen=True)
+class _BarSubscription:
+    node_id: str | None
+    symbol: str
+    timeframe: str
+    history_lookback: str | None = None
+
+
+@dataclass
+class _BacktestMarketData:
+    primary_symbol: str
+    primary_timeframe: str
+    primary_bars: list[dict[str, Any]]
+    bars_by_subscription: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    subscriptions: list[_BarSubscription] = field(default_factory=list)
+
+
 @dataclass
 class _RunState:
     request: StudioBacktestRunCreateRequest
@@ -72,6 +94,7 @@ class _RunState:
     markers: list[dict[str, Any]] = field(default_factory=list)
     equity_curve: list[dict[str, Any]] = field(default_factory=list)
     drawdown_curve: list[dict[str, Any]] = field(default_factory=list)
+    buy_and_hold_curve: list[dict[str, Any]] = field(default_factory=list)
     daily_pnl: list[dict[str, Any]] = field(default_factory=list)
     stream_version: int = 0
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
@@ -92,6 +115,9 @@ class StudioBacktestRunner:
         self._load_persisted_runs()
 
     def list_runs(self, workflow_id: str | None = None) -> list[StudioBacktestRunSummary]:
+        for state in self._runs.values():
+            if not state.summary.timeframes:
+                state.summary.timeframes = state.request.timeframes or [state.request.timeframe]
         items = [state.summary for state in self._runs.values()]
         if workflow_id:
             items = [item for item in items if item.workflow_id == workflow_id]
@@ -152,18 +178,22 @@ class StudioBacktestRunner:
             return self._report_summary_from_report(state.report)
         summary_path = self._run_dir(run_id) / "report_summary.json"
         if summary_path.exists():
-            return StudioBacktestReportSummaryResponse.model_validate_json(summary_path.read_text())
+            payload = json.loads(summary_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and not payload.get("request"):
+                payload["request"] = state.request.model_dump(mode="json", by_alias=True)
+            return StudioBacktestReportSummaryResponse.model_validate(payload)
         return self._report_summary_from_report(self.get_report(run_id))
 
     def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
         state = self._state(run_id)
         if state.report is not None:
-            return self._compact_curves(dict(state.report.curves))
+            return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(state.report.curves)))
         path = self._run_dir(run_id) / "curves.json"
         if path.exists():
             payload = json.loads(path.read_text(encoding="utf-8"))
-            return self._compact_curves(dict(payload if isinstance(payload, dict) else {}))
-        return self._compact_curves(dict(self.get_report(run_id).curves))
+            curves = dict(payload if isinstance(payload, dict) else {})
+            return self._compact_curves(self._curves_with_buy_and_hold(run_id, curves))
+        return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(self.get_report(run_id).curves)))
 
     def get_chart(self, run_id: str, *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
         state = self._state(run_id)
@@ -188,6 +218,7 @@ class StudioBacktestRunner:
 
         return {
             "equity": compact_day(list(curves.get("equity") or [])),
+            "buyAndHold": compact_day(list(curves.get("buyAndHold") or [])),
             "drawdown": compact_day(list(curves.get("drawdown") or [])),
             "dailyPnl": list(curves.get("dailyPnl") or []),
         }
@@ -218,6 +249,42 @@ class StudioBacktestRunner:
             "total": total,
         }
 
+    def _curves_with_buy_and_hold(
+        self,
+        run_id: str,
+        curves: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, list[dict[str, Any]]]:
+        if curves.get("buyAndHold"):
+            return curves
+        state = self._state(run_id)
+        bars = state.bars or self._load_persisted_chart_bars(run_id)
+        buy_and_hold = self._build_buy_and_hold_curve_from_inputs(
+            bars,
+            state.trades or self.get_trades(run_id),
+            state.request,
+        )
+        if buy_and_hold:
+            curves["buyAndHold"] = buy_and_hold
+        return curves
+
+    def _load_persisted_chart_bars(self, run_id: str) -> list[dict[str, Any]]:
+        state = self._state(run_id)
+        if state.report is not None:
+            bars = state.report.chart.get("bars") if isinstance(state.report.chart, Mapping) else None
+            return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+        chart_path = self._run_dir(run_id) / "chart.json"
+        if chart_path.exists():
+            payload = json.loads(chart_path.read_text(encoding="utf-8"))
+            chart = payload if isinstance(payload, Mapping) else {}
+            bars = chart.get("bars")
+            return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+        try:
+            report = self.get_report(run_id)
+        except KeyError:
+            return []
+        bars = report.chart.get("bars") if isinstance(report.chart, Mapping) else None
+        return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
+
     @staticmethod
     def _report_summary_from_report(report: StudioBacktestReportResponse) -> StudioBacktestReportSummaryResponse:
         return StudioBacktestReportSummaryResponse(
@@ -230,6 +297,7 @@ class StudioBacktestRunner:
             orders=report.orders,
             trades=report.trades,
             exitEngine=report.exit_engine,
+            request=report.request,
             notes=report.notes,
             generatedAt=report.generated_at,
         )
@@ -241,11 +309,14 @@ class StudioBacktestRunner:
             workflow_id=request.workflow_id,
             inline_workflow=None,
         )
+        inferred_timeframes = [item.timeframe for item in self._derive_bar_subscriptions(workflow, request)]
+        request.timeframes = list(dict.fromkeys([request.timeframe, *request.timeframes, *inferred_timeframes]))
         spec_hash = request.spec_hash or self._fingerprint(
             {
                 "workflow": workflow.model_dump(mode="json", by_alias=True),
                 "symbols": request.symbols,
                 "timeframe": request.timeframe,
+                "timeframes": request.timeframes,
                 "start": request.start_time.isoformat(),
                 "end": request.end_time.isoformat(),
                 "exitEngine": request.exit_engine.model_dump(mode="json", by_alias=True),
@@ -262,6 +333,7 @@ class StudioBacktestRunner:
             strategyName=request.name or workflow.name,
             symbols=request.symbols,
             timeframe=request.timeframe,
+            timeframes=request.timeframes or [request.timeframe],
             startTime=request.start_time,
             endTime=request.end_time,
             eeVariantId=request.exit_engine.override_id or request.exit_engine.source,
@@ -286,6 +358,11 @@ class StudioBacktestRunner:
         self._persist_state(run_id, include_request=True)
         state.task = asyncio.create_task(self._run(run_id))
         return summary
+
+    async def rerun(self, run_id: str) -> StudioBacktestRunSummary:
+        request = self._state(run_id).request.model_copy(deep=True)
+        request.batch_id = None
+        return await self.create_run(request)
 
     def cancel_run(self, run_id: str) -> StudioBacktestRunSummary:
         state = self._state(run_id)
@@ -447,7 +524,8 @@ class StudioBacktestRunner:
                 inline_workflow=None,
             )
             try:
-                bars = await self._load_bars(request)
+                market_data = await self._load_market_data(workflow, request)
+                bars = market_data.primary_bars
             finally:
                 loading_done.set()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -463,7 +541,22 @@ class StudioBacktestRunner:
             state.summary.updated_at = datetime.now(UTC)
             await self._notify(run_id)
             ee_spec = self._resolve_ee_spec(workflow, request)
-            await self._append_log(run_id, "info", "Backtest replay started", {"bars": len(bars)})
+            await self._append_log(
+                run_id,
+                "info",
+                "Backtest replay started",
+                {
+                    "bars": len(bars),
+                    "subscriptions": [
+                        {
+                            "nodeId": item.node_id,
+                            "symbol": item.symbol,
+                            "timeframe": item.timeframe,
+                        }
+                        for item in market_data.subscriptions
+                    ],
+                },
+            )
             replay_done = asyncio.Event()
             replay_heartbeat = asyncio.create_task(
                 self._heartbeat_status(
@@ -476,7 +569,7 @@ class StudioBacktestRunner:
                 )
             )
             try:
-                await self._replay(run_id, workflow, bars, ee_spec)
+                await self._replay(run_id, workflow, market_data, ee_spec)
             finally:
                 replay_done.set()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -517,17 +610,17 @@ class StudioBacktestRunner:
         self,
         run_id: str,
         workflow: Any,
-        bars: list[dict[str, Any]],
+        market_data: _BacktestMarketData,
         ee_spec: ExitEngineSpec | None,
     ) -> None:
         state = self._state(run_id)
         request = state.request
+        bars = market_data.primary_bars
         cash = request.execution.initial_cash
         point_value = self._point_value(request.symbols[0])
         equity_peak = cash
         position: _OpenPosition | None = None
         pending_signal: Mapping[str, Any] | None = None
-        lookback_bars = self._resolve_workflow_lookback(workflow)
         ee_atr_values = self._estimate_atr_series(bars, ee_spec) if ee_spec is not None else None
         notify_interval = max(100, len(bars) // 200)
         signal_key = self._signal_cache_key(workflow, request)
@@ -536,10 +629,9 @@ class StudioBacktestRunner:
         if cached_signals is not None and len(cached_signals) == len(bars):
             signals = cached_signals
         else:
-            signals = await asyncio.to_thread(self._try_compute_fast_signals, workflow, bars, request)
+            signals = await asyncio.to_thread(self._try_compute_fast_signals, workflow, bars, request, market_data)
             if signals is not None:
                 self._signal_cache[signal_key] = signals
-        computed_signals: list[Mapping[str, Any] | None] = [] if signals is None else []
         if signals is not None:
             await self._append_log(
                 run_id,
@@ -609,10 +701,7 @@ class StudioBacktestRunner:
             if signals is not None:
                 signal = signals[index]
             else:
-                window_start = max(0, index - lookback_bars + 1)
-                output = await self._run_workflow_bar(workflow, bars[window_start : index + 1], bar, request)
-                signal = self._extract_latest_signal(output)
-                computed_signals.append(signal)
+                raise ValueError("Workflow did not produce vectorized signal rows for the requested backtest.")
             if signal is not None:
                 pending_signal = signal
             open_value = 0.0
@@ -634,8 +723,6 @@ class StudioBacktestRunner:
                 state.summary.status_message = f"Replayed {index + 1}/{len(bars)} bars."
                 state.summary.updated_at = datetime.now(UTC)
                 await self._notify(run_id)
-        if signals is None and len(computed_signals) == len(bars):
-            self._signal_cache[signal_key] = computed_signals
         if position is not None and request.execution.flatten_at_end:
             _, cash = self._close_position(
                 state=state,
@@ -647,6 +734,55 @@ class StudioBacktestRunner:
                 reason="flatten_at_end",
                 ee_rule_id=None,
             )
+
+    def _build_buy_and_hold_curve(self, state: _RunState) -> list[dict[str, Any]]:
+        return self._build_buy_and_hold_curve_from_inputs(state.bars, state.trades, state.request)
+
+    def _build_buy_and_hold_curve_from_inputs(
+        self,
+        bars: list[dict[str, Any]],
+        trades: list[StudioBacktestTradeRecord],
+        request: StudioBacktestRunCreateRequest,
+    ) -> list[dict[str, Any]]:
+        if not bars:
+            return []
+        initial_close = self._coerce_bar_close(bars[0])
+        if initial_close is None:
+            return []
+        quantity = next((trade.quantity for trade in trades if trade.quantity > 0), request.execution.default_quantity)
+        if quantity <= 0:
+            return []
+        point_value = self._point_value(request.symbols[0])
+        initial_cash = request.execution.initial_cash
+        curve: list[dict[str, Any]] = []
+        for bar in bars:
+            close = self._coerce_bar_close(bar)
+            timestamp = self._coerce_bar_timestamp(bar.get("timestamp") or bar.get("time"))
+            if close is None or timestamp is None:
+                continue
+            value = initial_cash + ((close - initial_close) * quantity * point_value)
+            curve.append({"time": timestamp.isoformat(), "value": value})
+        return curve
+
+    @staticmethod
+    def _coerce_bar_close(bar: Mapping[str, Any]) -> float | None:
+        try:
+            close = float(bar.get("close"))
+        except (TypeError, ValueError):
+            return None
+        return close if close == close else None
+
+    @staticmethod
+    def _coerce_bar_timestamp(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
     async def _run_workflow_bar(
         self,
@@ -666,6 +802,7 @@ class StudioBacktestRunner:
             "runtimeMode": "backtest",
             "symbol": request.symbols[0],
             "timeframe": request.timeframe,
+            "timezone": BACKTEST_MARKET_TIMEZONE,
         }
         run = await asyncio.to_thread(self._run_workflow_bar_sync, workflow, inputs, variables)
         return run.output
@@ -780,7 +917,9 @@ class StudioBacktestRunner:
     ) -> tuple[None, float]:
         exit_time = bar["timestamp"]
         multiplier = 1 if position.side == "LONG" else -1
-        pnl = (price - position.entry_price) * position.quantity * multiplier * point_value
+        gross_pnl = (price - position.entry_price) * position.quantity * multiplier * point_value
+        commission = self._round_trip_commission(state.request.execution, position.symbol, position.quantity)
+        pnl = gross_pnl - commission
         trade = StudioBacktestTradeRecord(
             tradeId=f"trade_{len(state.trades) + 1:04d}",
             symbol=position.symbol,
@@ -796,6 +935,8 @@ class StudioBacktestRunner:
             mae=position.mae,
             mfe=position.mfe,
             eeRuleId=ee_rule_id,
+            grossPnl=gross_pnl,
+            commission=commission,
         )
         state.trades.append(trade)
         state.markers.append(
@@ -810,6 +951,34 @@ class StudioBacktestRunner:
             }
         )
         return None, cash + pnl
+
+    def _round_trip_commission(
+        self,
+        execution: StudioBacktestExecutionConfig,
+        symbol: str,
+        quantity: float,
+    ) -> float:
+        per_contract = self._commission_per_contract(execution, symbol)
+        if per_contract <= 0 or quantity <= 0:
+            return 0.0
+        return abs(quantity) * per_contract * 2.0
+
+    @staticmethod
+    def _commission_per_contract(execution: StudioBacktestExecutionConfig, symbol: str) -> float:
+        if execution.commission_per_contract is not None:
+            return max(float(execution.commission_per_contract), 0.0)
+        model = str(execution.commission_model or "none").strip().lower()
+        if model in {"", "none", "zero", "no_commission"}:
+            return 0.0
+        if model in {"ibkr_default", "ibkr", "interactive_brokers"}:
+            root = extract_index_future_root(symbol)
+            return IBKR_DEFAULT_MICRO_FUTURES_COMMISSION if root in MICRO_FUTURES_ROOTS else IBKR_DEFAULT_FUTURES_COMMISSION
+        if model.startswith("fixed:"):
+            try:
+                return max(float(model.split(":", 1)[1]), 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+        return 0.0
 
     def _close_if_stop_or_target_hit(
         self,
@@ -999,6 +1168,7 @@ class StudioBacktestRunner:
         total_pnl = sum(trade.pnl for trade in state.trades)
         wins = [trade.pnl for trade in state.trades if trade.pnl > 0]
         losses = [trade.pnl for trade in state.trades if trade.pnl <= 0]
+        total_commission = sum(float(getattr(trade, "commission", 0.0) or 0.0) for trade in state.trades)
         ending_equity = request.execution.initial_cash + total_pnl
         max_drawdown = max((item["value"] for item in state.drawdown_curve), default=0.0)
         gross_profit = sum(wins)
@@ -1013,6 +1183,7 @@ class StudioBacktestRunner:
             if trade.ee_rule_id:
                 trigger_counts[trade.ee_rule_id] = trigger_counts.get(trade.ee_rule_id, 0) + 1
         generated_at = datetime.now(UTC)
+        state.buy_and_hold_curve = self._build_buy_and_hold_curve(state)
         return StudioBacktestReportResponse(
             runId=run_id,
             batchId=state.summary.batch_id,
@@ -1025,9 +1196,13 @@ class StudioBacktestRunner:
             window={
                 "startTime": request.start_time.isoformat(),
                 "endTime": request.end_time.isoformat(),
-                "timezone": "UTC",
+                "timezone": BACKTEST_MARKET_TIMEZONE,
             },
-            universe={"symbols": request.symbols, "timeframe": request.timeframe},
+            universe={
+                "symbols": request.symbols,
+                "timeframe": request.timeframe,
+                "timeframes": state.summary.timeframes or [request.timeframe],
+            },
             execution={
                 "initialCash": request.execution.initial_cash,
                 "endingEquity": ending_equity,
@@ -1038,7 +1213,8 @@ class StudioBacktestRunner:
                 ),
                 "totalPnl": total_pnl,
                 "maxDrawdown": max_drawdown,
-                "commission": 0.0,
+                "commission": total_commission,
+                "commissionModel": request.execution.commission_model,
                 "slippage": request.execution.slippage_model.ticks,
             },
             orders={"total": len(state.trades) * 2, "filled": len(state.trades) * 2, "rejected": 0},
@@ -1060,8 +1236,10 @@ class StudioBacktestRunner:
                 "variantId": state.summary.ee_variant_id,
                 "triggerCounts": trigger_counts,
             },
+            request=request.model_dump(mode="json", by_alias=True),
             curves={
                 "equity": state.equity_curve,
+                "buyAndHold": state.buy_and_hold_curve,
                 "drawdown": state.drawdown_curve,
                 "dailyPnl": state.daily_pnl,
             },
@@ -1072,25 +1250,138 @@ class StudioBacktestRunner:
             generatedAt=generated_at,
         )
 
-    async def _load_bars(self, request: StudioBacktestRunCreateRequest) -> list[dict[str, Any]]:
+    async def _load_market_data(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> _BacktestMarketData:
+        primary = _BarSubscription(
+            node_id=None,
+            symbol=request.symbols[0],
+            timeframe=request.timeframe,
+            history_lookback=None,
+        )
+        subscriptions = self._derive_bar_subscriptions(workflow, request)
+        subscription_keys = {(item.symbol, item.timeframe) for item in subscriptions}
+        if (primary.symbol, primary.timeframe) not in subscription_keys:
+            subscriptions.insert(0, primary)
+
+        bars_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for subscription in subscriptions:
+            key = (subscription.symbol, subscription.timeframe)
+            if key not in bars_by_key:
+                bars_by_key[key] = await self._load_bars(
+                    request,
+                    symbol=subscription.symbol,
+                    timeframe=subscription.timeframe,
+                )
+            if request.data_source.require_complete_coverage and not bars_by_key[key]:
+                raise ValueError(
+                    f"No historical bars available for {subscription.symbol} {subscription.timeframe} "
+                    "in the requested date range."
+                )
+        primary_bars = bars_by_key.get((primary.symbol, primary.timeframe), [])
+        bars_by_subscription = {
+            subscription.node_id: bars_by_key[(subscription.symbol, subscription.timeframe)]
+            for subscription in subscriptions
+            if subscription.node_id
+        }
+        return _BacktestMarketData(
+            primary_symbol=primary.symbol,
+            primary_timeframe=primary.timeframe,
+            primary_bars=primary_bars,
+            bars_by_subscription=bars_by_subscription,
+            subscriptions=subscriptions,
+        )
+
+    def _derive_bar_subscriptions(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> list[_BarSubscription]:
+        subscriptions: list[_BarSubscription] = []
+        seen: set[tuple[str | None, str, str]] = set()
+
+        def append(node_id: str | None, symbol: Any, timeframe: Any, history_lookback: Any = None) -> None:
+            symbol_text = str(symbol or request.symbols[0]).strip().upper()
+            timeframe_text = str(timeframe or request.timeframe).strip()
+            if not symbol_text or not timeframe_text:
+                return
+            key = (node_id, symbol_text, timeframe_text)
+            if key in seen:
+                return
+            seen.add(key)
+            subscriptions.append(
+                _BarSubscription(
+                    node_id=node_id,
+                    symbol=symbol_text,
+                    timeframe=timeframe_text,
+                    history_lookback=str(history_lookback).strip() if history_lookback else None,
+                )
+            )
+
+        for node in getattr(workflow, "nodes", []) or []:
+            if not getattr(node, "enabled", True):
+                continue
+            node_type = str(getattr(node, "type", "") or "")
+            if node_type not in {"input.market_bars", "source.market_bars"}:
+                continue
+            config = dict(getattr(node, "config", {}) or {})
+            append(
+                str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or ""),
+                config.get("symbol"),
+                config.get("timeframe"),
+                config.get("historyLookback") or config.get("duration"),
+            )
+
+        for timeframe in request.timeframes:
+            append(None, request.symbols[0], timeframe)
+
+        for target in getattr(getattr(workflow, "execution_profile", None), "subscription_targets", []) or []:
+            if str(getattr(target, "stream", "") or "").strip() != "bars":
+                continue
+            append(
+                None,
+                getattr(target, "symbol", None),
+                getattr(target, "timeframe", None),
+                getattr(target, "history_lookback", None),
+            )
+        return subscriptions
+
+    async def _load_bars(
+        self,
+        request: StudioBacktestRunCreateRequest,
+        *,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+    ) -> list[dict[str, Any]]:
+        target_symbol = str(symbol or request.symbols[0]).strip().upper()
+        target_timeframe = str(timeframe or request.timeframe).strip()
         if request.data_source.type == "uploaded_dataset":
+            if target_symbol != request.symbols[0] or target_timeframe != request.timeframe:
+                raise ValueError("uploaded_dataset backtests can only satisfy the primary symbol/timeframe.")
             return self._load_uploaded_bars(request.data_source, request.start_time, request.end_time)
         if request.data_source.type == "studio_cache":
-            key = self._bars_cache_key(request)
+            key = self._bars_cache_key(request, symbol=target_symbol, timeframe=target_timeframe)
             cached = self._bars_cache.get(key)
             if cached is not None:
                 return cached
-            bars = await asyncio.to_thread(self._load_cached_bars, request)
+            bars = await asyncio.to_thread(
+                self._load_cached_bars,
+                request,
+                symbol=target_symbol,
+                timeframe=target_timeframe,
+            )
             self._bars_cache[key] = bars
             return bars
         return []
 
-    def _load_cached_bars(self, request: StudioBacktestRunCreateRequest) -> list[dict[str, Any]]:
+    def _load_cached_bars(
+        self,
+        request: StudioBacktestRunCreateRequest,
+        *,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+    ) -> list[dict[str, Any]]:
+        target_symbol = str(symbol or request.symbols[0]).strip().upper()
+        target_timeframe = str(timeframe or request.timeframe).strip()
         provider = HistoricalDataProvider(request.data_source.root_path)
         records = asyncio.run(
             provider.fetch_bars(
-                request.symbols[0],
-                timeframe=f"bar_{request.timeframe}",
+                target_symbol,
+                timeframe=f"bar_{target_timeframe}",
                 start=request.start_time,
                 end=request.end_time,
             )
@@ -1113,13 +1404,19 @@ class StudioBacktestRunner:
                 )
         return bars
 
-    def _bars_cache_key(self, request: StudioBacktestRunCreateRequest) -> str:
+    def _bars_cache_key(
+        self,
+        request: StudioBacktestRunCreateRequest,
+        *,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+    ) -> str:
         return self._fingerprint(
             {
                 "source": request.data_source.type,
                 "rootPath": request.data_source.root_path,
-                "symbols": request.symbols,
-                "timeframe": request.timeframe,
+                "symbol": str(symbol or request.symbols[0]).strip().upper(),
+                "timeframe": str(timeframe or request.timeframe).strip(),
                 "start": request.start_time.isoformat(),
                 "end": request.end_time.isoformat(),
             }
@@ -1130,6 +1427,7 @@ class StudioBacktestRunner:
             {
                 "workflow": workflow.model_dump(mode="json", by_alias=True),
                 "bars": self._bars_cache_key(request),
+                "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
             }
         )
@@ -1186,6 +1484,7 @@ class StudioBacktestRunner:
         workflow: Any,
         bars: list[dict[str, Any]],
         request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None] | None:
         strategy_node = None
         for node in getattr(workflow, "nodes", []) or []:
@@ -1193,7 +1492,13 @@ class StudioBacktestRunner:
                 strategy_node = node
                 break
         if strategy_node is None:
-            return self._try_compute_full_workflow_signal_rows(workflow, bars, request)
+            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+        if (
+            market_data is not None
+            and self._workflow_requires_full_vector_run(workflow, market_data)
+            and self._find_node(workflow, "risk.trend_guardrails") is None
+        ):
+            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         strategy_config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
         if strategy_type == "combined_rsi_pivot_reversal":
@@ -1204,13 +1509,21 @@ class StudioBacktestRunner:
             )
         indicator_config = self._resolve_indicator_pack_config(workflow)
         if not indicator_config:
-            return self._try_compute_full_workflow_signal_rows(workflow, bars, request)
+            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         return self._compute_signal_rule_engine_signals(
             bars,
             request,
             strategy_config,
             indicator_config,
+            workflow=workflow,
+            market_data=market_data,
         )
+
+    @staticmethod
+    def _workflow_requires_full_vector_run(workflow: Any, market_data: _BacktestMarketData) -> bool:
+        if len({(item.symbol, item.timeframe) for item in market_data.subscriptions}) > 1:
+            return True
+        return bool(market_data.bars_by_subscription)
 
     @staticmethod
     def _resolve_indicator_pack_config(workflow: Any) -> Mapping[str, Any]:
@@ -1224,22 +1537,20 @@ class StudioBacktestRunner:
         workflow: Any,
         bars: list[dict[str, Any]],
         request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None] | None:
+        inputs = self._build_vector_workflow_inputs(bars, request, market_data)
         try:
             run = asyncio.run(
                 self._studio_service._workflow_engine.run(
                     workflow,
-                    inputs={
-                        "bars": bars,
-                        "bar": bars[-1] if bars else None,
-                        "symbol": request.symbols[0],
-                        **request.parameters.strategy_inputs,
-                    },
+                    inputs=inputs,
                     variables={
                         **request.parameters.workflow_variables,
                         "runtimeMode": "backtest",
                         "symbol": request.symbols[0],
                         "timeframe": request.timeframe,
+                        "timezone": BACKTEST_MARKET_TIMEZONE,
                     },
                 )
             )
@@ -1267,6 +1578,41 @@ class StudioBacktestRunner:
             signals.append(signal)
         return signals if matched > 0 else None
 
+    def _build_vector_workflow_inputs(
+        self,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        market_data: _BacktestMarketData | None = None,
+    ) -> dict[str, Any]:
+        inputs: dict[str, Any] = {
+            "bars": bars,
+            "bar": bars[-1] if bars else None,
+            "symbol": request.symbols[0],
+            "timeframe": request.timeframe,
+            **request.parameters.strategy_inputs,
+        }
+        if market_data is None:
+            return inputs
+        inputs["barsBySubscription"] = {
+            f"{item.symbol}|{item.timeframe}": market_data.bars_by_subscription.get(item.node_id or "")
+            or (
+                market_data.primary_bars
+                if item.symbol == market_data.primary_symbol and item.timeframe == market_data.primary_timeframe
+                else []
+            )
+            for item in market_data.subscriptions
+        }
+        for subscription in market_data.subscriptions:
+            if not subscription.node_id:
+                continue
+            node_bars = market_data.bars_by_subscription.get(subscription.node_id, [])
+            inputs[subscription.node_id] = {
+                "symbol": subscription.symbol,
+                "timeframe": subscription.timeframe,
+                "bars": node_bars,
+            }
+        return inputs
+
     @staticmethod
     def _normalize_signal_timestamp(value: Any) -> str | None:
         if isinstance(value, datetime):
@@ -1282,6 +1628,9 @@ class StudioBacktestRunner:
         request: StudioBacktestRunCreateRequest,
         strategy_config: Mapping[str, Any],
         indicator_config: Mapping[str, Any],
+        *,
+        workflow: Any | None = None,
+        market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None]:
         direction = str(strategy_config.get("direction") or "long_short").strip().lower()
         signals: list[Mapping[str, Any] | None] = [None] * len(bars)
@@ -1348,7 +1697,177 @@ class StudioBacktestRunner:
                 "reason": reason,
                 "confidence": confidence,
             }
-        return signals
+        return self._apply_trend_guardrails_to_signals(signals, workflow=workflow, market_data=market_data)
+
+    def _apply_trend_guardrails_to_signals(
+        self,
+        signals: list[Mapping[str, Any] | None],
+        *,
+        workflow: Any | None,
+        market_data: _BacktestMarketData | None,
+    ) -> list[Mapping[str, Any] | None]:
+        guardrail_node = self._find_node(workflow, "risk.trend_guardrails")
+        if guardrail_node is None or market_data is None:
+            return signals
+        config = dict(getattr(guardrail_node, "config", {}) or {})
+        mtf_config = dict(config.get("mtfAlignment") or {})
+        if not bool(config.get("requireMtfAlignment", True)):
+            return signals
+        required_timeframes = [
+            str(item).strip()
+            for item in mtf_config.get("requiredTimeframes", [])
+            if str(item).strip()
+        ]
+        if not required_timeframes:
+            required_timeframes = [
+                item.timeframe
+                for item in market_data.subscriptions
+                if item.timeframe != market_data.primary_timeframe
+            ]
+        required_timeframes = list(dict.fromkeys(required_timeframes))
+        if not required_timeframes:
+            return signals
+
+        node_timeframes = {
+            item.node_id: item.timeframe
+            for item in market_data.subscriptions
+            if item.node_id
+        }
+        feature_configs_by_timeframe: dict[str, Mapping[str, Any]] = {}
+        for ref in mtf_config.get("trendFeatureRefs", []):
+            if not isinstance(ref, Mapping):
+                continue
+            timeframe = str(ref.get("timeframe") or "").strip()
+            node_id = str(ref.get("nodeId") or "").strip()
+            node = self._find_node_by_id(workflow, node_id)
+            if timeframe and node is not None:
+                feature_configs_by_timeframe[timeframe] = dict(getattr(node, "config", {}) or {})
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") != "feature.indicator_pack":
+                continue
+            config_map = dict(getattr(node, "config", {}) or {})
+            timeframe = str(config_map.get("timeframe") or node_timeframes.get(str(getattr(node, "node_id", "") or "")) or "").strip()
+            if timeframe:
+                feature_configs_by_timeframe.setdefault(timeframe, config_map)
+
+        trend_series_by_timeframe = {
+            timeframe: self._compute_trend_bias_series(
+                self._bars_for_timeframe(market_data, timeframe),
+                feature_configs_by_timeframe.get(timeframe, {}),
+            )
+            for timeframe in required_timeframes
+        }
+        filtered: list[Mapping[str, Any] | None] = []
+        for signal in signals:
+            if signal is None:
+                filtered.append(None)
+                continue
+            action = str(signal.get("action") or signal.get("side") or "").upper()
+            expected = "long" if action in {"BUY", "LONG"} else "short" if action in {"SELL", "SHORT"} else None
+            signal_time = self._coerce_timestamp(signal.get("timestamp"))
+            if expected is None or signal_time is None:
+                filtered.append(signal)
+                continue
+            allowed = True
+            reasons: list[str] = []
+            for timeframe in required_timeframes:
+                trend = self._latest_trend_at_or_before(trend_series_by_timeframe.get(timeframe, []), signal_time)
+                if trend is None:
+                    allowed = False
+                    reasons.append(f"{timeframe}:missing")
+                    continue
+                if trend != expected:
+                    allowed = False
+                    reasons.append(f"{timeframe}:{trend}")
+            if allowed:
+                filtered.append(signal)
+            else:
+                blocked = dict(signal)
+                blocked["action"] = "HOLD"
+                blocked["side"] = "HOLD"
+                blocked["reason"] = "trend_guardrails blocked entry"
+                blocked["preEntryRisk"] = {
+                    "decision": "block",
+                    "direction": expected,
+                    "reasons": reasons,
+                    "diagnostics": {"requiredTimeframes": required_timeframes},
+                }
+                filtered.append(blocked)
+        return filtered
+
+    def _bars_for_timeframe(self, market_data: _BacktestMarketData, timeframe: str) -> list[dict[str, Any]]:
+        if timeframe == market_data.primary_timeframe:
+            return market_data.primary_bars
+        for subscription in market_data.subscriptions:
+            if subscription.timeframe == timeframe and subscription.node_id:
+                return market_data.bars_by_subscription.get(subscription.node_id, [])
+        return []
+
+    def _compute_trend_bias_series(
+        self,
+        bars: list[dict[str, Any]],
+        config: Mapping[str, Any],
+    ) -> list[tuple[datetime, str | None]]:
+        if not bars:
+            return []
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        hma_len = self._coerce_positive_int(config.get("hmaLen"), 55) or 55
+        hma_values = _engine_hma_series(closes, hma_len)
+        series: list[tuple[datetime, str | None]] = []
+        for index, bar in enumerate(bars):
+            timestamp = self._coerce_timestamp(bar.get("timestamp") or bar.get("time"))
+            hma = hma_values[index]
+            if timestamp is None or hma is None:
+                continue
+            close = closes[index]
+            if close > float(hma):
+                bias: str | None = "long"
+            elif close < float(hma):
+                bias = "short"
+            else:
+                bias = None
+            series.append((timestamp, bias))
+        return series
+
+    @staticmethod
+    def _latest_trend_at_or_before(
+        series: list[tuple[datetime, str | None]],
+        timestamp: datetime,
+    ) -> str | None:
+        latest: str | None = None
+        for row_time, bias in series:
+            if row_time > timestamp:
+                break
+            latest = bias
+        return latest
+
+    @staticmethod
+    def _coerce_timestamp(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    @staticmethod
+    def _find_node(workflow: Any | None, node_type: str) -> Any | None:
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") == node_type:
+                return node
+        return None
+
+    @staticmethod
+    def _find_node_by_id(workflow: Any | None, node_id: str) -> Any | None:
+        if not node_id:
+            return None
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "") == node_id:
+                return node
+        return None
 
     def _compute_combined_rsi_pivot_reversal_signals(
         self,
@@ -1589,6 +2108,8 @@ class StudioBacktestRunner:
                     )
                 summary.start_time = summary.start_time or request.start_time
                 summary.end_time = summary.end_time or request.end_time
+                if not summary.timeframes:
+                    summary.timeframes = request.timeframes or [request.timeframe]
                 self._runs[summary.run_id] = _RunState(
                     request=request,
                     summary=summary,

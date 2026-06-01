@@ -15,7 +15,6 @@ import {
   fetchBacktestTrades,
   fetchWorkflowDetail,
   fetchWorkflows,
-  previewBacktestBatch,
   type StudioBacktestCompareEntry,
   type StudioBacktestLogEntry,
   type StudioBacktestReportSummary,
@@ -28,6 +27,8 @@ import styles from './StudioBacktestsPage.module.css';
 
 type SortField = 'index' | 'position' | 'holding' | 'pnl';
 type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
+const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
+const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
 
 type BacktestStreamPayload = {
   run?: StudioBacktestRunSummary;
@@ -74,6 +75,19 @@ const formatTime = (value?: string | null): string => {
   if (!value) return '-';
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+};
+
+const formatLocalDateTime = (value?: string | number | null): string => {
+  if (value == null || value === '') return '-';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString(undefined, {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 };
 
 const formatDuration = (seconds: number): string => {
@@ -126,6 +140,147 @@ const formatRange = (start?: string | null, end?: string | null): string | null 
   return `${formatTime(start)} - ${formatTime(end)}`;
 };
 
+const formatReportWindowRange = (
+  report: StudioBacktestReportSummary,
+  run?: StudioBacktestRunSummary | null
+): string => {
+  const start = report.window.startTime ?? run?.startTime;
+  const end = report.window.endTime ?? run?.endTime;
+  return `${formatLocalDateTime(String(start ?? ''))} - ${formatLocalDateTime(String(end ?? ''))}`;
+};
+
+const zonedDateTimeToUtcIso = (dateText: string, timeText: string, timeZone: string): string => {
+  const [year, month, day] = dateText.split('-').map(Number);
+  const [hour, minute, second] = timeText.split(':').map(Number);
+  const desiredUtcMs = Date.UTC(year, month - 1, day, hour, minute, second || 0);
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(new Date(desiredUtcMs)).map((part) => [part.type, part.value]));
+  const renderedUtcMs = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    Number(parts.hour),
+    Number(parts.minute),
+    Number(parts.second)
+  );
+  return new Date(desiredUtcMs + (desiredUtcMs - renderedUtcMs)).toISOString();
+};
+
+const backtestWindowFromDates = (startDate: string, endDate: string) => ({
+  startTime: zonedDateTimeToUtcIso(startDate, '00:00:00', BACKTEST_MARKET_TIMEZONE),
+  endTime: zonedDateTimeToUtcIso(endDate, '23:59:59', BACKTEST_MARKET_TIMEZONE)
+});
+
+type BacktestFormState = {
+  workflowId: string;
+  symbols: string;
+  timeframe: string;
+  timeframes: string[];
+  startTime: string;
+  endTime: string;
+  initialCash: string;
+  defaultQuantity: string;
+  commissionModel: string;
+  offsetPrice: string;
+  profitLossRatio: string;
+  atrPeriod: string;
+  atrMultiplier: string;
+  activateAtRR: string;
+  maxHoldingMinutes: string;
+  selectedExitTypes: ExitScenarioType[];
+};
+
+const asRecord = (value: unknown): Record<string, unknown> => (
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
+);
+
+const dateInputInZone = (value: unknown, timeZone = BACKTEST_MARKET_TIMEZONE): string => {
+  if (!value) return '';
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(date).map((part) => [part.type, part.value])
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
+
+const numberString = (value: unknown, fallback: string): string => (
+  Number.isFinite(Number(value)) ? String(value) : fallback
+);
+
+const scenarioFromOverrideId = (value: unknown): ExitScenarioType => (
+  EXIT_SCENARIO_TYPES.includes(value as ExitScenarioType) ? value as ExitScenarioType : 'fixed'
+);
+
+const applyExitSpecToForm = (form: BacktestFormState, exitType: ExitScenarioType, spec: Record<string, unknown>): BacktestFormState => {
+  const layers = asRecord(asRecord(spec.strategyEESpec).layers);
+  const riskRules = Array.isArray(layers.risk) ? layers.risk.map(asRecord) : [];
+  const profitRules = Array.isArray(layers.profit) ? layers.profit.map(asRecord) : [];
+  const hardStop = riskRules.find((rule) => rule.type === 'hardStop');
+  const timeStop = riskRules.find((rule) => rule.type === 'timeStop');
+  const takeProfit = profitRules.find((rule) => rule.type === 'takeProfit');
+  const trailingStop = profitRules.find((rule) => rule.type === 'trailingStop');
+  const hardStopParams = asRecord(hardStop?.params);
+  const timeStopParams = asRecord(timeStop?.params);
+  const takeProfitParams = asRecord(takeProfit?.params);
+  const trailingStopParams = asRecord(trailingStop?.params);
+  return {
+    ...form,
+    selectedExitTypes: [exitType],
+    offsetPrice: numberString(hardStopParams.value, form.offsetPrice),
+    profitLossRatio: numberString(takeProfitParams.rr, form.profitLossRatio),
+    atrPeriod: numberString(hardStopParams.atrPeriod ?? trailingStopParams.atrPeriod, form.atrPeriod),
+    atrMultiplier: numberString(hardStopParams.atrMultiplier ?? hardStopParams.multiplier ?? trailingStopParams.atrMultiplier ?? trailingStopParams.multiplier, form.atrMultiplier),
+    activateAtRR: numberString(trailingStopParams.activateAtRR, form.activateAtRR),
+    maxHoldingMinutes: numberString(timeStopParams.maxHoldingMinutes, form.maxHoldingMinutes)
+  };
+};
+
+const formFromBacktestRequest = (
+  request: Record<string, unknown>,
+  current: BacktestFormState
+): BacktestFormState => {
+  const execution = asRecord(request.execution);
+  const exitEngine = asRecord(request.exitEngine);
+  const overrideSpec = asRecord(exitEngine.overrideSpec);
+  const symbols = Array.isArray(request.symbols) ? request.symbols.map(String).filter(Boolean).join(',') : current.symbols;
+  const timeframe = String(request.timeframe || current.timeframe);
+  const timeframes = Array.isArray(request.timeframes)
+    ? request.timeframes.map(String).filter(Boolean)
+    : [timeframe];
+  const exitType = scenarioFromOverrideId(exitEngine.overrideId);
+  return applyExitSpecToForm(
+    {
+      ...current,
+      workflowId: String(request.workflowId || current.workflowId),
+      symbols,
+      timeframe,
+      timeframes: timeframes.length ? timeframes : [timeframe],
+      startTime: dateInputInZone(request.startTime),
+      endTime: dateInputInZone(request.endTime),
+      initialCash: numberString(execution.initialCash, current.initialCash),
+      defaultQuantity: numberString(execution.defaultQuantity, current.defaultQuantity),
+      commissionModel: String(execution.commissionModel || current.commissionModel)
+    },
+    exitType,
+    overrideSpec
+  );
+};
+
 function useLazyVisible<T extends HTMLElement>(active: boolean, resetKey: string | null) {
   const ref = useRef<T | null>(null);
   const [visible, setVisible] = useState(false);
@@ -169,6 +324,35 @@ const defaultDateRange = () => {
 const workflowTimeframe = (workflow?: StudioWorkflowSummary | null): string => {
   const raw = workflow as unknown as { executionProfile?: { timeframe?: string | null }; primaryTimeframe?: string | null };
   return raw?.executionProfile?.timeframe || raw?.primaryTimeframe || '1m';
+};
+
+const uniqueTimeframes = (items: Array<string | null | undefined>): string[] =>
+  Array.from(new Set(items.map((item) => String(item || '').trim()).filter(Boolean)));
+
+const runTimeframeLabel = (run: { timeframe: string; timeframes?: string[] }): string =>
+  (run.timeframes?.length ? run.timeframes : [run.timeframe]).join(', ');
+
+const workflowTimeframes = (workflow: {
+  executionProfile?: { timeframe?: string | null; subscriptionTargets?: Array<{ stream?: string; timeframe?: string | null }> };
+  universeSpec?: { primaryTimeframe?: string | null };
+  dataSubscriptionSpec?: { subscriptions?: Array<{ stream?: string; timeframe?: string | null }> };
+  nodes?: Array<{ type?: string; config?: Record<string, unknown> }>;
+}): string[] => {
+  const nodeTimeframes = (workflow.nodes ?? [])
+    .filter((node) => node.type === 'input.market_bars' || node.type === 'source.market_bars')
+    .map((node) => (typeof node.config?.timeframe === 'string' ? node.config.timeframe : null));
+  const subscriptionTimeframes = [
+    ...(workflow.executionProfile?.subscriptionTargets ?? []),
+    ...(workflow.dataSubscriptionSpec?.subscriptions ?? [])
+  ]
+    .filter((item) => item.stream === 'bars')
+    .map((item) => item.timeframe);
+  return uniqueTimeframes([
+    workflow.executionProfile?.timeframe,
+    workflow.universeSpec?.primaryTimeframe,
+    ...subscriptionTimeframes,
+    ...nodeTimeframes
+  ]);
 };
 
 const timeframeMinutes = (timeframe: string): number => {
@@ -252,8 +436,27 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
   };
 };
 
-function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Record<string, unknown>>; color?: string; focusTime?: string | null }) {
-  const [zoom, setZoom] = useState(46);
+type LineChartValue = {
+  index: number;
+  y: number;
+  label: string;
+  dayChangePct: number;
+};
+
+function LineChart({
+  points,
+  benchmarkPoints,
+  color = '#1667d9',
+  benchmarkColor = '#d97706',
+  focusTime
+}: {
+  points: Array<Record<string, unknown>>;
+  benchmarkPoints?: Array<Record<string, unknown>>;
+  color?: string;
+  benchmarkColor?: string;
+  focusTime?: string | null;
+}) {
+  const [zoom, setZoom] = useState(1);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -267,8 +470,9 @@ function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Rec
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const dailyValues = Array.from(
-    points
+  const buildDailyValues = (rows: Array<Record<string, unknown>>): LineChartValue[] =>
+    Array.from(
+      rows
       .reduce((map, item) => {
         const label = String(item.time ?? item.timestamp ?? '');
         const key = dayKey(label);
@@ -279,18 +483,30 @@ function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Rec
         return map;
       }, new Map<string, { y: number; label: string }>())
       .entries()
-  )
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([, item], index, all) => {
-      const previous = all[index - 1]?.[1]?.y;
-      return {
-        index,
-        y: item.y,
-        label: item.label,
-        dayChangePct: previous && previous !== 0 ? (item.y - previous) / Math.abs(previous) : 0
-      };
-    });
-  const values = dailyValues;
+    )
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([, item], index, all) => {
+        const previous = all[index - 1]?.[1]?.y;
+        return {
+          index,
+          y: item.y,
+          label: item.label,
+          dayChangePct: previous && previous !== 0 ? (item.y - previous) / Math.abs(previous) : 0
+        };
+      });
+  const values = buildDailyValues(points);
+  const benchmarkByDay = new Map(buildDailyValues(benchmarkPoints ?? []).map((item) => [item.label, item]));
+  const benchmarkValues = values
+    .map((item) => {
+      const benchmark = benchmarkByDay.get(item.label);
+      return benchmark ? { ...benchmark, index: item.index } : null;
+    })
+    .filter((item): item is LineChartValue => item != null);
+  useEffect(() => {
+    if (!values.length) return;
+    setZoom(Math.max(1, (viewportWidth - 28 - 4) / Math.max(values.length - 1, 1)));
+    setScrollLeft(0);
+  }, [values.length, viewportWidth]);
   useEffect(() => {
     if (!focusTime || !scrollRef.current || !values.length) return;
     const targetDay = dayKey(focusTime);
@@ -311,29 +527,38 @@ function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Rec
   const visibleStart = Math.max(0, Math.floor(Math.max(scrollLeft - leftPad, 0) / zoom) - 2);
   const visibleEnd = Math.min(values.length - 1, Math.ceil((scrollLeft + viewportWidth) / zoom) + 2);
   const visibleValues = values.slice(visibleStart, visibleEnd + 1);
-  const rawMin = Math.min(...visibleValues.map((item) => item.y));
-  const rawMax = Math.max(...visibleValues.map((item) => item.y));
+  const visibleBenchmarkValues = benchmarkValues.filter((item) => item.index >= visibleStart && item.index <= visibleEnd);
+  const visibleYAxisValues = [...visibleValues, ...visibleBenchmarkValues];
+  const rawMin = Math.min(...visibleYAxisValues.map((item) => item.y));
+  const rawMax = Math.max(...visibleYAxisValues.map((item) => item.y));
   const pad = Math.max((rawMax - rawMin) * 0.08, Math.abs(rawMax || rawMin) * 0.002, 1);
   const min = rawMin - pad;
   const max = rawMax + pad;
   const span = max - min || 1;
-  const path = visibleValues
+  const buildPath = (rows: LineChartValue[]) => rows
     .map((item) => {
       const x = leftPad + item.index * zoom;
       const y = topPad + chartHeight - ((item.y - min) / span) * chartHeight;
-      return `${item.index === visibleValues[0]?.index ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
+      return `${item.index === rows[0]?.index ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`;
     })
     .join(' ');
+  const path = buildPath(visibleValues);
+  const benchmarkPath = buildPath(visibleBenchmarkValues);
   const yTicks = Array.from({ length: 5 }, (_, index) => min + (span * index) / 4);
   const xStep = Math.max(1, Math.ceil(110 / zoom));
   const xTicks = visibleValues.filter((item) => item.index % xStep === 0);
   const hover = hoverIndex == null ? null : values[hoverIndex] ?? null;
+  const hoverBenchmark = hover ? benchmarkByDay.get(hover.label) ?? null : null;
   const hoverX = hover ? leftPad + hover.index * zoom : 0;
   const hoverY = hover ? topPad + chartHeight - ((hover.y - min) / span) * chartHeight : 0;
   return (
     <div className={styles.interactiveChart}>
       <div className={styles.chartToolbar}>
         <span>{formatAxisDate(values[visibleStart]?.label)} - {formatAxisDate(values[visibleEnd]?.label)}</span>
+        <div className={styles.chartLegend}>
+          <span><i style={{ background: color }} />Equity</span>
+          {benchmarkValues.length ? <span><i style={{ background: benchmarkColor }} />Buy and Hold</span> : null}
+        </div>
         <div className={styles.chartButtons}>
           <button type="button" onClick={() => setZoom((current) => Math.max(1, current - 8))}>-</button>
           <button type="button" onClick={() => setZoom(Math.max(1, (viewportWidth - rightPad - 4) / Math.max(values.length - 1, 1)))}>Fit</button>
@@ -397,6 +622,7 @@ function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Rec
             );
           })}
           <path d={path} fill="none" stroke={color} strokeWidth="2.5" />
+          {benchmarkPath ? <path d={benchmarkPath} fill="none" stroke={benchmarkColor} strokeWidth="2.5" strokeDasharray="6 4" /> : null}
           {hover ? (
             <g>
               <circle cx={hoverX} cy={hoverY} r="5" fill="#ffffff" stroke={color} strokeWidth="2" />
@@ -410,7 +636,9 @@ function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Rec
                 <rect width="198" height="58" rx="5" fill="#0f172a" opacity="0.94" />
                 <text x="10" y="19" fontSize="11" fill="#dbeafe">{hover.label}</text>
                 <text x="10" y="37" fontSize="11" fill="#ffffff">Equity {formatMoney(hover.y)}</text>
-                <text x="10" y="51" fontSize="11" fill={hover.dayChangePct >= 0 ? '#86efac' : '#fecaca'}>Daily {formatSignedPct(hover.dayChangePct)}</text>
+                <text x="10" y="51" fontSize="11" fill={hoverBenchmark ? '#fed7aa' : hover.dayChangePct >= 0 ? '#86efac' : '#fecaca'}>
+                  {hoverBenchmark ? `Buy Hold ${formatMoney(hoverBenchmark.y)}` : `Daily ${formatSignedPct(hover.dayChangePct)}`}
+                </text>
               </g>
             </g>
           ) : null}
@@ -699,6 +927,7 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
 export default function StudioBacktestsPage({ embedded = false, initialWorkflowId = null, autoOpenCreateKey = 0 }: StudioBacktestsPageProps) {
   const [searchParams] = useSearchParams();
   const lastAutoOpenCreateKey = useRef(0);
+  const suppressWorkflowDefaultsRef = useRef(false);
   const initialDates = useMemo(() => defaultDateRange(), []);
   const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
@@ -726,21 +955,23 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const [tradePage, setTradePage] = useState(1);
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<BacktestFormState>({
     workflowId: initialWorkflowId ?? searchParams.get('workflowId') ?? '',
     symbols: 'MNQ',
     timeframe: '1m',
+    timeframes: ['1m'],
     startTime: initialDates.start,
     endTime: initialDates.end,
     initialCash: '100000',
     defaultQuantity: '1',
+    commissionModel: 'IBKR_DEFAULT',
     offsetPrice: '40',
     profitLossRatio: '2',
     atrPeriod: '14',
     atrMultiplier: '2',
     activateAtRR: '1',
     maxHoldingMinutes: '0',
-    selectedExitTypes: [] as ExitScenarioType[]
+    selectedExitTypes: []
   });
   const [batchPreview, setBatchPreview] = useState<Array<Record<string, unknown>>>([]);
   const [equitySectionRef, equityVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
@@ -792,22 +1023,49 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
         detail.workflow.executionProfile?.timeframe ||
         detail.workflow.universeSpec?.primaryTimeframe ||
         '1m';
+      const timeframes = workflowTimeframes(detail.workflow);
       const symbols =
         detail.workflow.universeSpec?.symbols?.length
           ? detail.workflow.universeSpec.symbols.join(',')
           : detail.workflow.executionProfile?.symbol || 'MNQ';
-      setForm((current) => ({ ...current, workflowId, timeframe, symbols }));
+      setForm((current) => ({ ...current, workflowId, timeframe, timeframes: timeframes.length ? timeframes : [timeframe], symbols }));
     } catch {
       const workflow = workflows.find((item) => item.workflowId === workflowId);
-      setForm((current) => ({ ...current, workflowId, timeframe: workflowTimeframe(workflow), symbols: current.symbols || 'MNQ' }));
+      const timeframe = workflowTimeframe(workflow);
+      setForm((current) => ({ ...current, workflowId, timeframe, timeframes: [timeframe], symbols: current.symbols || 'MNQ' }));
     }
   }, [workflows]);
 
   useEffect(() => {
     if (form.workflowId) {
+      if (suppressWorkflowDefaultsRef.current) {
+        suppressWorkflowDefaultsRef.current = false;
+        return;
+      }
       void applyWorkflowDefaults(form.workflowId);
     }
   }, [applyWorkflowDefaults, form.workflowId]);
+
+  useEffect(() => {
+    setBatchPreview([]);
+  }, [
+    form.workflowId,
+    form.symbols,
+    form.timeframe,
+    form.timeframes,
+    form.startTime,
+    form.endTime,
+    form.initialCash,
+    form.defaultQuantity,
+    form.commissionModel,
+    form.offsetPrice,
+    form.profitLossRatio,
+    form.atrPeriod,
+    form.atrMultiplier,
+    form.activateAtRR,
+    form.maxHoldingMinutes,
+    form.selectedExitTypes
+  ]);
 
   useEffect(() => {
     if (!selectedRunId) return undefined;
@@ -1004,6 +1262,30 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     });
   };
 
+  const buildCurrentBatchItems = useCallback(() => {
+    const symbols = form.symbols.split(',').map((item) => item.trim()).filter(Boolean);
+    const { startTime, endTime } = backtestWindowFromDates(form.startTime, form.endTime);
+    return form.selectedExitTypes.map((exitType, index) => ({
+      candidateId: `cand_${String(index + 1).padStart(4, '0')}`,
+      workflowId: form.workflowId,
+      symbols,
+      timeframe: form.timeframe,
+      timeframes: form.timeframes,
+      startTime,
+      endTime,
+      exitEngine: {
+        id: exitType,
+        source: 'inline',
+        overrideId: exitType,
+        overrideSpec: buildExitEngineSpec(exitType, form, form.workflowId, form.timeframe)
+      },
+      parameters: { workflowVariables: {} },
+      dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
+      execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), commissionModel: form.commissionModel, flattenAtEnd: true },
+      risk: { enabled: false }
+    }));
+  }, [form]);
+
   const submitRun = async () => {
     setError(null);
     const exitTypes = form.selectedExitTypes;
@@ -1012,26 +1294,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       return;
     }
     if (exitTypes.length > 1) {
-      const response = await previewBacktestBatch({
-        workflowId: form.workflowId,
-        symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
-        timeframes: [form.timeframe],
-        windows: [{ startTime: `${form.startTime}T00:00:00Z`, endTime: `${form.endTime}T23:59:59Z` }],
-        exitEngineVariants: exitTypes.map((type) => ({
-          id: type,
-          source: 'inline',
-          overrideId: type,
-          overrideSpec: buildExitEngineSpec(type, form, form.workflowId, form.timeframe)
-        })),
-        parameterGrid: {}
-      });
-      const items = response.candidates.map((candidate) => ({
-        ...candidate,
-        dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
-        execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), flattenAtEnd: true },
-        risk: { enabled: false }
-      }));
-      await createBacktestBatch({ workflowId: form.workflowId, items, startImmediately: true });
+      await createBacktestBatch({ workflowId: form.workflowId, items: buildCurrentBatchItems(), startImmediately: true });
       setModalOpen(false);
       setBatchPreview([]);
       await loadRuns();
@@ -1044,10 +1307,10 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       name: workflows.find((item) => item.workflowId === form.workflowId)?.name,
       symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
       timeframe: form.timeframe,
-      startTime: `${form.startTime}T00:00:00Z`,
-      endTime: `${form.endTime}T23:59:59Z`,
+      timeframes: form.timeframes,
+      ...backtestWindowFromDates(form.startTime, form.endTime),
       dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
-      execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), flattenAtEnd: true },
+      execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), commissionModel: form.commissionModel, flattenAtEnd: true },
       risk: { enabled: false },
       exitEngine: { source: 'inline', overrideId: exitType, overrideSpec }
     };
@@ -1058,33 +1321,28 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   };
 
   const previewBatch = async () => {
-    const response = await previewBacktestBatch({
-      workflowId: form.workflowId,
-      symbols: form.symbols.split(',').map((item) => item.trim()).filter(Boolean),
-      timeframes: [form.timeframe],
-      windows: [{ startTime: `${form.startTime}T00:00:00Z`, endTime: `${form.endTime}T23:59:59Z` }],
-      exitEngineVariants: form.selectedExitTypes.map((type) => ({
-        id: type,
-        source: 'inline',
-        overrideId: type,
-        overrideSpec: buildExitEngineSpec(type, form, form.workflowId, form.timeframe)
-      })),
-      parameterGrid: {}
-    });
-    setBatchPreview(response.candidates);
+    const items = buildCurrentBatchItems();
+    setBatchPreview(items.map(({ dataSource: _dataSource, execution: _execution, risk: _risk, ...candidate }) => candidate));
   };
 
   const createPreviewBatch = async () => {
-    const items = batchPreview.map((candidate) => ({
-      ...candidate,
-      dataSource: { type: 'studio_cache', rootPath: 'data/market-data', requireCompleteCoverage: true },
-      execution: { initialCash: Number(form.initialCash), defaultQuantity: Number(form.defaultQuantity || 1), flattenAtEnd: true },
-      risk: { enabled: false }
-    }));
-    await createBacktestBatch({ workflowId: form.workflowId, items, startImmediately: true });
+    await createBacktestBatch({ workflowId: form.workflowId, items: buildCurrentBatchItems(), startImmediately: true });
     setModalOpen(false);
     setBatchPreview([]);
     await loadRuns();
+  };
+
+  const backtestAgain = () => {
+    const request = asRecord(report?.request);
+    if (!Object.keys(request).length) {
+      setError('Current backtest request is not available for prefill.');
+      return;
+    }
+    setError(null);
+    suppressWorkflowDefaultsRef.current = true;
+    setBatchPreview([]);
+    setForm((current) => formFromBacktestRequest(request, current));
+    setModalOpen(true);
   };
 
   const runCompare = async () => {
@@ -1236,7 +1494,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                     <div className={styles.runMeta}>
                       <span className={clsx(styles.statusTag, runStatusClass(run.status))}>{run.status}</span>
                       <span className={styles.tag}>{run.symbols.join(',')}</span>
-                      <span className={styles.tag}>{run.timeframe}</span>
+                      <span className={styles.tag}>{runTimeframeLabel(run)}</span>
                       <span className={styles.tag}>{run.eeVariantId ?? 'ee'}</span>
                     </div>
                     <div className={styles.runSummary}>
@@ -1286,7 +1544,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                       <tr key={item.runId}>
                         <td>{compact(item.runId)}</td>
                         <td>{item.strategyName}</td>
-                        <td>{item.symbols.join(',')} {item.timeframe}</td>
+                        <td>{item.symbols.join(',')} {runTimeframeLabel(item)}</td>
                         <td>{item.eeVariantId ?? '-'}</td>
                         <td className={item.totalReturn >= 0 ? styles.positive : styles.negative}>{pctFmt.format(item.totalReturn)}</td>
                         <td className={item.totalPnl >= 0 ? styles.positive : styles.negative}>{formatMoney(item.totalPnl)}</td>
@@ -1315,16 +1573,21 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                   <div className={styles.cardTitle}>{String(report.workflow.name ?? selectedRun?.strategyName ?? 'Backtest')}</div>
                   <div className={styles.runMeta}>
                     <span className={styles.tag}>{String(report.universe.symbols ?? '')}</span>
-                    <span className={styles.tag}>{String(report.universe.timeframe ?? '')}</span>
+                    <span className={styles.tag}>{Array.isArray(report.universe.timeframes) ? report.universe.timeframes.join(', ') : String(report.universe.timeframe ?? '')}</span>
                     <span className={styles.tag}>EE {String(report.exitEngine.variantId ?? '-')}</span>
-                    <span className={styles.tag}>{formatAxisTime(String(report.window.startTime ?? ''))} - {formatAxisTime(String(report.window.endTime ?? ''))}</span>
+                    <span className={styles.tag}>{formatReportWindowRange(report, selectedRun)}</span>
                     <span className={styles.tag}>Run {compact(report.runId)}</span>
                     <span className={styles.tag}>Spec {compact(String(report.workflow.specHash ?? ''))}</span>
                   </div>
                 </div>
-                <button className={styles.secondaryButton} type="button" onClick={() => void exportTrades()}>
-                  Export Trades
-                </button>
+                <div className={styles.headerActions}>
+                  <button className={styles.secondaryButton} type="button" onClick={() => void exportTrades()}>
+                    Export Trades
+                  </button>
+                  <button className={styles.secondaryButton} type="button" onClick={backtestAgain}>
+                    Backtest Again
+                  </button>
+                </div>
               </div>
               {selectedRun && selectedRun.status !== 'completed' ? (
                 <div>
@@ -1357,7 +1620,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
               <div className={styles.cardTitle}>Equity Curve</div>
               <div className={styles.chartBox}>
                 {curves?.equity ? (
-                  <MemoLineChart points={curves.equity ?? []} focusTime={focusedTradeTime} />
+                  <MemoLineChart points={curves.equity ?? []} benchmarkPoints={curves.buyAndHold ?? []} focusTime={focusedTradeTime} />
                 ) : (
                   <div className={styles.empty}>{curvesLoading || equityVisible ? 'Loading equity curve...' : 'Scroll to load equity curve.'}</div>
                 )}
@@ -1447,7 +1710,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                   <div className={styles.runMeta}>
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
-                    <span className={styles.tag}>{selectedRun.timeframe}</span>
+                    <span className={styles.tag}>{runTimeframeLabel(selectedRun)}</span>
                     {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
                     <span className={styles.tag}>EE {selectedRun.eeVariantId ?? '-'}</span>
                     <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
@@ -1477,7 +1740,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                   <div className={styles.runMeta}>
                     <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
                     <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
-                    <span className={styles.tag}>{selectedRun.timeframe}</span>
+                    <span className={styles.tag}>{runTimeframeLabel(selectedRun)}</span>
                     {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
                     <span className={styles.tag}>EE {selectedRun.eeVariantId ?? '-'}</span>
                     <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
@@ -1528,8 +1791,8 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                 <input value={form.symbols} onChange={(event) => setForm((current) => ({ ...current, symbols: event.target.value }))} />
               </label>
               <label>
-                Timeframe
-                <input value={form.timeframe} readOnly />
+                Timeframes
+                <input value={form.timeframes.join(', ')} readOnly />
               </label>
               <label>
                 Initial Cash
@@ -1538,6 +1801,13 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
               <label>
                 Order Quantity
                 <input type="number" min="1" step="1" value={form.defaultQuantity} onChange={(event) => setForm((current) => ({ ...current, defaultQuantity: event.target.value }))} />
+              </label>
+              <label>
+                Commission Model
+                <select value={form.commissionModel} onChange={(event) => setForm((current) => ({ ...current, commissionModel: event.target.value }))}>
+                  <option value="IBKR_DEFAULT">IBKR Default</option>
+                  <option value="none">None</option>
+                </select>
               </label>
               <label>
                 Start

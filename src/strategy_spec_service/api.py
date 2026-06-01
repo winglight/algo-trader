@@ -16,6 +16,7 @@ from .schemas import (
     StrategySpecCloudWorkflowListResponse,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
+    StrategySpecDeploymentDetailResponse,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
     StrategySpecDeploymentSummary,
@@ -403,6 +404,32 @@ async def create_deployment(
 )
 async def list_deployments(request: Request) -> StrategySpecDeploymentListResponse:
     return await _get_service(request).list_deployments()
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/detail",
+    response_model=StrategySpecDeploymentDetailResponse,
+)
+async def get_deployment_detail(
+    deployment_id: int,
+    request: Request,
+    start_time: str | None = Query(default=None, alias="start_time"),
+    end_time: str | None = Query(default=None, alias="end_time"),
+    orders_page: int = Query(default=1, alias="orders_page", ge=1),
+    orders_page_size: int = Query(default=20, alias="orders_page_size", ge=1, le=200),
+    runtime_log_limit: int = Query(default=4, alias="runtime_log_limit", ge=1, le=20),
+) -> StrategySpecDeploymentDetailResponse:
+    try:
+        return await _get_service(request).get_deployment_detail(
+            deployment_id,
+            start_time=start_time,
+            end_time=end_time,
+            orders_page=orders_page,
+            orders_page_size=orders_page_size,
+            runtime_log_limit=runtime_log_limit,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
 
 
 @router.get(

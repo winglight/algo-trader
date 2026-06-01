@@ -137,6 +137,7 @@ from .schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioWorkflowRunResponse,
     StrategyStudioWorkflowRunState,
+    StrategyStudioWorkflowRunListResponse,
     StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidationIssue,
@@ -3469,6 +3470,24 @@ class StrategyStudioService:
             if run is not None:
                 return run
         raise KeyError(run_id)
+
+    def list_workflow_runs(
+        self,
+        *,
+        workflow_id: str | None = None,
+    ) -> StrategyStudioWorkflowRunListResponse:
+        if self._run_store is not None:
+            runs = list(self._run_store.list_runs(workflow_id=workflow_id).values())
+        else:
+            runs = []
+            for workspace in self._workspace_store.list_workspace_models():
+                runs.extend(
+                    run.model_copy(deep=True)
+                    for run in workspace.workflow_runs.values()
+                    if workflow_id is None or run.workflow_id == workflow_id
+                )
+        runs.sort(key=lambda run: run.started_at or "", reverse=True)
+        return StrategyStudioWorkflowRunListResponse(items=runs)
 
     def list_workflow_run_nodes(self, run_id: str) -> StrategyStudioWorkflowNodeRunListResponse:
         run = self.get_workflow_run(run_id)

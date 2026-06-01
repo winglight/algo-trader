@@ -50,6 +50,7 @@ class StudioBacktestExecutionConfig(BaseModel):
     default_quantity: float = Field(default=1.0, alias="defaultQuantity")
     currency: str = "USD"
     commission_model: str = Field(default="none", alias="commissionModel")
+    commission_per_contract: float | None = Field(default=None, alias="commissionPerContract")
     slippage_model: StudioBacktestSlippageModel = Field(
         default_factory=StudioBacktestSlippageModel,
         alias="slippageModel",
@@ -94,6 +95,7 @@ class StudioBacktestRunCreateRequest(BaseModel):
     name: str | None = None
     symbols: list[str] = Field(default_factory=list)
     timeframe: str = "1m"
+    timeframes: list[str] = Field(default_factory=list)
     start_time: datetime = Field(alias="startTime")
     end_time: datetime = Field(alias="endTime")
     data_source: StudioBacktestDataSource = Field(default_factory=StudioBacktestDataSource, alias="dataSource")
@@ -114,6 +116,14 @@ class StudioBacktestRunCreateRequest(BaseModel):
         if not normalized_symbols:
             raise ValueError("symbols must contain at least one symbol")
         self.symbols = normalized_symbols
+        normalized_timeframes = [str(item).strip() for item in self.timeframes if str(item).strip()]
+        primary_timeframe = str(self.timeframe or "").strip()
+        if not primary_timeframe and normalized_timeframes:
+            primary_timeframe = normalized_timeframes[0]
+        if not primary_timeframe:
+            primary_timeframe = "1m"
+        self.timeframe = primary_timeframe
+        self.timeframes = list(dict.fromkeys([primary_timeframe, *normalized_timeframes]))
         if self.risk.enabled:
             raise ValueError("risk.enabled must be false for Studio workflow backtests")
         return self
@@ -129,6 +139,7 @@ class StudioBacktestRunSummary(BaseModel):
     strategy_name: str = Field(alias="strategyName")
     symbols: list[str] = Field(default_factory=list)
     timeframe: str
+    timeframes: list[str] = Field(default_factory=list)
     start_time: datetime | None = Field(default=None, alias="startTime")
     end_time: datetime | None = Field(default=None, alias="endTime")
     ee_variant_id: str | None = Field(default=None, alias="eeVariantId")
@@ -208,6 +219,7 @@ class StudioBacktestReportSummaryResponse(BaseModel):
     orders: dict[str, Any]
     trades: dict[str, Any]
     exit_engine: dict[str, Any] = Field(default_factory=dict, alias="exitEngine")
+    request: dict[str, Any] = Field(default_factory=dict)
     notes: list[str] = Field(default_factory=list)
     generated_at: datetime = Field(alias="generatedAt")
 
@@ -234,6 +246,7 @@ class StudioBacktestReportResponse(BaseModel):
     orders: dict[str, Any]
     trades: dict[str, Any]
     exit_engine: dict[str, Any] = Field(default_factory=dict, alias="exitEngine")
+    request: dict[str, Any] = Field(default_factory=dict)
     curves: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
     chart: dict[str, Any] = Field(default_factory=dict)
     trade_list: list[StudioBacktestTradeRecord] = Field(default_factory=list, alias="tradeList")

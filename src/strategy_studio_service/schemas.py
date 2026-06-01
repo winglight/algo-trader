@@ -755,6 +755,12 @@ class StrategyStudioWorkflowNodeRunListResponse(BaseModel):
     items: list[StrategyStudioWorkflowNodeRun]
 
 
+class StrategyStudioWorkflowRunListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    items: list[StrategyStudioWorkflowRunState]
+
+
 class StrategyStudioArtifactPreviewResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

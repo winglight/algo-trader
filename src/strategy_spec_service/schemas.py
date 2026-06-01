@@ -543,3 +543,14 @@ class StrategySpecPerformanceDetailResponse(BaseModel):
     orders_page_size: int = Field(default=20, alias="ordersPageSize")
     orders_total: int = Field(default=0, alias="ordersTotal")
     updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategySpecDeploymentDetailResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment: StrategySpecDeploymentSummary
+    runtime_log_groups: StrategySpecRuntimeLogGroupsResponse = Field(alias="runtimeLogGroups")
+    performance: StrategySpecPerformanceDetailResponse
+    by_day_performance: StrategySpecPerformanceDetailResponse = Field(alias="byDayPerformance")
+    risk_ee_summary: StrategySpecRiskEESummaryResponse = Field(alias="riskEESummary")
+    bundle: StrategyPackageBundle

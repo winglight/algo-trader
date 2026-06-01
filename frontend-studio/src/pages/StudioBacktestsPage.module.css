@@ -32,11 +32,17 @@
 .actionRow,
 .filterRow,
 .cardHeader,
+.headerActions,
 .toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.headerActions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .title {
@@ -319,6 +325,27 @@
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.chartLegend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.chartLegend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chartLegend i {
+  width: 18px;
+  height: 3px;
+  border-radius: 999px;
+  display: inline-block;
 }
 
 .chartButtons button {

@@ -63,8 +63,8 @@ import {
   fetchWorkflowVersionDetail,
   fetchWorkflowVersions,
   fetchWorkflowRun,
-  fetchWorkflowRunEvents,
   fetchWorkflowRunNodes,
+  fetchWorkflowRuns,
   fetchWorkflows,
   importPreset,
   previewEffectiveRuntime,
@@ -107,7 +107,6 @@ import {
   type StudioWorkflowDetailResponse,
   type StudioWorkflowNodeDefinition,
   type StudioWorkflowNodeRun,
-  type StudioWorkflowRunEvent,
   type StudioWorkflowRunState,
   type StudioWorkflowSummary,
   type StudioWorkflowVersionListResponse,
@@ -989,6 +988,7 @@ function StudioWorkbenchPage() {
   const [workflowDetail, setWorkflowDetail] = useState<StudioWorkflowDetailResponse | null>(null);
   const [workflowDraft, setWorkflowDraft] = useState<StudioWorkflowDefinition | null>(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | null>(null);
+  const [loadingWorkflowDetail, setLoadingWorkflowDetail] = useState(false);
   const [selectedEditorNodeId, setSelectedEditorNodeId] = useState<string | null>(null);
   const [backtestWorkflowId, setBacktestWorkflowId] = useState<string | null>(null);
   const [backtestCreateNonce, setBacktestCreateNonce] = useState(0);
@@ -1025,8 +1025,8 @@ function StudioWorkbenchPage() {
   const [simulationTemplates, setSimulationTemplates] = useState<StudioSimulationTemplate[]>([]);
   const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
+  const [workflowRuns, setWorkflowRuns] = useState<StudioWorkflowRunState[]>([]);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
-  const [runEvents, setRunEvents] = useState<StudioWorkflowRunEvent[]>([]);
   const [selectedRunNodeId, setSelectedRunNodeId] = useState<string | null>(null);
   const [artifactPreview, setArtifactPreview] = useState<StudioArtifactPreviewResponse | null>(null);
   const [artifactPage, setArtifactPage] = useState<StudioArtifactPageResponse | null>(null);
@@ -1252,7 +1252,11 @@ function StudioWorkbenchPage() {
     setSpecEditorRawText(specEditorFormat === 'yaml' ? formatYaml(specEditorDraft) : formatJson(specEditorDraft));
   }, [specEditorDraft, specEditorFormat, specEditorKind, specEditorRawError]);
 
-  const refreshBase = useCallback(async () => {
+  const handleSelectWorkflow = useCallback((workflowId: string) => {
+    setSelectedWorkflowId((current) => (current === workflowId ? current : workflowId));
+  }, []);
+
+  const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
     const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
       fetchActiveWorkspace(),
       fetchWorkflows(),
@@ -1266,7 +1270,7 @@ function StudioWorkbenchPage() {
     const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
     const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
     const effectiveWorkflowId =
-      scopedWorkflows.find((item) => item.workflowId === selectedWorkflowId)?.workflowId ??
+      scopedWorkflows.find((item) => item.workflowId === preferredWorkflowId)?.workflowId ??
       scopedWorkflows[0]?.workflowId ??
       null;
 
@@ -1299,7 +1303,7 @@ function StudioWorkbenchPage() {
         : runtimeProfileResponse.items[0]?.profileKey ?? 'algo-trader-local-default'
     );
     setSelectedWorkflowId(effectiveWorkflowId);
-  }, [selectedWorkflowId]);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -1358,26 +1362,48 @@ function StudioWorkbenchPage() {
         setWorkflowDraft(null);
         setSelectedEditorNodeId(null);
         setWorkflowVersions(null);
+        setSpecSummary(null);
+        setDeployments([]);
+        setRuntimeSummary(null);
         return;
       }
+      setLoadingWorkflowDetail(true);
+      setError(null);
+      setWorkflowDetail(null);
+      setWorkflowDraft(null);
+      setSelectedEditorNodeId(null);
+      setWorkflowVersions(null);
+      setValidationResult(null);
+      setBindingResolution(null);
+      setNodeDebugResult(null);
       try {
-        const response = await fetchWorkflowDetail(selectedWorkflowId);
+        const workspaceId = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
+        const [response, specResponse, deploymentResponse, runtimeResponse] = await Promise.all([
+          fetchWorkflowDetail(selectedWorkflowId),
+          fetchSpecSummary({ workspaceId, workflowId: selectedWorkflowId }),
+          fetchSpecDeployments({ workspaceId, workflowId: selectedWorkflowId }),
+          fetchRuntimeSummary({ workspaceId, workflowId: selectedWorkflowId })
+        ]);
         if (cancelled) {
           return;
         }
         setWorkflowDetail(response);
         setWorkflowDraft(response.workflow);
+        setSpecSummary(specResponse);
+        setDeployments(deploymentResponse.items);
+        setRuntimeSummary(runtimeResponse);
         setSelectedEditorNodeId((previous) =>
           response.workflow.nodes.some((item) => item.nodeId === previous)
             ? previous
             : response.workflow.nodes[0]?.nodeId ?? null
         );
-        setValidationResult(null);
-        setBindingResolution(null);
-        setNodeDebugResult(null);
       } catch (loadError) {
         if (!cancelled) {
           setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow detail');
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingWorkflowDetail(false);
         }
       }
     };
@@ -1385,7 +1411,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedWorkflowId]);
+  }, [selectedWorkflowId, workspace?.workspaceId]);
 
   useEffect(() => {
     if (!selectedWorkflowId) {
@@ -1770,6 +1796,41 @@ function StudioWorkbenchPage() {
   }, [workflowDraft]);
 
   useEffect(() => {
+    let cancelled = false;
+    const loadWorkflowRuns = async () => {
+      if (!selectedWorkflowId) {
+        setWorkflowRuns([]);
+        setWorkflowRun(null);
+        return;
+      }
+      try {
+        const response = await fetchWorkflowRuns({ workflowId: selectedWorkflowId });
+        if (cancelled) {
+          return;
+        }
+        setWorkflowRuns(response.items);
+        setWorkflowRun((current) => {
+          if (current) {
+            const refreshed = response.items.find((item) => item.runId === current.runId);
+            if (refreshed) {
+              return refreshed;
+            }
+          }
+          return response.items[0] ?? null;
+        });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow runs');
+        }
+      }
+    };
+    void loadWorkflowRuns();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedWorkflowId]);
+
+  useEffect(() => {
     if (!workflowRun || (workflowRun.status !== 'queued' && workflowRun.status !== 'running')) {
       return;
     }
@@ -1779,6 +1840,15 @@ function StudioWorkbenchPage() {
         const refreshed = await fetchWorkflowRun(workflowRun.runId);
         if (!cancelled) {
           setWorkflowRun(refreshed);
+          setWorkflowRuns((current) => {
+            const index = current.findIndex((item) => item.runId === refreshed.runId);
+            if (index < 0) {
+              return [refreshed, ...current];
+            }
+            const next = current.slice();
+            next[index] = refreshed;
+            return next;
+          });
         }
       } catch {
         window.clearInterval(interval);
@@ -1795,24 +1865,19 @@ function StudioWorkbenchPage() {
     const loadRunDetail = async () => {
       if (!workflowRun?.runId) {
         setRunNodes([]);
-        setRunEvents([]);
         setSelectedRunNodeId(null);
         return;
       }
       try {
-        const [nodesResponse, eventsResponse] = await Promise.all([
-          fetchWorkflowRunNodes(workflowRun.runId),
-          fetchWorkflowRunEvents(workflowRun.runId)
-        ]);
+        const nodesResponse = await fetchWorkflowRunNodes(workflowRun.runId);
         if (cancelled) {
           return;
         }
         setRunNodes(nodesResponse.items);
-        setRunEvents(eventsResponse.items);
         setSelectedRunNodeId((previous) =>
-          nodesResponse.items.some((item) => item.nodeId === previous)
+          (workflowDraft?.nodes ?? []).some((item) => item.nodeId === previous)
             ? previous
-            : nodesResponse.items[0]?.nodeId ?? null
+            : workflowDraft?.nodes[0]?.nodeId ?? nodesResponse.items[0]?.nodeId ?? null
         );
       } catch (loadError) {
         if (!cancelled) {
@@ -1824,7 +1889,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowRun?.runId, workflowRun?.status]);
+  }, [workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2088,7 +2153,7 @@ function StudioWorkbenchPage() {
       });
       setNewWorkflowName('');
       setNewWorkflowDescription('');
-      await refreshBase();
+      await refreshBase(response.workflow.workflowId);
       setSelectedWorkflowId(response.workflow.workflowId);
     } catch (createError) {
       setError(createError instanceof Error ? createError.message : 'Failed to create workflow');
@@ -2259,8 +2324,8 @@ function StudioWorkbenchPage() {
       setBindingResolution(null);
       setNodeDebugResult(null);
       setWorkflowRun(null);
+      setWorkflowRuns([]);
       setRunNodes([]);
-      setRunEvents([]);
       setSelectedRunNodeId(null);
       setSelectedEditorNodeId(null);
       setSelectedWorkflowId(null);
@@ -2460,6 +2525,7 @@ function StudioWorkbenchPage() {
         variables: {}
       });
       setWorkflowRun(response.run);
+      setWorkflowRuns((current) => [response.run, ...current.filter((item) => item.runId !== response.run.runId)]);
       setDetailTab('runs');
     } catch (runError) {
       setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
@@ -4157,7 +4223,22 @@ function StudioWorkbenchPage() {
     <div className={styles.empty}>No workflow selected.</div>
   );
 
-  const workflowDetailView = (
+  const workflowDetailView = loadingWorkflowDetail ? (
+    <section className={styles.detailPane}>
+      <div className={styles.detailHeader}>
+        <div>
+          <div className={styles.sectionEyebrow}>Workflow Detail</div>
+          <h2 className={styles.detailTitle}>Loading workflow...</h2>
+          <div className={styles.breadcrumbs}>
+            <span>{workspace?.name ?? DEFAULT_WORKSPACE_ID}</span>
+            <span>/</span>
+            <span>{selectedWorkflowId ?? 'workflow'}</span>
+          </div>
+        </div>
+      </div>
+      <div className={styles.loadingState}>Loading workflow detail...</div>
+    </section>
+  ) : (
     <section className={styles.detailPane}>
       <div className={styles.detailHeader}>
         <div>
@@ -4695,31 +4776,27 @@ function StudioWorkbenchPage() {
           <div className={styles.card}>
             <div className={styles.sectionHeader}>
               <div>
-                <div className={styles.sectionEyebrow}>Async Run</div>
-                <h3 className={styles.sectionTitle}>Workflow Timeline</h3>
+                <div className={styles.sectionEyebrow}>Async Runs</div>
+                <h3 className={styles.sectionTitle}>Workflow Runs</h3>
               </div>
               <span className={styles.badge}>{workflowRun?.status ?? 'idle'}</span>
             </div>
-            {workflowRun ? (
-              <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Run ID</span><strong>{workflowRun.runId}</strong></div>
-                  <div className={styles.dataRow}><span>Started</span><strong>{formatTime(workflowRun.startedAt)}</strong></div>
-                  <div className={styles.dataRow}><span>Finished</span><strong>{formatTime(workflowRun.finishedAt)}</strong></div>
-                </div>
-                <div className={styles.timelineList}>
-                  {runEvents.map((item, index) => (
-                    <div key={`${item.runId}-${item.kind}-${index}`} className={styles.timelineItem}>
-                      <strong>{item.kind}</strong>
-                      <span>{item.nodeId ?? item.workflowId ?? 'workflow'}</span>
-                      <span>{item.status ?? 'event'}</span>
-                      <span>{formatTime(item.timestamp)}</span>
-                    </div>
-                  ))}
-                </div>
-              </>
+            {workflowRuns.length ? (
+              <div className={styles.workflowList}>
+                {workflowRuns.map((run) => (
+                  <button
+                    key={run.runId}
+                    type="button"
+                    className={clsx(styles.workflowItem, workflowRun?.runId === run.runId && styles.workflowItemActive)}
+                    onClick={() => setWorkflowRun(run)}
+                  >
+                    <strong>{run.runId}</strong>
+                    <span>{formatTime(run.startedAt)}</span>
+                  </button>
+                ))}
+              </div>
             ) : (
-              <div className={styles.empty}>Run a workflow to inspect the event timeline.</div>
+              <div className={styles.empty}>Run a workflow to create the first run record.</div>
             )}
           </div>
           <div className={styles.card}>
@@ -4731,16 +4808,21 @@ function StudioWorkbenchPage() {
               <span className={styles.badge}>{selectedRunNodeId ?? 'No node'}</span>
             </div>
             <div className={styles.nodePillRow}>
-              {runNodes.map((node) => (
+              {(workflowDraft?.nodes ?? []).map((node) => {
+                const nodeRun = runNodes.find((item) => item.nodeId === node.nodeId);
+                return (
                 <button
                   key={node.nodeId}
                   type="button"
                   className={clsx(styles.nodePill, selectedRunNodeId === node.nodeId && styles.nodePillActive)}
                   onClick={() => setSelectedRunNodeId(node.nodeId)}
+                  title={nodeRun?.status ?? 'not executed'}
                 >
                   {node.nodeId}
+                  {nodeRun?.status ? <span className={styles.nodePillStatus}>{nodeRun.status}</span> : null}
                 </button>
-              ))}
+                );
+              })}
             </div>
             {artifactPreview ? (
               <>
@@ -4864,7 +4946,7 @@ function StudioWorkbenchPage() {
                   key={item.workflowId}
                   type="button"
                   className={clsx(styles.workflowItem, item.workflowId === selectedWorkflowId && styles.workflowItemActive)}
-                  onClick={() => setSelectedWorkflowId(item.workflowId)}
+                  onClick={() => handleSelectWorkflow(item.workflowId)}
                 >
                   <strong>{item.name}</strong>
                   <span>{item.description || item.category || 'general'}</span>
