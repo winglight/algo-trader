@@ -74,6 +74,7 @@ from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.database import StrategyFeedbackRepository
 from src.common.audit import AuditEventReporter
+from src.common.market_hours import is_market_open, next_market_open
 
 from src.strategies.predictive_strategy import FusionConfig
 from src.common.market_data.bootstrap import (
@@ -505,8 +506,10 @@ def _canonical_stream_name(value: Any) -> str | None:
             return "bar"
         if cleaned in {"dom", "depth", "order_book", "book"}:
             return "dom"
+        if cleaned in {"latest_price", "latest-price", "price", "quote", "quotes"}:
+            return "latest_price"
         if cleaned in {"ticker", "tick", "ticks"}:
-            return "ticker"
+            return "latest_price"
         return cleaned
     return None
 
@@ -1225,6 +1228,7 @@ class StrategyMarketDataCoordinator:
         symbol_state: Mapping[str, Any] | None = None
         dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
         ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+        latest_price_subscribers: list[dict[str, Any]] = field(default_factory=list)
         bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
 
     @dataclass(slots=True)
@@ -1248,7 +1252,7 @@ class StrategyMarketDataCoordinator:
     ) -> None:
         self._bootstrapper = bootstrapper
         self._owner_id = owner_id
-        self._throttles = dict(throttles)
+        self._throttles = _normalise_subscription_throttles(throttles)
         self._external_call_timeout_seconds = self._resolve_external_call_timeout(
             bootstrapper
         )
@@ -2250,6 +2254,8 @@ class StrategyMarketDataCoordinator:
                 ):
                     if stream_name == "bar":
                         subscriber_entries = state.bar_subscribers
+                    elif stream_name == "latest_price":
+                        subscriber_entries = state.latest_price_subscribers
                     elif stream_name == "ticker":
                         subscriber_entries = state.ticker_subscribers
                     elif stream_name == "dom":
@@ -2390,6 +2396,23 @@ class StrategyMarketDataCoordinator:
             bar_timeframe=timeframe,
             force_restart=force_restart,
         )
+
+        now = datetime.now(timezone.utc)
+        if desired_streams - {"bar"} and not is_market_open(now, symbol=symbol):
+            next_open = next_market_open(now, symbol=symbol)
+            LOGGER.info(
+                "Skipping strategy market data subscription refresh for %s (%s); market is closed",
+                symbol,
+                timeframe or "",
+                extra={
+                    "event": "strategy.market_data.subscription_refresh_skipped",
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": "market_closed",
+                    "next_open_at": next_open.isoformat(),
+                },
+            )
+            return True, "market_closed"
 
         policy = RetryPolicy()
         attempt = 0
@@ -2534,7 +2557,7 @@ class StrategyMarketDataCoordinator:
         ) -> dict[str, list[dict[str, Any]]]:
             return owned_stream_subscribers.setdefault(
                 key,
-                {"dom": [], "ticker": [], "bar": []},
+                {"dom": [], "ticker": [], "latest_price": [], "bar": []},
             )
 
         for config in configs:
@@ -2548,6 +2571,9 @@ class StrategyMarketDataCoordinator:
             ticker_owned = self._extract_owned_subscribers(
                 getattr(config, "ticker_subscribers", [])
             )
+            latest_price_owned = self._extract_owned_subscribers(
+                getattr(config, "latest_price_subscribers", [])
+            )
             bar_owned = self._extract_owned_subscribers(getattr(config, "bar_subscribers", []))
             combined_owned = self._extract_owned_subscribers(getattr(config, "subscribers", []))
 
@@ -2556,6 +2582,8 @@ class StrategyMarketDataCoordinator:
                 stream_set.add("dom")
             if ticker_owned:
                 stream_set.add("ticker")
+            if latest_price_owned:
+                stream_set.add("latest_price")
             if bar_owned:
                 stream_set.add("bar")
 
@@ -2578,6 +2606,8 @@ class StrategyMarketDataCoordinator:
                         dom_owned.append(target_entry)
                     elif canonical == "ticker":
                         ticker_owned.append(target_entry)
+                    elif canonical == "latest_price":
+                        latest_price_owned.append(target_entry)
                     elif canonical == "bar":
                         bar_owned.append(target_entry)
 
@@ -2592,6 +2622,10 @@ class StrategyMarketDataCoordinator:
                 actual.setdefault(key, set()).add("ticker")
                 _owned_bucket(key)["ticker"].extend(ticker_owned)
                 owned_symbol_states[key] = symbol_state
+            if latest_price_owned:
+                actual.setdefault(key, set()).add("latest_price")
+                _owned_bucket(key)["latest_price"].extend(latest_price_owned)
+                owned_symbol_states[key] = symbol_state
             if bar_owned:
                 grouped_bar_entries: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
                 for entry in bar_owned:
@@ -2603,7 +2637,12 @@ class StrategyMarketDataCoordinator:
                     _owned_bucket(entry_key)["bar"].extend(entries)
                     owned_symbol_states[entry_key] = symbol_state
             if not stream_set and key not in owned_stream_subscribers:
-                owned_stream_subscribers[key] = {"dom": [], "ticker": [], "bar": []}
+                owned_stream_subscribers[key] = {
+                    "dom": [],
+                    "ticker": [],
+                    "latest_price": [],
+                    "bar": [],
+                }
                 owned_symbol_states[key] = symbol_state
 
         async with self._lock:
@@ -2656,6 +2695,9 @@ class StrategyMarketDataCoordinator:
                     owned = owned_stream_subscribers.get(key, {})
                     state.dom_subscribers = list(owned.get("dom", []))
                     state.ticker_subscribers = list(owned.get("ticker", []))
+                    state.latest_price_subscribers = list(
+                        owned.get("latest_price", [])
+                    )
                     state.bar_subscribers = list(owned.get("bar", []))
                     state.symbol_state = owned_symbol_states.get(key)
                     if not actual_streams:
@@ -3010,7 +3052,7 @@ class StrategyMarketDataCoordinator:
     def set_throttles(self, throttles: Mapping[str, float | None]) -> None:
         """Update subscription throttles used for future requests."""
 
-        self._throttles = dict(throttles)
+        self._throttles = _normalise_subscription_throttles(throttles)
 
     async def sync(
         self,
@@ -3135,6 +3177,7 @@ class StrategyMarketDataCoordinator:
         previous_symbol_state = state.symbol_state
         previous_dom_subscribers = list(state.dom_subscribers)
         previous_ticker_subscribers = list(state.ticker_subscribers)
+        previous_latest_price_subscribers = list(state.latest_price_subscribers)
         previous_bar_subscribers = list(state.bar_subscribers)
 
         def _derive_source(meta: Mapping[str, Any] | None) -> str:
@@ -3177,6 +3220,37 @@ class StrategyMarketDataCoordinator:
             metadata if isinstance(metadata, Mapping) else None,
         )
 
+        now = datetime.now(timezone.utc)
+        if desired_streams - {"bar"} and not is_market_open(now, symbol=symbol):
+            next_open = next_market_open(now, symbol=symbol)
+            state.active_streams = frozenset()
+            state.disabled_streams = set()
+            state.subscribers = dict(subscribers_snapshot)
+            state.symbol_state = {
+                "status": "market_closed",
+                "next_open_at": next_open.isoformat(),
+            }
+            self._notify_state_change_from_sync()
+            LOGGER.info(
+                "Skipping strategy market data subscription for %s (%s); market is closed",
+                symbol,
+                timeframe or "",
+                extra={
+                    "event": "strategy.market_data.subscription_skipped",
+                    "strategy_id": strategy_id,
+                    "symbol": symbol,
+                    "timeframe": timeframe or "",
+                    "reason": "market_closed",
+                    "next_open_at": next_open.isoformat(),
+                },
+            )
+            return StrategyMarketDataCoordinator.EnsureOutcome(
+                success=True,
+                cause_code="market_data/market_closed",
+                message="market is closed",
+                subscription_id=previous_subscription_id,
+            )
+
         try:
             result: SubscriptionEnsureResult = await self._run_bootstrap_call(
                 lambda: self._bootstrapper.ensure_subscription(
@@ -3205,6 +3279,7 @@ class StrategyMarketDataCoordinator:
             state.symbol_state = previous_symbol_state
             state.dom_subscribers = list(previous_dom_subscribers)
             state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.latest_price_subscribers = list(previous_latest_price_subscribers)
             state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
@@ -3255,6 +3330,7 @@ class StrategyMarketDataCoordinator:
                 state.symbol_state = previous_symbol_state
                 state.dom_subscribers = list(previous_dom_subscribers)
                 state.ticker_subscribers = list(previous_ticker_subscribers)
+                state.latest_price_subscribers = list(previous_latest_price_subscribers)
                 state.bar_subscribers = list(previous_bar_subscribers)
                 timestamp = datetime.now(timezone.utc)
                 self._record_success_locked(strategy_id, timestamp)
@@ -3298,6 +3374,7 @@ class StrategyMarketDataCoordinator:
             state.symbol_state = previous_symbol_state
             state.dom_subscribers = list(previous_dom_subscribers)
             state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.latest_price_subscribers = list(previous_latest_price_subscribers)
             state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
@@ -3336,6 +3413,7 @@ class StrategyMarketDataCoordinator:
             state.symbol_state = previous_symbol_state
             state.dom_subscribers = list(previous_dom_subscribers)
             state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.latest_price_subscribers = list(previous_latest_price_subscribers)
             state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
@@ -3407,6 +3485,7 @@ class StrategyMarketDataCoordinator:
             state.symbol_state = previous_symbol_state
             state.dom_subscribers = list(previous_dom_subscribers)
             state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.latest_price_subscribers = list(previous_latest_price_subscribers)
             state.bar_subscribers = list(previous_bar_subscribers)
             self._metrics.record_failure()
             timestamp = datetime.now(timezone.utc)
@@ -3451,6 +3530,9 @@ class StrategyMarketDataCoordinator:
         )
         state.ticker_subscribers = self._extract_owned_subscribers(
             result.ticker_subscribers
+        )
+        state.latest_price_subscribers = self._extract_owned_subscribers(
+            getattr(result, "latest_price_subscribers", [])
         )
         state.bar_subscribers = self._extract_owned_subscribers(
             result.bar_subscribers
@@ -3506,6 +3588,7 @@ class StrategyMarketDataCoordinator:
         previous_symbol_state = state.symbol_state
         previous_dom_subscribers = list(state.dom_subscribers)
         previous_ticker_subscribers = list(state.ticker_subscribers)
+        previous_latest_price_subscribers = list(state.latest_price_subscribers)
         previous_bar_subscribers = list(state.bar_subscribers)
 
         state.total = max(state.total - 1, 0)
@@ -3545,6 +3628,7 @@ class StrategyMarketDataCoordinator:
             state.symbol_state = previous_symbol_state
             state.dom_subscribers = list(previous_dom_subscribers)
             state.ticker_subscribers = list(previous_ticker_subscribers)
+            state.latest_price_subscribers = list(previous_latest_price_subscribers)
             state.bar_subscribers = list(previous_bar_subscribers)
 
         if state.total == 0 or not desired_streams:
@@ -3624,6 +3708,9 @@ class StrategyMarketDataCoordinator:
             )
             state.ticker_subscribers = self._extract_owned_subscribers(
                 result.ticker_subscribers
+            )
+            state.latest_price_subscribers = self._extract_owned_subscribers(
+                getattr(result, "latest_price_subscribers", [])
             )
             state.bar_subscribers = self._extract_owned_subscribers(
                 result.bar_subscribers
@@ -3722,6 +3809,9 @@ class StrategyMarketDataCoordinator:
                         ],
                         "ticker_subscribers": [
                             dict(entry) for entry in state.ticker_subscribers
+                        ],
+                        "latest_price_subscribers": [
+                            dict(entry) for entry in state.latest_price_subscribers
                         ],
                         "bar_subscribers": [
                             dict(entry) for entry in state.bar_subscribers
@@ -6811,7 +6901,7 @@ class StrategyServiceResources:
         )
         streams = _resolve_strategy_streams(strategy)
         market_streams = frozenset(
-            stream for stream in streams if stream in {"bar", "dom", "ticker"}
+            stream for stream in streams if stream in {"bar", "dom", "latest_price"}
         )
         if not market_streams:
             return tuple()
@@ -7623,7 +7713,7 @@ def _normalise_stream_name(value: object) -> str | None:
     if text in {"dom", "depth", "order_book", "book"}:
         return "dom"
     if text in {"ticker", "tick", "ticks"}:
-        return "ticker"
+        return "latest_price"
     if text in {"latest_price", "latest-price", "price", "quote", "quotes"}:
         return "latest_price"
     if text in {"news", "news_signal", "news_trade_signal", "trade_signal"}:
@@ -7657,6 +7747,19 @@ def _normalise_channels(channels: Mapping[str, str] | None) -> Mapping[str, str]
     if not normalised:
         return MappingProxyType({})
     return MappingProxyType(normalised)
+
+
+def _normalise_subscription_throttles(
+    throttles: Mapping[str, float | None] | None,
+) -> dict[str, float | None]:
+    normalised: dict[str, float | None] = {}
+    if not throttles:
+        return normalised
+    for key, value in throttles.items():
+        stream = _normalise_stream_name(key)
+        if stream is not None:
+            normalised[stream] = value
+    return normalised
 
 
 def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
@@ -7816,9 +7919,15 @@ def _resolve_strategy_channels(
             continue
         resolved_stream = stream
         if attr == "ticker_channel":
+            resolved_stream = "latest_price"
             lowered = text.lower()
-            if "price.latest" in lowered or "latest_price" in lowered:
-                resolved_stream = "latest_price"
+            if "price.latest" not in lowered and "latest_price" not in lowered:
+                text = re.sub(
+                    r"market\.ticker",
+                    "market.price.latest",
+                    text,
+                    flags=re.IGNORECASE,
+                )
         hints[resolved_stream] = _apply_channel_rules(
             text,
             include_symbol=(resolved_stream != "bar"),

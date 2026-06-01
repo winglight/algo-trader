@@ -33,6 +33,7 @@ from src.common.schemas import (
     compute_strategy_spec_hash,
 )
 from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
+from src.common.market_hours import is_market_open, next_market_open
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
 from src.common.market_data.api import MarketDataHistoryCacheTarget
@@ -40,6 +41,8 @@ from src.common.market_data.api import MarketDataServiceResponseError
 from src.common.market_data.api import MarketDataServiceUnavailable
 from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.common.market_data.api import MarketDataSubscriptionStopRequest
+from src.common.market_data.history_cache import RedisHistoryBarCache
+from src.redis_client.manager import RedisClientManager
 from src.redis_client.pubsub import PubSubChannel
 from src.server.orders import OrderServiceClient, OrderServiceError
 from src.server.risk import OrderEvaluationRequest, RiskServiceClient
@@ -127,6 +130,7 @@ class StrategySpecService:
         orders_client: OrderServiceClient | None = None,
         risk_client: RiskServiceClient | None = None,
         market_data_client: MarketDataServiceClient | None = None,
+        redis_manager: RedisClientManager | None = None,
         event_publisher: PubSubChannel | None = None,
         runtime_heartbeat_interval_seconds: float = 15.0,
         bundle_signature_key_id: str = "studio-default",
@@ -139,6 +143,7 @@ class StrategySpecService:
         self._orders_client = orders_client
         self._risk_client = risk_client
         self._market_data_client = market_data_client
+        self._history_bar_cache = RedisHistoryBarCache(redis_manager)
         self._event_publisher = event_publisher
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client
@@ -320,6 +325,7 @@ class StrategySpecService:
         bindings: list[dict[str, Any]] = []
         for item in bundle.normalized_spec.data_subscription_spec.subscriptions:
             resolved_symbol = symbol or str(item.symbol or "").strip().upper()
+            binding_stream = "latest_price" if item.stream == "ticker" else item.stream
             if item.stream == "bars":
                 topic = wiring.bars_topic_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
                 cache_key = wiring.bars_cache_key_template.format(symbol=resolved_symbol, timeframe=item.timeframe or "unknown")
@@ -327,8 +333,8 @@ class StrategySpecService:
                 topic = wiring.latest_price_topic_template.format(symbol=resolved_symbol)
                 cache_key = wiring.latest_price_cache_key_template.format(symbol=resolved_symbol)
             elif item.stream == "ticker":
-                topic = wiring.ticker_topic_template.format(symbol=resolved_symbol)
-                cache_key = wiring.ticker_cache_key_template.format(symbol=resolved_symbol)
+                topic = wiring.latest_price_topic_template.format(symbol=resolved_symbol)
+                cache_key = wiring.latest_price_cache_key_template.format(symbol=resolved_symbol)
             elif item.stream == "dom":
                 topic = wiring.dom_topic_template.format(symbol=resolved_symbol)
                 cache_key = wiring.dom_cache_key_template.format(symbol=resolved_symbol)
@@ -338,12 +344,12 @@ class StrategySpecService:
             bindings.append(
                 {
                     "subscriptionId": build_subscription_item_id(
-                        item.stream,
+                        binding_stream,
                         resolved_symbol,
                         item.timeframe,
                     ),
                     "symbol": resolved_symbol,
-                    "stream": item.stream,
+                    "stream": binding_stream,
                     "timeframe": item.timeframe,
                     "historyLookback": item.history_lookback,
                     "realtimeRequired": item.realtime_required,
@@ -1107,30 +1113,24 @@ class StrategySpecService:
         self,
         binding: Mapping[str, Any],
     ) -> dict[str, Any] | None:
-        if self._market_data_client is None:
-            return None
         symbol = str(binding.get("symbol") or "").strip().upper()
         timeframe = str(binding.get("timeframe") or "").strip()
         if not symbol or not timeframe:
             return None
-        fetch_kwargs: dict[str, Any] = {
-            "symbol": symbol,
-            "timeframe": timeframe,
-            "source": "cache",
-        }
         lookback_bars = self._history_lookback_bar_count(binding)
-        interval = self._timeframe_interval_delta(timeframe)
-        if lookback_bars is not None and interval is not None:
-            window_bars = max(lookback_bars + 8, lookback_bars * 2)
-            fetch_kwargs["start"] = datetime.now(timezone.utc) - (interval * window_bars)
+        read_limit = max(1, lookback_bars) if lookback_bars is not None else None
         try:
-            response = await asyncio.wait_for(
-                self._market_data_client.fetch_historical(**fetch_kwargs),
+            items = await asyncio.wait_for(
+                self._history_bar_cache.read_bars(
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    limit=read_limit,
+                ),
                 timeout=_MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
             )
         except asyncio.TimeoutError:
             LOGGER.warning(
-                "Timed out loading cached historical bars for %s %s after %.2fs",
+                "Timed out reading Redis historical bars for %s %s after %.2fs",
                 symbol,
                 timeframe,
                 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS,
@@ -1138,14 +1138,11 @@ class StrategySpecService:
             return None
         except Exception:
             LOGGER.exception(
-                "Failed to load cached historical bars for %s %s",
+                "Failed to read Redis historical bars for %s %s",
                 symbol,
                 timeframe,
             )
             return None
-        items = list(response.items or [])
-        if lookback_bars is not None and len(items) > lookback_bars:
-            items = items[-lookback_bars:]
         if not items:
             return {"count": 0, "firstBarAt": None, "lastBarAt": None}
         return {
@@ -1302,16 +1299,42 @@ class StrategySpecService:
             requested_subscription_id = str(binding.get("subscriptionId") or "").strip()
             if not stream or not symbol or not requested_subscription_id:
                 continue
+            canonical_stream = "latest_price" if stream == "ticker" else stream
+            now = datetime.now(timezone.utc)
+            if canonical_stream in {"latest_price", "dom"} and not is_market_open(now, symbol=symbol):
+                next_open = next_market_open(now, symbol=symbol)
+                await self.repository.record_event(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="subscription",
+                    event_name="subscription.skipped",
+                    trace_type="subscription_start",
+                    trace_id=f"{deployment_id}:{requested_subscription_id}:{run_id or 'runtime'}:market_closed",
+                    severity="info",
+                    payload={
+                        "subscriptionId": requested_subscription_id,
+                        "symbol": symbol,
+                        "stream": canonical_stream,
+                        "timeframe": binding.get("timeframe"),
+                        "reason": "market_closed",
+                        "nextOpenAt": next_open.isoformat(),
+                    },
+                    occurred_at=event_occurred_at,
+                )
+                continue
             try:
                 request = MarketDataSubscriptionStartRequest(
                     subscription_id=requested_subscription_id,
                     owner_id=owner_id,
                     source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
                     symbol=symbol,
-                    enable_dom=stream == "dom",
-                    enable_ticker=stream == "ticker",
-                    enable_latest_price=stream == "latest_price",
-                    enable_bars=stream == "bars",
+                    enable_dom=canonical_stream == "dom",
+                    enable_ticker=False,
+                    enable_latest_price=canonical_stream == "latest_price",
+                    enable_bars=canonical_stream == "bars",
                     bar_size=str(binding.get("timeframe") or "").strip() or None,
                     bar_timeframe=str(binding.get("timeframe") or "").strip() or None,
                     bar_duration=str(binding.get("historyLookback") or "").strip() or None,
@@ -1319,7 +1342,7 @@ class StrategySpecService:
                         "deploymentId": deployment_id,
                         "packageId": package_id,
                         "versionId": version_id,
-                        "stream": stream,
+                        "stream": canonical_stream,
                         "timeframe": binding.get("timeframe"),
                     },
                 )
@@ -1347,7 +1370,7 @@ class StrategySpecService:
                         "subscriptionId": resolved_subscription_id,
                         "requestedSubscriptionId": requested_subscription_id,
                         "symbol": symbol,
-                        "stream": stream,
+                        "stream": canonical_stream,
                         "timeframe": binding.get("timeframe"),
                         "status": response.status,
                         "subscribers": [item.model_dump(mode="json") for item in response.subscribers],
@@ -1361,7 +1384,7 @@ class StrategySpecService:
                     },
                     occurred_at=event_occurred_at,
                 )
-                if stream == "bars" and collect_history_snapshot:
+                if canonical_stream == "bars" and collect_history_snapshot:
                     historical_bars = list(response.historical_bars or [])
                     requested_lookback = str(binding.get("historyLookback") or "").strip() or None
                     first_bar_at = None
@@ -1396,7 +1419,7 @@ class StrategySpecService:
                             "subscriptionId": resolved_subscription_id,
                             "requestedSubscriptionId": requested_subscription_id,
                             "symbol": symbol,
-                            "stream": stream,
+                            "stream": canonical_stream,
                             "timeframe": binding.get("timeframe"),
                             "historyLookback": requested_lookback,
                             "historicalBarCount": len(historical_bars),
@@ -1423,7 +1446,7 @@ class StrategySpecService:
                     payload={
                         "subscriptionId": requested_subscription_id,
                         "symbol": symbol,
-                        "stream": stream,
+                        "stream": canonical_stream,
                         "timeframe": binding.get("timeframe"),
                         "message": str(exc),
                     },
@@ -1466,7 +1489,6 @@ class StrategySpecService:
         subscription_bindings = list(deployment.get("subscription_bindings") or [])
         if not subscription_bindings:
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
-        await self._sync_history_cache_targets(deployment, bundle)
         runtime_state = dict(deployment.get("runtime_state") or {})
         last_ensured_at = self._parse_datetime(runtime_state.get("subscriptionsEnsuredAt"))
         if (
@@ -1479,6 +1501,7 @@ class StrategySpecService:
             ).total_seconds() < _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS
         ):
             return deployment
+        await self._sync_history_cache_targets(deployment, bundle)
         return await self._start_market_data_subscriptions(
             deployment=deployment,
             subscription_bindings=subscription_bindings,
@@ -1505,6 +1528,7 @@ class StrategySpecService:
             requested_subscription_id = str(binding.get("subscriptionId") or "").strip()
             if not stream or not symbol or not requested_subscription_id:
                 continue
+            canonical_stream = "latest_price" if stream == "ticker" else stream
             subscription_id = (
                 self._canonical_market_data_subscription_id(binding) or requested_subscription_id
             )
@@ -1514,10 +1538,10 @@ class StrategySpecService:
                 source=_MARKET_DATA_SUBSCRIPTION_SOURCE,
                 symbol=symbol,
                 bar_timeframe=str(binding.get("timeframe") or "").strip() or None,
-                enable_dom=False if stream == "dom" else None,
+                enable_dom=False if canonical_stream == "dom" else None,
                 enable_ticker=False if stream == "ticker" else None,
-                enable_latest_price=False if stream == "latest_price" else None,
-                enable_bars=False if stream == "bars" else None,
+                enable_latest_price=False if canonical_stream == "latest_price" else None,
+                enable_bars=False if canonical_stream == "bars" else None,
             )
             await self._market_data_client.stop_subscription(request)
             await self.repository.record_event(
@@ -1637,9 +1661,6 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         end_at: datetime | None = None,
     ) -> dict[str, Any]:
-        if self._market_data_client is None:
-            return {}
-
         workflow_inputs: dict[str, Any] = {}
         default_symbol = str(workflow.execution_profile.symbol or "").strip().upper() or None
         default_timeframe = str(workflow.execution_profile.timeframe or "").strip() or None
@@ -1669,13 +1690,12 @@ class StrategySpecService:
             start = end - (interval * (lookback_bars + 8))
             task = asyncio.create_task(
                 asyncio.wait_for(
-                    self._market_data_client.fetch_historical(
+                    self._history_bar_cache.read_bars(
                         symbol=symbol,
                         timeframe=timeframe,
                         start=start,
                         end=end,
-                        source="cache",
-                        schedule_backfill=False,
+                        limit=lookback_bars + 8,
                     ),
                     timeout=_WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS,
                 )
@@ -1694,12 +1714,12 @@ class StrategySpecService:
                 continue
             except Exception:
                 LOGGER.exception(
-                    "Failed loading workflow cache bars for deployment %s node %s",
+                    "Failed reading Redis workflow cache bars for deployment %s node %s",
                     deployment.get("deployment_id"),
                     node_id,
                 )
                 continue
-            bars = [item.model_dump(mode="json") for item in list(response.items or [])]
+            bars = list(response or [])
             if not bars:
                 continue
             workflow_inputs[node_id] = bars[-lookback_bars:]

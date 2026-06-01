@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import PositionState, PriceState, RiskStateStore
@@ -48,3 +50,32 @@ def test_risk_monitor_uses_fresh_ticker_only_for_market_price():
     )
 
     assert monitor._resolve_market_price(price) is None
+
+
+@pytest.mark.asyncio
+async def test_risk_monitor_skips_closed_market_position_without_live_price() -> None:
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    monitor._market_open_for_position = lambda _position: (False, None)  # type: ignore[method-assign]
+    evaluated: list[str] = []
+
+    async def _capture_evaluate(context):
+        evaluated.append(context.symbol)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    position = PositionState(
+        symbol="SPY",
+        quantity=30.0,
+        avg_cost=756.61000335,
+        sec_type="STK",
+        exchange="SMART",
+        local_symbol="SPY",
+        contract_id=756733,
+    )
+
+    await monitor._evaluate_position(position, None)
+
+    assert evaluated == []

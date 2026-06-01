@@ -8,6 +8,7 @@ import logging
 import math
 from typing import Iterable, Mapping, Sequence
 
+from src.common.market_hours import is_market_open, next_market_open
 from src.redis_client.pubsub import PubSubChannel
 from src.risk.engine import PositionRiskContext
 from src.risk.models import RiskRule
@@ -251,6 +252,22 @@ class RiskDataMonitor:
         market_price = self._resolve_market_price(price)
         price_diagnostics = self._describe_price_diagnostics(price)
         if market_price is None:
+            market_open, next_open = self._market_open_for_position(position)
+            if not market_open:
+                LOGGER.debug(
+                    "Skipping risk evaluation for %s; market is closed and no live market-data price is available",
+                    position.symbol,
+                    extra={
+                        "event": "risk.position.market_closed_no_price",
+                        "symbol": position.symbol,
+                        "exchange": position.exchange,
+                        "sec_type": position.sec_type,
+                        "next_open_at": (
+                            next_open.isoformat() if next_open is not None else None
+                        ),
+                    },
+                )
+                return
             LOGGER.warning(
                 "Risk evaluation has no live market-data price | symbol=%s avg_cost=%s quantity=%s market_data_price=%s market_data_timestamp=%s market_data_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
                 position.symbol,
@@ -376,6 +393,28 @@ class RiskDataMonitor:
         return price.best_latest_price_if_fresh(
             now=now,
             stale_seconds=self._settings.price_ticker_stale_seconds,
+        )
+
+    def _market_open_for_position(
+        self,
+        position: PositionState,
+    ) -> tuple[bool, datetime | None]:
+        now = datetime.now(timezone.utc)
+        if is_market_open(
+            now,
+            symbol=position.symbol,
+            exchange=position.exchange,
+            sec_type=position.sec_type,
+        ):
+            return True, None
+        return (
+            False,
+            next_market_open(
+                now,
+                symbol=position.symbol,
+                exchange=position.exchange,
+                sec_type=position.sec_type,
+            ),
         )
 
     def _describe_price_diagnostics(

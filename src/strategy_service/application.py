@@ -25,6 +25,7 @@ from src.common.market_data.bootstrap import (
     MarketDataSubscriptionBootstrapper,
     RetryPolicy,
 )
+from src.common.market_hours import is_market_open, next_market_open
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -2085,8 +2086,23 @@ def create_app(
                     throttles["bar"] = settings.market_data_bar_throttle_seconds
 
             if throttles:
+                throttles = {
+                    (
+                        "latest_price"
+                        if str(key).strip().lower() in {"ticker", "tick", "ticks"}
+                        else str(key).strip().lower()
+                    ): value
+                    for key, value in throttles.items()
+                    if isinstance(key, str) and str(key).strip()
+                }
                 stream_keys = {
-                    ("bar" if name in {"bar", "bars"} else name)
+                    (
+                        "bar"
+                        if name in {"bar", "bars"}
+                        else "latest_price"
+                        if name in {"ticker", "tick", "ticks"}
+                        else name
+                    )
                     for name in (
                         str(key).strip().lower()
                         for key in throttles.keys()
@@ -2097,6 +2113,23 @@ def create_app(
                 if not stream_keys:
                     stream_keys = {"bar"}
                 for symbol, timeframe in settings.market_data_rest_instruments:
+                    now = datetime.now(timezone.utc)
+                    if stream_keys - {"bar"} and not is_market_open(now, symbol=symbol):
+                        next_open = next_market_open(now, symbol=symbol)
+                        LOGGER.info(
+                            "Skipping configured strategy market data subscription for %s (%s); market is closed",
+                            symbol,
+                            timeframe or "",
+                            extra={
+                                "event": "strategy.market_data.subscription_skipped",
+                                "stage": "bootstrap",
+                                "reason": "market_closed",
+                                "symbol": symbol,
+                                "timeframe": timeframe or "",
+                                "next_open_at": next_open.isoformat(),
+                            },
+                        )
+                        continue
                     try:
                         result = await market_data_helper.ensure_subscription(
                             _MARKET_DATA_OWNER_ID,

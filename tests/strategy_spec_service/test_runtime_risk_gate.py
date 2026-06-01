@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.market_data.api import MarketDataServiceResponseError
+from src.common.market_data.history_cache import history_cache_bar_key
+from src.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
 from src.strategy_spec_service.service import StrategySpecService
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
@@ -169,51 +171,36 @@ class _RefreshingLatestBarMarketDataClient(_FakeMarketDataClient):
         )
 
 
-class _SlowHistoricalMarketDataClient:
-    async def fetch_historical(self, **_kwargs):
+class _FakeRedisClient:
+    def __init__(self, lists: dict[str, list[dict[str, object]]] | None = None) -> None:
+        self.lists = lists or {}
+
+    async def lrange(self, key: str, start: int, end: int):
+        values = [serialize_message(item) for item in self.lists.get(key, [])]
+        if end == -1:
+            stop = None
+        else:
+            stop = end + 1
+        return values[start:stop]
+
+
+class _FakeRedisManager:
+    def __init__(self, lists: dict[str, list[dict[str, object]]] | None = None) -> None:
+        self.client = _FakeRedisClient(lists)
+
+    async def get_client(self):
+        return self.client
+
+
+class _SlowRedisManager:
+    async def get_client(self):
         await asyncio.sleep(0.05)
-        return SimpleNamespace(items=[])
+        return _FakeRedisClient()
 
 
-class _BrokenHistoricalMarketDataClient:
-    async def fetch_historical(self, **_kwargs):
+class _BrokenRedisManager:
+    async def get_client(self):
         raise RuntimeError("boom")
-
-
-class _CachedBarsMarketDataClient:
-    def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
-
-    async def fetch_historical(self, **kwargs):
-        self.calls.append(dict(kwargs))
-        now = datetime(2026, 5, 25, 13, 50, tzinfo=timezone.utc)
-        items = [
-            SimpleNamespace(
-                model_dump=lambda mode="json", ts=now, close=29980.0 + index: {
-                    "timestamp": (ts).isoformat(),
-                    "time": (ts).isoformat(),
-                    "open": close - 1.0,
-                    "high": close + 1.0,
-                    "low": close - 2.0,
-                    "close": close,
-                    "volume": 1000 + index,
-                }
-            )
-            for index, now in enumerate(
-                [now.replace(minute=40), now.replace(minute=45), now.replace(minute=50)],
-                start=1,
-            )
-        ]
-        return SimpleNamespace(items=items)
-
-
-class _EmptyCachedBarsMarketDataClient:
-    def __init__(self) -> None:
-        self.calls: list[dict[str, object]] = []
-
-    async def fetch_historical(self, **kwargs):
-        self.calls.append(dict(kwargs))
-        return SimpleNamespace(items=[])
 
 
 class _SubscriptionSnapshotClient:
@@ -318,13 +305,13 @@ async def test_load_cached_history_snapshot_logs_warning_on_timeout(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     monkeypatch.setattr("src.strategy_spec_service.service._MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS", 0.01)
-    service = StrategySpecService(market_data_client=_SlowHistoricalMarketDataClient())
+    service = StrategySpecService(redis_manager=_SlowRedisManager())  # type: ignore[arg-type]
 
     with caplog.at_level(logging.WARNING, logger="src.strategy_spec_service.service"):
         result = await service._load_cached_history_snapshot({"symbol": "MNQ", "timeframe": "5m"})
 
     assert result is None
-    assert "Timed out loading cached historical bars for MNQ 5m after 0.01s" in caplog.text
+    assert "Timed out reading Redis historical bars for MNQ 5m after 0.01s" in caplog.text
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
@@ -332,21 +319,45 @@ async def test_load_cached_history_snapshot_logs_warning_on_timeout(
 async def test_load_cached_history_snapshot_logs_exception_on_unexpected_failure(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    service = StrategySpecService(market_data_client=_BrokenHistoricalMarketDataClient())
+    service = StrategySpecService(redis_manager=_BrokenRedisManager())  # type: ignore[arg-type]
 
     with caplog.at_level(logging.ERROR, logger="src.strategy_spec_service.service"):
         result = await service._load_cached_history_snapshot({"symbol": "MNQ", "timeframe": "5m"})
 
     assert result is None
-    assert "Failed to load cached historical bars for MNQ 5m" in caplog.text
+    assert "Failed to read Redis historical bars for MNQ 5m" in caplog.text
     assert any(record.exc_info for record in caplog.records if record.levelno >= logging.ERROR)
 
 
 @pytest.mark.asyncio
 async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() -> None:
     repository = _FakeRepository()
-    market_data_client = _CachedBarsMarketDataClient()
-    service = StrategySpecService(repository=repository, market_data_client=market_data_client)
+    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    cache_key = history_cache_bar_key("MNQ", "bar_5m")
+    redis_manager = _FakeRedisManager(
+        {
+            cache_key: [
+                {
+                    "timestamp": ts.isoformat(),
+                    "time": ts.isoformat(),
+                    "open": close - 1.0,
+                    "high": close + 1.0,
+                    "low": close - 2.0,
+                    "close": close,
+                    "volume": 1000 + index,
+                }
+                for index, (ts, close) in enumerate(
+                    [
+                        (now - timedelta(minutes=10), 29981.0),
+                        (now - timedelta(minutes=5), 29982.0),
+                        (now, 29983.0),
+                    ],
+                    start=1,
+                )
+            ]
+        }
+    )
+    service = StrategySpecService(repository=repository, redis_manager=redis_manager)  # type: ignore[arg-type]
     captured_inputs: dict[str, object] = {}
 
     async def _workflow_run(self, workflow, *, inputs=None, variables=None, run_id=None):
@@ -386,9 +397,6 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert market_data_client.calls
-    assert market_data_client.calls[0]["source"] == "cache"
-    assert market_data_client.calls[0]["schedule_backfill"] is False
     assert "mnq_5m_bars" in captured_inputs
     assert isinstance(captured_inputs["mnq_5m_bars"], list)
     assert len(captured_inputs["mnq_5m_bars"]) == 3
@@ -408,8 +416,7 @@ async def test_emit_runtime_signal_flow_continues_when_workflow_cache_is_empty()
             "runtime_state": {},
         }
     )
-    market_data_client = _EmptyCachedBarsMarketDataClient()
-    service = StrategySpecService(repository=repository, market_data_client=market_data_client)
+    service = StrategySpecService(repository=repository, redis_manager=_FakeRedisManager())  # type: ignore[arg-type]
     workflow_was_run = False
 
     async def _workflow_run(self, workflow, *, inputs=None, variables=None, run_id=None):
@@ -446,9 +453,6 @@ async def test_emit_runtime_signal_flow_continues_when_workflow_cache_is_empty()
     finally:
         StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
 
-    assert market_data_client.calls
-    assert market_data_client.calls[0]["source"] == "cache"
-    assert market_data_client.calls[0]["schedule_backfill"] is False
     assert workflow_was_run is True
     assert repository.deployment.get("runtime_state", {}).get("lastRuntimePendingInput") is None
     assert not [event for event in repository.events if event["event_name"] == "workflow.input_waiting"]
@@ -1343,6 +1347,28 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
     service = StrategySpecService(
         repository=repository,
         market_data_client=market_data_client,
+        redis_manager=_FakeRedisManager(
+            {
+                history_cache_bar_key("MNQ", "bar_5m"): [
+                    {
+                        "timestamp": "2026-06-01T00:00:00+00:00",
+                        "open": 100.0,
+                        "high": 101.0,
+                        "low": 99.0,
+                        "close": 100.5,
+                        "volume": 10,
+                    },
+                    {
+                        "timestamp": "2026-06-01T00:05:00+00:00",
+                        "open": 100.5,
+                        "high": 102.0,
+                        "low": 100.0,
+                        "close": 101.5,
+                        "volume": 12,
+                    },
+                ]
+            }
+        ),  # type: ignore[arg-type]
     )
     queued_recoveries: list[int] = []
     service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
@@ -1350,8 +1376,7 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
     response = await service.get_runtime_log_groups(35, limit=4)
 
     assert market_data_client.include_historical is False
-    assert market_data_client.historical_calls
-    assert market_data_client.historical_calls[0]["source"] == "cache"
+    assert market_data_client.historical_calls == []
     assert queued_recoveries == []
     assert response.subscription[0].event_name == "historical.bars.loaded"
     assert response.subscription[0].severity == "info"
