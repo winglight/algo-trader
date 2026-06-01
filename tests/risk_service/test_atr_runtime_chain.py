@@ -28,6 +28,7 @@ def test_strategy_exit_atr_rules_request_default_5m_bar_subscription() -> None:
     targets = service._collect_rule_subscription_targets()
 
     assert targets == {
+        ("MNQ", None): {"mnq:strategy_exit"},
         ("MNQ", "bar_1m"): {"mnq:strategy_exit"},
     }
 

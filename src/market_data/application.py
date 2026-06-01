@@ -203,6 +203,15 @@ def _ensure_provider(
     return provider
 
 
+def _symbol_channel_pattern(settings: MarketDataServiceSettings, base: str) -> str:
+    channel = settings.channel_name(base).strip()
+    if not channel:
+        return "*"
+    if any(token in channel for token in ("*", "?")):
+        return channel
+    return f"{channel}-*"
+
+
 def _build_registration_metadata(
     api_settings: MarketDataApiSettings, service_settings: MarketDataServiceSettings
 ) -> dict[str, str]:
@@ -221,6 +230,20 @@ def _build_registration_metadata(
             "ticker": service_settings.redis_ticker_channel,
             "latest_price": service_settings.redis_latest_price_channel,
             "bar": service_settings.redis_bar_channel,
+        },
+        channel_patterns={
+            "dom": _symbol_channel_pattern(
+                service_settings, service_settings.redis_dom_channel
+            ),
+            "ticker": _symbol_channel_pattern(
+                service_settings, service_settings.redis_ticker_channel
+            ),
+            "latest_price": _symbol_channel_pattern(
+                service_settings, service_settings.redis_latest_price_channel
+            ),
+            "bar": _symbol_channel_pattern(
+                service_settings, service_settings.redis_bar_channel
+            ),
         },
     )
     config_metadata = ServiceConfigMetadata(rest=rest_config, redis=redis_config)

@@ -25,6 +25,7 @@ class ResolvedRedisConfig:
 
     channel_prefix: str | None = None
     channels: Mapping[str, str] = field(default_factory=dict)
+    channel_patterns: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)
@@ -69,6 +70,7 @@ class ServiceConfigResolver:
             redis=ResolvedRedisConfig(
                 channel_prefix=self._explicit_channel_prefix,
                 channels=dict(self._explicit_channels),
+                channel_patterns={},
             ),
             instance=None,
         )
@@ -156,7 +158,12 @@ class ServiceConfigResolver:
         return instance
 
     def _build_config(self, url: str | None) -> ResolvedServiceConfig:
-        metadata_url, metadata_prefix, metadata_channels = _extract_config(self._last_instance)
+        (
+            metadata_url,
+            metadata_prefix,
+            metadata_channels,
+            metadata_channel_patterns,
+        ) = _extract_config(self._last_instance)
         resolved_url = normalize_service_url(url)
         base_url = resolved_url or metadata_url or self._explicit_base_url
         channel_prefix = (
@@ -166,7 +173,11 @@ class ServiceConfigResolver:
         channels.update(metadata_channels)
         return ResolvedServiceConfig(
             base_url=base_url,
-            redis=ResolvedRedisConfig(channel_prefix=channel_prefix, channels=channels),
+            redis=ResolvedRedisConfig(
+                channel_prefix=channel_prefix,
+                channels=channels,
+                channel_patterns=metadata_channel_patterns,
+            ),
             instance=self._last_instance,
         )
 
@@ -204,19 +215,20 @@ def _filter_channels(channels: Mapping[str, object] | None) -> dict[str, str]:
 
 def _extract_config(
     instance: ServiceInstance | None,
-) -> tuple[str | None, str | None, dict[str, str]]:
+) -> tuple[str | None, str | None, dict[str, str], dict[str, str]]:
     if instance is None:
-        return None, None, {}
+        return None, None, {}, {}
     metadata = instance.metadata or {}
     if not isinstance(metadata, Mapping):
-        return None, None, {}
+        return None, None, {}, {}
     config = metadata.get("config")
     if not isinstance(config, Mapping):
-        return None, None, {}
+        return None, None, {}, {}
 
     base_url = None
     redis_prefix = None
     redis_channels: dict[str, str] = {}
+    redis_channel_patterns: dict[str, str] = {}
 
     rest_config = config.get("rest")
     if isinstance(rest_config, Mapping):
@@ -226,5 +238,6 @@ def _extract_config(
     if isinstance(redis_config, Mapping):
         redis_prefix = _normalize_optional_str(redis_config.get("channel_prefix"))
         redis_channels = _filter_channels(redis_config.get("channels"))
+        redis_channel_patterns = _filter_channels(redis_config.get("channel_patterns"))
 
-    return base_url, redis_prefix, redis_channels
+    return base_url, redis_prefix, redis_channels, redis_channel_patterns

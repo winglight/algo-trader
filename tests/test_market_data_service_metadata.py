@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+import asyncio
+
+from src.common.discovery import ServiceInstance
+from src.market_data.application import _build_registration_metadata
+from src.market_data.config import MarketDataApiSettings, MarketDataServiceSettings
+from src.shared.service_config import ServiceConfigResolver
+
+
+def test_market_data_registration_exposes_symbol_channel_patterns() -> None:
+    metadata = _build_registration_metadata(
+        MarketDataApiSettings(),
+        MarketDataServiceSettings(),
+    )
+
+    redis_config = metadata["config"]["redis"]
+
+    assert redis_config["channels"]["latest_price"] == "market.price.latest"
+    assert redis_config["channel_patterns"]["latest_price"] == "market.price.latest-*"
+    assert redis_config["channel_patterns"]["ticker"] == "market.ticker-*"
+    assert redis_config["channel_patterns"]["bar"] == "market.bar-*"
+
+
+def test_service_config_resolver_preserves_redis_channel_patterns() -> None:
+    asyncio.run(_assert_service_config_resolver_preserves_redis_channel_patterns())
+
+
+async def _assert_service_config_resolver_preserves_redis_channel_patterns() -> None:
+    instance = ServiceInstance(
+        name="market-data",
+        url="http://market-data-service:8102",
+        metadata={
+            "config": {
+                "redis": {
+                    "channel_prefix": "",
+                    "channels": {"latest_price": "market.price.latest"},
+                    "channel_patterns": {"latest_price": "market.price.latest-*"},
+                },
+            },
+        },
+    )
+    resolver = ServiceConfigResolver(
+        "market-data",
+        resolver=lambda _name: _resolved(instance),
+    )
+
+    config = await resolver.resolve(force=True)
+
+    assert config.redis.channels["latest_price"] == "market.price.latest"
+    assert config.redis.channel_patterns["latest_price"] == "market.price.latest-*"
+
+
+async def _resolved(instance: ServiceInstance) -> ServiceInstance:
+    return instance

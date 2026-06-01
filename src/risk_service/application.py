@@ -254,6 +254,21 @@ def _rule_metadata_factory(
     }
 
 
+def _resolve_market_data_redis_channel(
+    config: object,
+    key: str,
+    default: str | None,
+    *,
+    prefer_pattern: bool = False,
+) -> str | None:
+    redis_config = getattr(config, "redis", None)
+    channels = getattr(redis_config, "channels", {}) or {}
+    patterns = getattr(redis_config, "channel_patterns", {}) or {}
+    if prefer_pattern:
+        return patterns.get(key) or channels.get(key) or default
+    return channels.get(key) or patterns.get(key) or default
+
+
 async def _seed_rule_subscriptions(service: RiskService) -> bool:
     try:
         return await service.refresh_market_data_subscriptions()
@@ -563,18 +578,28 @@ def create_app(
         market_data_channel_prefix = market_data_config.redis.channel_prefix
         if market_data_channel_prefix is None:
             market_data_channel_prefix = settings.market_data_channel_prefix
-        market_data_dom_channel = market_data_config.redis.channels.get("dom")
-        if market_data_dom_channel is None:
-            market_data_dom_channel = settings.market_data_dom_channel
-        market_data_ticker_channel = market_data_config.redis.channels.get("ticker")
-        if market_data_ticker_channel is None:
-            market_data_ticker_channel = settings.market_data_ticker_channel
-        market_data_latest_price_channel = market_data_config.redis.channels.get("latest_price")
-        if market_data_latest_price_channel is None:
-            market_data_latest_price_channel = settings.market_data_latest_price_channel
-        market_data_bar_channel = market_data_config.redis.channels.get("bar")
-        if market_data_bar_channel is None:
-            market_data_bar_channel = settings.market_data_bar_channel
+        market_data_dom_channel = _resolve_market_data_redis_channel(
+            market_data_config,
+            "dom",
+            settings.market_data_dom_channel,
+        )
+        market_data_ticker_channel = _resolve_market_data_redis_channel(
+            market_data_config,
+            "ticker",
+            settings.market_data_ticker_channel,
+        )
+        market_data_latest_price_channel = _resolve_market_data_redis_channel(
+            market_data_config,
+            "latest_price",
+            settings.market_data_latest_price_channel,
+            prefer_pattern=True,
+        )
+        market_data_bar_channel = _resolve_market_data_redis_channel(
+            market_data_config,
+            "bar",
+            settings.market_data_bar_channel,
+            prefer_pattern=True,
+        )
 
         account_channel_prefix = account_config.redis.channel_prefix
         if account_channel_prefix is None:
@@ -890,7 +915,7 @@ def create_app(
                         )
                         synced = False
                     if synced:
-                        attempt = 0
+                        return
                     else:
                         attempt += 1
                         risk_service.record_subscription_retry()

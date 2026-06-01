@@ -38,6 +38,7 @@ class ServiceRedisConfig:
 
     channel_prefix: str | None = None
     channels: Mapping[str, str] = field(default_factory=dict)
+    channel_patterns: Mapping[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the Redis configuration to a metadata payload."""
@@ -47,6 +48,8 @@ class ServiceRedisConfig:
             data["channel_prefix"] = self.channel_prefix
         if self.channels:
             data["channels"] = dict(self.channels)
+        if self.channel_patterns:
+            data["channel_patterns"] = dict(self.channel_patterns)
         return data
 
 
