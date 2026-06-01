@@ -3782,7 +3782,10 @@ class RiskService:
 
         pending: set[tuple[str, str | None]] = set()
 
-        for symbol, timeframe in to_ensure:
+        for symbol, timeframe in sorted(
+            to_ensure,
+            key=lambda item: (item[0], 1 if item[1] is not None else 0, item[1] or ""),
+        ):
             throttles = throttles_cache.get((symbol, timeframe))
             if throttles is None:
                 throttles = self._resolve_throttles(symbol, timeframe)

@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import asyncio
+import logging
 
 import pytest
 
@@ -82,6 +83,38 @@ async def test_risk_monitor_skips_closed_market_position_without_live_price() ->
     await monitor._evaluate_position(position, None)
 
     assert evaluated == []
+
+
+@pytest.mark.asyncio
+async def test_position_trigger_waits_for_market_data_price(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    evaluated: list[str] = []
+
+    async def _capture_evaluate(context):
+        evaluated.append(context.symbol)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    position = PositionState(
+        symbol="MNQ",
+        quantity=1.0,
+        avg_cost=30425.81,
+        sec_type="FUT",
+        local_symbol="MNQM6",
+        contract_id=770561201,
+        updated_at=datetime.now(timezone.utc),
+    )
+
+    with caplog.at_level(logging.WARNING, logger="src.risk_service.subscribers"):
+        await monitor._evaluate_positions([position])
+
+    assert evaluated == []
+    assert "Risk evaluation has no live market-data price" not in caplog.text
 
 
 def test_risk_market_data_channel_resolution_prefers_latest_price_pattern() -> None:

@@ -249,6 +249,15 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
             metadata: object = None,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
+            if timeframe is None:
+                assert streams == {"latest_price"}
+                assert bar_duration is None
+                return SubscriptionEnsureResult(
+                    success=True,
+                    subscription_id="mnq-latest-price",
+                    attempts=1,
+                    enabled_streams=frozenset({"latest_price"}),
+                )
             assert streams == {"bar"}
             assert bar_duration == "1 D"
             return SubscriptionEnsureResult(
@@ -306,7 +315,7 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
     synced = await service.refresh_market_data_subscriptions()
 
     assert synced is True
-    assert helper.ensure_calls == [("MNQ", "bar_1m")]
+    assert helper.ensure_calls == [("MNQ", None), ("MNQ", "bar_1m")]
     assert helper.fetch_calls == []
     assert await store.get_atr("MNQ", "5m") is not None
 
@@ -333,6 +342,15 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
             metadata: object = None,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
+            if timeframe is None:
+                assert streams == {"latest_price"}
+                assert bar_duration is None
+                return SubscriptionEnsureResult(
+                    success=True,
+                    subscription_id="mnq-latest-price",
+                    attempts=1,
+                    enabled_streams=frozenset({"latest_price"}),
+                )
             assert streams == {"bar"}
             assert bar_duration == "1 D"
             return SubscriptionEnsureResult(
@@ -389,7 +407,7 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
     synced = await service.refresh_market_data_subscriptions()
 
     assert synced is True
-    assert helper.ensure_calls == [("MNQ", "bar_1m")]
+    assert helper.ensure_calls == [("MNQ", None), ("MNQ", "bar_1m")]
     assert helper.list_calls >= 1
     assert helper.fetch_calls == 0
     assert await store.get_atr("MNQ", "5m") is not None
