@@ -32,9 +32,17 @@ from .backtest_schemas import (
     StudioBacktestExecutionConfig,
     StudioBacktestLogEntry,
     StudioBacktestReportResponse,
+    StudioBacktestReportSummaryResponse,
     StudioBacktestRunCreateRequest,
     StudioBacktestRunSummary,
     StudioBacktestTradeRecord,
+)
+from .workflow_engine import (
+    _adx_series as _engine_adx_series,
+    _atr_series as _engine_atr_series,
+    _extract_signal_rows as _engine_extract_signal_rows,
+    _hma_series as _engine_hma_series,
+    _rsi_series as _engine_rsi_series,
 )
 
 
@@ -93,19 +101,138 @@ class StudioBacktestRunner:
         return self._state(run_id).summary
 
     def get_logs(self, run_id: str) -> list[StudioBacktestLogEntry]:
-        return list(self._state(run_id).logs)
+        state = self._state(run_id)
+        if state.logs:
+            return list(state.logs)
+        path = self._run_dir(run_id) / "logs.json"
+        if not path.exists():
+            return []
+        return [
+            StudioBacktestLogEntry.model_validate(item)
+            for item in json.loads(path.read_text(encoding="utf-8"))
+        ]
 
     def get_trades(self, run_id: str) -> list[StudioBacktestTradeRecord]:
-        return list(self._state(run_id).trades)
+        state = self._state(run_id)
+        if state.trades:
+            return list(state.trades)
+        path = self._run_dir(run_id) / "trades.json"
+        if not path.exists():
+            return []
+        return [
+            StudioBacktestTradeRecord.model_validate(item)
+            for item in json.loads(path.read_text(encoding="utf-8"))
+        ]
+
+    def get_trades_page(
+        self,
+        run_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 200,
+    ) -> tuple[list[StudioBacktestTradeRecord], int]:
+        items = self.get_trades(run_id)
+        total = len(items)
+        start = max(int(offset or 0), 0)
+        size = min(max(int(limit or 200), 1), 1000)
+        return items[start : start + size], total
 
     def get_report(self, run_id: str) -> StudioBacktestReportResponse:
         state = self._state(run_id)
-        if state.report is None:
-            report_path = self._run_dir(run_id) / "report.json"
-            if not report_path.exists():
-                raise KeyError("report_not_ready")
-            state.report = StudioBacktestReportResponse.model_validate_json(report_path.read_text())
-        return state.report
+        if state.report is not None:
+            return state.report
+        report_path = self._run_dir(run_id) / "report.json"
+        if not report_path.exists():
+            raise KeyError("report_not_ready")
+        return StudioBacktestReportResponse.model_validate_json(report_path.read_text())
+
+    def get_report_summary(self, run_id: str) -> StudioBacktestReportSummaryResponse:
+        state = self._state(run_id)
+        if state.report is not None:
+            return self._report_summary_from_report(state.report)
+        summary_path = self._run_dir(run_id) / "report_summary.json"
+        if summary_path.exists():
+            return StudioBacktestReportSummaryResponse.model_validate_json(summary_path.read_text())
+        return self._report_summary_from_report(self.get_report(run_id))
+
+    def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
+        state = self._state(run_id)
+        if state.report is not None:
+            return self._compact_curves(dict(state.report.curves))
+        path = self._run_dir(run_id) / "curves.json"
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            return self._compact_curves(dict(payload if isinstance(payload, dict) else {}))
+        return self._compact_curves(dict(self.get_report(run_id).curves))
+
+    def get_chart(self, run_id: str, *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
+        state = self._state(run_id)
+        if state.report is not None:
+            return self._slice_chart(dict(state.report.chart), offset=offset, limit=limit)
+        path = self._run_dir(run_id) / "chart.json"
+        if path.exists():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            return self._slice_chart(dict(payload if isinstance(payload, dict) else {}), offset=offset, limit=limit)
+        return self._slice_chart(dict(self.get_report(run_id).chart), offset=offset, limit=limit)
+
+    @staticmethod
+    def _compact_curves(curves: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+        def compact_day(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            by_day: dict[str, dict[str, Any]] = {}
+            for row in rows:
+                raw_time = row.get("time") or row.get("timestamp")
+                day = str(raw_time or "")[:10]
+                if day:
+                    by_day[day] = row
+            return list(by_day.values())
+
+        return {
+            "equity": compact_day(list(curves.get("equity") or [])),
+            "drawdown": compact_day(list(curves.get("drawdown") or [])),
+            "dailyPnl": list(curves.get("dailyPnl") or []),
+        }
+
+    @staticmethod
+    def _slice_chart(chart: dict[str, Any], *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
+        bars = [item for item in list(chart.get("bars") or []) if isinstance(item, Mapping)]
+        markers = [item for item in list(chart.get("markers") or []) if isinstance(item, Mapping)]
+        total = len(bars)
+        start = max(int(offset or 0), 0)
+        size = min(max(int(limit or 5000), 1), 20000)
+        selected = bars[start : start + size]
+        selected_times = {
+            str(item.get("timestamp") or item.get("time") or "")
+            for item in selected
+            if item.get("timestamp") or item.get("time")
+        }
+        selected_markers = [
+            dict(item)
+            for item in markers
+            if not selected_times or str(item.get("time") or item.get("timestamp") or "") in selected_times
+        ]
+        return {
+            "bars": [dict(item) for item in selected],
+            "markers": selected_markers,
+            "offset": start,
+            "limit": size,
+            "total": total,
+        }
+
+    @staticmethod
+    def _report_summary_from_report(report: StudioBacktestReportResponse) -> StudioBacktestReportSummaryResponse:
+        return StudioBacktestReportSummaryResponse(
+            runId=report.run_id,
+            batchId=report.batch_id,
+            workflow=report.workflow,
+            window=report.window,
+            universe=report.universe,
+            execution=report.execution,
+            orders=report.orders,
+            trades=report.trades,
+            exitEngine=report.exit_engine,
+            notes=report.notes,
+            generatedAt=report.generated_at,
+        )
 
     async def create_run(self, request: StudioBacktestRunCreateRequest) -> StudioBacktestRunSummary:
         run_id = f"sbt_{uuid4().hex[:12]}"
@@ -366,6 +493,7 @@ class StudioBacktestRunner:
             state.summary.win_rate = float(report.trades.get("winRate") or 0)
             await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
             self._persist_state(run_id, include_report=True)
+            state.report = None
             await self._notify(run_id)
         except asyncio.CancelledError:
             state.summary.status = "cancelled"
@@ -400,6 +528,7 @@ class StudioBacktestRunner:
         position: _OpenPosition | None = None
         pending_signal: Mapping[str, Any] | None = None
         lookback_bars = self._resolve_workflow_lookback(workflow)
+        ee_atr_values = self._estimate_atr_series(bars, ee_spec) if ee_spec is not None else None
         notify_interval = max(100, len(bars) // 200)
         signal_key = self._signal_cache_key(workflow, request)
         cached_signals = self._signal_cache.get(signal_key)
@@ -455,7 +584,7 @@ class StudioBacktestRunner:
                         EEMarketSnapshot(
                             price=float(bar["close"]),
                             timestamp=current_time.isoformat(),
-                            atr=self._estimate_atr(bars, index, ee_spec),
+                            atr=ee_atr_values[index] if ee_atr_values is not None else None,
                             barIndex=index,
                         ),
                     )
@@ -834,6 +963,36 @@ class StudioBacktestRunner:
                 return max(int(period), 1)
         return 14
 
+    def _estimate_atr_series(self, bars: list[dict[str, Any]], ee_spec: ExitEngineSpec) -> list[float | None]:
+        period = self._extract_atr_period(ee_spec)
+        result: list[float | None] = [None] * len(bars)
+        if period <= 0 or len(bars) <= 1:
+            return result
+
+        true_ranges: list[float] = [0.0] * len(bars)
+        for index in range(1, len(bars)):
+            current = bars[index]
+            previous = bars[index - 1]
+            high = float(current["high"])
+            low = float(current["low"])
+            previous_close = float(previous["close"])
+            true_ranges[index] = max(
+                high - low,
+                abs(high - previous_close),
+                abs(low - previous_close),
+            )
+
+        prefix: list[float] = [0.0] * (len(true_ranges) + 1)
+        for index, value in enumerate(true_ranges):
+            prefix[index + 1] = prefix[index] + value
+
+        for index in range(1, len(bars)):
+            start = max(1, index - period + 1)
+            count = index - start + 1
+            if count > 0:
+                result[index] = (prefix[index + 1] - prefix[start]) / count
+        return result
+
     def _build_report(self, run_id: str, workflow: Any) -> StudioBacktestReportResponse:
         state = self._state(run_id)
         request = state.request
@@ -1030,17 +1189,166 @@ class StudioBacktestRunner:
     ) -> list[Mapping[str, Any] | None] | None:
         strategy_node = None
         for node in getattr(workflow, "nodes", []) or []:
-            config = dict(getattr(node, "config", {}) or {})
-            if str(config.get("strategyType") or "").strip().lower() == "combined_rsi_pivot_reversal":
+            if str(getattr(node, "type", "") or "") == "decision.signal_rule_engine":
                 strategy_node = node
                 break
         if strategy_node is None:
-            return None
-        return self._compute_combined_rsi_pivot_reversal_signals(
+            return self._try_compute_full_workflow_signal_rows(workflow, bars, request)
+        strategy_config = dict(getattr(strategy_node, "config", {}) or {})
+        strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
+        if strategy_type == "combined_rsi_pivot_reversal":
+            return self._compute_combined_rsi_pivot_reversal_signals(
+                bars,
+                request,
+                strategy_config,
+            )
+        indicator_config = self._resolve_indicator_pack_config(workflow)
+        if not indicator_config:
+            return self._try_compute_full_workflow_signal_rows(workflow, bars, request)
+        return self._compute_signal_rule_engine_signals(
             bars,
             request,
-            dict(getattr(strategy_node, "config", {}) or {}),
+            strategy_config,
+            indicator_config,
         )
+
+    @staticmethod
+    def _resolve_indicator_pack_config(workflow: Any) -> Mapping[str, Any]:
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") == "feature.indicator_pack":
+                return dict(getattr(node, "config", {}) or {})
+        return {}
+
+    def _try_compute_full_workflow_signal_rows(
+        self,
+        workflow: Any,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+    ) -> list[Mapping[str, Any] | None] | None:
+        try:
+            run = asyncio.run(
+                self._studio_service._workflow_engine.run(
+                    workflow,
+                    inputs={
+                        "bars": bars,
+                        "bar": bars[-1] if bars else None,
+                        "symbol": request.symbols[0],
+                        **request.parameters.strategy_inputs,
+                    },
+                    variables={
+                        **request.parameters.workflow_variables,
+                        "runtimeMode": "backtest",
+                        "symbol": request.symbols[0],
+                        "timeframe": request.timeframe,
+                    },
+                )
+            )
+        except Exception:
+            return None
+        if run.status != "completed":
+            return None
+        rows = _engine_extract_signal_rows(run.output)
+        if not rows:
+            return None
+        by_timestamp: dict[str, Mapping[str, Any]] = {}
+        for row in rows:
+            timestamp = self._normalize_signal_timestamp(row.get("timestamp") or row.get("time"))
+            if timestamp:
+                by_timestamp[timestamp] = row
+        if not by_timestamp:
+            return None
+        signals: list[Mapping[str, Any] | None] = []
+        matched = 0
+        for bar in bars:
+            timestamp = self._normalize_signal_timestamp(bar.get("timestamp") or bar.get("time"))
+            signal = by_timestamp.get(timestamp) if timestamp else None
+            if signal is not None:
+                matched += 1
+            signals.append(signal)
+        return signals if matched > 0 else None
+
+    @staticmethod
+    def _normalize_signal_timestamp(value: Any) -> str | None:
+        if isinstance(value, datetime):
+            return value.isoformat()
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text.replace("Z", "+00:00") if text else None
+
+    def _compute_signal_rule_engine_signals(
+        self,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        strategy_config: Mapping[str, Any],
+        indicator_config: Mapping[str, Any],
+    ) -> list[Mapping[str, Any] | None]:
+        direction = str(strategy_config.get("direction") or "long_short").strip().lower()
+        signals: list[Mapping[str, Any] | None] = [None] * len(bars)
+
+        strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
+        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        hma_len = self._coerce_positive_int(indicator_config.get("hmaLen"), 30) or 30
+        rsi_len = self._coerce_positive_int(indicator_config.get("rsiLen"), 14) or 14
+        adx_len = self._coerce_positive_int(indicator_config.get("adxLen"), 14) or 14
+        adx_smooth = self._coerce_positive_int(indicator_config.get("adxSmooth"), 14) or 14
+        hma_values = _engine_hma_series(closes, hma_len)
+        rsi_values = _engine_rsi_series(closes, rsi_len)
+        # Match the workflow indicator pack, which currently computes ATR with a fixed 14-bar period.
+        atr_values = _engine_atr_series(highs, lows, closes, 14)
+        _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
+
+        for index, bar in enumerate(bars):
+            close = closes[index]
+            hma = hma_values[index]
+            rsi = rsi_values[index]
+            if hma is None or rsi is None:
+                continue
+            atr = atr_values[index] or 0.0
+            adx = adx_values[index]
+            action = "HOLD"
+            confidence = 0.4
+            reason = "signal_rule_engine"
+
+            if strategy_type == "mnq_5m_buy_the_dip_mean_reversion":
+                atr_threshold = atr * 0.15
+                if rsi <= 35.0 and close <= (float(hma) - atr_threshold):
+                    action = "BUY"
+                    confidence = 0.72
+                    reason = "buy_the_dip_mean_reversion_setup"
+            elif strategy_type == "stock_swing_trend_breakout_research":
+                if close > float(hma) and rsi >= 55.0 and (adx is None or adx >= 18.0):
+                    action = "BUY"
+                    confidence = 0.69
+                    reason = "stock_swing_breakout_setup"
+            else:
+                if close >= float(hma) and rsi >= 50.0:
+                    action = "BUY"
+                    confidence = 0.72
+                elif close < float(hma) and rsi < 50.0:
+                    action = "SELL"
+                    confidence = 0.68
+
+            if direction == "long_only" and action == "SELL":
+                action = "HOLD"
+            elif direction == "short_only" and action == "BUY":
+                action = "HOLD"
+            if action == "HOLD":
+                continue
+            timestamp = bar["timestamp"]
+            signals[index] = {
+                "symbol": request.symbols[0],
+                "action": action,
+                "side": action,
+                "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
+                "price": close,
+                "entryPrice": close,
+                "reason": reason,
+                "confidence": confidence,
+            }
+        return signals
 
     def _compute_combined_rsi_pivot_reversal_signals(
         self,
@@ -1259,16 +1567,8 @@ class StudioBacktestRunner:
             try:
                 request = StudioBacktestRunCreateRequest.model_validate_json((run_dir / "request.json").read_text())
                 summary = StudioBacktestRunSummary.model_validate_json((run_dir / "summary.json").read_text())
-                logs_path = run_dir / "logs.json"
-                trades_path = run_dir / "trades.json"
-                logs = [
-                    StudioBacktestLogEntry.model_validate(item)
-                    for item in json.loads(logs_path.read_text())
-                ] if logs_path.exists() else []
-                trades = [
-                    StudioBacktestTradeRecord.model_validate(item)
-                    for item in json.loads(trades_path.read_text())
-                ] if trades_path.exists() else []
+                logs: list[StudioBacktestLogEntry] = []
+                interrupted = summary.status in {"queued", "running"}
                 if summary.status in {"queued", "running"}:
                     summary.status = "cancelled"
                     summary.progress = (
@@ -1293,10 +1593,11 @@ class StudioBacktestRunner:
                     request=request,
                     summary=summary,
                     logs=logs,
-                    trades=trades,
+                    trades=[],
                     report=None,
                 )
-                self._persist_state(summary.run_id, include_request=True)
+                if interrupted:
+                    self._persist_state(summary.run_id, include_request=True)
             except Exception:
                 continue
 
@@ -1312,7 +1613,11 @@ class StudioBacktestRunner:
         if include_request or not (run_dir / "request.json").exists():
             self._write_json(run_dir / "request.json", state.request.model_dump(mode="json", by_alias=True))
         if include_report and state.report is not None:
-            self._write_json(run_dir / "report.json", state.report.model_dump(mode="json", by_alias=True))
+            report_payload = state.report.model_dump(mode="json", by_alias=True)
+            self._write_json(run_dir / "report_summary.json", self._report_summary_from_report(state.report).model_dump(mode="json", by_alias=True))
+            self._write_json(run_dir / "curves.json", report_payload.get("curves") or {})
+            self._write_json(run_dir / "chart.json", report_payload.get("chart") or {})
+            self._write_json(run_dir / "report.json", report_payload)
 
     def _run_dir(self, run_id: str) -> Path:
         if not re.fullmatch(r"sbt_[A-Za-z0-9_-]+", run_id):

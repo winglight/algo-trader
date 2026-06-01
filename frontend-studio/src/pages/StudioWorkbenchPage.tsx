@@ -526,9 +526,12 @@ const buildSubscriptionId = (stream: string, symbol: string, timeframe?: string 
   const normalizedSymbol = String(symbol || '').trim().toUpperCase();
   const normalizedTimeframe = String(timeframe || '').trim().toLowerCase();
   if (normalizedStream === 'bars') {
-    return `${normalizedSymbol}:${normalizedStream}:${normalizedTimeframe || 'unknown'}`;
+    const timeframeToken = normalizedTimeframe.startsWith('bar_')
+      ? normalizedTimeframe
+      : `bar_${normalizedTimeframe || 'unknown'}`;
+    return `${normalizedSymbol}|${timeframeToken}`;
   }
-  return `${normalizedSymbol}:${normalizedStream}`;
+  return `${normalizedSymbol}|${normalizedStream}`;
 };
 
 const deriveWorkflowSubscriptions = (workflow: StudioWorkflowDefinition | null): StudioSubscriptionTargetDefinition[] => {

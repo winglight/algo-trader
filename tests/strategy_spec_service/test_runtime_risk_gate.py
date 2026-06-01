@@ -103,6 +103,9 @@ class _RuntimeTriggerRepository(_FakeRepository):
     async def list_orders_for_spec(self, **_kwargs):
         return []
 
+    async def list_runtime_events(self, **_kwargs):
+        return []
+
 
 class _ResumeRepository(_FakeRepository):
     def __init__(self, deployments: list[dict]) -> None:
@@ -179,11 +182,56 @@ class _SubscriptionSnapshotClient:
     def __init__(self, snapshots: list[dict]) -> None:
         self.snapshots = snapshots
 
-    async def list_subscriptions(self):
+    async def list_subscriptions(self, *, include_historical: bool = True):
+        self.include_historical = include_historical
         return [
             SimpleNamespace(model_dump=lambda mode="python", payload=payload, exclude_none=True: payload)
             for payload in self.snapshots
         ]
+
+
+class _RecoveringSubscriptionClient:
+    def __init__(self) -> None:
+        self.include_historical: bool | None = None
+        self.started: list[object] = []
+        self.snapshots: list[dict] = []
+
+    async def list_subscriptions(self, *, include_historical: bool = True):
+        self.include_historical = include_historical
+        return [
+            SimpleNamespace(model_dump=lambda mode="python", payload=payload, exclude_none=True: payload)
+            for payload in self.snapshots
+        ]
+
+    async def start_subscription(self, request):
+        self.started.append(request)
+        self.snapshots = [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:41",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "5m",
+                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                        "pushed_at": "2026-06-01T00:05:00+00:00",
+                    }
+                ],
+            }
+        ]
+        subscriber = SimpleNamespace(model_dump=lambda mode="json": self.snapshots[0]["bar_subscribers"][0])
+        return SimpleNamespace(
+            subscription_id="MNQ|bar_5m",
+            status="attached",
+            subscribers=[subscriber],
+            bar_subscribers=[subscriber],
+            ticker_subscribers=[],
+            latest_price_subscribers=[],
+            dom_subscribers=[],
+            historical_bars=[],
+        )
 
 
 def _bundle_stub() -> SimpleNamespace:
@@ -465,7 +513,7 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
         "symbol_override": "MNQ",
         "subscription_bindings": [
             {
-                "subscriptionId": "MNQ:bars:5m",
+                "subscriptionId": "MNQ|bar_5m",
                 "symbol": "MNQ",
                 "stream": "bars",
                 "timeframe": "5m",
@@ -523,8 +571,157 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
     assert len(workflow_runs) == 2
     assert workflow_runs[1]["eventTimestamp"] == "2026-05-19T01:10:00+00:00"
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
-        "MNQ:bars:5m": "2026-05-19T01:10:00+00:00"
+        "MNQ|bar_5m": "2026-05-19T01:10:00+00:00"
     }
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
+    deployment = {
+        "deployment_id": 4,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Failure",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _FakeMarketDataClient(
+        {"MNQ|bar_5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(
+            status="failed",
+            error="Market data service request timed out: ReadTimeout",
+            output=None,
+        )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(4)
+    await service._run_deployment_once(4)
+
+    assert len(workflow_runs) == 1
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_5m": "2026-05-19T01:05:00+00:00"
+    }
+
+
+@pytest.mark.asyncio
+async def test_runtime_loop_waits_for_market_bar_cache_before_workflow_execution() -> None:
+    deployment = {
+        "deployment_id": 5,
+        "package_id": 5,
+        "version_id": 5,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Waiting For Cache",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _FakeMarketDataClient(
+        {"MNQ|bar_5m": datetime(2026, 5, 19, 1, 5, tzinfo=timezone.utc)}
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    queued_recoveries: list[int] = []
+    workflow_runs: list[dict] = []
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(status="completed", error=None, output={"signals": []})
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        nodes=[
+            SimpleNamespace(
+                enabled=True,
+                type="source.market_bars",
+                node_id="bars-source",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            )
+        ],
+    )
+
+    await service._run_deployment_once(5)
+
+    assert workflow_runs == []
+    assert queued_recoveries == [5]
+    recoverable_error = repository.deployment["runtime_state"]["lastRuntimeRecoverableError"]
+    assert "Market bars cache is not ready" in recoverable_error["message"]
+    assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
+    assert any(
+        event["event_name"] == "strategy_spec.runtime.recoverable_error"
+        and event["severity"] == "warning"
+        and "ReadTimeout" not in event["payload"]["message"]
+        for event in repository.events
+    )
+    assert not any(
+        event["event_name"] == "workflow.evaluated" and event["severity"] == "error"
+        for event in repository.events
+    )
 
 
 @pytest.mark.asyncio
@@ -542,7 +739,7 @@ async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> 
         "symbol_override": "MNQ",
         "subscription_bindings": [
             {
-                "subscriptionId": "MNQ:bars:5m",
+                "subscriptionId": "MNQ|bar_5m",
                 "symbol": "MNQ",
                 "stream": "bars",
                 "timeframe": "5m",
@@ -629,7 +826,7 @@ async def test_resume_running_deployments_continues_after_single_failure() -> No
             raise RuntimeError("event insert failed")
         return deployment
 
-    async def _ensure_market_data_subscriptions(deployment: dict):
+    async def _ensure_market_data_subscriptions(deployment: dict, **_kwargs):
         resumed.append(int(deployment["deployment_id"]))
 
     async def _ensure_runtime_task(deployment_id: int):
@@ -671,7 +868,7 @@ async def test_resume_running_deployments_recovers_active_error_deployments() ->
         resumed.append(int(deployment["deployment_id"]))
         return deployment
 
-    async def _ensure_market_data_subscriptions(deployment: dict):
+    async def _ensure_market_data_subscriptions(deployment: dict, **_kwargs):
         resumed.append(int(deployment["deployment_id"]) * 10)
         return deployment
 
@@ -689,13 +886,13 @@ async def test_resume_running_deployments_recovers_active_error_deployments() ->
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_requires_market_data_snapshot() -> None:
+async def test_synchronize_running_market_data_subscriptions_succeeds_after_start() -> None:
     deployment = {
         "deployment_id": 31,
         "status": "running",
         "subscription_bindings": [
             {
-                "subscriptionId": "MNQ:bars:5m",
+                "subscriptionId": "MNQ|bar_5m",
                 "symbol": "MNQ",
                 "stream": "bars",
                 "timeframe": "5m",
@@ -712,25 +909,25 @@ async def test_synchronize_running_market_data_subscriptions_requires_market_dat
     async def _ensure_runtime_projection(current: dict, **_kwargs):
         return current
 
-    async def _ensure_market_data_subscriptions(current: dict):
+    async def _ensure_market_data_subscriptions(current: dict, **_kwargs):
         ensured.append(int(current["deployment_id"]))
         return current
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
 
-    assert await service.synchronize_running_market_data_subscriptions() is False
+    assert await service.synchronize_running_market_data_subscriptions() is True
     assert ensured == [31]
 
 
 @pytest.mark.asyncio
-async def test_synchronize_running_market_data_subscriptions_accepts_owner_snapshot() -> None:
+async def test_synchronize_running_market_data_subscriptions_retries_start_failures() -> None:
     deployment = {
-        "deployment_id": 32,
+        "deployment_id": 33,
         "status": "running",
         "subscription_bindings": [
             {
-                "subscriptionId": "MNQ:bars:5m",
+                "subscriptionId": "MNQ|bar_5m",
                 "symbol": "MNQ",
                 "stream": "bars",
                 "timeframe": "5m",
@@ -740,31 +937,156 @@ async def test_synchronize_running_market_data_subscriptions_accepts_owner_snaps
     repository = _ResumeRepository([deployment])
     service = StrategySpecService(
         repository=repository,
-        market_data_client=_SubscriptionSnapshotClient(
-            [
-                {
-                    "subscription_id": "MNQ|bar_5m",
-                    "bar_subscribers": [
-                        {
-                            "owner_id": "spec-deployment:32",
-                            "subscribed_at": "2026-06-01T00:00:00+00:00",
-                        }
-                    ],
-                }
-            ]
-        ),
+        market_data_client=_SubscriptionSnapshotClient([]),
     )
 
     async def _ensure_runtime_projection(current: dict, **_kwargs):
         return current
 
-    async def _ensure_market_data_subscriptions(current: dict):
+    async def _ensure_market_data_subscriptions(_current: dict, **_kwargs):
+        raise RuntimeError("market-data timeout")
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+
+    assert await service.synchronize_running_market_data_subscriptions() is False
+
+
+@pytest.mark.asyncio
+async def test_synchronize_running_market_data_subscriptions_accepts_owner_snapshot() -> None:
+    deployment = {
+        "deployment_id": 32,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    repository = _ResumeRepository([deployment])
+    subscription_client = _SubscriptionSnapshotClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:32",
+                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=subscription_client,
+    )
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return current
+
+    async def _ensure_market_data_subscriptions(current: dict, **_kwargs):
         return current
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
 
     assert await service.synchronize_running_market_data_subscriptions() is True
+
+
+@pytest.mark.asyncio
+async def test_subscription_snapshot_loading_uses_lightweight_market_data_list() -> None:
+    subscription_client = _SubscriptionSnapshotClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:32",
+                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(market_data_client=subscription_client)
+
+    snapshots = await service._load_market_data_subscription_snapshots()
+
+    assert "MNQ|bar_5m" in snapshots
+    assert subscription_client.include_historical is False
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription() -> None:
+    deployment = {
+        "deployment_id": 41,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Recovery",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {
+            "subscriptionsEnsuredAt": "2026-06-01T00:00:00+00:00",
+        },
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-recovery",
+        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _RecoveringSubscriptionClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(41, limit=4)
+
+    assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
+    assert response.subscription[0].payload["status"] == "idle"
+    assert response.subscription[0].payload["reason"] == (
+        "market-data 中未找到当前订阅 MNQ|bar_5m，系统已触发自动恢复；"
+        "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
+    )
+
+    recovery_tasks = list(service._subscription_recovery_tasks.values())
+    if recovery_tasks:
+        await asyncio.gather(*recovery_tasks)
+
+    assert len(market_data_client.started) == 1
+    request = market_data_client.started[0]
+    assert request.subscription_id == "MNQ|bar_5m"
+    assert request.bar_timeframe == "5m"
+    assert repository.deployment["subscription_bindings"][0]["subscriptionId"] == "MNQ|bar_5m"
+    assert "requestedSubscriptionId" not in repository.deployment["subscription_bindings"][0]
+
+    refreshed_response = await service.get_runtime_log_groups(41, limit=4)
+
+    assert refreshed_response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
+    assert refreshed_response.subscription[0].payload["status"] == "active"
+    assert refreshed_response.subscription[0].payload["reason"] != response.subscription[0].payload["reason"]
 
 
 @pytest.mark.asyncio
@@ -833,5 +1155,5 @@ async def test_runtime_projection_events_emit_explicit_occurred_at() -> None:
         heartbeat_at=datetime(2026, 5, 26, 1, 2, 3, tzinfo=timezone.utc),
     )
 
-    assert len(repository.events) == 2
+    assert len(repository.events) == 1
     assert all(event.get("occurred_at") == "2026-05-26T01:02:03+00:00" for event in repository.events)

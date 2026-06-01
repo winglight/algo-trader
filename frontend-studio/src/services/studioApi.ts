@@ -510,11 +510,26 @@ export interface StudioBacktestReport {
   chart: {
     bars?: StudioBacktestBar[];
     markers?: Array<Record<string, unknown>>;
+    offset?: number;
+    limit?: number;
+    total?: number;
   };
   tradeList: StudioBacktestTradeRecord[];
   logs: StudioBacktestLogEntry[];
   notes: string[];
   generatedAt: string;
+}
+
+export type StudioBacktestReportSummary = Omit<StudioBacktestReport, 'curves' | 'chart' | 'tradeList' | 'logs'>;
+
+export interface StudioBacktestCurvesResponse {
+  runId: string;
+  curves: StudioBacktestReport['curves'];
+}
+
+export interface StudioBacktestChartResponse {
+  runId: string;
+  chart: StudioBacktestReport['chart'];
 }
 
 export interface StudioBacktestCompareEntry {
@@ -1294,9 +1309,35 @@ export function fetchBacktestReport(runId: string) {
   );
 }
 
-export function fetchBacktestTrades(runId: string) {
+export function fetchBacktestReportSummary(runId: string) {
+  return requestJson<StudioBacktestReportSummary>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/report/summary`
+  );
+}
+
+export function fetchBacktestCurves(runId: string) {
+  return requestJson<StudioBacktestCurvesResponse>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/curves`
+  );
+}
+
+export function fetchBacktestChart(runId: string, params: { offset?: number; limit?: number } = {}) {
+  const queryParams: Record<string, string | undefined> = {
+    offset: params.offset == null ? undefined : String(params.offset),
+    limit: params.limit == null ? undefined : String(params.limit)
+  };
+  return requestJson<StudioBacktestChartResponse>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/chart${buildQuery(queryParams)}`
+  );
+}
+
+export function fetchBacktestTrades(runId: string, params: { offset?: number; limit?: number } = {}) {
+  const queryParams: Record<string, string | undefined> = {
+    offset: params.offset == null ? undefined : String(params.offset),
+    limit: params.limit == null ? undefined : String(params.limit)
+  };
   return requestJson<{ runId: string; items: StudioBacktestTradeRecord[]; total: number }>(
-    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/trades`
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/trades${buildQuery(queryParams)}`
   );
 }
 

@@ -15,9 +15,12 @@ from .backtest_schemas import (
     StudioBacktestBatchResponse,
     StudioBacktestBulkDeleteRequest,
     StudioBacktestBulkDeleteResponse,
+    StudioBacktestChartResponse,
     StudioBacktestCompareRequest,
     StudioBacktestCompareResponse,
+    StudioBacktestCurvesResponse,
     StudioBacktestLogsResponse,
+    StudioBacktestReportSummaryResponse,
     StudioBacktestRunCreateRequest,
     StudioBacktestRunResponse,
     StudioBacktestRunsResponse,
@@ -144,12 +147,17 @@ async def get_backtest_logs(run_id: str, request: Request) -> StudioBacktestLogs
 
 
 @router.get("/strategy-studio/backtests/runs/{run_id}/trades", response_model=StudioBacktestTradesResponse)
-async def get_backtest_trades(run_id: str, request: Request) -> StudioBacktestTradesResponse:
+async def get_backtest_trades(
+    run_id: str,
+    request: Request,
+    offset: int = 0,
+    limit: int = 200,
+) -> StudioBacktestTradesResponse:
     try:
-        items = _runner(request).get_trades(run_id)
+        items, total = _runner(request).get_trades_page(run_id, offset=offset, limit=limit)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
-    return StudioBacktestTradesResponse(runId=run_id, items=items, total=len(items))
+    return StudioBacktestTradesResponse(runId=run_id, items=items, total=total)
 
 
 @router.get("/strategy-studio/backtests/runs/{run_id}/report", response_model=StudioBacktestReportResponse)
@@ -158,6 +166,35 @@ async def get_backtest_report(run_id: str, request: Request) -> StudioBacktestRe
         return _runner(request).get_report(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/report/summary", response_model=StudioBacktestReportSummaryResponse)
+async def get_backtest_report_summary(run_id: str, request: Request) -> StudioBacktestReportSummaryResponse:
+    try:
+        return _runner(request).get_report_summary(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/curves", response_model=StudioBacktestCurvesResponse)
+async def get_backtest_curves(run_id: str, request: Request) -> StudioBacktestCurvesResponse:
+    try:
+        return StudioBacktestCurvesResponse(runId=run_id, curves=_runner(request).get_curves(run_id))
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Curves not found") from exc
+
+
+@router.get("/strategy-studio/backtests/runs/{run_id}/chart", response_model=StudioBacktestChartResponse)
+async def get_backtest_chart(
+    run_id: str,
+    request: Request,
+    offset: int = 0,
+    limit: int = 5000,
+) -> StudioBacktestChartResponse:
+    try:
+        return StudioBacktestChartResponse(runId=run_id, chart=_runner(request).get_chart(run_id, offset=offset, limit=limit))
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chart not found") from exc
 
 
 @router.post("/strategy-studio/backtests/compare", response_model=StudioBacktestCompareResponse)

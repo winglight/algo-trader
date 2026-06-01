@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 import {
@@ -7,14 +7,18 @@ import {
   createBacktestBatch,
   createBacktestRun,
   deleteBacktestRuns,
+  fetchBacktestChart,
+  fetchBacktestCurves,
   fetchBacktestLogs,
-  fetchBacktestReport,
+  fetchBacktestReportSummary,
   fetchBacktestRuns,
+  fetchBacktestTrades,
   fetchWorkflowDetail,
   fetchWorkflows,
   previewBacktestBatch,
   type StudioBacktestCompareEntry,
   type StudioBacktestLogEntry,
+  type StudioBacktestReportSummary,
   type StudioBacktestReport,
   type StudioBacktestRunSummary,
   type StudioBacktestTradeRecord,
@@ -121,6 +125,31 @@ const formatRange = (start?: string | null, end?: string | null): string | null 
   if (!start || !end) return null;
   return `${formatTime(start)} - ${formatTime(end)}`;
 };
+
+function useLazyVisible<T extends HTMLElement>(active: boolean, resetKey: string | null) {
+  const ref = useRef<T | null>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    setVisible(false);
+  }, [resetKey]);
+  useEffect(() => {
+    if (!active || visible) return undefined;
+    const node = ref.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '360px 0px' }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active, visible]);
+  return [ref, visible] as const;
+}
 
 const formatRunProgressText = (run: StudioBacktestRunSummary): string => {
   const message = run.statusMessage ?? 'Backtest running.';
@@ -392,7 +421,15 @@ function LineChart({ points, color = '#1667d9', focusTime }: { points: Array<Rec
   );
 }
 
-function CandleChart({ report, focusTime }: { report: StudioBacktestReport; focusTime?: string | null }) {
+function CandleChart({
+  chart,
+  trades,
+  focusTime
+}: {
+  chart: StudioBacktestReport['chart'];
+  trades: StudioBacktestTradeRecord[];
+  focusTime?: string | null;
+}) {
   const [zoom, setZoom] = useState(10);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [hover, setHover] = useState<{ index: number; y: number } | null>(null);
@@ -407,7 +444,7 @@ function CandleChart({ report, focusTime }: { report: StudioBacktestReport; focu
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
-  const bars = report.chart?.bars ?? [];
+  const bars = chart?.bars ?? [];
   const height = 380;
   const chartHeight = height - 66;
   const axisWidth = 112;
@@ -460,7 +497,7 @@ function CandleChart({ report, focusTime }: { report: StudioBacktestReport; focu
     return max - span * ratio;
   };
   const markerByIndex = new Map<number, Array<Record<string, unknown>>>();
-  report.tradeList.forEach((trade) => {
+  trades.forEach((trade) => {
     const entryIndex = nearestBarIndex(trade.entryTime);
     if (entryIndex >= 0) {
       const marker = {
@@ -650,6 +687,9 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: '
   );
 }
 
+const MemoLineChart = memo(LineChart);
+const MemoCandleChart = memo(CandleChart);
+
 function runStatusClass(status: StudioBacktestRunSummary['status']) {
   if (status === 'failed' || status === 'cancelled') return styles.statusFailed;
   if (status === 'running' || status === 'queued') return styles.statusRunning;
@@ -664,10 +704,19 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [report, setReport] = useState<StudioBacktestReport | null>(null);
+  const [report, setReport] = useState<StudioBacktestReportSummary | null>(null);
+  const [curves, setCurves] = useState<StudioBacktestReport['curves'] | null>(null);
+  const [chart, setChart] = useState<StudioBacktestReport['chart'] | null>(null);
+  const [detailTrades, setDetailTrades] = useState<StudioBacktestTradeRecord[]>([]);
+  const [tradeTotal, setTradeTotal] = useState(0);
+  const [loadedTradePage, setLoadedTradePage] = useState<number | null>(null);
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
+  const [curvesLoading, setCurvesLoading] = useState(false);
+  const [chartLoading, setChartLoading] = useState(false);
+  const [tradesLoading, setTradesLoading] = useState(false);
+  const [logsLoading, setLogsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [workflowFilter, setWorkflowFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -694,6 +743,10 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     selectedExitTypes: [] as ExitScenarioType[]
   });
   const [batchPreview, setBatchPreview] = useState<Array<Record<string, unknown>>>([]);
+  const [equitySectionRef, equityVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
+  const [chartSectionRef, chartVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
+  const [tradesSectionRef, tradesVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
+  const [logsSectionRef, logsVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
 
   const loadRuns = useCallback(async () => {
     const response = await fetchBacktestRuns();
@@ -712,14 +765,12 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   useEffect(() => {
     const workflowId = searchParams.get('workflowId');
     if (workflowId) {
-      setWorkflowFilter(workflowId);
       setForm((current) => ({ ...current, workflowId }));
     }
   }, [searchParams]);
 
   useEffect(() => {
     if (initialWorkflowId) {
-      setWorkflowFilter(initialWorkflowId);
       setForm((current) => ({ ...current, workflowId: initialWorkflowId }));
     }
   }, [initialWorkflowId]);
@@ -763,6 +814,11 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     const selected = runs.find((item) => item.runId === selectedRunId);
     if (selected?.status === 'running' || selected?.status === 'queued') {
       setReport(null);
+      setCurves(null);
+      setChart(null);
+      setDetailTrades([]);
+      setTradeTotal(0);
+      setLoadedTradePage(null);
       setSelectedLogs([]);
       const source = new EventSource(buildBacktestStreamUrl(selectedRunId));
       const applyPayload = (payload: BacktestStreamPayload) => {
@@ -781,16 +837,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
         const payload = JSON.parse((event as MessageEvent).data) as BacktestStreamPayload;
         applyPayload(payload);
         source.close();
-        if (payload.run?.status === 'completed') {
-          fetchBacktestReport(selectedRunId)
-            .then(setReport)
-            .catch(() => setReport(null));
-        } else {
-          setReport(null);
-        }
-        fetchBacktestLogs(selectedRunId)
-          .then((response) => setSelectedLogs(response.items))
-          .catch(() => undefined);
+        setReport(null);
       });
       source.onerror = () => source.close();
       return () => source.close();
@@ -801,29 +848,87 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   useEffect(() => {
     if (!selectedRunId) {
       setReport(null);
+      setCurves(null);
+      setChart(null);
+      setDetailTrades([]);
+      setTradeTotal(0);
+      setLoadedTradePage(null);
       setSelectedLogs([]);
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
     if (selected?.status === 'running' || selected?.status === 'queued') {
       setReport(null);
+      setCurves(null);
+      setChart(null);
+      setDetailTrades([]);
+      setTradeTotal(0);
+      setLoadedTradePage(null);
       setLoading(false);
       setCompare(null);
       return;
     }
     setLoading(true);
     setCompare(null);
-    const logsPromise = fetchBacktestLogs(selectedRunId)
-      .then((response) => setSelectedLogs(response.items))
-      .catch(() => setSelectedLogs([]));
-    const reportPromise =
-      selected?.status === 'failed' || selected?.status === 'cancelled'
-        ? Promise.resolve(setReport(null))
-        : fetchBacktestReport(selectedRunId)
-            .then(setReport)
-            .catch(() => setReport(null));
-    Promise.all([logsPromise, reportPromise]).finally(() => setLoading(false));
+    setCurves(null);
+    setChart(null);
+    setDetailTrades([]);
+    setTradeTotal(0);
+    setLoadedTradePage(null);
+    setSelectedLogs([]);
+    if (selected?.status === 'failed' || selected?.status === 'cancelled') {
+      setReport(null);
+      setLoading(false);
+      return;
+    }
+    fetchBacktestReportSummary(selectedRunId)
+      .then(setReport)
+      .catch(() => setReport(null))
+      .finally(() => setLoading(false));
   }, [runs, selectedRunId]);
+
+  useEffect(() => {
+    if (!selectedRunId || !equityVisible || curves || curvesLoading) return;
+    setCurvesLoading(true);
+    fetchBacktestCurves(selectedRunId)
+      .then((response) => setCurves(response.curves))
+      .catch(() => setCurves({}))
+      .finally(() => setCurvesLoading(false));
+  }, [curves, curvesLoading, equityVisible, selectedRunId]);
+
+  useEffect(() => {
+    if (!selectedRunId || !chartVisible || chart || chartLoading) return;
+    setChartLoading(true);
+    fetchBacktestChart(selectedRunId, { offset: 0, limit: 5000 })
+      .then((response) => setChart(response.chart))
+      .catch(() => setChart({}))
+      .finally(() => setChartLoading(false));
+  }, [chart, chartLoading, chartVisible, selectedRunId]);
+
+  useEffect(() => {
+    if (!selectedRunId || !tradesVisible || tradesLoading || loadedTradePage === tradePage) return;
+    setTradesLoading(true);
+    fetchBacktestTrades(selectedRunId, { offset: (tradePage - 1) * 12, limit: 12 })
+      .then((response) => {
+        setDetailTrades(response.items);
+        setTradeTotal(response.total);
+        setLoadedTradePage(tradePage);
+      })
+      .catch(() => {
+        setDetailTrades([]);
+        setTradeTotal(0);
+      })
+      .finally(() => setTradesLoading(false));
+  }, [loadedTradePage, selectedRunId, tradePage, tradesLoading, tradesVisible]);
+
+  useEffect(() => {
+    if (!selectedRunId || !logsVisible || selectedLogs.length || logsLoading) return;
+    setLogsLoading(true);
+    fetchBacktestLogs(selectedRunId)
+      .then((response) => setSelectedLogs(response.items))
+      .catch(() => setSelectedLogs([]))
+      .finally(() => setLogsLoading(false));
+  }, [logsLoading, logsVisible, selectedLogs.length, selectedRunId]);
 
   const filteredRuns = useMemo(
     () =>
@@ -848,7 +953,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
-  const trades = report?.tradeList ?? [];
+  const trades = detailTrades;
   const sortedTrades = useMemo(() => {
     const withIndex = trades.map((trade, index) => ({ trade, index }));
     const dir = sortDir === 'asc' ? 1 : -1;
@@ -860,8 +965,8 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     });
     return withIndex;
   }, [sortDir, sortField, trades]);
-  const pageTrades = sortedTrades.slice((tradePage - 1) * 12, tradePage * 12);
-  const pageCount = Math.max(1, Math.ceil(sortedTrades.length / 12));
+  const pageTrades = sortedTrades;
+  const pageCount = Math.max(1, Math.ceil((tradeTotal || sortedTrades.length) / 12));
 
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
@@ -990,10 +1095,22 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     setReport(null);
   };
 
-  const exportTrades = () => {
+  const exportTrades = async () => {
+    let exportRows = trades;
+    if (selectedRunId && (tradeTotal === 0 || trades.length < tradeTotal)) {
+      const first = await fetchBacktestTrades(selectedRunId, { offset: 0, limit: 1000 });
+      exportRows = first.items;
+      for (let offset = first.items.length; offset < first.total; offset += 1000) {
+        const next = await fetchBacktestTrades(selectedRunId, { offset, limit: 1000 });
+        exportRows = [...exportRows, ...next.items];
+      }
+      setDetailTrades(first.items.slice(0, 12));
+      setTradeTotal(first.total);
+      setLoadedTradePage(1);
+    }
     const rows = [
       ['Index', 'Side', 'Position', 'Entry Time', 'Entry Price', 'Exit Time', 'Exit Price', 'Holding Time', 'PnL', 'MAE', 'MFE', 'Reason'],
-      ...trades.map((trade, index) => [
+      ...exportRows.map((trade, index) => [
         String(index + 1),
         trade.side,
         String(trade.quantity),
@@ -1205,7 +1322,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                     <span className={styles.tag}>Spec {compact(String(report.workflow.specHash ?? ''))}</span>
                   </div>
                 </div>
-                <button className={styles.secondaryButton} type="button" onClick={exportTrades}>
+                <button className={styles.secondaryButton} type="button" onClick={() => void exportTrades()}>
                   Export Trades
                 </button>
               </div>
@@ -1236,19 +1353,27 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
               <Metric label="Max Drawdown" value={formatMoney(report.execution.maxDrawdown)} tone="negative" />
               <Metric label="Commission" value={formatMoney(report.execution.commission)} />
             </div>
-            <div className={styles.card}>
+            <div className={styles.card} ref={equitySectionRef}>
               <div className={styles.cardTitle}>Equity Curve</div>
               <div className={styles.chartBox}>
-                <LineChart points={report.curves.equity ?? []} focusTime={focusedTradeTime} />
+                {curves?.equity ? (
+                  <MemoLineChart points={curves.equity ?? []} focusTime={focusedTradeTime} />
+                ) : (
+                  <div className={styles.empty}>{curvesLoading || equityVisible ? 'Loading equity curve...' : 'Scroll to load equity curve.'}</div>
+                )}
               </div>
             </div>
-            <div className={styles.card}>
+            <div className={styles.card} ref={chartSectionRef}>
               <div className={styles.cardTitle}>K-line Signals</div>
               <div className={styles.chartBox}>
-                <CandleChart report={report} focusTime={focusedTradeTime} />
+                {chart?.bars ? (
+                  <MemoCandleChart chart={chart} trades={detailTrades} focusTime={focusedTradeTime} />
+                ) : (
+                  <div className={styles.empty}>{chartLoading || chartVisible ? 'Loading K-line data...' : 'Scroll to load K-line data.'}</div>
+                )}
               </div>
             </div>
-            <div className={styles.card}>
+            <div className={styles.card} ref={tradesSectionRef}>
               <div className={styles.cardHeader}>
                 <div className={styles.cardTitle}>Trade List</div>
                 <div className={styles.toolbar}>
@@ -1261,6 +1386,11 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                   </button>
                 </div>
               </div>
+              {tradesLoading || (!detailTrades.length && tradesVisible) ? (
+                <div className={styles.empty}>Loading trades...</div>
+              ) : !detailTrades.length ? (
+                <div className={styles.empty}>Scroll to load trades.</div>
+              ) : (
               <div className={styles.tableWrap}>
                 <table className={styles.table}>
                   <thead>
@@ -1299,11 +1429,12 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
                   </tbody>
                 </table>
               </div>
+              )}
             </div>
-            <div className={styles.card}>
+            <div className={styles.card} ref={logsSectionRef}>
               <div className={styles.cardTitle}>Progress And Logs</div>
               <pre className={styles.logs}>
-                {(selectedLogs.length ? selectedLogs : report.logs ?? []).map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'No logs.'}
+                {selectedLogs.map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || (logsLoading || logsVisible ? 'Loading logs...' : 'Scroll to load logs.')}
               </pre>
             </div>
           </div>

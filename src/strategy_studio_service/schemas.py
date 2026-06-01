@@ -6,7 +6,12 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from src.common.schemas import StrategySpecCompatibilityReport, StrategySpecDocument, StrategySpecRuntimeProfile
+from src.common.schemas import (
+    StrategySpecCompatibilityReport,
+    StrategySpecDocument,
+    StrategySpecRuntimeProfile,
+    build_subscription_item_id,
+)
 
 STRATEGY_STUDIO_SPEC_TEMPLATE_ID = "stage_graph_spec"
 _LEGACY_STRATEGY_STUDIO_TEMPLATE_IDS = {"strategy_studio_signal"}
@@ -600,7 +605,7 @@ class StrategyStudioWorkflowDefinition(BaseModel):
         if not self.data_subscription_spec.subscriptions and primary_symbol and primary_timeframe:
             self.data_subscription_spec.subscriptions = [
                 StrategyStudioSubscriptionTarget(
-                    subscriptionId=f"{primary_symbol}:bars:{primary_timeframe}",
+                    subscriptionId=build_subscription_item_id("bars", primary_symbol, primary_timeframe),
                     symbol=primary_symbol,
                     stream="bars",
                     timeframe=primary_timeframe,
@@ -1288,7 +1293,7 @@ def default_workflow_definitions() -> list[StrategyStudioWorkflowDefinition]:
                 maxConcurrency=1,
                 subscriptionTargets=[
                     StrategyStudioSubscriptionTarget(
-                        subscriptionId="MNQ:bars:5m",
+                        subscriptionId="MNQ|bar_5m",
                         symbol="MNQ",
                         stream="bars",
                         timeframe="5m",

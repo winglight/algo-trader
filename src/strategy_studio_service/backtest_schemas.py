@@ -196,6 +196,32 @@ class StudioBacktestTradesResponse(BaseModel):
     total: int = 0
 
 
+class StudioBacktestReportSummaryResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    run_id: str = Field(alias="runId")
+    batch_id: str | None = Field(default=None, alias="batchId")
+    workflow: dict[str, Any]
+    window: dict[str, Any]
+    universe: dict[str, Any]
+    execution: dict[str, Any]
+    orders: dict[str, Any]
+    trades: dict[str, Any]
+    exit_engine: dict[str, Any] = Field(default_factory=dict, alias="exitEngine")
+    notes: list[str] = Field(default_factory=list)
+    generated_at: datetime = Field(alias="generatedAt")
+
+
+class StudioBacktestCurvesResponse(BaseModel):
+    run_id: str = Field(alias="runId")
+    curves: dict[str, list[dict[str, Any]]] = Field(default_factory=dict)
+
+
+class StudioBacktestChartResponse(BaseModel):
+    run_id: str = Field(alias="runId")
+    chart: dict[str, Any] = Field(default_factory=dict)
+
+
 class StudioBacktestReportResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 

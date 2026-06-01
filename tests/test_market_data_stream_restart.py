@@ -645,6 +645,56 @@ async def test_upsert_subscription_starts_live_bars_immediately(monkeypatch) -> 
     assert start_bars_values == [True]
 
 
+@pytest.mark.asyncio
+async def test_upsert_subscription_attaches_same_symbol_timeframe_to_existing_stream(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    start_calls: list[str] = []
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        start_calls.append(self.config.subscription_id)
+        self.started_at = monotonic()
+
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", Mock())
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+
+    first = await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="5m",
+        ),
+        owner_id="spec-deployment:7",
+    )
+    second = await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_5m",
+        ),
+        owner_id="spec-deployment:8",
+    )
+
+    assert first.subscription_id == "MNQ|bar_5m"
+    assert first.created_new_stream is True
+    assert second.subscription_id == "MNQ|bar_5m"
+    assert second.created_new_stream is False
+    assert start_calls == ["MNQ|bar_5m"]
+    assert list(service._subscriptions) == ["MNQ|bar_5m"]
+    await service.shutdown()
+
+
 def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = SimpleNamespace(

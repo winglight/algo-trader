@@ -23,6 +23,7 @@ class _FakeSubscriptionService:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
         self.stop_calls: list[dict[str, object]] = []
+        self.historical_calls: list[str] = []
         self._snapshot = ActiveSubscriptionSnapshot(
             config=MarketDataSubscription(
                 symbol="MNQ",
@@ -68,6 +69,7 @@ class _FakeSubscriptionService:
         return [self._snapshot]
 
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, object]]:
+        self.historical_calls.append(subscription_id)
         assert subscription_id == "MNQ|bar_1m"
         return []
 
@@ -197,6 +199,7 @@ def test_subscription_start_is_idempotent_for_existing_streams() -> None:
     assert response.status_code == 200
     assert len(service.calls) == 2
     assert all(call["force_restart"] is False for call in service.calls)
+    assert service.historical_calls == []
 
 
 def test_subscription_start_honors_force_restart_when_requested() -> None:
@@ -343,6 +346,19 @@ def test_subscription_list_extracts_bar_timeframe_from_attachment_metadata() -> 
     assert response.status_code == 200
     payload = response.json()
     assert payload[0]["bar_subscribers"][0]["timeframe"] == "bar_1m"
+
+
+def test_subscription_list_can_omit_historical_bars_for_lightweight_snapshots() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.get("/market/subscription?include_historical=false")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload[0]["historical_bars"] is None
+    assert service.historical_calls == []
 
 
 def test_subscription_stop_passes_bar_timeframe_to_service() -> None:
@@ -705,6 +721,70 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh(monkeypatch) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    cached_items = [
+        {
+            "symbol": "MNQ",
+            "timestamp": (now - timedelta(minutes=5)).isoformat(),
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.5,
+            "volume": 10.0,
+        }
+    ]
+
+    class _QueryService:
+        async def fetch_range(
+            self,
+            symbol: str,
+            *,
+            timeframe: str | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> list[dict[str, object]]:
+            assert symbol == "MNQ"
+            assert timeframe == "bar_5m"
+            return cached_items
+
+    provider = SimpleNamespace(cache_bars=AsyncMock())
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider))))
+    schedule_backfill = AsyncMock()
+    fetch_ib_bars = AsyncMock(return_value=market_routes._IBHistoricalFetchResult(items=[]))
+    supplement_latest = AsyncMock(return_value=[])
+
+    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
+    monkeypatch.setattr(
+        "src.market_data.routes.market._schedule_historical_backfill_tasks",
+        schedule_backfill,
+    )
+    monkeypatch.setattr(
+        "src.market_data.routes.market._supplement_latest_historical_bars",
+        supplement_latest,
+    )
+
+    payload = await get_historical(
+        request,
+        symbol="MNQ",
+        timeframe="bar_5m",
+        start=now - timedelta(minutes=30),
+        end=now,
+        source="cache",
+        timezone=None,
+        stream=False,
+        service=_QueryService(),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload["count"] == len(cached_items)
+    fetch_ib_bars.assert_not_awaited()
+    supplement_latest.assert_not_awaited()
+    schedule_backfill.assert_awaited_once()
+    provider.cache_bars.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_historical_uses_ib_when_latest_window_missing_from_cache(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     ib_items = [
@@ -899,6 +979,60 @@ async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypa
     fetch_ib_bars.assert_awaited_once()
     schedule_backfill.assert_awaited_once()
     provider.cache_bars.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_historical_backfill_scheduler_dedupes_by_symbol_timeframe(monkeypatch) -> None:
+    market_routes._IB_HISTORICAL_BACKFILL_TASKS.clear()
+    market_routes._IB_HISTORICAL_BACKFILL_PENDING.clear()
+    market_routes._IB_HISTORICAL_BACKFILL_RETRY_STATE.clear()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _fake_run(_request, *, symbol: str, timeframe: str) -> None:
+        assert symbol == "MNQ"
+        assert timeframe == "bar_5m"
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(
+        "src.market_data.routes.market._run_historical_backfill_task",
+        _fake_run,
+    )
+
+    request = SimpleNamespace()
+    first_start = datetime(2026, 6, 1, 1, 0, tzinfo=timezone.utc)
+    first_end = datetime(2026, 6, 1, 2, 0, tzinfo=timezone.utc)
+    second_start = datetime(2026, 6, 1, 2, 0, tzinfo=timezone.utc)
+    second_end = datetime(2026, 6, 1, 3, 0, tzinfo=timezone.utc)
+
+    await market_routes._schedule_historical_backfill_tasks(
+        request,
+        symbol="MNQ",
+        timeframe="bar_5m",
+        ranges=[(first_start, first_end)],
+    )
+    await started.wait()
+    await market_routes._schedule_historical_backfill_tasks(
+        request,
+        symbol="MNQ",
+        timeframe="bar_5m",
+        ranges=[(second_start, second_end)],
+    )
+
+    key = ("MNQ", "bar_5m")
+    assert len(market_routes._IB_HISTORICAL_BACKFILL_TASKS) == 1
+    assert market_routes._IB_HISTORICAL_BACKFILL_TASKS[key].done() is False
+    assert market_routes._IB_HISTORICAL_BACKFILL_PENDING[key] == [
+        (first_start, first_end, None),
+        (second_start, second_end, None),
+    ]
+
+    release.set()
+    await market_routes._IB_HISTORICAL_BACKFILL_TASKS[key]
+    market_routes._IB_HISTORICAL_BACKFILL_TASKS.clear()
+    market_routes._IB_HISTORICAL_BACKFILL_PENDING.clear()
+    market_routes._IB_HISTORICAL_BACKFILL_RETRY_STATE.clear()
 
 
 def test_historical_backoff_is_scoped_per_symbol_and_timeframe() -> None:

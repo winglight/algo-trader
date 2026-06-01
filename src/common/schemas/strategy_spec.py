@@ -14,8 +14,11 @@ def build_subscription_item_id(stream: str, symbol: str, timeframe: str | None =
     normalized_symbol = str(symbol or "").strip().upper()
     normalized_timeframe = str(timeframe or "").strip().lower()
     if normalized_stream == "bars":
-        return f"{normalized_symbol}:{normalized_stream}:{normalized_timeframe or 'unknown'}"
-    return f"{normalized_symbol}:{normalized_stream}"
+        timeframe_token = normalized_timeframe or "unknown"
+        if not timeframe_token.startswith("bar_"):
+            timeframe_token = f"bar_{timeframe_token}"
+        return f"{normalized_symbol}|{timeframe_token}"
+    return f"{normalized_symbol}|{normalized_stream}"
 
 
 def canonical_strategy_spec_payload(spec: "StrategySpecDocument") -> str:
