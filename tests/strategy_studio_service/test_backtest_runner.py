@@ -3,9 +3,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from src.common.schemas.strategy_spec import ExitEngineSpec
-from src.strategy_studio_service.backtest_runner import StudioBacktestRunner
-from src.strategy_studio_service.backtest_schemas import StudioBacktestRunCreateRequest
+from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription
+from src.strategy_studio_service.backtest_schemas import StudioBacktestBatchCreateRequest, StudioBacktestRunCreateRequest
 
 
 def _request(start: datetime) -> StudioBacktestRunCreateRequest:
@@ -97,6 +99,25 @@ def _uptrend_bars(count: int = 80) -> list[dict[str, object]]:
     return rows
 
 
+def _downtrend_bars(count: int = 80, minutes: int = 60) -> list[dict[str, object]]:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows: list[dict[str, object]] = []
+    for index in range(count):
+        price = 150.0 - index * 0.5
+        timestamp = start + timedelta(minutes=minutes * index)
+        rows.append(
+            {
+                "timestamp": timestamp,
+                "open": price + 0.2,
+                "high": price + 0.4,
+                "low": price - 0.4,
+                "close": price,
+                "volume": 1000,
+            }
+        )
+    return rows
+
+
 def test_buy_the_dip_backtest_uses_fast_signal_path() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()
@@ -171,6 +192,117 @@ def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
     assert signals[10]["action"] == "BUY"
 
 
+def test_multi_timeframe_workflow_receives_node_scoped_vectors() -> None:
+    class _Engine:
+        def __init__(self, signal_timestamp: str) -> None:
+            self.calls = 0
+            self.inputs: dict[str, object] | None = None
+            self.variables: dict[str, object] | None = None
+            self.signal_timestamp = signal_timestamp
+
+        async def run(self, *_args, **kwargs) -> SimpleNamespace:
+            self.calls += 1
+            self.inputs = kwargs["inputs"]
+            self.variables = kwargs["variables"]
+            return SimpleNamespace(
+                status="completed",
+                output={
+                    "signals": [
+                        {
+                            "timestamp": self.signal_timestamp,
+                            "symbol": "MNQ",
+                            "action": "BUY",
+                        }
+                    ]
+                },
+            )
+
+    runner = object.__new__(StudioBacktestRunner)
+    primary_bars = _uptrend_bars()
+    hourly_bars = _uptrend_bars(12)
+    engine = _Engine(primary_bars[10]["timestamp"].isoformat())  # type: ignore[union-attr]
+    runner._studio_service = SimpleNamespace(_workflow_engine=engine)
+    request = _request(primary_bars[0]["timestamp"])  # type: ignore[arg-type]
+    request.timeframes = ["5m", "1h"]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="bars_1h", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "1h"}),
+            SimpleNamespace(type="strategy.trend_tracker", config={}),
+        ]
+    )
+    market_data = _BacktestMarketData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=primary_bars,
+        bars_by_subscription={"bars_5m": primary_bars, "bars_1h": hourly_bars},
+        subscriptions=[
+            _BarSubscription(node_id="bars_5m", symbol="MNQ", timeframe="5m"),
+            _BarSubscription(node_id="bars_1h", symbol="MNQ", timeframe="1h"),
+        ],
+    )
+
+    signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
+
+    assert engine.calls == 1
+    assert signals is not None
+    assert signals[10] is not None
+    assert engine.inputs is not None
+    assert engine.inputs["bars_5m"] == {"symbol": "MNQ", "timeframe": "5m", "bars": primary_bars}
+    assert engine.inputs["bars_1h"] == {"symbol": "MNQ", "timeframe": "1h", "bars": hourly_bars}
+    assert engine.variables is not None
+    assert engine.variables["timezone"] == "America/New_York"
+
+
+def test_signal_rule_engine_applies_higher_timeframe_trend_guardrails() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    primary_bars = _uptrend_bars()
+    hourly_bars = _downtrend_bars(24, minutes=60)
+    request = _request(primary_bars[0]["timestamp"])  # type: ignore[arg-type]
+    request.timeframes = ["5m", "1h"]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="features_5m", type="feature.indicator_pack", config={"hmaLen": 8, "rsiLen": 4}),
+            SimpleNamespace(node_id="bars_1h", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "1h"}),
+            SimpleNamespace(node_id="features_1h", type="feature.indicator_pack", config={"hmaLen": 8, "rsiLen": 4, "timeframe": "1h"}),
+            SimpleNamespace(
+                node_id="signal",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "generic", "direction": "long_short"},
+            ),
+            SimpleNamespace(
+                node_id="guard",
+                type="risk.trend_guardrails",
+                config={
+                    "requireMtfAlignment": True,
+                    "mtfAlignment": {
+                        "requiredTimeframes": ["1h"],
+                        "trendFeatureRefs": [{"nodeId": "features_1h", "timeframe": "1h"}],
+                    },
+                },
+            ),
+        ]
+    )
+    market_data = _BacktestMarketData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=primary_bars,
+        bars_by_subscription={"bars_5m": primary_bars, "bars_1h": hourly_bars},
+        subscriptions=[
+            _BarSubscription(node_id="bars_5m", symbol="MNQ", timeframe="5m"),
+            _BarSubscription(node_id="bars_1h", symbol="MNQ", timeframe="1h"),
+        ],
+    )
+
+    signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
+
+    assert signals is not None
+    blocked = [item for item in signals if item is not None and item.get("reason") == "trend_guardrails blocked entry"]
+    assert blocked
+    assert all(item.get("action") == "HOLD" for item in blocked)
+
+
 def test_buy_the_dip_fast_signal_path_respects_short_only_filter() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()
@@ -219,3 +351,163 @@ def test_precomputed_ee_atr_series_matches_per_bar_estimate() -> None:
     assert values[0] is None
     for index in (1, 7, 14, 30, len(bars) - 1):
         assert values[index] == runner._estimate_atr(bars, index, ee_spec)
+
+
+def test_buy_and_hold_curve_uses_first_trade_quantity_and_point_value() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    state = SimpleNamespace(
+        bars=[
+            {"timestamp": start, "close": 100.0},
+            {"timestamp": start + timedelta(minutes=5), "close": 103.0},
+        ],
+        trades=[SimpleNamespace(quantity=2.0)],
+        request=SimpleNamespace(
+            symbols=["MNQ"],
+            execution=SimpleNamespace(default_quantity=1.0, initial_cash=100000.0),
+        ),
+    )
+
+    curve = runner._build_buy_and_hold_curve(state)  # type: ignore[arg-type]
+
+    assert curve == [
+        {"time": start.isoformat(), "value": 100000.0},
+        {"time": (start + timedelta(minutes=5)).isoformat(), "value": 100012.0},
+    ]
+
+
+def test_close_position_applies_ibkr_default_commission() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    request = _request(start)
+    request.execution.commission_model = "IBKR_DEFAULT"
+    state = SimpleNamespace(
+        request=request,
+        trades=[],
+        markers=[],
+    )
+    position = SimpleNamespace(
+        symbol="MNQ",
+        side="LONG",
+        quantity=2.0,
+        entry_time=start,
+        entry_price=100.0,
+        mae=0.0,
+        mfe=0.0,
+    )
+
+    _, cash = runner._close_position(
+        state=state,  # type: ignore[arg-type]
+        position=position,  # type: ignore[arg-type]
+        bar={"timestamp": start + timedelta(minutes=5)},
+        price=103.0,
+        cash=100000.0,
+        point_value=2.0,
+        reason="take_profit",
+        ee_rule_id="take_profit",
+    )
+
+    assert state.trades[0].pnl == 9.52
+    assert state.trades[0].commission == 2.48
+    assert state.trades[0].grossPnl == 12.0
+    assert cash == 100009.52
+
+
+def test_get_curves_backfills_buy_and_hold_for_persisted_legacy_run(tmp_path) -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    request = _request(start)
+    request.execution.initial_cash = 100000.0
+    request.execution.default_quantity = 1.0
+    run_dir = tmp_path / "sbt_legacy"
+    run_dir.mkdir()
+    (run_dir / "curves.json").write_text(
+        (
+            '{"equity": ['
+            f'{{"time": "{start.isoformat()}", "value": 100000.0}},'
+            f'{{"time": "{(start + timedelta(days=1)).isoformat()}", "value": 100002.0}}'
+            '], "drawdown": [], "dailyPnl": []}'
+        ),
+        encoding="utf-8",
+    )
+    (run_dir / "chart.json").write_text(
+        (
+            '{"bars": ['
+            f'{{"timestamp": "{start.isoformat()}", "close": 100.0}},'
+            f'{{"timestamp": "{(start + timedelta(days=1)).isoformat()}", "close": 103.0}}'
+            ']}'
+        ),
+        encoding="utf-8",
+    )
+    runner._runs = {
+        "sbt_legacy": SimpleNamespace(
+            request=request,
+            report=None,
+            bars=[],
+            trades=[SimpleNamespace(quantity=2.0)],
+        )
+    }
+    runner._run_dir = lambda _run_id: run_dir  # type: ignore[method-assign]
+
+    curves = runner.get_curves("sbt_legacy")
+
+    assert curves["buyAndHold"] == [
+        {"time": start.isoformat(), "value": 100000.0},
+        {"time": (start + timedelta(days=1)).isoformat(), "value": 100012.0},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_create_batch_preserves_each_exit_engine_variant() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    captured: list[StudioBacktestRunCreateRequest] = []
+
+    async def fake_create_run(request: StudioBacktestRunCreateRequest) -> SimpleNamespace:
+        captured.append(request)
+        return SimpleNamespace(run_id=f"run_{len(captured)}")
+
+    runner.create_run = fake_create_run  # type: ignore[method-assign]
+    request = StudioBacktestBatchCreateRequest(
+        workflowId="wf-1",
+        items=[
+            {
+                "workflowId": "wf-1",
+                "symbols": ["MNQ"],
+                "timeframe": "5m",
+                "startTime": "2026-01-01T00:00:00Z",
+                "endTime": "2026-01-02T00:00:00Z",
+                "exitEngine": {"source": "inline", "overrideId": variant, "overrideSpec": {"schemaVersion": "ee.v2"}},
+            }
+            for variant in ("fixed", "atr", "trail_atr")
+        ],
+    )
+
+    response = await runner.create_batch(request)
+
+    assert response.run_ids == ["run_1", "run_2", "run_3"]
+    assert [item.exit_engine.override_id for item in captured] == ["fixed", "atr", "trail_atr"]
+
+
+@pytest.mark.asyncio
+async def test_rerun_reuses_original_request_without_batch_id() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    original = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    original.batch_id = "batch_1"
+    original.timeframes = ["5m", "1h"]
+    runner._runs = {"sbt_old": SimpleNamespace(request=original)}
+    captured: list[StudioBacktestRunCreateRequest] = []
+
+    async def fake_create_run(request: StudioBacktestRunCreateRequest) -> SimpleNamespace:
+        captured.append(request)
+        return SimpleNamespace(run_id="sbt_new")
+
+    runner.create_run = fake_create_run  # type: ignore[method-assign]
+
+    response = await runner.rerun("sbt_old")
+
+    assert response.run_id == "sbt_new"
+    assert captured[0] is not original
+    assert captured[0].workflow_id == original.workflow_id
+    assert captured[0].symbols == original.symbols
+    assert captured[0].timeframes == ["5m", "1h"]
+    assert captured[0].batch_id is None

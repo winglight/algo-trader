@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -139,6 +139,35 @@ class _FakeMarketDataClient:
             force_refresh=force_refresh,
         )
 
+    async def fetch_historical(self, **_kwargs):
+        return SimpleNamespace(items=[])
+
+
+class _RefreshingLatestBarMarketDataClient(_FakeMarketDataClient):
+    def __init__(
+        self,
+        latest_by_subscription: dict[str, datetime | None],
+        refreshed_by_subscription: dict[str, datetime | None],
+    ) -> None:
+        super().__init__(latest_by_subscription)
+        self.refreshed_by_subscription = refreshed_by_subscription
+        self.force_refresh_calls: list[tuple[str, str | None]] = []
+
+    async def fetch_latest_bar(self, symbol: str, *, subscription_id: str | None = None, force_refresh: bool = False):
+        if force_refresh:
+            self.force_refresh_calls.append((symbol, subscription_id))
+            return SimpleNamespace(
+                timestamp=self.refreshed_by_subscription.get(str(subscription_id or "")),
+                symbol=symbol,
+                subscription_id=subscription_id,
+                force_refresh=force_refresh,
+            )
+        return await super().fetch_latest_bar(
+            symbol,
+            subscription_id=subscription_id,
+            force_refresh=force_refresh,
+        )
+
 
 class _SlowHistoricalMarketDataClient:
     async def fetch_historical(self, **_kwargs):
@@ -234,6 +263,38 @@ class _RecoveringSubscriptionClient:
         )
 
 
+class _CachedHistorySubscriptionClient(_SubscriptionSnapshotClient):
+    def __init__(self, snapshots: list[dict]) -> None:
+        super().__init__(snapshots)
+        self.historical_calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.historical_calls.append(dict(kwargs))
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(timestamp=datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)),
+                SimpleNamespace(timestamp=datetime(2026, 6, 1, 0, 5, tzinfo=timezone.utc)),
+            ]
+        )
+
+
+class _UnavailableSubscriptionSnapshotClient:
+    def __init__(self) -> None:
+        self.started: list[object] = []
+        self.historical_calls: list[dict[str, object]] = []
+
+    async def list_subscriptions(self, *, include_historical: bool = True):
+        raise asyncio.TimeoutError()
+
+    async def fetch_historical(self, **kwargs):
+        self.historical_calls.append(dict(kwargs))
+        return SimpleNamespace(items=[])
+
+    async def start_subscription(self, request):
+        self.started.append(request)
+        return SimpleNamespace()
+
+
 def _bundle_stub() -> SimpleNamespace:
     return SimpleNamespace(
         normalized_spec=SimpleNamespace(
@@ -318,6 +379,7 @@ async def test_emit_runtime_signal_flow_prefers_cached_workflow_node_inputs() ->
 
     assert market_data_client.calls
     assert market_data_client.calls[0]["source"] == "cache"
+    assert market_data_client.calls[0]["schedule_backfill"] is False
     assert "mnq_5m_bars" in captured_inputs
     assert isinstance(captured_inputs["mnq_5m_bars"], list)
     assert len(captured_inputs["mnq_5m_bars"]) == 3
@@ -576,6 +638,80 @@ async def test_runtime_loop_executes_only_when_new_bar_arrives() -> None:
 
 
 @pytest.mark.asyncio
+async def test_runtime_loop_force_refreshes_stale_latest_bar_after_interval() -> None:
+    processed_at = datetime.now(timezone.utc) - timedelta(minutes=10)
+    refreshed_at = datetime.now(timezone.utc).replace(microsecond=0)
+    deployment = {
+        "deployment_id": 35,
+        "package_id": 3,
+        "version_id": 3,
+        "package_key": "pkg-key",
+        "package_name": "TrendTracker Stale Latest Bar",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_5m": processed_at.isoformat(),
+            }
+        },
+        "status": "running",
+        "symbol_override": "MNQ",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "30d",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _RefreshingLatestBarMarketDataClient(
+        {"MNQ|bar_5m": processed_at},
+        {"MNQ|bar_5m": refreshed_at},
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _ensure_runtime_projection(current: dict):
+        return current
+
+    workflow_runs: list[dict] = []
+
+    async def _workflow_run(*_args, **kwargs):
+        workflow_runs.append(dict(kwargs.get("variables") or {}))
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={"signals": []},
+        )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+
+    await service._run_deployment_once(35)
+
+    assert market_data_client.force_refresh_calls == [("MNQ", "MNQ|bar_5m")]
+    assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m", "eventTimestamp": refreshed_at.isoformat()}]
+    assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
+        "MNQ|bar_5m": refreshed_at.isoformat()
+    }
+
+
+@pytest.mark.asyncio
 async def test_runtime_loop_marks_failed_bar_trigger_processed() -> None:
     deployment = {
         "deployment_id": 4,
@@ -708,14 +844,14 @@ async def test_runtime_loop_waits_for_market_bar_cache_before_workflow_execution
     await service._run_deployment_once(5)
 
     assert workflow_runs == []
-    assert queued_recoveries == [5]
-    recoverable_error = repository.deployment["runtime_state"]["lastRuntimeRecoverableError"]
-    assert "Market bars cache is not ready" in recoverable_error["message"]
+    assert queued_recoveries == []
+    pending_input = repository.deployment["runtime_state"]["lastRuntimePendingInput"]
+    assert pending_input["reason"] == "market_bar_cache_not_ready"
+    assert pending_input["symbols"] == ["MNQ"]
+    assert pending_input["timeframes"] == ["5m"]
     assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
-    assert any(
+    assert not any(
         event["event_name"] == "strategy_spec.runtime.recoverable_error"
-        and event["severity"] == "warning"
-        and "ReadTimeout" not in event["payload"]["message"]
         for event in repository.events
     )
     assert not any(
@@ -1019,6 +1155,181 @@ async def test_subscription_snapshot_loading_uses_lightweight_market_data_list()
 
     assert "MNQ|bar_5m" in snapshots
     assert subscription_client.include_historical is False
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present() -> None:
+    deployment = {
+        "deployment_id": 34,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime History",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-history",
+        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _CachedHistorySubscriptionClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:34",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "5m",
+                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                        "pushed_at": "2026-06-01T00:05:00+00:00",
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    queued_recoveries: list[int] = []
+    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(34, limit=4)
+
+    assert market_data_client.include_historical is False
+    assert market_data_client.historical_calls == []
+    assert queued_recoveries == []
+    assert response.subscription[0].event_name == "subscription.active"
+    assert response.subscription[0].severity == "info"
+    assert response.subscription[0].payload["historicalBarCount"] == 0
+    assert response.subscription[0].payload["reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing() -> None:
+    deployment = {
+        "deployment_id": 35,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime History",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-history",
+        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _CachedHistorySubscriptionClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:35",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "5m",
+                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    queued_recoveries: list[int] = []
+    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(35, limit=4)
+
+    assert market_data_client.include_historical is False
+    assert market_data_client.historical_calls
+    assert market_data_client.historical_calls[0]["source"] == "cache"
+    assert queued_recoveries == []
+    assert response.subscription[0].event_name == "historical.bars.loaded"
+    assert response.subscription[0].severity == "info"
+    assert response.subscription[0].payload["historicalBarCount"] == 2
+    assert response.subscription[0].payload["reason"] == (
+        "5m 已加载历史 bars，但还没有新的实时 push。"
+        "如果长时间保持这样，请检查 market-data bar stream 是否卡住。"
+    )
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_does_not_recover_when_subscription_snapshot_times_out() -> None:
+    deployment = {
+        "deployment_id": 36,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Snapshot Timeout",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-timeout",
+        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _UnavailableSubscriptionSnapshotClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    queued_recoveries: list[int] = []
+    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(36, limit=4)
+
+    assert response.subscription == []
+    assert queued_recoveries == []
+    assert market_data_client.started == []
+    assert market_data_client.historical_calls == []
 
 
 @pytest.mark.asyncio
