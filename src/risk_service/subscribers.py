@@ -185,7 +185,14 @@ class RiskDataMonitor:
                 else:
                     position = await self._state.get_position(symbol)
                     if position is not None:
-                        await self._evaluate_position(position, None)
+                        LOGGER.debug(
+                            "Skipping bar-triggered risk evaluation for %s because no live market-data price is cached",
+                            position.symbol,
+                            extra={
+                                "event": "risk.position.no_price_for_bar_trigger",
+                                "symbol": position.symbol,
+                            },
+                        )
                 await self._service.publish_exit_summary_snapshot()
         except asyncio.CancelledError:
             raise
@@ -234,6 +241,18 @@ class RiskDataMonitor:
                 local_symbol=position.local_symbol,
                 contract_id=position.contract_id,
             )
+            if price is None:
+                LOGGER.debug(
+                    "Skipping position-triggered risk evaluation for %s because no live market-data price is cached",
+                    position.symbol,
+                    extra={
+                        "event": "risk.position.no_price_for_position_trigger",
+                        "symbol": position.symbol,
+                        "position_local_symbol": position.local_symbol,
+                        "position_contract_id": position.contract_id,
+                    },
+                )
+                continue
             await self._evaluate_position(position, price)
 
     async def _evaluate_position(
