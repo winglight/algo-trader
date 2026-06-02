@@ -186,6 +186,11 @@ class StrategySpecService:
                 continue
 
     async def resume_running_deployments(self) -> None:
+        subscription_snapshots = (
+            await self._load_market_data_subscription_snapshots()
+            if self._market_data_client is not None
+            else None
+        )
         for deployment in await self.repository.list_deployments():
             if not self._should_resume_deployment(deployment):
                 continue
@@ -199,6 +204,15 @@ class StrategySpecService:
                     if updated is not None:
                         deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
+                if (
+                    subscription_snapshots is not None
+                    and self._deployment_market_data_subscriptions_present(
+                        deployment,
+                        snapshots=subscription_snapshots,
+                    )
+                ):
+                    await self._ensure_runtime_task(deployment_id)
+                    continue
                 await self._sync_history_cache_targets(deployment)
                 await self._ensure_market_data_subscriptions(
                     deployment,
@@ -246,6 +260,9 @@ class StrategySpecService:
     async def synchronize_running_market_data_subscriptions(self) -> bool:
         if self._market_data_client is None:
             return True
+        subscription_snapshots = await self._load_market_data_subscription_snapshots()
+        snapshots_available = subscription_snapshots is not None
+        snapshots = subscription_snapshots or {}
         synced = True
         for deployment in await self.repository.list_deployments():
             if str(deployment.get("status") or "").strip().lower() != "running":
@@ -258,6 +275,11 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
+                if snapshots_available and self._deployment_market_data_subscriptions_present(
+                    projected,
+                    snapshots=snapshots,
+                ):
+                    continue
                 await self._sync_history_cache_targets(projected)
                 await self._ensure_market_data_subscriptions(
                     projected,

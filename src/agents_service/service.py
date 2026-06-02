@@ -16,7 +16,7 @@ from src.common.risk_ee_spec import (
     build_minimal_risk_management_spec,
     build_strategy_exit_engine_spec,
 )
-from src.llm import LlmRunResult, LlmService
+from src.llm import LlmLogStore, LlmRunResult, LlmService
 from src.redis_client.pubsub import PubSubChannel
 
 from .config import AgentsServiceSettings
@@ -31,6 +31,7 @@ from .schemas import (
     AgentChatSessionMessageCreateRequest,
     AgentDefinition,
     AgentListResponse,
+    AgentLlmLog,
     AgentMessage,
     AgentRunEvent,
     AgentRunEventListResponse,
@@ -60,6 +61,7 @@ class AgentsService:
         session_store: AgentChatSessionStore,
         run_store: AgentRunStore,
         llm_service: LlmService,
+        llm_log_store: LlmLogStore | None = None,
         event_publisher: PubSubChannel | None = None,
     ) -> None:
         self.settings = settings
@@ -67,6 +69,7 @@ class AgentsService:
         self._session_store = session_store
         self._run_store = run_store
         self._llm_service = llm_service
+        self._llm_log_store = llm_log_store
         self._event_publisher = event_publisher
         self._repo_root = Path(__file__).resolve().parents[2]
         self._preset_schema_doc = self._read_reference_doc(
@@ -93,12 +96,40 @@ class AgentsService:
 
     def list_sessions(self) -> AgentChatSessionListResponse:
         return AgentChatSessionListResponse(
-            items=self._session_store.list_sessions(),
+            items=[self._with_llm_logs(item) for item in self._session_store.list_sessions()],
             updatedAt=self._session_store.updated_at,
         )
 
     def get_session(self, session_id: str) -> AgentChatSession:
-        return self._session_store.get_session(session_id)
+        return self._with_llm_logs(self._session_store.get_session(session_id))
+
+    def _with_llm_logs(self, session: AgentChatSession) -> AgentChatSession:
+        if self._llm_log_store is None:
+            return session
+        run_ids = {
+            run.run_id
+            for run in self._run_store.list_runs()
+            if run.session_id == session.session_id
+        }
+        entries = self._llm_log_store.fetch_by_request_prefixes({f"{run_id}-" for run_id in run_ids}, limit=100)
+        session.llm_logs = [
+            AgentLlmLog(
+                id=entry.id,
+                timestamp=entry.timestamp.isoformat(),
+                module=entry.module,
+                templateGroup=entry.template_group,
+                templateId=entry.template_id,
+                status=entry.status,
+                durationMs=entry.duration_ms,
+                requestPayload=entry.request_payload,
+                responsePayload=entry.response_payload,
+                error=entry.error,
+                model=entry.model,
+                requestId=entry.request_id,
+            )
+            for entry in entries
+        ]
+        return session
 
     async def create_session(self, payload: AgentChatSessionCreateRequest) -> AgentChatSession:
         self._registry_store.get_agent(payload.agent_id)
@@ -115,11 +146,7 @@ class AgentsService:
         )
         return await self._append_assistant_message(
             session,
-            content=(
-                "已创建 Agents 会话。你可以直接描述策略需求；"
-                "Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。"
-                "也可以使用 `/help`、`/examples`。"
-            ),
+            content=self._build_session_welcome(session),
             actions=self._build_quick_actions(),
             state="awaiting_user_input",
         )
@@ -145,6 +172,17 @@ class AgentsService:
         manual_override = await self._try_apply_manual_result(session, command)
         if manual_override is not None:
             return manual_override
+        mode = self._session_agent_mode(session)
+        if mode in {"modify-preset", "modify-workflow"}:
+            action_id = "modify_preset" if mode == "modify-preset" else "modify_workflow"
+            run = await self._queue_action_run(session, action_id)
+            asyncio.create_task(self._execute_action_run(run.run_id))
+            label = "Preset" if mode == "modify-preset" else "Workflow"
+            return await self._append_assistant_message(
+                self._session_store.get_session(session.session_id),
+                content=f"已收到你的修改需求，开始生成 `{label}` 修订稿。",
+                state="running",
+            )
         if self._uses_auto_generation_flow(session):
             run = await self._queue_action_run(session, "generate_strategy_intent")
             asyncio.create_task(self._execute_action_run(run.run_id))
@@ -392,6 +430,8 @@ class AgentsService:
                 if run.action_id == "generate_strategy_intent"
                 else "awaiting_manual_preset_yaml"
                 if run.action_id == "generate_preset_yaml"
+                else "awaiting_manual_workflow_revision"
+                if run.action_id == "modify_workflow"
                 else "failed"
             )
             await self._append_assistant_message(
@@ -1158,6 +1198,13 @@ class AgentsService:
                     self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
                 ]
             )
+        if session.state == "awaiting_manual_workflow_revision":
+            actions.extend(
+                [
+                    self._make_action("modify_workflow", "重新生成 Workflow 修订稿", "/modify_workflow", variant="primary"),
+                    self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
+                ]
+            )
         return self._dedupe_actions(actions)
 
     async def _remove_artifact_types(
@@ -1184,7 +1231,47 @@ class AgentsService:
 
     @staticmethod
     def _uses_auto_generation_flow(session: AgentChatSession) -> bool:
-        return session.agent_id == "strategy_studio_agent"
+        return session.agent_id == "strategy_studio_agent" and AgentsService._session_agent_mode(session) in {None, "generate"}
+
+    @staticmethod
+    def _session_agent_mode(session: AgentChatSession) -> str | None:
+        raw_mode = session.context.get("agentMode")
+        if isinstance(raw_mode, str):
+            normalized = raw_mode.strip().lower().replace("_", "-")
+            if normalized in {"generate", "modify-preset", "modify-workflow"}:
+                return normalized
+        latest_request = session.messages[0].content if session.messages else ""
+        if latest_request:
+            match = re.search(r"\bMode:\s*(generate|modify[-_]preset|modify[-_]workflow)\b", latest_request, re.IGNORECASE)
+            if match:
+                normalized = match.group(1).strip().lower().replace("_", "-")
+                if normalized in {"generate", "modify-preset", "modify-workflow"}:
+                    return normalized
+        title = (session.title or "").strip().lower()
+        if "workflow" in title and "revision" in title:
+            return "modify-workflow"
+        if "preset" in title and "revision" in title:
+            return "modify-preset"
+        return None
+
+    @staticmethod
+    def _build_session_welcome(session: AgentChatSession) -> str:
+        mode = AgentsService._session_agent_mode(session)
+        if mode == "modify-workflow":
+            return (
+                "已创建 Workflow 修改会话。你可以描述修改需求，系统会生成 `Workflow` 修订稿；"
+                "也可以直接发送完整 Workflow JSON，系统会识别并校验为可应用的修订稿。"
+            )
+        if mode == "modify-preset":
+            return (
+                "已创建 Preset 修改会话。你可以描述修改需求，系统会生成 `Preset` 修订稿；"
+                "也可以使用 `/help`、`/examples`。"
+            )
+        return (
+            "已创建 Agents 会话。你可以直接描述策略需求；"
+            "Strategy Studio 需求会自动开始生成 `Strategy Intent` 和 `Preset`。"
+            "也可以使用 `/help`、`/examples`。"
+        )
 
     def _make_action(
         self,
@@ -1813,6 +1900,10 @@ class AgentsService:
             return await self._apply_manual_strategy_intent(session, normalized)
         if session.state == "awaiting_manual_preset_yaml":
             return await self._apply_manual_preset(session, normalized)
+        if session.state == "awaiting_manual_workflow_revision" or self._session_agent_mode(session) == "modify-workflow":
+            workflow_payload = self._parse_manual_json_object(normalized)
+            if workflow_payload is not None:
+                return await self._apply_manual_workflow_revision(session, workflow_payload)
         return None
 
     async def _apply_manual_strategy_intent(
@@ -1941,6 +2032,85 @@ class AgentsService:
             state="preset_ready",
         )
 
+    async def _apply_manual_workflow_revision(
+        self,
+        session: AgentChatSession,
+        payload: Mapping[str, Any],
+    ) -> AgentChatSession:
+        target = self._extract_target_context(session, "workflow")
+        workflow_id = str(target.get("workflowId") or target.get("workflow_id") or "").strip()
+        if not workflow_id:
+            return await self._append_assistant_message(
+                session,
+                content="手工 `Workflow` 导入失败：当前会话缺少目标 workflowId，请从目标 Workflow 的修改入口重新打开会话。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_revision",
+            )
+        workflow_content = self._extract_workflow_content(payload)
+        if not isinstance(workflow_content, Mapping):
+            return await self._append_assistant_message(
+                session,
+                content="手工 `Workflow` 导入失败：JSON 顶层必须是 workflow 对象，或包含 `workflow` 对象。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_revision",
+            )
+        validation = await self._validate_workflow_content(workflow_id, workflow_content)
+        if not bool(validation.get("ok")):
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Workflow` 校验失败：{validation.get('issues')}。请修正后重新发送完整 JSON。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_revision",
+            )
+        try:
+            current_detail = await self._fetch_workflow_detail(workflow_id)
+            current_workflow = current_detail.get("workflow")
+        except Exception:
+            current_workflow = None
+        diff_summary = (
+            self._build_revision_diff_summary(current_workflow, workflow_content)
+            if isinstance(current_workflow, Mapping)
+            else {"changed": True, "changedPaths": [], "changedPathCount": 0, "summary": "Manual workflow JSON validated."}
+        )
+        artifacts = [
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_revision",
+                title="Workflow Revision",
+                content=dict(workflow_content),
+                metadata={"workflowId": workflow_id, "source": "manual_user_input"},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_revision_diff",
+                title="Workflow Revision Diff",
+                content=diff_summary,
+                metadata={"workflowId": workflow_id, "source": "manual_user_input", "contentType": "json"},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_validation",
+                title="Workflow Revision Validation",
+                content=validation,
+                metadata={"workflowId": workflow_id, "source": "manual_user_input"},
+                createdAt=_now(),
+            ),
+        ]
+        updated_session = self._session_store.get_session(session.session_id)
+        for artifact in artifacts:
+            updated_session = await self._save_artifact(updated_session, artifact, state="workflow_revision_ready")
+        return await self._append_assistant_message(
+            updated_session,
+            content="已识别并校验你手工输入的 `Workflow` JSON。确认后可写回 Strategy Studio。",
+            actions=[
+                self._make_action("apply_workflow_revision", "应用 Workflow 修改", "/apply_workflow_revision", variant="primary"),
+                self._make_action("artifacts", "查看修订稿", "/artifacts"),
+            ],
+            state="workflow_revision_ready",
+        )
+
     @staticmethod
     def _validate_strategy_intent_payload(payload: Any) -> str | None:
         if not isinstance(payload, Mapping):
@@ -1977,6 +2147,21 @@ class AgentsService:
         if normalized.startswith("{"):
             return "json"
         return "yaml"
+
+    @staticmethod
+    def _parse_manual_json_object(raw_content: str) -> Mapping[str, Any] | None:
+        normalized = raw_content.strip()
+        if not normalized:
+            return None
+        fence_match = re.search(r"```(?:json)?\s*([\s\S]+?)```", normalized, re.IGNORECASE)
+        candidate = fence_match.group(1).strip() if fence_match else normalized
+        if not candidate.startswith("{"):
+            return None
+        try:
+            payload = json.loads(candidate)
+        except json.JSONDecodeError:
+            return None
+        return payload if isinstance(payload, Mapping) else None
 
     def _extract_target_context(
         self,
@@ -2231,7 +2416,8 @@ class AgentsService:
         if action_id == "modify_workflow":
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
-                "请确认请求中包含 `Current workflow context:` 后跟完整 JSON，并且目标对象是 SPEC V2 workflow。"
+                "你可以继续描述修改需求，系统会重新生成 `Workflow` 修订稿；"
+                "也可以直接发送完整 SPEC V2 Workflow JSON，系统会识别、校验并作为修订稿处理。"
             )
         return f"`{action_id}` 执行失败：{normalized_error}"
 

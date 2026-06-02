@@ -27,6 +27,7 @@ class AgentsServiceSettings:
     data_path: str = "data/agents_service"
     log_dir: str = "logs/agents_service"
     audit_enabled: bool = True
+    guest_access_enabled: bool = True
     default_agent: str = "strategy_studio_agent"
     strategy_studio_url: str = "http://strategy-studio-service:8112"
     llm_provider_config_path: str = "data/agents_service/llm_providers.json"
@@ -95,6 +96,10 @@ def load_agents_service_settings(env: Mapping[str, object] | None = None) -> Age
         data_path=env_map.get("AGENTS_DATA_PATH", defaults.data_path),
         log_dir=env_map.get("AGENTS_LOG_DIR", defaults.log_dir),
         audit_enabled=_coerce_bool(env_map.get("AGENTS_AUDIT_ENABLED"), default=defaults.audit_enabled),
+        guest_access_enabled=_coerce_bool(
+            env_map.get("AGENTS_GUEST_ACCESS_ENABLED"),
+            default=defaults.guest_access_enabled,
+        ),
         default_agent=env_map.get("AGENTS_DEFAULT_AGENT", defaults.default_agent),
         strategy_studio_url=env_map.get("AGENTS_STRATEGY_STUDIO_URL", defaults.strategy_studio_url),
         llm_provider_config_path=env_map.get("AGENTS_LLM_PROVIDER_CONFIG_PATH", defaults.llm_provider_config_path),

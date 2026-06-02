@@ -42,6 +42,11 @@ class IBClientSupervisor:
             self._client = client
         return client
 
+    def get_client(self) -> IBAsyncClient:
+        """Return the managed client without forcing an IB connection attempt."""
+
+        return self._get_or_create_client()
+
     def _handle_connection_event(self, state: str, payload: Mapping[str, object]) -> None:
         connected_since = payload.get("connected_since")
         if isinstance(connected_since, datetime):

@@ -29,6 +29,26 @@ async def _build_service(tmp_path: Path, llm_results: list[LlmRunResult]) -> Age
     await registry_store.initialize()
     session_store = AgentChatSessionStore(tmp_path / "sessions.json")
     run_store = AgentRunStore(tmp_path / "runs.json")
+
+    async def persist_session(session: object) -> str:
+        updated_at = getattr(session, "updated_at")
+        session_store._updated_at = updated_at  # type: ignore[attr-defined]
+        return updated_at
+
+    async def persist_run(run_id: str) -> str:
+        updated_at = run_store._runs[run_id].updated_at  # type: ignore[attr-defined]
+        run_store._updated_at = updated_at  # type: ignore[attr-defined]
+        return updated_at
+
+    async def persist_event(run_id: str, event: object) -> str:
+        updated_at = getattr(event, "created_at")
+        run_store._updated_at = updated_at  # type: ignore[attr-defined]
+        return updated_at
+
+    session_store._persist = persist_session  # type: ignore[method-assign]
+    run_store._persist_run = persist_run  # type: ignore[method-assign]
+    run_store._persist_event = persist_event  # type: ignore[method-assign]
+
     settings = AgentsServiceSettings(
         chat_session_path=str(tmp_path / "sessions.json"),
         action_run_path=str(tmp_path / "runs.json"),
@@ -58,8 +78,23 @@ async def _build_service(tmp_path: Path, llm_results: list[LlmRunResult]) -> Age
     async def fake_validate_preset_content(content: object, *, content_type: str) -> dict[str, object]:
         return {"ok": True, "issues": [], "normalizedPreset": content, "contentType": content_type}
 
+    async def fake_fetch_workflow_detail(workflow_id: str) -> dict[str, object]:
+        return {
+            "workflow": {
+                "workflowId": workflow_id,
+                "name": "Existing Workflow",
+                "nodes": [{"nodeId": "source", "type": "source.market_bars", "title": "Bars", "config": {}}],
+                "edges": [],
+            }
+        }
+
+    async def fake_validate_workflow_content(workflow_id: str, workflow: object) -> dict[str, object]:
+        return {"ok": True, "issues": [], "workflowId": workflow_id, "normalizedWorkflow": workflow}
+
     service._fetch_strategy_studio_node_registry = fake_fetch_node_registry  # type: ignore[method-assign]
     service._validate_preset_content = fake_validate_preset_content  # type: ignore[method-assign]
+    service._fetch_workflow_detail = fake_fetch_workflow_detail  # type: ignore[method-assign]
+    service._validate_workflow_content = fake_validate_workflow_content  # type: ignore[method-assign]
     return service
 
 
@@ -193,8 +228,116 @@ async def test_failed_intent_run_exposes_retry_buttons_without_starting_preset(
     assert service.list_runs().items[0].action_id == "generate_strategy_intent"
 
 
+@pytest.mark.asyncio
+async def test_failed_modify_workflow_followup_does_not_start_preset_generation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = await _build_service(
+        tmp_path,
+        [
+            LlmRunResult(
+                ok=False,
+                text=None,
+                json_payload=None,
+                error="workflow revision generation failed",
+                duration_ms=10,
+                model="test-model",
+                log_id=None,
+            )
+        ],
+    )
+    scheduled: list[object] = []
+    monkeypatch.setattr(asyncio, "create_task", lambda coro, *args, **kwargs: scheduled.append(coro))
+
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {
+                "agent_id": "strategy_studio_agent",
+                "title": "Strategy Studio V2 Revision",
+                "initial_message": "增加大周期趋势限制。\n\nMode: modify-workflow.",
+                "context": {
+                    "workflow": {
+                        "workflowId": "wf-legacy-mode",
+                        "name": "Legacy Mode Workflow",
+                        "nodes": [{"nodeId": "source", "type": "source.market_bars", "title": "Bars", "config": {}}],
+                        "edges": [],
+                    }
+                },
+            },
+        )()
+    )
+    await service.trigger_action(session.session_id, "modify_workflow")
+    await _drain_scheduled_tasks(scheduled)
+
+    failed_session = service.get_session(session.session_id)
+    assert failed_session.state == "awaiting_manual_workflow_revision"
+    assert "直接发送完整 SPEC V2 Workflow JSON" in failed_session.messages[-1].content
+
+    updated = await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": "继续增加 1d bullish 且 1h 非 bearish 过滤。"})(),
+    )
+
+    assert updated.state == "running"
+    assert "Workflow" in updated.messages[-1].content
+    assert len(scheduled) == 1
+    scheduled.pop().close()
+    run_actions = [run.action_id for run in service.list_runs().items]
+    assert run_actions[:2] == ["modify_workflow", "modify_workflow"]
+    assert "generate_strategy_intent" not in run_actions
+
+
+@pytest.mark.asyncio
+async def test_modify_workflow_accepts_manual_workflow_json_without_llm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    service = await _build_service(tmp_path, [])
+    scheduled: list[object] = []
+    monkeypatch.setattr(asyncio, "create_task", lambda coro, *args, **kwargs: scheduled.append(coro))
+    workflow = {
+        "workflowId": "wf-manual",
+        "name": "Manual Workflow",
+        "nodes": [
+            {"nodeId": "source", "type": "source.market_bars", "title": "Bars", "config": {}},
+            {"nodeId": "signal", "type": "decision.signal_rule_engine", "title": "Signal", "config": {}},
+        ],
+        "edges": [{"fromNodeId": "source", "toNodeId": "signal", "toInputKey": "bars", "fromPath": "$"}],
+    }
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {
+                "agent_id": "strategy_studio_agent",
+                "title": "Strategy Studio V2 Revision",
+                "initial_message": "直接导入 workflow。\n\nMode: modify-workflow.",
+                "context": {"agentMode": "modify-workflow", "workflow": workflow},
+            },
+        )()
+    )
+
+    updated = await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": json.dumps({"workflow": workflow})})(),
+    )
+
+    assert updated.state == "workflow_revision_ready"
+    assert scheduled == []
+    assert service.list_runs().items == []
+    assert service._llm_service.calls == []  # type: ignore[attr-defined]
+    assert [artifact.type for artifact in updated.artifacts] == [
+        "workflow_revision",
+        "workflow_revision_diff",
+        "workflow_validation",
+    ]
+    assert updated.artifacts[0].content["workflowId"] == "wf-manual"
+    assert updated.messages[-1].actions[0].action_id == "apply_workflow_revision"
+
+
 def test_strategy_intent_prompt_template_excludes_attachment_context_lines() -> None:
-    template = next(item for item in default_prompt_templates() if item.id == "agents-strategy-intent-default")
+    template = next(item for item in default_prompt_templates() if item.id == "agents-strategy-studio-v2-intent-default")
 
     assert "需求上下文说明" in template.template
     assert "历史用户输入" in template.template
@@ -202,7 +345,7 @@ def test_strategy_intent_prompt_template_excludes_attachment_context_lines() -> 
 
 
 def test_preset_prompt_template_uses_json_wrapper_and_attachment_only_context() -> None:
-    template = next(item for item in default_prompt_templates() if item.id == "agents-preset-yaml-default")
+    template = next(item for item in default_prompt_templates() if item.id == "agents-strategy-studio-v2-preset-default")
 
     assert "严格输出一个 JSON 对象" in template.template
     assert '"preset"' in template.template

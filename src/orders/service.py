@@ -1911,6 +1911,7 @@ class OrderExecutionService:
                     limit_price=submission.limit_price,
                     exchange=exchange,
                     currency=currency,
+                    primary_exchange=submission.primary_exchange,
                     tif=tif,
                     account=submission.account,
                     client_order_id=submission.client_order_id,
@@ -2672,6 +2673,30 @@ class OrderExecutionService:
             and filled > 0
         ):
             status = OrderStatus.FILLED
+
+        if self._is_unconfirmed_empty_inactive_result(
+            order_type=submission.order_type,
+            status=status,
+            filled=filled,
+            remaining=remaining,
+            avg_fill_price=avg_fill_price,
+        ):
+            LOGGER.info(
+                "Ignoring empty Inactive submission acknowledgement for market order %s",
+                order.id,
+                extra={
+                    "orders.id": order.id,
+                    "orders.ib_order_id": ib_order_id,
+                    "orders.status": status.value if isinstance(status, OrderStatus) else status,
+                },
+            )
+            status = OrderStatus.SUBMITTED
+            filled_value = self._safe_float(filled)
+            if filled_value is not None and abs(filled_value) <= 1e-9:
+                filled = None
+            remaining_value = self._safe_float(remaining)
+            if remaining_value is not None and abs(remaining_value) <= 1e-9:
+                remaining = None
 
         updates: dict[str, Any] = {
             "status": status,
@@ -5318,6 +5343,61 @@ class OrderExecutionService:
         executed_at = getattr(order, "executed_at", None) if order is not None else None
         return isinstance(executed_at, datetime)
 
+    def _is_unconfirmed_empty_inactive_result(
+        self,
+        *,
+        order_type: OrderType | None,
+        status: OrderStatus | None,
+        filled: Any,
+        remaining: Any,
+        avg_fill_price: Any,
+    ) -> bool:
+        if status is not OrderStatus.INACTIVE:
+            return False
+        if order_type is not OrderType.MARKET:
+            return False
+        filled_value = self._safe_float(filled)
+        if filled_value is not None and filled_value > 1e-9:
+            return False
+        avg_value = self._safe_float(avg_fill_price)
+        if avg_value is not None and abs(avg_value) > 1e-9:
+            return False
+        remaining_value = self._safe_float(remaining)
+        return remaining_value is None or remaining_value <= 1e-9
+
+    def _is_unconfirmed_empty_inactive_update(
+        self,
+        order: OrderRecord,
+        update: TradeUpdate,
+    ) -> bool:
+        if self._coerce_status(update.status) is not OrderStatus.INACTIVE:
+            return False
+        if order.order_type is not OrderType.MARKET:
+            return False
+        if update.rejection_reason:
+            return False
+        source = self._trade_update_source(update)
+        if source and source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
+            return False
+        if self._has_fill_signal(update=update, order=order):
+            return False
+        filled_value = self._safe_float(update.filled)
+        if filled_value is not None and filled_value > 1e-9:
+            return False
+        last_fill_value = self._safe_float(update.last_fill_quantity)
+        if last_fill_value is not None and last_fill_value > 1e-9:
+            return False
+        avg_value = self._safe_float(update.avg_fill_price)
+        last_price_value = self._safe_float(update.last_fill_price)
+        has_price = any(
+            value is not None and abs(value) > 1e-9
+            for value in (avg_value, last_price_value)
+        )
+        if has_price:
+            return False
+        remaining_value = self._safe_float(update.remaining)
+        return remaining_value is None or remaining_value <= 1e-9
+
     def _infer_trade_metric_status(
         self,
         order: OrderRecord,
@@ -6214,9 +6294,21 @@ class OrderExecutionService:
         metrics_only = bool(getattr(update, "metrics_only", False))
         if not metrics_only:
             new_status = self._coerce_status(update.status)
+            empty_inactive_update = self._is_unconfirmed_empty_inactive_update(order, update)
             if new_status is not None:
                 if new_status is OrderStatus.PENDING_SUBMIT:
                     new_status = OrderStatus.SUBMITTED
+                if empty_inactive_update and new_status is OrderStatus.INACTIVE:
+                    LOGGER.info(
+                        "Ignoring empty Inactive trade update for market order %s",
+                        order.id,
+                        extra={
+                            "orders.id": order.id,
+                            "orders.ib_order_id": order.ib_order_id,
+                            "orders.update_ib_order_id": update.ib_order_id,
+                        },
+                    )
+                    new_status = None
                 if order.status is OrderStatus.FILLED and new_status is OrderStatus.INACTIVE:
                     new_status = None
                 terminal_statuses = {
@@ -6845,7 +6937,8 @@ class OrderExecutionService:
                     updates["status"] = status_hint or OrderStatus.REJECTED
 
         if not metrics_only:
-            if update.filled is not None:
+            empty_inactive_update = self._is_unconfirmed_empty_inactive_update(order, update)
+            if update.filled is not None and not empty_inactive_update:
                 current_filled = updates.get("filled_quantity")
                 if current_filled is None:
                     updates["filled_quantity"] = update.filled
@@ -6857,7 +6950,7 @@ class OrderExecutionService:
                     elif filled_float is not None and filled_float > current_float + 1e-9:
                         updates["filled_quantity"] = update.filled
 
-            if update.remaining is not None:
+            if update.remaining is not None and not empty_inactive_update:
                 current_remaining = updates.get("remaining_quantity")
                 if current_remaining is None:
                     updates["remaining_quantity"] = update.remaining
@@ -7287,7 +7380,20 @@ class OrderExecutionService:
 
     async def _warmup_ib_client(self) -> None:
         try:
-            await self._ensure_ib_client()
+            supervisor = self._ib_supervisor
+            if supervisor is not None:
+                client = supervisor.get_client()
+            else:
+                if self._ib_client is not None:
+                    client = self._ib_client
+                elif self._ib_client_factory is not None:
+                    client = self._ib_client_factory()
+                else:
+                    return None
+            setter = getattr(client, "set_trade_update_handler", None)
+            if callable(setter):
+                setter(self.handle_trade_update)
+            self._ib_client = client
         except Exception as exc:
             LOGGER.warning("IB warmup failed: %s", exc)
         return None

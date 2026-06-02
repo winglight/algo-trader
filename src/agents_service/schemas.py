@@ -57,6 +57,23 @@ class AgentArtifact(BaseModel):
     created_at: str = Field(alias="createdAt")
 
 
+class AgentLlmLog(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str | None = None
+    timestamp: str | None = None
+    module: str | None = None
+    template_group: str | None = Field(default=None, alias="templateGroup")
+    template_id: str | None = Field(default=None, alias="templateId")
+    status: str | None = None
+    duration_ms: float | None = Field(default=None, alias="durationMs")
+    request_payload: Any = Field(default=None, alias="requestPayload")
+    response_payload: Any = Field(default=None, alias="responsePayload")
+    error: str | None = None
+    model: str | None = None
+    request_id: str | None = Field(default=None, alias="requestId")
+
+
 class AgentChatSession(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -67,6 +84,7 @@ class AgentChatSession(BaseModel):
     state: str = "draft"
     artifacts: list[AgentArtifact] = Field(default_factory=list)
     context: dict[str, Any] = Field(default_factory=dict)
+    llm_logs: list[AgentLlmLog] = Field(default_factory=list, alias="llmLogs")
     created_at: str = Field(alias="createdAt")
     updated_at: str = Field(alias="updatedAt")
 

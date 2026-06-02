@@ -616,6 +616,22 @@ class LlmLogStore:
             entries = [entry for entry in entries if entry.template_id == normalized_template]
         return entries[: max(limit, 1)]
 
+    def fetch_by_request_prefixes(
+        self,
+        prefixes: set[str],
+        *,
+        limit: int = 100,
+    ) -> list[LlmLogEntry]:
+        normalized_prefixes = {item for item in prefixes if item}
+        if not normalized_prefixes:
+            return []
+        entries = [
+            entry
+            for entry in self._load_entries()
+            if entry.request_id and any(entry.request_id.startswith(prefix) for prefix in normalized_prefixes)
+        ]
+        return entries[: max(limit, 1)]
+
     def _ensure_logger(self) -> logging.Logger:
         logger = logging.getLogger(_LOGGER_NAME)
         logger.setLevel(logging.INFO)

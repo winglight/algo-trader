@@ -1113,10 +1113,13 @@ function StudioWorkbenchPage() {
   );
   const agentDialogContext = useMemo<Record<string, unknown>>(() => {
     const context: Record<string, unknown> = {};
-    if (selectedPreset) {
+    if (agentDialogMode) {
+      context.agentMode = agentDialogMode;
+    }
+    if (agentDialogMode === 'modify-preset' && selectedPreset) {
       context.preset = presetDetail?.preset ?? selectedPreset;
     }
-    if (workflowDraft) {
+    if (agentDialogMode === 'modify-workflow' && workflowDraft) {
       context.workflow = {
         ...workflowDraft,
         sourceWorkspaceId: workflowDetail?.sourceWorkspaceId ?? null
@@ -1129,7 +1132,7 @@ function StudioWorkbenchPage() {
       };
     }
     return context;
-  }, [presetDetail?.preset, selectedPreset, workflowDetail?.sourceWorkspaceId, workflowDraft]);
+  }, [agentDialogMode, presetDetail?.preset, selectedPreset, workflowDetail?.sourceWorkspaceId, workflowDraft]);
   const agentDialogTitle = useMemo(() => {
     if (agentDialogMode === 'modify-preset') {
       return selectedPreset ? `Preset Agent: ${selectedPreset.name}` : 'Preset Agent';
@@ -3005,101 +3008,23 @@ function StudioWorkbenchPage() {
             </button>
           </div>
           <div className={styles.agentDialogLayout}>
-            <div className={styles.agentDialogSidebar}>
-              <div className={styles.card}>
-                <div className={styles.sectionHeader}>
-                  <div>
-                    <div className={styles.sectionEyebrow}>Session</div>
-                    <h3 className={styles.sectionTitle}>Overview</h3>
-                  </div>
-                  <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
-                </div>
-                {agentSession ? (
-                  <div className={styles.dataList}>
-                    <div className={styles.dataRow}><span>Session</span><strong>{agentSession.sessionId}</strong></div>
-                    <div className={styles.dataRow}><span>State</span><strong>{agentSession.state}</strong></div>
-                    <div className={styles.dataRow}><span>Messages</span><strong>{agentSession.messages.length}</strong></div>
-                    <div className={styles.dataRow}><span>Artifacts</span><strong>{agentSession.artifacts.length}</strong></div>
-                    <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(agentSession.updatedAt)}</strong></div>
-                  </div>
-                ) : (
-                  <div className={styles.empty}>Start a session to create the first revision run.</div>
-                )}
-              </div>
-              <div className={styles.card}>
-                <div className={styles.sectionHeader}>
-                  <div>
-                    <div className={styles.sectionEyebrow}>Target Context</div>
-                    <h3 className={styles.sectionTitle}>Bound Object Snapshot</h3>
-                  </div>
-                </div>
-                <div className={clsx(styles.previewBlock, styles.snapshotPreviewBlock)}>
-                  <pre>{formatJson(agentDialogContext)}</pre>
-                </div>
-              </div>
-            </div>
             <div className={styles.agentDialogMain}>
-              <div className={styles.card}>
-                <div className={styles.sectionHeader}>
-                  <div>
-                    <div className={styles.sectionEyebrow}>Prompt</div>
-                    <h3 className={styles.sectionTitle}>Natural Language Request</h3>
-                  </div>
-                  <span className={styles.badge}>{agentSession?.state ?? 'idle'}</span>
-                </div>
-                {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
-                <textarea
-                  className={styles.configEditor}
-                  value={agentPrompt}
-                  onChange={(event) => setAgentPrompt(event.target.value)}
-                  placeholder={
-                    agentDialogMode === 'modify-workflow'
-                      ? 'Describe the workflow change you want the agent to apply.'
-                      : agentDialogMode === 'modify-preset'
-                        ? 'Describe how the selected preset should change.'
-                        : 'Describe a new SPEC V2 preset to generate.'
-                  }
-                  spellCheck={false}
-                />
-                <div className={styles.verificationWarning}>
-                  Revision mode binds the current preset/workflow as session context, generates a full reviewed revision, and emits a changed-path diff summary before any apply step.
-                </div>
-                <div className={styles.cardActions}>
-                  <button
-                    type="button"
-                    className={styles.primaryButton}
-                    onClick={() => void handleRunAgent(agentDialogMode)}
-                    disabled={agentBusy}
-                  >
-                    {agentBusy ? 'Running...' : agentPrimaryActionLabel}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.secondaryButton}
-                    onClick={() => void handleSendAgentFollowup()}
-                    disabled={agentBusy || !agentSession}
-                  >
-                    Send Follow-up
-                  </button>
-                </div>
-              </div>
-              <div className={styles.card}>
+              <div className={clsx(styles.card, styles.agentConversationCard)}>
                 <div className={styles.sectionHeader}>
                   <div>
                     <div className={styles.sectionEyebrow}>Conversation</div>
-                    <h3 className={styles.sectionTitle}>Messages And Actions</h3>
+                    <h3 className={styles.sectionTitle}>Messages</h3>
                   </div>
                 </div>
-              {agentSession ? (
-                <>
-                  <div ref={agentMessagesRef} className={styles.agentMessageList}>
-                    {agentSession.messages.map((message) => (
+                <div ref={agentMessagesRef} className={styles.agentMessageList}>
+                  {agentSession ? (
+                    agentSession.messages.map((message) => (
                       <div key={message.messageId} className={styles.agentMessageCard}>
                         <div className={styles.timelineItem}>
                           <strong>{message.role}</strong>
                           <span>{formatTime(message.createdAt)}</span>
                         </div>
-                        <span>{message.content}</span>
+                        <div className={styles.agentMessageContent}>{message.content}</div>
                         {message.actions.length ? (
                           <div className={styles.cardActions}>
                             {message.actions.map((action) => (
@@ -3116,27 +3041,47 @@ function StudioWorkbenchPage() {
                           </div>
                         ) : null}
                       </div>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <div className={styles.empty}>Start a session to review revision artifacts and apply actions.</div>
-              )}
-              </div>
-              <div className={styles.card}>
-                <div className={styles.sectionHeader}>
-                  <div>
-                    <div className={styles.sectionEyebrow}>Artifacts</div>
-                    <h3 className={styles.sectionTitle}>Latest Outputs</h3>
+                    ))
+                  ) : (
+                    <div className={styles.empty}>Describe the change below to start the conversation.</div>
+                  )}
+                </div>
+                <div className={styles.agentComposer}>
+                  {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
+                  <textarea
+                    className={styles.agentPromptInput}
+                    value={agentPrompt}
+                    onChange={(event) => setAgentPrompt(event.target.value)}
+                    placeholder={
+                      agentDialogMode === 'modify-workflow'
+                        ? 'Describe the workflow change you want the agent to apply.'
+                        : agentDialogMode === 'modify-preset'
+                          ? 'Describe how the selected preset should change.'
+                          : 'Describe a new SPEC V2 preset to generate.'
+                    }
+                    spellCheck={false}
+                  />
+                  <div className={styles.cardActions}>
+                    <button
+                      type="button"
+                      className={styles.primaryButton}
+                      onClick={() => void (agentSession ? handleSendAgentFollowup() : handleRunAgent(agentDialogMode))}
+                      disabled={agentBusy}
+                    >
+                      {agentBusy ? 'Running...' : agentSession ? 'Send Message' : agentPrimaryActionLabel}
+                    </button>
+                    {agentSession ? (
+                      <button
+                        type="button"
+                        className={styles.secondaryButton}
+                        onClick={() => void handleRunAgent(agentDialogMode)}
+                        disabled={agentBusy}
+                      >
+                        Start New Revision
+                      </button>
+                    ) : null}
                   </div>
                 </div>
-                {agentSession ? (
-                  <div className={clsx(styles.previewBlock, styles.agentArtifactsBlock)}>
-                    <pre>{formatJson(agentSession.artifacts.slice(-6))}</pre>
-                  </div>
-                ) : (
-                  <div className={styles.empty}>No artifacts yet.</div>
-                )}
               </div>
             </div>
           </div>
@@ -5528,8 +5473,8 @@ function StudioWorkbenchPage() {
       <aside className={styles.workflowRail}>
         <div className={styles.workspaceSummary}>
           <div className={styles.workspaceBadge}>Agents</div>
-          <h2>Session History</h2>
-          <p>Review past Strategy Studio agent sessions, their latest state, and generated artifacts.</p>
+          <h2>Agent History</h2>
+          <p>Review past Strategy Studio agent conversations and LLM traces.</p>
         </div>
         <div className={styles.workflowList}>
           {agentSessions.map((item) => (
@@ -5560,20 +5505,6 @@ function StudioWorkbenchPage() {
         {selectedAgentHistorySession ? (
           <div className={styles.detailGrid}>
             <div className={styles.card}>
-              <div className={styles.dataList}>
-                <div className={styles.dataRow}><span>Session ID</span><strong>{selectedAgentHistorySession.sessionId}</strong></div>
-                <div className={styles.dataRow}><span>Agent</span><strong>{selectedAgentHistorySession.agentId}</strong></div>
-                <div className={styles.dataRow}><span>State</span><strong>{selectedAgentHistorySession.state}</strong></div>
-                <div className={styles.dataRow}><span>Artifacts</span><strong>{selectedAgentHistorySession.artifacts.length}</strong></div>
-                <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(selectedAgentHistorySession.updatedAt)}</strong></div>
-              </div>
-              <div className={styles.cardActions}>
-                <button type="button" className={styles.secondaryButton} onClick={() => setAgentSession(selectedAgentHistorySession)}>
-                  Use As Current Session
-                </button>
-              </div>
-            </div>
-            <div className={styles.card}>
               <div className={styles.sectionHeader}>
                 <div>
                   <div className={styles.sectionEyebrow}>Messages</div>
@@ -5584,7 +5515,7 @@ function StudioWorkbenchPage() {
                 {selectedAgentHistorySession.messages.map((message) => (
                   <div key={message.messageId} className={styles.timelineItem}>
                     <strong>{message.role}</strong>
-                    <span>{message.content}</span>
+                    <div className={styles.agentMessageContent}>{message.content}</div>
                   </div>
                 ))}
               </div>
@@ -5592,24 +5523,43 @@ function StudioWorkbenchPage() {
             <div className={styles.card}>
               <div className={styles.sectionHeader}>
                 <div>
-                  <div className={styles.sectionEyebrow}>Context</div>
-                  <h3 className={styles.sectionTitle}>Bound Objects</h3>
+                  <div className={styles.sectionEyebrow}>LLM Logs</div>
+                  <h3 className={styles.sectionTitle}>Requests And Responses</h3>
                 </div>
               </div>
-              <div className={styles.previewBlock}>
-                <pre>{formatJson(selectedAgentHistorySession.context)}</pre>
-              </div>
-            </div>
-            <div className={styles.card}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>Artifacts</div>
-                  <h3 className={styles.sectionTitle}>Generated Outputs</h3>
+              {(selectedAgentHistorySession.llmLogs ?? []).length ? (
+                <div className={styles.agentLlmLogList}>
+                  {(selectedAgentHistorySession.llmLogs ?? []).map((log) => (
+                    <div key={log.id ?? log.requestId ?? `${log.module}-${log.timestamp}`} className={styles.agentLlmLogCard}>
+                      <div className={styles.timelineItem}>
+                        <strong>{log.module ?? 'llm'}</strong>
+                        <span>{formatTime(log.timestamp)}</span>
+                      </div>
+                      <div className={styles.dataList}>
+                        <div className={styles.dataRow}><span>Status</span><strong>{log.status ?? 'unknown'}</strong></div>
+                        <div className={styles.dataRow}><span>Model</span><strong>{log.model ?? 'default'}</strong></div>
+                        <div className={styles.dataRow}><span>Duration</span><strong>{log.durationMs != null ? `${log.durationMs}ms` : '-'}</strong></div>
+                      </div>
+                      <div className={styles.agentLlmPayloadGrid}>
+                        <div>
+                          <div className={styles.label}>Request</div>
+                          <div className={styles.previewBlock}>
+                            <pre>{formatJson(log.requestPayload)}</pre>
+                          </div>
+                        </div>
+                        <div>
+                          <div className={styles.label}>Response</div>
+                          <div className={styles.previewBlock}>
+                            <pre>{formatJson(log.responsePayload ?? { error: log.error })}</pre>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
-              <div className={styles.previewBlock}>
-                <pre>{formatJson(selectedAgentHistorySession.artifacts)}</pre>
-              </div>
+              ) : (
+                <div className={styles.empty}>No LLM request logs found for this conversation.</div>
+              )}
             </div>
           </div>
         ) : (

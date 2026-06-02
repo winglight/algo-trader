@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import contextlib
 import hashlib
 import json
@@ -523,6 +524,7 @@ class StudioBacktestRunner:
                 workflow_id=request.workflow_id,
                 inline_workflow=None,
             )
+            workflow = self._project_workflow_symbols_for_backtest(workflow, request)
             try:
                 market_data = await self._load_market_data(workflow, request)
                 bars = market_data.primary_bars
@@ -1293,9 +1295,10 @@ class StudioBacktestRunner:
     def _derive_bar_subscriptions(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> list[_BarSubscription]:
         subscriptions: list[_BarSubscription] = []
         seen: set[tuple[str | None, str, str]] = set()
+        request_symbol = str(request.symbols[0]).strip().upper()
 
         def append(node_id: str | None, symbol: Any, timeframe: Any, history_lookback: Any = None) -> None:
-            symbol_text = str(symbol or request.symbols[0]).strip().upper()
+            symbol_text = request_symbol or str(symbol or request.symbols[0]).strip().upper()
             timeframe_text = str(timeframe or request.timeframe).strip()
             if not symbol_text or not timeframe_text:
                 return
@@ -1339,6 +1342,35 @@ class StudioBacktestRunner:
                 getattr(target, "history_lookback", None),
             )
         return subscriptions
+
+    @staticmethod
+    def _project_workflow_symbols_for_backtest(
+        workflow: Any,
+        request: StudioBacktestRunCreateRequest,
+    ) -> Any:
+        symbol = str(request.symbols[0]).strip().upper()
+        if not symbol:
+            return workflow
+        projected = copy.deepcopy(workflow)
+        execution_profile = getattr(projected, "execution_profile", None)
+        if execution_profile is not None and hasattr(execution_profile, "symbol"):
+            execution_profile.symbol = symbol
+        for target in getattr(execution_profile, "subscription_targets", []) or []:
+            if str(getattr(target, "stream", "") or "").strip() == "bars" and hasattr(target, "symbol"):
+                target.symbol = symbol
+        universe_spec = getattr(projected, "universe_spec", None)
+        if universe_spec is not None and hasattr(universe_spec, "symbols"):
+            universe_spec.symbols = [symbol]
+        for node in getattr(projected, "nodes", []) or []:
+            if not getattr(node, "enabled", True):
+                continue
+            node_type = str(getattr(node, "type", "") or "")
+            if node_type not in {"input.market_bars", "source.market_bars"}:
+                continue
+            config = dict(getattr(node, "config", {}) or {})
+            config["symbol"] = symbol
+            node.config = config
+        return projected
 
     async def _load_bars(
         self,

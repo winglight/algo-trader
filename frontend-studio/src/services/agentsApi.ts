@@ -26,6 +26,21 @@ export interface StudioAgentArtifact {
   createdAt: string;
 }
 
+export interface StudioAgentLlmLog {
+  id?: string | null;
+  timestamp?: string | null;
+  module?: string | null;
+  templateGroup?: string | null;
+  templateId?: string | null;
+  status?: string | null;
+  durationMs?: number | null;
+  requestPayload?: unknown;
+  responsePayload?: unknown;
+  error?: string | null;
+  model?: string | null;
+  requestId?: string | null;
+}
+
 export interface StudioAgentSession {
   sessionId: string;
   agentId: string;
@@ -34,6 +49,7 @@ export interface StudioAgentSession {
   state: string;
   artifacts: StudioAgentArtifact[];
   context: Record<string, unknown>;
+  llmLogs: StudioAgentLlmLog[];
   createdAt: string;
   updatedAt: string;
 }

@@ -39,6 +39,7 @@ def _default_content() -> str:
         "AGENTS_DATA_PATH": defaults.data_path,
         "AGENTS_LOG_DIR": defaults.log_dir,
         "AGENTS_AUDIT_ENABLED": defaults.audit_enabled,
+        "AGENTS_GUEST_ACCESS_ENABLED": defaults.guest_access_enabled,
         "AGENTS_DEFAULT_AGENT": defaults.default_agent,
         "AGENTS_STRATEGY_STUDIO_URL": defaults.strategy_studio_url,
         "AGENTS_LLM_PROVIDER_CONFIG_PATH": defaults.llm_provider_config_path,

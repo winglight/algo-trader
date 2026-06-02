@@ -326,6 +326,7 @@ def create_app(settings: AgentsServiceSettings | None = None) -> FastAPI:
             session_store=session_store,
             run_store=run_store,
             llm_service=llm_service,
+            llm_log_store=llm_log_store,
             event_publisher=event_publisher,
         )
         app.state.llm_config_store = llm_config_store

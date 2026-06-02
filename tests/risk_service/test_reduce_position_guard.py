@@ -115,6 +115,34 @@ def _close_pending_order(*, side: OrderSide, quantity: float) -> _PendingOrder:
     return _PendingOrder(event=event, action=action, submission=submission)
 
 
+def _close_pending_stock_order(*, side: OrderSide, quantity: float) -> _PendingOrder:
+    action = RiskAction(
+        action=RiskActionType.CLOSE_POSITION,
+        symbol="SPY",
+        side=side,
+        quantity=quantity,
+        description="Exit stock position due to risk rule",
+    )
+    event = RiskEvent(
+        rule_id="spy-exit",
+        symbol="SPY",
+        message="Position breaches net limit",
+        level=RiskEventLevel.WARNING,
+        created_at=datetime.now(timezone.utc),
+        actions=(action,),
+    )
+    submission = OrderSubmissionRequest(
+        symbol="SPY",
+        side=side,
+        quantity=quantity,
+        order_source=OrderSource.RISK,
+        exchange="SMART",
+        primary_exchange="ARCA",
+        sec_type="STK",
+    )
+    return _PendingOrder(event=event, action=action, submission=submission)
+
+
 @pytest.mark.asyncio
 async def test_reduce_position_recomputes_side_from_live_position() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
@@ -354,6 +382,40 @@ async def test_close_position_ignores_auto_inactive_zombie_exit_order() -> None:
     assert len(orders.submissions) == 1
     assert orders.submissions[0].side is OrderSide.SELL
     assert orders.submissions[0].quantity == 1.0
+
+
+@pytest.mark.asyncio
+async def test_close_stock_position_keeps_smart_route_after_live_position_refresh() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "SPY",
+                    "position": 70,
+                    "avg_cost": 756,
+                    "account": "DU123",
+                    "sec_type": "STK",
+                    "exchange": "ARCA",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_stock_order(side=OrderSide.SELL, quantity=20.0))
+
+    await service._process_order_queue(orders)
+
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].exchange == "SMART"
+    assert orders.submissions[0].primary_exchange == "ARCA"
+    assert orders.submissions[0].sec_type == "STK"
 
 
 @pytest.mark.asyncio

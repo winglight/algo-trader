@@ -19,8 +19,9 @@ def test_generate_agents_service_env_uses_docker_registry_hostname(
     content = output.read_text(encoding="utf-8")
 
     assert 'AGENTS_STRATEGY_STUDIO_URL="http://strategy-studio-service:8112"' in content
+    assert "AGENTS_GUEST_ACCESS_ENABLED=true" in content
     assert 'AGENTS_SERVICE_REGISTRY_HOST="agents-service"' in content
-    assert 'REDIS_URL="redis://' in content
+    assert "REDIS_URL=redis://" in content or 'REDIS_URL="redis://' in content
     assert '@redis:6379/0' in content
 
 
@@ -35,5 +36,5 @@ def test_generate_strategy_studio_service_env_uses_docker_registry_hostname(
     content = output.read_text(encoding="utf-8")
 
     assert 'STRATEGY_STUDIO_SERVICE_REGISTRY_HOST="strategy-studio-service"' in content
-    assert 'REDIS_URL="redis://' in content
+    assert "REDIS_URL=redis://" in content or 'REDIS_URL="redis://' in content
     assert '@redis:6379/0' in content

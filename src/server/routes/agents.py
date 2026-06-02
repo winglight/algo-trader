@@ -5,11 +5,10 @@ from typing import Mapping
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 
 from src.server.discovery import ServiceDiscoveryError
 from src.server.license import require_service_license
-from src.server.security import AuthenticatedUser, get_current_user
 
 router = APIRouter(tags=["agents"])
 compat_router = APIRouter(prefix="/api", tags=["agents"], include_in_schema=False)
@@ -134,7 +133,6 @@ async def _proxy_request(request: Request, path: str) -> Response:
 async def proxy_agents(
     path: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
     return await _proxy_request(request, f"agents/{path}")
 
@@ -142,7 +140,6 @@ async def proxy_agents(
 @router.api_route("/agents", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def proxy_agents_root(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
     return await _proxy_request(request, "agents")
 
@@ -151,7 +148,6 @@ async def proxy_agents_root(
 async def proxy_agents_compat(
     path: str,
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
     return await _proxy_request(request, f"agents/{path}")
 
@@ -159,6 +155,5 @@ async def proxy_agents_compat(
 @compat_router.api_route("/agents", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
 async def proxy_agents_root_compat(
     request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:
     return await _proxy_request(request, "agents")

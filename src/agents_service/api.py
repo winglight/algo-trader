@@ -194,6 +194,7 @@ async def readyz(request: Request) -> dict[str, object]:
         "service": "agents",
         "defaultAgent": service.settings.default_agent,
         "strategyStudioUrl": service.settings.strategy_studio_url,
+        "guestAccessEnabled": service.settings.guest_access_enabled,
     }
 
 

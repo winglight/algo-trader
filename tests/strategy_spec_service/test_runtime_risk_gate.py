@@ -1154,6 +1154,64 @@ async def test_resume_running_deployments_recovers_active_error_deployments() ->
 
 
 @pytest.mark.asyncio
+async def test_resume_running_deployments_skips_market_data_start_when_snapshot_present() -> None:
+    deployment = {
+        "deployment_id": 31,
+        "status": "running",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+            }
+        ],
+    }
+    repository = _ResumeRepository([deployment])
+    subscription_client = _SubscriptionSnapshotClient(
+        [
+            {
+                "subscription_id": "MNQ|bar_5m",
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:31",
+                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=subscription_client,
+    )
+    calls: list[str] = []
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        calls.append("project")
+        return current
+
+    async def _ensure_market_data_subscriptions(_current: dict, **_kwargs):
+        calls.append("start")
+
+    async def _sync_history_cache_targets(_current: dict, *_args, **_kwargs):
+        calls.append("history")
+
+    async def _ensure_runtime_task(_deployment_id: int):
+        calls.append("runtime")
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+
+    await service.resume_running_deployments()
+
+    assert calls == ["project", "runtime"]
+    assert subscription_client.include_historical is False
+
+
+@pytest.mark.asyncio
 async def test_synchronize_running_market_data_subscriptions_succeeds_after_start() -> None:
     deployment = {
         "deployment_id": 31,
@@ -1252,17 +1310,26 @@ async def test_synchronize_running_market_data_subscriptions_accepts_owner_snaps
         repository=repository,
         market_data_client=subscription_client,
     )
+    ensured: list[int] = []
+    history_syncs: list[object] = []
 
     async def _ensure_runtime_projection(current: dict, **_kwargs):
         return current
 
     async def _ensure_market_data_subscriptions(current: dict, **_kwargs):
+        ensured.append(int(current["deployment_id"]))
         return current
+
+    async def _sync_history_cache_targets(current: dict, *_args, **_kwargs):
+        history_syncs.append(current["deployment_id"])
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._ensure_market_data_subscriptions = _ensure_market_data_subscriptions  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
 
     assert await service.synchronize_running_market_data_subscriptions() is True
+    assert ensured == []
+    assert history_syncs == []
 
 
 @pytest.mark.asyncio

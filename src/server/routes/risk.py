@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 
@@ -26,6 +27,7 @@ from src.server.risk import (
     PositionEvaluationRequest,
     PositionEvaluationResponse,
     RiskEventsResponse,
+    RiskOverviewResponse,
     RiskPerformanceSummary,
     RiskRuleCreatePayload,
     RiskRuleListResponse,
@@ -83,6 +85,38 @@ async def list_risk_rules(
     client = _get_risk_client(request)
     try:
         return await client.list_rules()
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/overview",
+    response_model=RiskOverviewResponse,
+    summary="Fetch risk rules, metrics, and recent events",
+)
+async def get_risk_overview(
+    request: Request,
+    limit: int | None = Query(
+        30,
+        ge=1,
+        le=500,
+        description="Maximum number of recent events to include",
+    ),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> RiskOverviewResponse:
+    client = _get_risk_client(request)
+    try:
+        rules, metrics, events = await asyncio.gather(
+            client.list_rules(),
+            client.metrics_summary(),
+            client.list_events(limit=limit),
+        )
+        return RiskOverviewResponse(rules=rules, metrics=metrics, events=events)
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

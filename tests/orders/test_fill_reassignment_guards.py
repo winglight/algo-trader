@@ -527,6 +527,28 @@ def test_extract_execution_identifiers_only_uses_exec_id() -> None:
     assert identifiers == ("top-exec", "exec-1", "exec-2")
 
 
+def test_empty_inactive_market_submission_result_is_unconfirmed() -> None:
+    service = OrderExecutionService(
+        repository=_EmptyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    assert service._is_unconfirmed_empty_inactive_result(
+        order_type=OrderType.MARKET,
+        status=OrderStatus.INACTIVE,
+        filled=0.0,
+        remaining=0.0,
+        avg_fill_price=None,
+    )
+    assert not service._is_unconfirmed_empty_inactive_result(
+        order_type=OrderType.MARKET,
+        status=OrderStatus.INACTIVE,
+        filled=1.0,
+        remaining=0.0,
+        avg_fill_price=30458.0,
+    )
+
+
 def test_score_trade_match_candidate_prefers_newer_order_id_on_tie() -> None:
     service = OrderExecutionService(
         repository=_EmptyRepository(),  # type: ignore[arg-type]
@@ -636,6 +658,42 @@ async def test_record_order_fill_does_not_reassign_existing_exec_only_by_target_
     assert tracked is True
     assert belongs_to_other_order is True
     assert repository.move_calls == []
+
+
+@pytest.mark.asyncio
+async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        id=7210,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        created_at=datetime(2026, 6, 2, 0, 20, 10, tzinfo=timezone.utc),
+        order_timestamp=datetime(2026, 6, 2, 0, 20, 10, tzinfo=timezone.utc),
+    )
+    update = TradeUpdate(
+        ib_order_id="5414",
+        status="Inactive",
+        filled=0.0,
+        remaining=0.0,
+        event_time=datetime(2026, 6, 2, 0, 20, 10, tzinfo=timezone.utc),
+        message={
+            "source": "orderStatusEvent",
+            "contract": {"symbol": "MNQ"},
+            "status": {"status": "Inactive", "filled": 0.0, "remaining": 0.0},
+        },
+    )
+
+    updated = await service._apply_trade_update(order, update)
+
+    assert updated.status == OrderStatus.SUBMITTED
+    assert updated.filled_quantity is None
+    assert updated.remaining_quantity is None
 
 
 @pytest.mark.asyncio

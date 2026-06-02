@@ -178,6 +178,7 @@
   background: rgba(255, 255, 255, 0.88);
   border: 1px solid rgba(208, 222, 236, 0.92);
   box-shadow: 0 22px 48px rgba(131, 154, 180, 0.12);
+  min-width: 0;
 }
 
 .workflowRail,
@@ -739,9 +740,9 @@
 }
 
 .agentDialogLayout {
-  display: grid;
-  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
-  gap: 16px;
+  display: block;
+  min-height: 0;
+  min-width: 0;
 }
 
 .agentDialogSidebar,
@@ -749,6 +750,13 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+}
+
+.agentConversationCard {
+  min-height: min(720px, calc(100vh - 180px));
+  display: flex;
+  flex-direction: column;
   min-width: 0;
 }
 
@@ -785,13 +793,18 @@
   border-radius: 18px;
   background: #f8fbfe;
   border: 1px solid rgba(214, 225, 237, 0.96);
+  width: 100%;
+  max-width: 100%;
+  max-height: 280px;
   overflow: auto;
+  min-width: 0;
 }
 
 .previewBlock pre {
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
   font-size: 12px;
 }
 
@@ -807,9 +820,14 @@
 }
 
 .agentMessageList {
+  flex: 1;
+  min-height: 320px;
+  max-height: none;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .agentMessageCard {
@@ -820,6 +838,75 @@
   border-radius: 18px;
   border: 1px solid rgba(214, 225, 237, 0.96);
   background: linear-gradient(180deg, rgba(248, 251, 255, 0.96), rgba(255, 255, 255, 0.98));
+  min-width: 0;
+}
+
+.agentMessageContent {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  max-height: 160px;
+  min-height: 44px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  min-width: 0;
+}
+
+.timelineItem .agentMessageContent {
+  width: auto;
+  text-align: left;
+}
+
+.agentComposer {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(214, 225, 237, 0.96);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.agentPromptInput {
+  height: 132px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  background: #ffffff;
+  color: #0f172a;
+  width: 100%;
+  max-width: 100%;
+  resize: none;
+  overflow-y: auto;
+  font: inherit;
+  line-height: 1.5;
+}
+
+.agentLlmLogList {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agentLlmLogCard {
+  padding: 14px;
+  border-radius: 18px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: linear-gradient(180deg, rgba(248, 251, 255, 0.96), rgba(255, 255, 255, 0.98));
+  min-width: 0;
+}
+
+.agentLlmPayloadGrid {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  min-width: 0;
 }
 
 .chartPanel {
@@ -896,6 +983,7 @@
 
 .modalCard {
   width: min(960px, 100%);
+  min-width: 0;
   max-height: calc(100vh - 40px);
   overflow: auto;
   border-radius: 24px;
@@ -959,6 +1047,7 @@
   .stageGrid,
   .agentDialogGrid,
   .agentDialogLayout,
+  .agentLlmPayloadGrid,
   .canvasLayout,
   .configStrip {
     grid-template-columns: 1fr;
