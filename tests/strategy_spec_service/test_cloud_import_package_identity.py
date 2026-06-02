@@ -54,3 +54,22 @@ def test_update_retargets_downloaded_bundle_to_selected_local_package_key() -> N
     assert bundle.release_metadata.package_key == "remote-workflow-a"
     assert retargeted.release_metadata.package_key == "local-workflow-a-v1"
     assert retargeted.release_metadata.signature is not None
+
+
+def test_strategy_spec_accepts_null_strategy_ee_template_id() -> None:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "workflow-a", "name": "Workflow A"},
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "strategyEESpec": {
+                    "templateId": None,
+                    "runtime": {"timeframe": "5m"},
+                },
+            },
+        }
+    )
+
+    assert spec.exit_engine_spec is not None
+    assert spec.exit_engine_spec.strategy_ee_spec is not None
+    assert spec.exit_engine_spec.strategy_ee_spec.template_id is None
