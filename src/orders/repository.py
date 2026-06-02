@@ -805,7 +805,7 @@ class OrderRepository(BaseRepository):
             params.extend([f"{v}%" for v in symbol_values])
 
         if account and "account" in available:
-            conditions.append("account = ?")
+            conditions.append("(account = ? OR account IS NULL OR account = '')")
             params.append(account)
 
         if side and "side" in available:
@@ -890,7 +890,7 @@ class OrderRepository(BaseRepository):
                 params.extend([f"{value}%" for value in symbol_values])
 
         if account and "account" in columns:
-            conditions.append("account = ?")
+            conditions.append("(account = ? OR account IS NULL OR account = '')")
             params.append(account)
 
         if (

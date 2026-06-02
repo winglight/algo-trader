@@ -303,6 +303,58 @@ def test_signal_rule_engine_applies_higher_timeframe_trend_guardrails() -> None:
     assert all(item.get("action") == "HOLD" for item in blocked)
 
 
+def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    request.symbols = ["MES"]
+    request.timeframes = ["5m", "1h"]
+    workflow = SimpleNamespace(
+        execution_profile=SimpleNamespace(
+            symbol="MNQ",
+            subscription_targets=[
+                SimpleNamespace(symbol="MNQ", stream="bars", timeframe="1d", history_lookback="120 bars"),
+                SimpleNamespace(symbol="NQ", stream="ticker", timeframe=None, history_lookback=None),
+            ],
+        ),
+        universe_spec=SimpleNamespace(symbols=["MNQ"]),
+        nodes=[
+            SimpleNamespace(
+                node_id="bars_5m",
+                type="source.market_bars",
+                enabled=True,
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            SimpleNamespace(
+                node_id="bars_1h",
+                type="input.market_bars",
+                enabled=True,
+                config={"symbol": "NQ", "timeframe": "1h"},
+            ),
+            SimpleNamespace(
+                node_id="quote",
+                type="source.market_quote",
+                enabled=True,
+                config={"symbol": "MNQ"},
+            ),
+        ],
+    )
+
+    projected = runner._project_workflow_symbols_for_backtest(workflow, request)
+    subscriptions = runner._derive_bar_subscriptions(projected, request)
+
+    assert workflow.nodes[0].config["symbol"] == "MNQ"
+    assert projected.execution_profile.symbol == "MES"
+    assert projected.universe_spec.symbols == ["MES"]
+    assert projected.nodes[0].config["symbol"] == "MES"
+    assert projected.nodes[1].config["symbol"] == "MES"
+    assert projected.nodes[2].config["symbol"] == "MNQ"
+    assert {(item.symbol, item.timeframe) for item in subscriptions} == {
+        ("MES", "5m"),
+        ("MES", "1h"),
+        ("MES", "1d"),
+    }
+
+
 def test_buy_the_dip_fast_signal_path_respects_short_only_filter() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()

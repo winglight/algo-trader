@@ -34,6 +34,47 @@ def test_strategy_exit_atr_rules_request_default_5m_bar_subscription() -> None:
 
 
 @pytest.mark.asyncio
+async def test_exit_engine_summary_does_not_seed_missing_atr() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 24400.0,
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 24448.0})
+
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr","atr_timeframe":"5m"}',
+        )
+    )
+
+    async def forbidden_seed_atr(**_kwargs: object) -> float | None:
+        raise AssertionError("exit_engine_summary must not seed ATR synchronously")
+
+    service.seed_atr = forbidden_seed_atr  # type: ignore[method-assign]
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    runtime = summary["items"][0]["runtime"]
+
+    assert runtime["atr_value"] is None
+    assert runtime["atr_timeframe"] == "5m"
+    assert runtime["stop_loss_price"] is None
+    assert runtime["take_profit_price"] is None
+
+
+@pytest.mark.asyncio
 async def test_daily_atr_is_computed_from_bar_history_and_persisted() -> None:
     store = RiskStateStore(position_epsilon=1e-6)
     await store.update_price({"symbol": "MNQ", "last": 24448.0})

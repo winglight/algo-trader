@@ -45,6 +45,7 @@ __all__ = [
     "PositionEvaluationResponse",
     "RiskEventsResponse",
     "RiskPerformanceSummary",
+    "RiskOverviewResponse",
     "ExitIntentPayload",
     "ExitIntentRecord",
     "ExitTemplatePayload",
@@ -389,6 +390,16 @@ class RiskPerformanceSummary(BaseModel):
         default_factory=dict,
         description="Per-rule metrics and counters",
     )
+
+
+class RiskOverviewResponse(BaseModel):
+    """Aggregated risk dashboard payload returned by the API gateway."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    rules: RiskRuleListResponse
+    metrics: RiskPerformanceSummary
+    events: RiskEventsResponse
 
 
 class ExitIntentPayload(BaseModel):

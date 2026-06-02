@@ -2486,13 +2486,6 @@ class RiskService:
                 str(effective_exit_config.get(field) or "").strip().lower() in {"atr", "trail_atr", "trailing_atr"}
                 for field in ("exit_mode", "stop_loss_mode", "take_profit_mode")
             )
-            if uses_atr and (
-                store is not None
-                and (await store.get_atr(key, atr_timeframe)) is None
-            ):
-                await self.seed_atr(symbol=key, timeframe=atr_timeframe)
-                position = await store.get_position(key) if store is not None else None
-                price = await store.get_price(key) if store is not None else None
             active_atr_value = (
                 (await store.get_atr(key, atr_timeframe)) if store is not None and uses_atr else None
             )
@@ -3084,8 +3077,11 @@ class RiskService:
             pending.submission.currency = position.currency
         if position.sec_type:
             pending.submission.sec_type = position.sec_type
-        if position.exchange:
-            pending.submission.exchange = position.exchange
+        self._apply_risk_exit_route(
+            pending.submission,
+            sec_type=position.sec_type,
+            exchange=position.exchange,
+        )
         pending.action = RiskAction(
             action=pending.action.action,
             symbol=pending.action.symbol,
@@ -3431,8 +3427,11 @@ class RiskService:
             pending.submission.currency = position.currency
         if position.sec_type:
             pending.submission.sec_type = position.sec_type
-        if position.exchange:
-            pending.submission.exchange = position.exchange
+        self._apply_risk_exit_route(
+            pending.submission,
+            sec_type=position.sec_type,
+            exchange=position.exchange,
+        )
         pending.action = RiskAction(
             action=pending.action.action,
             symbol=pending.action.symbol,
@@ -4773,14 +4772,7 @@ class RiskService:
             if sec_type_value:
                 extra_kwargs["sec_type"] = sec_type_value
             exchange_value = (position.exchange or "").strip().upper()
-            if exchange_value:
-                if sec_type_value == "STK" and exchange_value != "SMART":
-                    extra_kwargs["exchange"] = "SMART"
-                    extra_kwargs["primary_exchange"] = exchange_value
-                else:
-                    extra_kwargs["exchange"] = exchange_value
-            elif sec_type_value == "STK":
-                extra_kwargs["exchange"] = "SMART"
+            extra_kwargs.update(self._risk_exit_route_kwargs(sec_type_value, exchange_value))
             currency_value = (position.currency or "").strip().upper()
             if currency_value:
                 extra_kwargs["currency"] = currency_value
@@ -4832,6 +4824,35 @@ class RiskService:
             submission.command_id = command_id
             submission.client_order_id = client_order_id
         return submission
+
+    @staticmethod
+    def _risk_exit_route_kwargs(
+        sec_type: str | None,
+        exchange: str | None,
+    ) -> dict[str, str]:
+        sec_type_value = (sec_type or "").strip().upper()
+        exchange_value = (exchange or "").strip().upper()
+        if sec_type_value == "STK":
+            if exchange_value and exchange_value != "SMART":
+                return {"exchange": "SMART", "primary_exchange": exchange_value}
+            return {"exchange": "SMART"}
+        if exchange_value:
+            return {"exchange": exchange_value}
+        return {}
+
+    @classmethod
+    def _apply_risk_exit_route(
+        cls,
+        submission: "OrderSubmissionRequest",
+        *,
+        sec_type: str | None,
+        exchange: str | None,
+    ) -> None:
+        route = cls._risk_exit_route_kwargs(sec_type, exchange)
+        if "exchange" in route:
+            submission.exchange = route["exchange"]
+        if "primary_exchange" in route:
+            submission.primary_exchange = route["primary_exchange"]
 
     async def _deactivate_rule_after_exit(self, rule_id: str) -> None:
         disabled_symbol: str | None = None
