@@ -509,6 +509,7 @@ class AccountDataService:
         self._subscription_lock = asyncio.Lock()
         self._subscription_clients: set[str] = set()
         self._publisher_task: asyncio.Task[None] | None = None
+        self._subscribe_refresh_task: asyncio.Task[None] | None = None
         self._ib_startup_task: asyncio.Task[None] | None = None
         self._publisher_stop = asyncio.Event()
         self._orders_fill_listener_task: asyncio.Task[None] | None = None
@@ -823,6 +824,12 @@ class AccountDataService:
         await self._stop_price_listeners()
         await self._stop_orders_fill_listener()
         await self._stop_publisher()
+        subscribe_refresh_task = self._subscribe_refresh_task
+        self._subscribe_refresh_task = None
+        if subscribe_refresh_task is not None and not subscribe_refresh_task.done():
+            subscribe_refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await subscribe_refresh_task
         startup_task = self._ib_startup_task
         self._ib_startup_task = None
         if startup_task is not None and not startup_task.done():
@@ -1297,22 +1304,28 @@ class AccountDataService:
         except Exception:
             LOGGER.debug("Suppressed error while cancelling pending account refresh task", exc_info=True)
 
-    async def subscribe(self, *, client_id: str) -> dict[str, Any]:
-        snapshot: tuple[AccountSnapshot, tuple[PositionSnapshot, ...]] | None = None
-        refresh_error: AccountDataUnavailable | None = None
+    def _schedule_subscribe_refresh(self) -> None:
+        task = self._subscribe_refresh_task
+        if task is not None and not task.done():
+            return
+        self._subscribe_refresh_task = asyncio.create_task(
+            self._refresh_and_publish_for_subscription(),
+            name="account.subscribe_refresh",
+        )
+
+    async def _refresh_and_publish_for_subscription(self) -> None:
         try:
             snapshot = await self._refresh_with_timeout()
-        except AccountDataUnavailable as exc:
-            refresh_error = exc
+            if snapshot is None:
+                return
+            account, positions = snapshot
+            await self._publish(account, positions)
+        except AccountDataUnavailable:
+            LOGGER.warning("Account refresh failed after subscription", exc_info=True)
+        except Exception:
+            LOGGER.exception("Unexpected error refreshing account snapshot after subscription")
 
-        if snapshot is None:
-            cached_account, cached_positions = await self._cache.get()
-            if cached_account is not None:
-                snapshot = (cached_account, cached_positions)
-
-        if snapshot is None and refresh_error is not None:
-            raise refresh_error
-
+    async def subscribe(self, *, client_id: str) -> dict[str, Any]:
         scheduler_to_start: _SubscriptionScheduler | None = None
         start_publisher_loop = False
         async with self._subscription_lock:
@@ -1325,17 +1338,13 @@ class AccountDataService:
                 if not self._scheduler.is_running:
                     scheduler_to_start = self._scheduler
             elif self._publisher_task is None:
-                # Defer starting the fallback publisher loop until after the initial
-                # publish attempt, so that degraded pubsub is detected first and we
-                # avoid racing extra publishes during subscribe.
+                # Start periodic publishing after returning the subscription ack.
+                # The initial refresh is scheduled separately so subscribe stays fast.
                 start_publisher_loop = True
         if scheduler_to_start is not None:
             await scheduler_to_start.start()
         await self._queue_event("subscribe")
-
-        if snapshot is not None:
-            account, positions = snapshot
-            await self._publish(account, positions)
+        self._schedule_subscribe_refresh()
 
         # Start fallback publisher loop only when pubsub is available, ensuring
         # degraded mode doesn't spin up the loop.
@@ -1349,9 +1358,7 @@ class AccountDataService:
             self._publisher_task = asyncio.create_task(self._publisher_loop())
 
         status = "subscribed"
-        if snapshot is None or (
-            self._redis_manager is not None and self._pubsub is None
-        ):
+        if self._redis_manager is not None and self._pubsub is None:
             status = "degraded"
         return {
             "status": status,

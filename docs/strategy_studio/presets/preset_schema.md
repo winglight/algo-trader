@@ -45,8 +45,10 @@ preset:
 - `workflow.runtimeSpecs` must include `riskSpec`, `eeSpec`, and `orderSpec`.
 - SPEC V2 presets must set `workflow.runtimeSpecs.riskSpec.schemaVersion: risk.v2`.
 - SPEC V2 presets must set `workflow.runtimeSpecs.eeSpec.schemaVersion: ee.v2`.
+- `riskSpec.fallbackPolicy.whenStrategyRiskMissing` must be explicit. Use `reject_spec` for strategy-first risk or `use_legacy_asset_risk` only when the preset intentionally relies on reviewed legacy asset risk defaults.
 - `workflow.simulationSpec` is reserved and should be present even when disabled.
-- `eeSpec` may omit `strategyEESpec` only when `fallbackPolicy.whenStrategyEEMissing` explicitly equals `use_legacy_asset_ee`.
+- `eeSpec` must include either a full `strategyEESpec` or an explicit legacy fallback. It may omit `strategyEESpec` only when `legacyAssetEESpec` is present and `fallbackPolicy.whenStrategyEEMissing` explicitly equals `use_legacy_asset_ee`.
+- Generated or revised presets must not leave Risk/EE fields for the UI, local services, or save-time validation to infer later.
 
 ## Canonical Edge Path Defaults
 

@@ -34,6 +34,72 @@ class OrderRepository(BaseRepository):
         "entry_strategy_ids",
         "entry_strategy_names",
     }
+    _LIST_COLUMNS = (
+        "id",
+        "created_at",
+        "updated_at",
+        "command_id",
+        "order_id",
+        "client_order_id",
+        "ib_order_id",
+        "ib_perm_id",
+        "parent_order_id",
+        "account",
+        "symbol",
+        "side",
+        "status",
+        "quantity",
+        "filled_quantity",
+        "remaining_quantity",
+        "order_type",
+        "price",
+        "limit_price",
+        "stop_price",
+        "avg_fill_price",
+        "fill_price",
+        "commission",
+        "pnl",
+        "realized_pnl",
+        "unrealized_pnl",
+        "rejection_reason",
+        "executed_at",
+        "order_timestamp",
+        "order_source",
+        "source",
+        "strategy",
+        "strategy_name",
+        "rule_id",
+        "display_source_label",
+        "display_action_label",
+        "decision_trace_id",
+        "sim_run_id",
+        "exec_plan_id",
+        "workflow_id",
+        "spec_hash",
+        "package_id",
+        "package_version_id",
+        "deployment_id",
+        "position_group_id",
+        "metrics_owner_id",
+        "notes",
+        "exchange",
+        "sec_type",
+        "currency",
+        "local_symbol",
+        "primary_exchange",
+        "trading_class",
+        "contract_fingerprint",
+        "position_side",
+        "position_opened_at",
+        "intent_id",
+        "order_spec_id",
+        "signal_node_id",
+        "ee_rule_id",
+        "intent_type",
+        "correlation_id",
+        "pricing_policy",
+        "is_deleted",
+    )
 
     def __init__(
         self,
@@ -209,6 +275,21 @@ class OrderRepository(BaseRepository):
     async def list(self, query: OrderQuery) -> List[OrderRecord]:
         where_sql, params = await self._build_filters(query)
         sql = "SELECT * FROM orders"
+        if where_sql:
+            sql += f" WHERE {where_sql}"
+        sql += f" {self._DEFAULT_SORT} LIMIT ? OFFSET ?"
+        params.append(query.normalized_limit())
+        params.append(max(query.offset, 0))
+        rows = await self.fetch_all(sql, params)
+        return [OrderRecord.from_row(row) for row in rows]
+
+    async def list_for_api(self, query: OrderQuery) -> List[OrderRecord]:
+        available = await self._get_available_columns()
+        selected_columns = [column for column in self._LIST_COLUMNS if column in available]
+        if not selected_columns:
+            return await self.list(query)
+        where_sql, params = await self._build_filters(query)
+        sql = f"SELECT {', '.join(selected_columns)} FROM orders"
         if where_sql:
             sql += f" WHERE {where_sql}"
         sql += f" {self._DEFAULT_SORT} LIMIT ? OFFSET ?"

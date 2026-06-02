@@ -754,6 +754,84 @@ const DEFAULT_SIMULATION_SPEC = {
   ]
 };
 
+const workflowRuntimeSymbols = (workflow?: StudioWorkflowDefinition | null): string[] => {
+  const symbols = [
+    workflow?.executionProfile?.symbol,
+    ...(workflow?.executionProfile?.subscriptionTargets ?? []).map((item) => item.symbol)
+  ]
+    .map((item) => String(item || '').trim().toUpperCase())
+    .filter(Boolean);
+  return Array.from(new Set(symbols));
+};
+
+const buildDefaultRiskSpecForWorkflow = (
+  workflow: StudioWorkflowDefinition,
+  mode: 'minimal_guardrails' | 'legacy_asset_default'
+): Record<string, unknown> => {
+  const symbols = workflowRuntimeSymbols(workflow);
+  return {
+    ...cloneJson(DEFAULT_RISK_SPEC),
+    riskSpecId: mode === 'legacy_asset_default'
+      ? `risk.${workflow.workflowId}.legacy_asset_default`
+      : `risk.${workflow.workflowId}.minimal_guardrails`,
+    mode: mode === 'legacy_asset_default' ? 'legacy_first' : 'strategy_first',
+    target: {
+      workflowId: workflow.workflowId,
+      strategyId: String(workflow.metadata?.strategyId ?? workflow.workflowId),
+      symbols,
+      assetClass: workflow.universeSpec?.instrumentType ?? workflow.metadata?.instrument ?? null
+    },
+    fallbackPolicy: {
+      ...DEFAULT_RISK_SPEC.fallbackPolicy,
+      whenStrategyRiskMissing: mode === 'legacy_asset_default' ? 'use_legacy_asset_risk' : 'reject_spec',
+      emitAuditEvent: true
+    }
+  };
+};
+
+const buildDefaultEeSpecForWorkflow = (
+  workflow: StudioWorkflowDefinition,
+  mode: 'layered_v2' | 'legacy_asset_default'
+): Record<string, unknown> => {
+  const symbols = workflowRuntimeSymbols(workflow);
+  if (mode === 'legacy_asset_default') {
+    return buildEeSpecFromTemplate({ templateId: 'ee_template.legacy_asset_compatibility' }, DEFAULT_EE_SPEC, workflow);
+  }
+  const nextSpec = cloneJson(DEFAULT_EE_SPEC);
+  const strategySpec = asRecord(nextSpec.strategyEESpec);
+  return {
+    ...nextSpec,
+    eeSpecId: `ee.${workflow.workflowId}.layered_v2`,
+    strategyEESpec: {
+      ...strategySpec,
+      target: {
+        ...asRecord(strategySpec.target),
+        workflowId: workflow.workflowId,
+        strategyId: String(workflow.metadata?.strategyId ?? workflow.workflowId),
+        symbols
+      },
+      runtime: {
+        ...asRecord(strategySpec.runtime),
+        timeframe: workflow.executionProfile?.timeframe || asRecord(strategySpec.runtime).timeframe || '5m'
+      }
+    }
+  };
+};
+
+const withRuntimeRuleDefaults = (
+  workflow: StudioWorkflowDefinition,
+  riskMode: 'minimal_guardrails' | 'legacy_asset_default',
+  eeMode: 'layered_v2' | 'legacy_asset_default'
+): StudioWorkflowDefinition => ({
+  ...workflow,
+  runtimeSpecs: {
+    ...(workflow.runtimeSpecs ?? {}),
+    riskSpec: buildDefaultRiskSpecForWorkflow(workflow, riskMode),
+    eeSpec: buildDefaultEeSpecForWorkflow(workflow, eeMode),
+    orderSpec: workflow.runtimeSpecs?.orderSpec ?? cloneJson(DEFAULT_ORDER_SPEC)
+  }
+});
+
 const readNodePositions = (workflow: StudioWorkflowDefinition | null): Record<string, NodePosition> => {
   if (!workflow || !workflow.layout || typeof workflow.layout !== 'object') {
     return {};
@@ -1074,6 +1152,13 @@ function StudioWorkbenchPage() {
   const [isWorkflowMetaEditing, setIsWorkflowMetaEditing] = useState(false);
   const [isRegistryCollapsed, setIsRegistryCollapsed] = useState(false);
   const [isNodeDetailCollapsed, setIsNodeDetailCollapsed] = useState(false);
+  const [isDesignerFullscreen, setIsDesignerFullscreen] = useState(false);
+  const [runtimeRulesFixModal, setRuntimeRulesFixModal] = useState<{
+    workflow: StudioWorkflowDefinition;
+    validation: StudioRiskEEValidateResponse;
+  } | null>(null);
+  const [runtimeRulesRiskChoice, setRuntimeRulesRiskChoice] = useState<'legacy_asset_default' | 'minimal_guardrails'>('legacy_asset_default');
+  const [runtimeRulesEeChoice, setRuntimeRulesEeChoice] = useState<'legacy_asset_default' | 'layered_v2'>('legacy_asset_default');
   const [edgeDraft, setEdgeDraft] = useState({
     fromNodeId: '',
     toNodeId: '',
@@ -1102,6 +1187,31 @@ function StudioWorkbenchPage() {
   const flowInstanceRef = useRef<ReactFlowInstance | null>(null);
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isDesignerFullscreen) {
+      return;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsDesignerFullscreen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.setTimeout(() => {
+      flowInstanceRef.current?.fitView({ padding: 0.12 });
+    }, 80);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDesignerFullscreen]);
 
   const selectedPreset = useMemo(
     () => presets.find((item) => item.presetId === selectedPresetId) ?? presets[0] ?? null,
@@ -2283,7 +2393,12 @@ function StudioWorkbenchPage() {
       const nextWorkflow = buildWorkflowWithRuntimeSubscriptions(workflowDraft);
       const runtimeValidation = await validateRuntimeRulesDraft(nextWorkflow);
       if (!runtimeValidation || !runtimeValidation.ok) {
-        setError('Risk / EE validation failed. Fix Runtime Rules before saving the workflow.');
+        if (runtimeValidation) {
+          setRuntimeRulesFixModal({ workflow: nextWorkflow, validation: runtimeValidation });
+          setRuntimeRulesRiskChoice('legacy_asset_default');
+          setRuntimeRulesEeChoice('legacy_asset_default');
+        }
+        setError('Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.');
         return;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
@@ -2295,6 +2410,39 @@ function StudioWorkbenchPage() {
       await refreshBase();
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow');
+    } finally {
+      setSavingWorkflow(false);
+    }
+  };
+
+  const handleApplyRuntimeRulesAndSave = async () => {
+    if (!runtimeRulesFixModal || !workflowDetail || !selectedWorkflowId) {
+      return;
+    }
+    setSavingWorkflow(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const nextWorkflow = buildWorkflowWithRuntimeSubscriptions(
+        withRuntimeRuleDefaults(runtimeRulesFixModal.workflow, runtimeRulesRiskChoice, runtimeRulesEeChoice)
+      );
+      const runtimeValidation = await validateRuntimeRulesDraft(nextWorkflow);
+      if (!runtimeValidation || !runtimeValidation.ok) {
+        setRuntimeRulesFixModal({ workflow: nextWorkflow, validation: runtimeValidation ?? runtimeRulesFixModal.validation });
+        setError('Selected Runtime Rules are still invalid. Review the Risk / EE issues before saving.');
+        return;
+      }
+      const response = await saveWorkflow(selectedWorkflowId, {
+        workflow: nextWorkflow,
+        sourceWorkspaceId: workflowDetail.sourceWorkspaceId
+      });
+      setRuntimeRulesFixModal(null);
+      setWorkflowDetail(response);
+      setWorkflowDraft(response.workflow);
+      setStatus('Workflow saved with explicit Runtime Rules.');
+      await refreshBase();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow with Runtime Rules');
     } finally {
       setSavingWorkflow(false);
     }
@@ -2932,7 +3080,7 @@ function StudioWorkbenchPage() {
             deleteWorkflowNode(node.id);
           }}
         >
-          Delete
+          X
         </button>
       </div>
       <span className={styles.flowNodeType}>{node.data.nodeType}</span>
@@ -3124,6 +3272,94 @@ function StudioWorkbenchPage() {
       </div>
     );
 
+  const runtimeRulesFixModalView = runtimeRulesFixModal ? (
+    <div className={styles.modalOverlay} role="presentation" onClick={() => setRuntimeRulesFixModal(null)}>
+      <div className={styles.modalCard} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+        <div className={styles.sectionHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Runtime Rules</div>
+            <h3 className={styles.sectionTitle}>Choose Risk / EE Defaults</h3>
+          </div>
+          <button type="button" className={styles.linkButton} onClick={() => setRuntimeRulesFixModal(null)}>
+            Close
+          </button>
+        </div>
+        <div className={styles.errorBanner}>
+          Risk / EE validation failed. Choose explicit defaults below, then apply and save the workflow.
+        </div>
+        {runtimeRulesFixModal.validation.issues.length ? (
+          <div className={styles.timelineList}>
+            {runtimeRulesFixModal.validation.issues.map((issue, index) => (
+              <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
+                <strong>{issue.severity}</strong>
+                <span>{issue.path}</span>
+                <span>{issue.message}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className={styles.runtimeChoiceGrid}>
+          <label className={styles.runtimeChoiceCard}>
+            <input
+              type="radio"
+              name="runtime-risk-choice"
+              checked={runtimeRulesRiskChoice === 'legacy_asset_default'}
+              onChange={() => setRuntimeRulesRiskChoice('legacy_asset_default')}
+            />
+            <span>
+              <strong>Legacy Asset Risk</strong>
+              <small>Use explicit `use_legacy_asset_risk` fallback with reviewable minimal guardrails.</small>
+            </span>
+          </label>
+          <label className={styles.runtimeChoiceCard}>
+            <input
+              type="radio"
+              name="runtime-risk-choice"
+              checked={runtimeRulesRiskChoice === 'minimal_guardrails'}
+              onChange={() => setRuntimeRulesRiskChoice('minimal_guardrails')}
+            />
+            <span>
+              <strong>Minimal V2 Guardrails</strong>
+              <small>Use strategy-first daily loss, order risk, position, and trade-count limits.</small>
+            </span>
+          </label>
+          <label className={styles.runtimeChoiceCard}>
+            <input
+              type="radio"
+              name="runtime-ee-choice"
+              checked={runtimeRulesEeChoice === 'legacy_asset_default'}
+              onChange={() => setRuntimeRulesEeChoice('legacy_asset_default')}
+            />
+            <span>
+              <strong>Legacy Asset EE</strong>
+              <small>Use explicit `use_legacy_asset_ee` fallback and preserve asset-level exit behavior.</small>
+            </span>
+          </label>
+          <label className={styles.runtimeChoiceCard}>
+            <input
+              type="radio"
+              name="runtime-ee-choice"
+              checked={runtimeRulesEeChoice === 'layered_v2'}
+              onChange={() => setRuntimeRulesEeChoice('layered_v2')}
+            />
+            <span>
+              <strong>Layered V2 EE</strong>
+              <small>Use hard stop, take-profit RR, and break-even rules on the workflow timeframe.</small>
+            </span>
+          </label>
+        </div>
+        <div className={styles.cardActions}>
+          <button type="button" className={styles.secondaryButton} onClick={() => setRuntimeRulesFixModal(null)} disabled={savingWorkflow}>
+            Cancel
+          </button>
+          <button type="button" className={styles.primaryButton} onClick={() => void handleApplyRuntimeRulesAndSave()} disabled={savingWorkflow}>
+            {savingWorkflow ? 'Saving...' : 'Apply & Save Workflow'}
+          </button>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   const specEditorModal =
     specEditorKind === null ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={closeSpecEditor}>
@@ -3292,7 +3528,8 @@ function StudioWorkbenchPage() {
                   }
                 >
                   <option value="strategy_position">Strategy position</option>
-                  <option value="symbol_position">Symbol position</option>
+                  <option value="strategy">Strategy</option>
+                  <option value="asset">Asset</option>
                 </select>
                 <input
                   className={styles.formInput}
@@ -3964,7 +4201,8 @@ function StudioWorkbenchPage() {
           styles.canvasLayout,
           isRegistryCollapsed && styles.canvasLayoutRegistryCollapsed,
           isNodeDetailCollapsed && styles.canvasLayoutDetailCollapsed,
-          isRegistryCollapsed && isNodeDetailCollapsed && styles.canvasLayoutBothCollapsed
+          isRegistryCollapsed && isNodeDetailCollapsed && styles.canvasLayoutBothCollapsed,
+          isDesignerFullscreen && styles.canvasLayoutFullscreen
         )}
       >
         <div className={clsx(styles.registryRail, isRegistryCollapsed && styles.sidePanelCollapsed)}>
@@ -4023,6 +4261,20 @@ function StudioWorkbenchPage() {
           onDragOver={(event) => event.preventDefault()}
           onDrop={handleFlowDrop}
         >
+          <button
+            type="button"
+            className={styles.canvasFullscreenButton}
+            onClick={() => {
+              setIsDesignerFullscreen((current) => !current);
+              window.setTimeout(() => {
+                flowInstanceRef.current?.fitView({ padding: 0.12 });
+              }, 80);
+            }}
+            aria-pressed={isDesignerFullscreen}
+            title={isDesignerFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          >
+            {isDesignerFullscreen ? '] [' : '[  ]'}
+          </button>
           <ReactFlow
             nodes={flowNodes.map((node) => ({
               ...node,
@@ -4588,6 +4840,7 @@ function StudioWorkbenchPage() {
       </div>
 
       {detailTab === 'designer' ? designerCanvas : null}
+      {runtimeRulesFixModalView}
       {specEditorModal}
       {detailTab === 'stage-jobs' ? (
         <div className={styles.stageGrid}>

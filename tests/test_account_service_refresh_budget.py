@@ -707,6 +707,49 @@ def test_market_data_subscription_retries_after_rejection() -> None:
     asyncio.run(_run())
 
 
+def test_subscribe_schedules_refresh_without_waiting_for_snapshot() -> None:
+    async def _run() -> None:
+        service = AccountDataService(AccountServiceSettings(), ib_client_factory=None)
+        refresh_started = asyncio.Event()
+        release_refresh = asyncio.Event()
+        published: list[tuple[AccountSnapshot, tuple[PositionSnapshot, ...]]] = []
+
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"NetLiquidation": 100000.0},
+            updated_at=datetime.now(timezone.utc),
+        )
+
+        async def _slow_refresh():
+            refresh_started.set()
+            await release_refresh.wait()
+            return account, tuple()
+
+        async def _capture_publish(
+            published_account: AccountSnapshot,
+            positions: tuple[PositionSnapshot, ...],
+        ) -> None:
+            published.append((published_account, positions))
+
+        service._refresh_with_timeout = _slow_refresh  # type: ignore[method-assign]
+        service._publish = _capture_publish  # type: ignore[method-assign]
+
+        result = await asyncio.wait_for(service.subscribe(client_id="client-1"), timeout=0.2)
+
+        assert result == {"status": "subscribed", "subscriptions": 1}
+        assert service._subscribe_refresh_task is not None
+        await asyncio.wait_for(refresh_started.wait(), timeout=0.2)
+        assert published == []
+
+        release_refresh.set()
+        await service._subscribe_refresh_task
+        assert len(published) == 1
+
+    asyncio.run(_run())
+
+
 def test_ticker_update_ignores_non_positive_mark_and_uses_last_price() -> None:
     async def _run() -> None:
         settings = AccountServiceSettings(

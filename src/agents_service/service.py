@@ -81,6 +81,9 @@ class AgentsService:
         self._ai_preset_generation_guide = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "presets" / "ai_preset_generation_guide.md"
         )
+        self._risk_ee_operation_guide = self._read_reference_doc(
+            self._repo_root / "docs" / "strategy_studio" / "risk_ee_v2_operation_guide.md"
+        )
         self._upgrade3_doc = self._read_reference_doc(
             self._repo_root / "docs" / "strategy_studio" / "strategy_studio_upgrade3.md"
         )
@@ -919,6 +922,13 @@ class AgentsService:
         validation = await self._validate_workflow_content(workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow revision validation failed: {validation.get('issues')}")
+        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, revised_workflow)
+        if not bool(runtime_validation.get("ok")):
+            raise RuntimeError(f"workflow revision Risk/EE validation failed: {runtime_validation.get('issues')}")
+        validation = {
+            **validation,
+            "riskEeValidation": runtime_validation,
+        }
         diff_summary = self._build_revision_diff_summary(current_workflow, revised_workflow)
         updated_session = self._session_store.get_session(session.session_id)
         updated_session = await self._save_artifact(
@@ -1339,9 +1349,12 @@ class AgentsService:
         variables: dict[str, Any] = {
             "preset_generation_hint": (
                 "请依据附件 `strategy_intent.json`、`preset_schema.md`、"
-                "`preset_authoring_guide.md`、`ai_preset_generation_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
+                "`preset_authoring_guide.md`、`ai_preset_generation_guide.md`、`risk_ee_v2_operation_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
                 "不要沿用任何 V1 workflow / V1 strategy 语义；"
                 "严格遵循 node_registry 里的 `outputContract` / `inputContracts` 约定来选择 edge 的 `fromPath`；"
+                "必须生成完整 runtimeSpecs.riskSpec / runtimeSpecs.eeSpec / runtimeSpecs.orderSpec；"
+                "riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing；"
+                "eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec，legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee；"
                 "不要复述历史对话，也不要把原始策略描述再次展开到正文中。"
             ),
             "files": [],
@@ -1377,6 +1390,14 @@ class AgentsService:
                 {
                     "name": "ai_preset_generation_guide.md",
                     "content": self._ai_preset_generation_guide,
+                    "mime_type": "text/markdown",
+                }
+            )
+        if self._risk_ee_operation_guide.strip():
+            files.append(
+                {
+                    "name": "risk_ee_v2_operation_guide.md",
+                    "content": self._risk_ee_operation_guide,
                     "mime_type": "text/markdown",
                 }
             )
@@ -1428,6 +1449,10 @@ class AgentsService:
             files.append({"name": "preset_schema.md", "content": self._preset_schema_doc, "mime_type": "text/markdown"})
         if self._preset_authoring_guide.strip():
             files.append({"name": "preset_authoring_guide.md", "content": self._preset_authoring_guide, "mime_type": "text/markdown"})
+        if self._ai_preset_generation_guide.strip():
+            files.append({"name": "ai_preset_generation_guide.md", "content": self._ai_preset_generation_guide, "mime_type": "text/markdown"})
+        if self._risk_ee_operation_guide.strip():
+            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
             files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
         return {
@@ -1438,6 +1463,8 @@ class AgentsService:
                 "这是对现有 SPEC V2 preset 的定向修改，不是从零生成。"
                 " 必须保留未被用户明确修改的结构与字段，不能切回 V1 语义。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
+                " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
+                " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
                 " 输出完整修订后的 preset JSON 对象。"
             ),
@@ -1467,6 +1494,14 @@ class AgentsService:
                 "mime_type": "application/json",
             }
         )
+        if self._preset_schema_doc.strip():
+            files.append({"name": "preset_schema.md", "content": self._preset_schema_doc, "mime_type": "text/markdown"})
+        if self._preset_authoring_guide.strip():
+            files.append({"name": "preset_authoring_guide.md", "content": self._preset_authoring_guide, "mime_type": "text/markdown"})
+        if self._ai_preset_generation_guide.strip():
+            files.append({"name": "ai_preset_generation_guide.md", "content": self._ai_preset_generation_guide, "mime_type": "text/markdown"})
+        if self._risk_ee_operation_guide.strip():
+            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
             files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
         return {
@@ -1478,6 +1513,8 @@ class AgentsService:
                 " 必须尽量保留现有节点、边、runtime specs、simulation specs 和 metadata，"
                 " 只实现用户明确要求的变更，并保持可通过 Strategy Studio validate。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
+                " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
+                " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
@@ -2062,6 +2099,18 @@ class AgentsService:
                 actions=self._build_contextual_actions(session),
                 state="awaiting_manual_workflow_revision",
             )
+        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, workflow_content)
+        if not bool(runtime_validation.get("ok")):
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Workflow` Risk/EE 校验失败：{runtime_validation.get('issues')}。请补齐 runtimeSpecs.riskSpec / runtimeSpecs.eeSpec 后重新发送完整 JSON。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_revision",
+            )
+        validation = {
+            **validation,
+            "riskEeValidation": runtime_validation,
+        }
         try:
             current_detail = await self._fetch_workflow_detail(workflow_id)
             current_workflow = current_detail.get("workflow")
@@ -2345,6 +2394,17 @@ class AgentsService:
             "POST",
             f"/strategy-studio/workflows/{workflow_id}/validate",
             json_payload={"workflow": workflow},
+        )
+
+    async def _validate_workflow_risk_ee(
+        self,
+        workflow_id: str,
+        workflow: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        return await self._strategy_studio_request(
+            "POST",
+            "/strategy-studio/specs/validate-risk-ee",
+            json_payload={"workflowId": workflow_id, "workflow": workflow},
         )
 
     async def _save_workflow_content(

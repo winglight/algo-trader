@@ -566,12 +566,56 @@
   grid-template-columns: 56px minmax(0, 1fr) 56px;
 }
 
+.canvasLayoutFullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  grid-template-columns: 320px minmax(0, 1fr) 360px;
+  gap: 16px;
+  height: 100vh;
+  margin: 0;
+  padding: 16px;
+  background: #f7fbff;
+  box-shadow: 0 0 0 1px rgba(208, 222, 236, 0.92);
+}
+
+.canvasLayoutFullscreen.canvasLayoutRegistryCollapsed {
+  grid-template-columns: 56px minmax(0, 1fr) 360px;
+}
+
+.canvasLayoutFullscreen.canvasLayoutDetailCollapsed {
+  grid-template-columns: 320px minmax(0, 1fr) 56px;
+}
+
+.canvasLayoutFullscreen.canvasLayoutBothCollapsed {
+  grid-template-columns: 56px minmax(0, 1fr) 56px;
+}
+
 .registryRail,
 .nodeDetailPanel {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+
+.canvasLayoutFullscreen .registryRail,
+.canvasLayoutFullscreen .nodeDetailPanel {
+  min-height: 0;
+  padding: 16px;
+  border-radius: 18px;
+  border: 1px solid rgba(208, 222, 236, 0.92);
+  background: rgba(255, 255, 255, 0.92);
+  overflow: auto;
+}
+
+.canvasLayoutFullscreen .sidePanelCollapsed {
+  padding: 12px 0;
+}
+
+.canvasLayoutFullscreen .registryList {
+  min-height: 0;
+  overflow: auto;
 }
 
 .sidePanelCollapsed {
@@ -636,6 +680,33 @@
   overflow: hidden;
 }
 
+.canvasLayoutFullscreen .workflowCanvas {
+  height: 100%;
+  min-height: 0;
+  border-radius: 18px;
+}
+
+.canvasFullscreenButton {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 12;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  background: rgba(255, 255, 255, 0.94);
+  color: #1d4ed8;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.12);
+}
+
+.canvasFullscreenButton:hover {
+  background: #eff6ff;
+}
+
 .reactFlowPane :global(.react-flow__attribution) {
   display: none;
 }
@@ -675,10 +746,26 @@
 }
 
 .flowNodeDelete {
-  border: 0;
-  background: transparent;
-  color: #ef4444;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: rgba(71, 85, 105, 0.72);
   cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0;
+}
+
+.flowNodeDelete:hover {
+  border-color: rgba(248, 113, 113, 0.38);
+  background: #ffffff;
+  color: #dc2626;
 }
 
 .canvasHint {
@@ -1005,6 +1092,39 @@
 
 .workflowSourceModalCard {
   width: min(980px, 100%);
+}
+
+.runtimeChoiceGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.runtimeChoiceCard {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  align-items: flex-start;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid rgba(208, 222, 236, 0.92);
+  background: rgba(248, 250, 252, 0.92);
+  cursor: pointer;
+}
+
+.runtimeChoiceCard input {
+  margin-top: 3px;
+}
+
+.runtimeChoiceCard strong,
+.runtimeChoiceCard small {
+  display: block;
+}
+
+.runtimeChoiceCard small {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  line-height: 1.45;
 }
 
 .workflowVersionsModalCard {

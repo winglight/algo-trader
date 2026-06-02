@@ -23,6 +23,8 @@
 - Every preset must declare a recommended risk mode in `workflow.runtimeSpecs.riskSpec`.
 - Every preset must declare an EE template or strategy-level EE in `workflow.runtimeSpecs.eeSpec`.
 - `riskSpec.schemaVersion` must be `risk.v2`; `eeSpec.schemaVersion` must be `ee.v2`.
+- `riskSpec.fallbackPolicy.whenStrategyRiskMissing` must be present. Choose `reject_spec` for explicit V2 guardrails, or `use_legacy_asset_risk` only when legacy asset risk is the reviewed default.
+- `eeSpec` must include `strategyEESpec`, or include `legacyAssetEESpec` with `fallbackPolicy.whenStrategyEEMissing: use_legacy_asset_ee`.
 - `workflow.runtimeSpecs.orderSpec` must be present and must not enable live orders by default.
 - Multi-timeframe EE rules, especially ATR rules, must use a timeframe that is directly subscribed by the workflow.
 - Legacy asset EE compatibility is allowed only with explicit fallback policy and a clear description in the preset.
@@ -36,6 +38,7 @@
 - `subscriptionTargets` and source nodes stay aligned.
 - `runtimeSpecs.riskSpec` is not empty and has explicit fallback behavior.
 - `runtimeSpecs.eeSpec` is not empty unless explicit legacy asset EE fallback is declared.
+- Agent-created and agent-revised workflows include Risk/EE specs in the JSON itself; reviewers should not rely on save-time repair to create these sections.
 - Profit-layer EE rules are monotonic and only tighten risk.
 - `runtimeSpecs.orderSpec` disables live orders unless a human-reviewed deployment later overrides it.
 - Bars edges use `$.data.bars`; snapshot/content source edges use `$.data`; decision/trade-signal style edges prefer `$`.

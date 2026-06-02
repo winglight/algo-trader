@@ -217,6 +217,7 @@ class StrategyEERuntimeSpec(BaseModel):
 class StrategyEESpec(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
+    template_id: str | None = Field(default=None, alias="templateId")
     scope: Literal["strategy_position", "asset", "strategy"] = "strategy_position"
     target: dict[str, Any] = Field(default_factory=dict)
     runtime: StrategyEERuntimeSpec = Field(default_factory=StrategyEERuntimeSpec)
