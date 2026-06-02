@@ -365,7 +365,12 @@ def _build_order_from_position(
     return payload
 
 
-@router.get("", response_model=OrderListResponse, summary="List orders")
+@router.get(
+    "",
+    response_model=OrderListResponse,
+    response_model_exclude_none=True,
+    summary="List orders",
+)
 async def list_orders(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),

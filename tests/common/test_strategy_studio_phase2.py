@@ -131,3 +131,20 @@ def test_phase2_validate_and_preview_effective_runtime(tmp_path) -> None:
     assert preview.risk_management_spec["schemaVersion"] == "risk.v2"
     assert preview.exit_engine_spec is not None
     assert preview.exit_engine_spec["schemaVersion"] == "ee.v2"
+
+
+def test_phase2_validate_accepts_frontend_ee_template_id(tmp_path) -> None:
+    service = _service(tmp_path)
+    migrated, _, _, _ = service._migrate_workflow_runtime_specs(_legacy_workflow())
+    ee_spec = dict(migrated.runtime_specs.ee_spec)
+    strategy_ee = dict(ee_spec["strategyEESpec"])
+    strategy_ee["templateId"] = "ee_template.intraday_trend_atr_trailing"
+    ee_spec["strategyEESpec"] = strategy_ee
+    migrated.runtime_specs.ee_spec = ee_spec
+
+    validation = service.validate_risk_ee_spec(StrategyStudioRiskEEValidateRequest(workflow=migrated))
+    preview = service.preview_effective_runtime(StrategyStudioEffectiveRuntimePreviewRequest(workflow=migrated))
+
+    assert validation.ok is True
+    assert preview.exit_engine_spec is not None
+    assert preview.exit_engine_spec["strategyEESpec"]["templateId"] == "ee_template.intraday_trend_atr_trailing"

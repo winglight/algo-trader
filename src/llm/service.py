@@ -1061,12 +1061,13 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "9. executionProfile.subscriptionTargets 要与 source 节点匹配，并与 dataSubscriptionSpec 保持一致\n"
                 "10. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec；simulationSpec 必须预留\n"
                 "11. riskSpec.schemaVersion 必须是 risk.v2，eeSpec.schemaVersion 必须是 ee.v2\n"
-                "12. 不得依赖本地 Risk、Simulation 或 Exit Engine API 来补全 SPEC\n"
-                "13. 如使用 legacy asset EE compatibility，必须显式设置 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee 并说明原因\n"
-                "14. Profit-layer exit rules 只能收紧风险，不得放宽已有 stop；ATR/timeframe 必须匹配真实订阅\n"
-                "15. 输出必须包含 validation notes / migration diff 字段，说明 risk/EE/order 是否完整\n"
-                "16. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
-                "17. `preset` 字段必须是完整、可解析的 JSON 对象\n"
+                "12. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；没有策略级风控时只能显式使用 use_legacy_asset_risk 或生成 minimal guardrails\n"
+                "13. eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec；缺少策略级 EE 时必须设置 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee\n"
+                "14. 不得依赖本地 Risk、Simulation 或 Exit Engine API 来补全 SPEC\n"
+                "15. Profit-layer exit rules 只能收紧风险，不得放宽已有 stop；ATR/timeframe 必须匹配真实订阅\n"
+                "16. 输出必须包含 validation notes / migration diff 字段，说明 risk/EE/order 是否完整\n"
+                "17. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
+                "18. `preset` 字段必须是完整、可解析的 JSON 对象\n"
             ),
             output_schema_hint='{"preset":{"id":"","version":"1.0.0","name":"","workflow":{}},"summary":"<string>"}',
             enabled=True,
@@ -1095,10 +1096,11 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "3. workflow 只能使用 node_registry 中存在的 nodeType。\n"
                 "4. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
                 "5. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2。\n"
-                "6. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
-                "7. symbol/timeframe 变化时必须同步调整 risk/EE 参数，并输出 migrationDiff。\n"
-                "8. 默认不要引入 live 高风险配置。\n"
-                "9. 必须保持结果可通过 Strategy Studio preset validate。\n"
+                "6. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
+                "7. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
+                "8. symbol/timeframe 变化时必须同步调整 risk/EE 参数，并输出 migrationDiff。\n"
+                "9. 默认不要引入 live 高风险配置。\n"
+                "10. 必须保持结果可通过 Strategy Studio preset validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"preset":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
             enabled=True,
@@ -1128,10 +1130,11 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "4. workflow 只能使用 node_registry 中存在的 nodeType。\n"
                 "5. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
                 "6. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2。\n"
-                "7. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
-                "8. symbol/timeframe 变化时必须同步调整 risk/EE 参数，并输出 migrationDiff。\n"
-                "9. 默认不要引入 live 高风险配置。\n"
-                "10. 必须保持结果可通过 Strategy Studio workflow validate。\n"
+                "7. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
+                "8. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
+                "9. symbol/timeframe 变化时必须同步调整 risk/EE 参数，并输出 migrationDiff。\n"
+                "10. 默认不要引入 live 高风险配置。\n"
+                "11. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
             enabled=True,

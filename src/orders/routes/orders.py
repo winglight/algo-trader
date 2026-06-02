@@ -176,6 +176,88 @@ def _record_payload(record: OrderRecord) -> dict[str, Any]:
     return payload
 
 
+def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
+    payload = _record_payload(record)
+    list_payload = {
+        key: payload.get(key)
+        for key in (
+            "id",
+            "command_id",
+            "order_id",
+            "client_order_id",
+            "ib_order_id",
+            "ib_perm_id",
+            "parent_order_id",
+            "account",
+            "symbol",
+            "side",
+            "status",
+            "quantity",
+            "filled_quantity",
+            "remaining_quantity",
+            "order_type",
+            "price",
+            "limit_price",
+            "stop_price",
+            "avg_fill_price",
+            "fill_price",
+            "commission",
+            "pnl",
+            "realized_pnl",
+            "unrealized_pnl",
+            "pnl_estimated",
+            "rejection_reason",
+            "created_at",
+            "updated_at",
+            "executed_at",
+            "order_timestamp",
+            "order_source",
+            "source",
+            "strategy",
+            "strategy_name",
+            "rule_id",
+            "display_source_label",
+            "display_action_label",
+            "decision_trace_id",
+            "sim_run_id",
+            "exec_plan_id",
+            "workflow_id",
+            "spec_hash",
+            "package_id",
+            "package_version_id",
+            "deployment_id",
+            "position_group_id",
+            "execution_kind",
+            "intent_id",
+            "exit_id",
+            "metrics_owner_id",
+            "notes",
+            "exchange",
+            "sec_type",
+            "currency",
+            "local_symbol",
+            "primary_exchange",
+            "trading_class",
+            "contract_fingerprint",
+            "position_side",
+            "position_opened_at",
+        )
+        if payload.get(key) is not None
+    }
+    notes = list_payload.get("notes")
+    if isinstance(notes, str):
+        note_parts = [
+            part.strip()
+            for part in notes.split("|")
+            if part.strip() and not part.strip().startswith("exit_config:")
+        ]
+        compact_notes = " | ".join(note_parts) if note_parts else notes
+        if len(compact_notes) > 240:
+            compact_notes = f"{compact_notes[:237].rstrip()}..."
+        list_payload["notes"] = compact_notes
+    return list_payload
+
+
 def _execution_status_for_order(status_value: OrderStatus | None) -> str:
     if status_value in {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT, OrderStatus.PRESUBMITTED}:
         return "submitted"
@@ -981,10 +1063,11 @@ async def list_orders(
         limit=page_size,
         offset=(page - 1) * page_size,
     )
-    records = await repository.list(query)
+    list_for_api = getattr(repository, "list_for_api", None)
+    records = await list_for_api(query) if callable(list_for_api) else await repository.list(query)
     total = await repository.count(query)
     return {
-        "items": [_record_payload(record) for record in records],
+        "items": [_record_list_payload(record) for record in records],
         "total": total,
         "page": page,
         "page_size": page_size,
