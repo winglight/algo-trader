@@ -57,6 +57,7 @@ from .schemas import (
     StrategyStudioCompatibilityCheckResponse,
     StrategyStudioRuntimeSummaryResponse,
     StrategyStudioRuntimeProfileListResponse,
+    StrategyStudioWorkflowMetadataUpdateRequest,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
     StrategyStudioWorkflowValidateResponse,
@@ -310,6 +311,26 @@ async def get_workflow_binding(
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
         return _get_service(request).get_workflow_binding(workflow_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
+
+
+@router.put(
+    "/strategy-studio/workflows/{workflow_id}/metadata",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def update_workflow_metadata(
+    workflow_id: str,
+    request: Request,
+    payload: StrategyStudioWorkflowMetadataUpdateRequest,
+) -> StrategyStudioWorkflowDetailResponse:
+    workflow = payload.workflow.model_copy(deep=True)
+    workflow.workflow_id = workflow_id
+    try:
+        return await _get_service(request).update_workflow_metadata(
+            workflow,
+            source_workspace_id=payload.source_workspace_id,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 

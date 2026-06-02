@@ -71,6 +71,7 @@ import {
   resolveWorkflowBindings,
   runWorkflowAsync,
   saveWorkflow,
+  saveWorkflowMetadata,
   syncWorkflowToPreset,
   startStageJob,
   updatePreset,
@@ -213,6 +214,24 @@ const formatJson = (value: unknown): string => JSON.stringify(value ?? {}, null,
 const cloneJson = <T,>(value: T): T => JSON.parse(JSON.stringify(value ?? null)) as T;
 const formatYaml = (value: unknown): string => dumpYaml(value ?? {}, { noRefs: true, lineWidth: 120 });
 
+const workflowDesignerSignature = (
+  workflow: StudioWorkflowDefinition,
+  derivedSubscriptions: StudioSubscriptionTargetDefinition[]
+): string =>
+  JSON.stringify({
+    nodes: workflow.nodes,
+    edges: workflow.edges,
+    outputNodeId: workflow.outputNodeId ?? null,
+    layout: workflow.layout ?? {},
+    uiLayout: workflow.uiLayout ?? {},
+    settings: workflow.settings ?? {},
+    runtimeSpecs: workflow.runtimeSpecs ?? {},
+    simulationSpec: workflow.simulationSpec ?? {},
+    dataSubscriptionSpec: {
+      subscriptions: derivedSubscriptions
+    }
+  });
+
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
@@ -223,6 +242,25 @@ const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit'
   const strategySpec = asRecord(spec.strategyEESpec);
   const layers = asRecord(strategySpec.layers);
   return asArray(layers[layer]).find((rule) => rule.ruleId === ruleId) ?? null;
+};
+
+const runtimeLayerCount = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state'): number =>
+  asArray(asRecord(asRecord(spec.strategyEESpec).layers)[layer]).length;
+
+const hasStrategyEeRules = (spec: Record<string, unknown>): boolean =>
+  runtimeLayerCount(spec, 'risk') + runtimeLayerCount(spec, 'profit') + runtimeLayerCount(spec, 'state') > 0;
+
+const hasLegacyEeSpec = (spec: Record<string, unknown>): boolean =>
+  Object.keys(asRecord(spec.legacyAssetEESpec)).length > 0;
+
+const eeRuntimeModeLabel = (spec: Record<string, unknown>): string => {
+  if (hasStrategyEeRules(spec)) {
+    return 'strategy rules enabled';
+  }
+  if (hasLegacyEeSpec(spec)) {
+    return 'legacy asset fallback';
+  }
+  return 'not configured';
 };
 
 const updateRuntimeRuleParams = (
@@ -1147,9 +1185,11 @@ function StudioWorkbenchPage() {
   const [workflowVersions, setWorkflowVersions] = useState<StudioWorkflowVersionListResponse | null>(null);
   const [loadingWorkflowVersions, setLoadingWorkflowVersions] = useState(false);
   const [loadingWorkflowVersionNumber, setLoadingWorkflowVersionNumber] = useState<number | null>(null);
+  const [workflowDesignerBaseline, setWorkflowDesignerBaseline] = useState<string | null>(null);
   const [isPrimaryRailCollapsed, setIsPrimaryRailCollapsed] = useState(false);
   const [isCreateWorkflowOpen, setIsCreateWorkflowOpen] = useState(false);
-  const [isWorkflowMetaEditing, setIsWorkflowMetaEditing] = useState(false);
+  const [isWorkflowMetadataModalOpen, setIsWorkflowMetadataModalOpen] = useState(false);
+  const [workflowMetadataDraft, setWorkflowMetadataDraft] = useState<StudioWorkflowDefinition | null>(null);
   const [isRegistryCollapsed, setIsRegistryCollapsed] = useState(false);
   const [isNodeDetailCollapsed, setIsNodeDetailCollapsed] = useState(false);
   const [isDesignerFullscreen, setIsDesignerFullscreen] = useState(false);
@@ -1306,6 +1346,15 @@ function StudioWorkbenchPage() {
   );
   const flowEdges = useMemo(() => buildFlowEdges(workflowDraft), [workflowDraft]);
   const derivedSubscriptions = useMemo(() => deriveWorkflowSubscriptions(workflowDraft), [workflowDraft]);
+  const currentWorkflowDesignerSignature = useMemo(
+    () => (workflowDraft ? workflowDesignerSignature(workflowDraft, derivedSubscriptions) : null),
+    [derivedSubscriptions, workflowDraft]
+  );
+  const isWorkflowDesignerDirty =
+    !!workflowDraft &&
+    workflowDesignerBaseline !== null &&
+    currentWorkflowDesignerSignature !== null &&
+    currentWorkflowDesignerSignature !== workflowDesignerBaseline;
   const defaultPackageKey = useMemo(
     () =>
       releasePackages.find(
@@ -1365,9 +1414,15 @@ function StudioWorkbenchPage() {
     setSpecEditorRawText(specEditorFormat === 'yaml' ? formatYaml(specEditorDraft) : formatJson(specEditorDraft));
   }, [specEditorDraft, specEditorFormat, specEditorKind, specEditorRawError]);
 
-  const handleSelectWorkflow = useCallback((workflowId: string) => {
-    setSelectedWorkflowId((current) => (current === workflowId ? current : workflowId));
-  }, []);
+  const handleSelectWorkflow = useCallback(
+    (workflowId: string) => {
+      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty && !window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
+        return;
+      }
+      setSelectedWorkflowId((current) => (current === workflowId ? current : workflowId));
+    },
+    [isWorkflowDesignerDirty, selectedWorkflowId]
+  );
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
     const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
@@ -1473,6 +1528,7 @@ function StudioWorkbenchPage() {
       if (!selectedWorkflowId) {
         setWorkflowDetail(null);
         setWorkflowDraft(null);
+        setWorkflowDesignerBaseline(null);
         setSelectedEditorNodeId(null);
         setWorkflowVersions(null);
         setSpecSummary(null);
@@ -1502,6 +1558,7 @@ function StudioWorkbenchPage() {
         }
         setWorkflowDetail(response);
         setWorkflowDraft(response.workflow);
+        setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
         setSpecSummary(specResponse);
         setDeployments(deploymentResponse.items);
         setRuntimeSummary(runtimeResponse);
@@ -2047,6 +2104,57 @@ function StudioWorkbenchPage() {
     []
   );
 
+  useEffect(() => {
+    if (!isWorkflowDesignerDirty) {
+      return;
+    }
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isWorkflowDesignerDirty]);
+
+  const confirmDiscardWorkflowDesignerChanges = useCallback((): boolean => {
+    if (!isWorkflowDesignerDirty) {
+      return true;
+    }
+    return window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?');
+  }, [isWorkflowDesignerDirty]);
+
+  const switchDetailTab = useCallback(
+    (nextTab: WorkflowDetailTab) => {
+      if (nextTab !== 'designer' && !confirmDiscardWorkflowDesignerChanges()) {
+        return;
+      }
+      setDetailTab(nextTab);
+    },
+    [confirmDiscardWorkflowDesignerChanges]
+  );
+
+  const switchActiveView = useCallback(
+    (nextView: StudioView) => {
+      if (nextView !== activeView && !confirmDiscardWorkflowDesignerChanges()) {
+        return;
+      }
+      startTransition(() => {
+        dispatch(setActiveView(nextView));
+      });
+    },
+    [activeView, confirmDiscardWorkflowDesignerChanges, dispatch]
+  );
+
+  const selectWorkflow = useCallback(
+    (workflowId: string) => {
+      if (workflowId !== selectedWorkflowId && !confirmDiscardWorkflowDesignerChanges()) {
+        return;
+      }
+      setSelectedWorkflowId(workflowId);
+    },
+    [confirmDiscardWorkflowDesignerChanges, selectedWorkflowId]
+  );
+
   const persistNodePositions = useCallback(
     (positionUpdates: Array<{ nodeId: string; position: NodePosition }>) => {
       if (!positionUpdates.length) {
@@ -2365,12 +2473,20 @@ function StudioWorkbenchPage() {
       setEffectiveRuntimePreview(null);
       try {
         const payloadWorkflow = buildWorkflowWithRuntimeSubscriptions(workflow);
-        const [validation, preview] = await Promise.all([
-          validateRiskEeSpec({ workflow: payloadWorkflow, workflowId: workflow.workflowId }),
-          previewEffectiveRuntime({ workflow: payloadWorkflow, workflowId: workflow.workflowId })
-        ]);
+        const validation = await validateRiskEeSpec({ workflow: payloadWorkflow, workflowId: workflow.workflowId });
         setRiskEeValidation(validation);
-        setEffectiveRuntimePreview(preview);
+        if (validation.ok) {
+          setError(null);
+        }
+        try {
+          const preview = await previewEffectiveRuntime({ workflow: payloadWorkflow, workflowId: workflow.workflowId });
+          setEffectiveRuntimePreview(preview);
+        } catch (previewError) {
+          setEffectiveRuntimePreview(null);
+          if (!validation.ok) {
+            setError(previewError instanceof Error ? previewError.message : 'Failed to preview effective Runtime Rules');
+          }
+        }
         return validation;
       } catch (validationError) {
         setError(validationError instanceof Error ? validationError.message : 'Failed to validate Risk / EE specs');
@@ -2382,9 +2498,9 @@ function StudioWorkbenchPage() {
     [buildWorkflowWithRuntimeSubscriptions]
   );
 
-  const handleSaveWorkflow = async () => {
+  const handleSaveWorkflow = async (): Promise<boolean> => {
     if (!workflowDraft || !workflowDetail || !selectedWorkflowId) {
-      return;
+      return false;
     }
     setSavingWorkflow(true);
     setError(null);
@@ -2399,7 +2515,7 @@ function StudioWorkbenchPage() {
           setRuntimeRulesEeChoice('legacy_asset_default');
         }
         setError('Risk / EE validation failed. Choose explicit Runtime Rules before saving the workflow.');
-        return;
+        return false;
       }
       const response = await saveWorkflow(selectedWorkflowId, {
         workflow: nextWorkflow,
@@ -2407,13 +2523,66 @@ function StudioWorkbenchPage() {
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
+      setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
       await refreshBase();
+      return true;
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow');
+      return false;
     } finally {
       setSavingWorkflow(false);
     }
   };
+
+  const handleSaveWorkflowMetadata = async (): Promise<boolean> => {
+    if (!workflowMetadataDraft || !workflowDetail || !selectedWorkflowId) {
+      return false;
+    }
+    setSavingWorkflow(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const response = await saveWorkflowMetadata(selectedWorkflowId, {
+        workflow: workflowMetadataDraft,
+        sourceWorkspaceId: workflowDetail.sourceWorkspaceId
+      });
+      setWorkflowDetail(response);
+      setWorkflowDraft(response.workflow);
+      setWorkflowMetadataDraft(null);
+      setIsWorkflowMetadataModalOpen(false);
+      setStatus('Workflow details saved.');
+      await refreshBase();
+      return true;
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow details');
+      return false;
+    } finally {
+      setSavingWorkflow(false);
+    }
+  };
+
+  const openWorkflowMetadataModal = () => {
+    if (!workflowDraft) {
+      return;
+    }
+    setWorkflowMetadataDraft(cloneJson(workflowDraft));
+    setIsWorkflowMetadataModalOpen(true);
+  };
+
+  const closeWorkflowMetadataModal = () => {
+    if (savingWorkflow) {
+      return;
+    }
+    setWorkflowMetadataDraft(null);
+    setIsWorkflowMetadataModalOpen(false);
+  };
+
+  const updateWorkflowMetadataDraft = useCallback(
+    (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
+      setWorkflowMetadataDraft((current) => (current ? updater(current) : current));
+    },
+    []
+  );
 
   const handleApplyRuntimeRulesAndSave = async () => {
     if (!runtimeRulesFixModal || !workflowDetail || !selectedWorkflowId) {
@@ -2439,6 +2608,7 @@ function StudioWorkbenchPage() {
       setRuntimeRulesFixModal(null);
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
+      setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
       setStatus('Workflow saved with explicit Runtime Rules.');
       await refreshBase();
     } catch (saveError) {
@@ -2655,7 +2825,7 @@ function StudioWorkbenchPage() {
         variables: {}
       });
       setNodeDebugResult(response);
-      setDetailTab('runs');
+      switchDetailTab('runs');
     } catch (debugError) {
       setError(debugError instanceof Error ? debugError.message : 'Failed to debug node');
     } finally {
@@ -2677,7 +2847,7 @@ function StudioWorkbenchPage() {
       });
       setWorkflowRun(response.run);
       setWorkflowRuns((current) => [response.run, ...current.filter((item) => item.runId !== response.run.runId)]);
-      setDetailTab('runs');
+      switchDetailTab('runs');
     } catch (runError) {
       setError(runError instanceof Error ? runError.message : 'Failed to queue workflow run');
     } finally {
@@ -2691,9 +2861,7 @@ function StudioWorkbenchPage() {
     }
     setBacktestWorkflowId(selectedWorkflowId);
     setBacktestCreateNonce((current) => current + 1);
-    startTransition(() => {
-      dispatch(setActiveView('backtests'));
-    });
+    switchActiveView('backtests');
   };
 
   const handleCheckCompatibility = async (): Promise<StudioCompatibilityCheckResponse | null> => {
@@ -3113,8 +3281,9 @@ function StudioWorkbenchPage() {
       summary: [
         `Schema: ${summarizeValue(currentEeSpec.schemaVersion)}`,
         `Mode: ${summarizeValue(currentEeSpec.mode)}`,
-        `Strategy EE: ${asRecord(currentEeSpec.strategyEESpec).scope ? 'enabled' : 'disabled'}`,
-        `Layers: ${asArray(asRecord(asRecord(currentEeSpec.strategyEESpec).layers).risk).length} risk / ${asArray(asRecord(asRecord(currentEeSpec.strategyEESpec).layers).profit).length} profit / ${asArray(asRecord(asRecord(currentEeSpec.strategyEESpec).layers).state).length} state`,
+        `EE source: ${eeRuntimeModeLabel(currentEeSpec)}`,
+        `Layers: ${runtimeLayerCount(currentEeSpec, 'risk')} risk / ${runtimeLayerCount(currentEeSpec, 'profit')} profit / ${runtimeLayerCount(currentEeSpec, 'state')} state`,
+        `Legacy fallback: ${hasLegacyEeSpec(currentEeSpec) ? 'enabled' : 'disabled'}`,
         `Template: ${summarizeValue(asRecord(currentEeSpec.strategyEESpec).templateId)}`,
         `Templates: ${eeTemplates.length}`
       ]
@@ -3266,6 +3435,134 @@ function StudioWorkbenchPage() {
             </button>
             <button type="button" className={styles.primaryButton} onClick={handleDeploy} disabled={deploying}>
               {deploying ? 'Publishing...' : 'Publish SPEC'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
+  const workflowMetadataModal =
+    !isWorkflowMetadataModalOpen || !workflowMetadataDraft ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={closeWorkflowMetadataModal}>
+        <div className={styles.modalCard} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Workflow Detail</div>
+              <h3 className={styles.sectionTitle}>Edit Basic Information</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closeWorkflowMetadataModal} disabled={savingWorkflow}>
+              Close
+            </button>
+          </div>
+          <div className={styles.formGrid}>
+            <input className={styles.formInput} value={workflowMetadataDraft.name ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, name: event.target.value }))} placeholder="Workflow name" />
+            <input className={styles.formInput} value={workflowMetadataDraft.description ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, description: event.target.value }))} placeholder="Workflow description" />
+            <input className={styles.formInput} value={workflowMetadataDraft.category ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, category: event.target.value }))} placeholder="Category" />
+            <input
+              className={styles.formInput}
+              value={(workflowMetadataDraft.tags ?? []).join(', ')}
+              onChange={(event) =>
+                updateWorkflowMetadataDraft((current) => ({
+                  ...current,
+                  tags: event.target.value.split(',').map((item) => item.trim()).filter(Boolean)
+                }))
+              }
+              placeholder="Tags"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowMetadataDraft.executionProfile.symbol ?? ''}
+              onChange={(event) =>
+                updateWorkflowMetadataDraft((current) => ({
+                  ...current,
+                  executionProfile: { ...current.executionProfile, symbol: event.target.value },
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    symbols: event.target.value.trim() ? [event.target.value.trim().toUpperCase()] : []
+                  }
+                }))
+              }
+              placeholder="Primary symbol"
+            />
+            <input
+              className={styles.formInput}
+              value={workflowMetadataDraft.executionProfile.timeframe ?? ''}
+              onChange={(event) =>
+                updateWorkflowMetadataDraft((current) => ({
+                  ...current,
+                  executionProfile: { ...current.executionProfile, timeframe: event.target.value },
+                  universeSpec: { ...(current.universeSpec ?? { symbols: [] }), primaryTimeframe: event.target.value }
+                }))
+              }
+              placeholder="Timeframe"
+            />
+            <input className={styles.formInput} value={workflowMetadataDraft.executionProfile.duration ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, executionProfile: { ...current.executionProfile, duration: event.target.value } }))} placeholder="Duration" />
+            <select
+              className={styles.formInput}
+              value={workflowMetadataDraft.workflowConfig?.runtimeMode ?? workflowMetadataDraft.executionProfile.mode ?? 'research'}
+              onChange={(event) =>
+                updateWorkflowMetadataDraft((current) => ({
+                  ...current,
+                  executionProfile: { ...current.executionProfile, mode: event.target.value as StudioWorkflowDefinition['executionProfile']['mode'] },
+                  workflowConfig: {
+                    ...(current.workflowConfig ?? {}),
+                    runtimeMode: event.target.value as StudioWorkflowDefinition['executionProfile']['mode'],
+                    liveTradingEnabled: event.target.value === 'live'
+                  }
+                }))
+              }
+            >
+              {['research', 'backtest', 'paper', 'live', 'replay'].map((item) => (
+                <option key={item} value={item}>{item}</option>
+              ))}
+            </select>
+            <input className={styles.formInput} value={workflowMetadataDraft.workflowConfig?.assetFamily ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, workflowConfig: { ...(current.workflowConfig ?? {}), assetFamily: event.target.value } }))} placeholder="Asset family" />
+            <input
+              className={styles.formInput}
+              value={workflowMetadataDraft.workflowConfig?.timezone ?? workflowMetadataDraft.executionProfile.timezone ?? ''}
+              onChange={(event) =>
+                updateWorkflowMetadataDraft((current) => ({
+                  ...current,
+                  executionProfile: { ...current.executionProfile, timezone: event.target.value },
+                  workflowConfig: { ...(current.workflowConfig ?? {}), timezone: event.target.value }
+                }))
+              }
+              placeholder="Timezone"
+            />
+            <input className={styles.formInput} value={workflowMetadataDraft.workflowConfig?.positionScope ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, workflowConfig: { ...(current.workflowConfig ?? {}), positionScope: event.target.value } }))} placeholder="Position scope" />
+            <input
+              className={styles.formInput}
+              value={(workflowMetadataDraft.universeSpec?.symbols ?? []).join(', ')}
+              onChange={(event) =>
+                updateWorkflowMetadataDraft((current) => ({
+                  ...current,
+                  universeSpec: {
+                    ...(current.universeSpec ?? { symbols: [] }),
+                    symbols: event.target.value.split(',').map((item) => item.trim().toUpperCase()).filter(Boolean)
+                  }
+                }))
+              }
+              placeholder="Universe symbols"
+            />
+            <input className={styles.formInput} value={workflowMetadataDraft.universeSpec?.instrumentType ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, universeSpec: { ...(current.universeSpec ?? { symbols: [] }), instrumentType: event.target.value } }))} placeholder="Instrument type" />
+            <input className={styles.formInput} value={workflowMetadataDraft.universeSpec?.exchange ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, universeSpec: { ...(current.universeSpec ?? { symbols: [] }), exchange: event.target.value } }))} placeholder="Exchange" />
+            <input className={styles.formInput} value={workflowMetadataDraft.universeSpec?.currency ?? ''} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, universeSpec: { ...(current.universeSpec ?? { symbols: [] }), currency: event.target.value } }))} placeholder="Currency" />
+            <input className={styles.formInput} value={String(workflowMetadataDraft.metadata?.notes ?? '')} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, metadata: { ...(current.metadata ?? {}), notes: event.target.value } }))} placeholder="Notes" />
+            <select className={styles.formInput} value={String(workflowMetadataDraft.workflowConfig?.previewSupported ?? true)} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, workflowConfig: { ...(current.workflowConfig ?? {}), previewSupported: event.target.value === 'true' } }))}>
+              <option value="true">Preview enabled</option>
+              <option value="false">Preview disabled</option>
+            </select>
+            <select className={styles.formInput} value={String(workflowMetadataDraft.workflowConfig?.simulationSupported ?? true)} onChange={(event) => updateWorkflowMetadataDraft((current) => ({ ...current, workflowConfig: { ...(current.workflowConfig ?? {}), simulationSupported: event.target.value === 'true' } }))}>
+              <option value="true">Simulation enabled</option>
+              <option value="false">Simulation disabled</option>
+            </select>
+          </div>
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryButton} onClick={closeWorkflowMetadataModal} disabled={savingWorkflow}>
+              Cancel
+            </button>
+            <button type="button" className={styles.primaryButton} onClick={() => void handleSaveWorkflowMetadata()} disabled={savingWorkflow}>
+              {savingWorkflow ? 'Saving...' : 'Save'}
             </button>
           </div>
         </div>
@@ -4143,6 +4440,14 @@ function StudioWorkbenchPage() {
           </button>
           <button
             type="button"
+            className={clsx(styles.secondaryButton, isWorkflowDesignerDirty && styles.saveWorkflowDirtyButton)}
+            onClick={() => void handleSaveWorkflow()}
+            disabled={savingWorkflow || !workflowDraft || !isWorkflowDesignerDirty}
+          >
+            {savingWorkflow ? 'Saving...' : 'Save Workflow'}
+          </button>
+          <button
+            type="button"
             className={styles.primaryButton}
             onClick={openPublishModal}
             disabled={deploying}
@@ -4455,7 +4760,7 @@ function StudioWorkbenchPage() {
               key={item.key}
               type="button"
               className={clsx(styles.tabButton, detailTab === item.key && styles.tabButtonActive)}
-              onClick={() => setDetailTab(item.key)}
+              onClick={() => switchDetailTab(item.key)}
             >
               {item.label}
             </button>
@@ -4464,7 +4769,7 @@ function StudioWorkbenchPage() {
       </div>
 
       <div className={styles.workflowMetaPanel}>
-        {!isWorkflowMetaEditing ? (
+        {true ? (
           <div className={styles.compactMetaStack}>
             <div className={styles.compactMetaLine}>
               <span className={styles.compactMetaLabel}>Name</span>
@@ -4815,18 +5120,10 @@ function StudioWorkbenchPage() {
           <button
             type="button"
             className={styles.secondaryButton}
-            onClick={() => setIsWorkflowMetaEditing((current) => !current)}
+            onClick={openWorkflowMetadataModal}
+            disabled={savingWorkflow || !workflowDraft}
           >
-            {isWorkflowMetaEditing ? 'Done' : 'Edit'}
-          </button>
-          <button type="button" className={styles.secondaryButton} onClick={handleSaveWorkflow} disabled={savingWorkflow || !workflowDraft}>
-            {savingWorkflow ? 'Saving...' : 'Save Workflow'}
-          </button>
-          <button type="button" className={styles.secondaryButton} onClick={handleValidateWorkflow} disabled={!workflowDraft}>
-            Validate Workflow
-          </button>
-          <button type="button" className={styles.secondaryButton} onClick={handleResolveBindings} disabled={!workflowDraft}>
-            Resolve Bindings
+            Edit
           </button>
           <button
             type="button"
@@ -5833,11 +6130,7 @@ function StudioWorkbenchPage() {
               key={item.key}
               type="button"
               className={clsx(styles.railButton, activeView === item.key && styles.railButtonActive)}
-              onClick={() =>
-                startTransition(() => {
-                  dispatch(setActiveView(item.key));
-                })
-              }
+              onClick={() => switchActiveView(item.key)}
             >
               <strong>{item.short}</strong>
               <span>{item.label}</span>
@@ -5886,6 +6179,7 @@ function StudioWorkbenchPage() {
       {presetVersionsModal}
       {agentDialogModal}
       {publishModal}
+      {workflowMetadataModal}
     </div>
   );
 }

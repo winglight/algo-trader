@@ -1095,6 +1095,13 @@ class StrategyStudioWorkflowUpdateRequest(BaseModel):
     source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
 
 
+class StrategyStudioWorkflowMetadataUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    workflow: StrategyStudioWorkflowDefinition
+    source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
+
+
 class StrategyStudioNodeDefinition(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

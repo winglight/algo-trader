@@ -408,6 +408,14 @@
   font-weight: 700;
 }
 
+.saveWorkflowDirtyButton {
+  border-color: rgba(5, 150, 105, 0.74);
+  background: linear-gradient(135deg, #059669, #14b8a6);
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 10px 22px rgba(20, 184, 166, 0.24);
+}
+
 .secondaryButton:disabled,
 .linkButton:disabled,
 .primaryButton:disabled {

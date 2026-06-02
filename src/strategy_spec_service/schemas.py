@@ -238,7 +238,7 @@ class StrategySpecCloudWorkflowImportRequest(BaseModel):
 
     workflow_id: str = Field(alias="workflowId")
     source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
-    overwrite_existing: bool = Field(default=True, alias="overwriteExisting")
+    overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
 
 
 class StrategySpecDeploymentCreateRequest(BaseModel):

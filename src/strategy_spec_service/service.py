@@ -2615,6 +2615,8 @@ class StrategySpecService:
         *,
         installed_from_release_uri: str | None = None,
         update_channel: str | None = None,
+        remote_package_key: str | None = None,
+        remote_version_label: str | None = None,
     ) -> StrategySpecImportResponse:
         bundle = request.bundle
         issues: list[StrategySpecImportIssue] = []
@@ -2731,6 +2733,8 @@ class StrategySpecService:
             overwrite_existing=request.overwrite_existing,
             installed_from_release_uri=installed_from_release_uri,
             update_channel=update_channel,
+            remote_package_key=remote_package_key,
+            remote_version_label=remote_version_label,
             import_diagnostics=response.model_dump(by_alias=True, mode="json"),
         )
         return response
@@ -2786,6 +2790,15 @@ class StrategySpecService:
         )
         return next_bundle
 
+    def _retarget_bundle_package_key(
+        self,
+        bundle: StrategyPackageBundle,
+        package_key: str,
+    ) -> StrategyPackageBundle:
+        next_bundle = bundle.model_copy(deep=True)
+        next_bundle.release_metadata.package_key = package_key
+        return self._sign_bundle(next_bundle)
+
     async def save_version_bundle(
         self,
         version_id: int,
@@ -2830,11 +2843,18 @@ class StrategySpecService:
             for package in packages:
                 package_id = int(package["id"])
                 package_key = str(package["package_key"])
+                latest_version = None
+                latest_version_id = package.get("latest_version_id")
+                if latest_version_id is not None:
+                    latest_version = await self.repository.get_version(int(latest_version_id))
+                remote_package_key = str(
+                    (latest_version or {}).get("remote_package_key") or package_key
+                )
                 local_version_label = package.get("latest_version_label")
                 remote = await self._fetch_remote_release_metadata(
                     client=client,
                     cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                    package_key=package_key,
+                    package_key=remote_package_key,
                     target_version_label=None,
                     channel=request.channel,
                 )
@@ -2882,11 +2902,18 @@ class StrategySpecService:
         package = await self.repository.get_package(package_id)
         if package is None:
             raise KeyError("package not found")
+        package_key = str(package["package_key"])
+        remote_package_key = package_key
+        latest_version_id = package.get("latest_version_id")
+        if latest_version_id is not None:
+            latest_version = await self.repository.get_version(int(latest_version_id))
+            if latest_version is not None:
+                remote_package_key = str(latest_version.get("remote_package_key") or package_key)
         async with httpx.AsyncClient(timeout=self._request_timeout) as client:
             remote = await self._fetch_remote_release_metadata(
                 client=client,
                 cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                package_key=str(package["package_key"]),
+                package_key=remote_package_key,
                 target_version_label=request.target_version_label,
                 channel=request.channel,
             )
@@ -2896,6 +2923,7 @@ class StrategySpecService:
             if not download_url:
                 raise ValueError("remote release metadata does not include download url")
             bundle = await self._download_bundle(client, download_url)
+        bundle = self._retarget_bundle_package_key(bundle, package_key)
         import_request = StrategySpecImportRequest(
             bundle=bundle,
             source="cloud_release",
@@ -2905,6 +2933,8 @@ class StrategySpecService:
             import_request,
             installed_from_release_uri=download_url,
             update_channel=request.channel,
+            remote_package_key=remote_package_key,
+            remote_version_label=remote.version_label,
         )
         if not import_result.accepted:
             raise ValueError("remote bundle import failed validation")
@@ -4703,6 +4733,8 @@ class StrategySpecService:
             bucket["commission"] = float(bucket.get("commission") or 0.0) + float(item.get("commission") or 0.0)
             if (item.get("filledQuantity") or 0) > 0:
                 bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
+        for day_key in self._range_day_keys(start_time, end_time):
+            _ = by_day_map[day_key]
         sorted_days = sorted(by_day_map.items(), key=lambda item: item[0])
         running_pnl = 0.0
         peak_pnl = 0.0
@@ -4782,6 +4814,24 @@ class StrategySpecService:
             ordersTotal=filled_orders_total,
             updatedAt=datetime.now(timezone.utc).isoformat(),
         )
+
+    @classmethod
+    def _range_day_keys(cls, start_time: str | None, end_time: str | None) -> list[str]:
+        start = cls._parse_datetime(start_time)
+        end = cls._parse_datetime(end_time)
+        if start is None or end is None:
+            return []
+        start_date = start.date()
+        end_date = end.date()
+        if end_date < start_date:
+            return []
+        day_count = (end_date - start_date).days + 1
+        if day_count > 366:
+            return []
+        return [
+            (start_date + timedelta(days=offset)).isoformat()
+            for offset in range(day_count)
+        ]
 
     @staticmethod
     def _compute_daily_sharpe(daily_returns: list[float]) -> float | None:
@@ -4900,19 +4950,54 @@ class StrategySpecService:
                 remote_version_label = str(first_item.get("versionLabel") or "").strip() or None
                 release_notes = str(first_item.get("changeNote") or "").strip() or None
 
-        response = await self.create_package_from_spec(
-            StrategySpecCreateFromSpecRequest(
-                packageKey=remote_package_key or f"{source_workspace_id}__{workflow_id}",
-                versionLabel=remote_version_label or "v1",
-                name=remote_workflow.name,
-                description=remote_workflow.description,
-                tags=remote_workflow.tags,
-                releaseNotes=release_notes,
-                normalizedSpec=normalized_spec,
-                overwriteExisting=request.overwrite_existing,
+        remote_import_package_key = remote_package_key or f"{source_workspace_id}__{workflow_id}"
+        package_key = self._normalize_package_key(remote_import_package_key, workflow_id)
+        if not request.overwrite_existing:
+            package_key = await self._allocate_unique_import_package_key(
+                f"{package_key}-{remote_version_label or 'v1'}"
             )
+
+        version_label = remote_version_label or "v1"
+        create_request = StrategySpecCreateFromSpecRequest(
+            packageKey=package_key,
+            versionLabel=version_label,
+            name=remote_workflow.name,
+            description=remote_workflow.description,
+            tags=remote_workflow.tags,
+            releaseNotes=release_notes,
+            normalizedSpec=normalized_spec,
+            overwriteExisting=request.overwrite_existing,
         )
-        return response
+        bundle = self._build_bundle_from_spec(create_request)
+        import_request = StrategySpecImportRequest(
+            bundle=bundle,
+            source="cloud_release",
+            overwriteExisting=request.overwrite_existing,
+        )
+        import_result = await self.import_bundle(
+            import_request,
+            remote_package_key=remote_import_package_key,
+            remote_version_label=version_label,
+        )
+        if not import_result.accepted:
+            raise ValueError("cloud workflow import failed validation")
+        return await self._build_bundle_save_response(
+            package_key=bundle.release_metadata.package_key,
+            version_label=bundle.release_metadata.version_label,
+            import_result=import_result,
+        )
+
+    async def _allocate_unique_import_package_key(self, preferred_key: str) -> str:
+        base_key = self._normalize_package_key(preferred_key, "spec-package")
+        candidate = base_key
+        for suffix in range(2, 1001):
+            if await self.repository.get_package_by_key(candidate) is None:
+                return candidate
+            candidate = self._normalize_package_key(
+                f"{base_key}-{suffix}",
+                f"spec-package-{suffix}",
+            )
+        return self._normalize_package_key(f"{base_key}-{uuid.uuid4().hex[:8]}", "spec-package")
 
     async def _build_bundle_save_response(
         self,

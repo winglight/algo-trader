@@ -109,7 +109,6 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
                 "tenantId": row.get("tenant_id"),
                 "name": row.get("name"),
                 "strategyName": row.get("strategy_name"),
-                "selectedWorkflowId": None,
             }
             try:
                 workspace = StrategyStudioWorkspace.model_validate(payload)
@@ -140,7 +139,7 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
         current_ids = set(workspaces)
         for workspace in workspaces.values():
             payload = workspace.model_dump(by_alias=True)
-            payload.pop("selectedWorkflowId", None)
+            payload["workflowDefinitions"] = []
             await self.execute(
                 f"""
                 INSERT INTO {_STUDIO_WORKSPACE_TABLE}

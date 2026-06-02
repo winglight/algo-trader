@@ -355,6 +355,151 @@ def _normalize_risk_rule_specs(value: Any, *, default_scope: str) -> list[RiskRu
     return items
 
 
+def _timeframe_minutes(value: str | None) -> float | None:
+    if not value:
+        return None
+    normalized = str(value).strip().lower()
+    if normalized.endswith("m"):
+        return _coerce_float(normalized[:-1])
+    if normalized.endswith("h"):
+        hours = _coerce_float(normalized[:-1])
+        return hours * 60 if hours is not None else None
+    if normalized.endswith("d"):
+        days = _coerce_float(normalized[:-1])
+        return days * 24 * 60 if days is not None else None
+    return None
+
+
+def _holding_minutes_to_bars(minutes: float | None, timeframe: str | None) -> int | None:
+    if minutes is None or minutes <= 0:
+        return None
+    timeframe_minutes = _timeframe_minutes(timeframe) or 5
+    if timeframe_minutes <= 0:
+        timeframe_minutes = 5
+    return max(1, int(round(minutes / timeframe_minutes)))
+
+
+def _normalize_exit_engine_settings(
+    value: Mapping[str, Any],
+    *,
+    timeframe: str | None,
+) -> dict[str, Any]:
+    settings = dict(value)
+    if settings.get("schemaVersion") != "ee.v2":
+        return settings
+    strategy_spec_raw = settings.get("strategyEESpec")
+    if not isinstance(strategy_spec_raw, Mapping):
+        return settings
+    strategy_spec = dict(strategy_spec_raw)
+    templates = strategy_spec.get("templates")
+    layers = strategy_spec.get("layers")
+    has_layers = isinstance(layers, Mapping) and any(
+        isinstance(layers.get(layer), Sequence) and not isinstance(layers.get(layer), (str, bytes))
+        and len(layers.get(layer) or []) > 0
+        for layer in ("risk", "profit", "state")
+    )
+    if not has_layers and isinstance(templates, Sequence) and not isinstance(templates, (str, bytes)):
+        risk_rules: list[dict[str, Any]] = []
+        profit_rules: list[dict[str, Any]] = []
+        state_rules: list[dict[str, Any]] = []
+        for template in templates:
+            if not isinstance(template, Mapping) or template.get("enabled") is False:
+                continue
+            template_id = str(template.get("templateId") or template.get("template_id") or template.get("type") or "").strip()
+            template_type = str(template.get("type") or template_id).strip()
+            params = template.get("params") if isinstance(template.get("params"), Mapping) else {}
+            if template_id in {"fixed_stop_take_profit.default", "fixed_stop_take_profit"} or template_type == "fixed_stop_take_profit":
+                stop_points = _coerce_float(params.get("stopLossPoints") or params.get("hardStopPoints")) or 10.0
+                take_profit_points = _coerce_float(params.get("takeProfitPoints"))
+                take_profit_rr = _coerce_float(params.get("takeProfitRR"))
+                if take_profit_rr is None:
+                    take_profit_rr = (take_profit_points / stop_points) if take_profit_points and stop_points else 2.0
+                break_even_points = _coerce_float(params.get("moveStopToBreakevenAfterPoints"))
+                break_even_rr = (break_even_points / stop_points) if break_even_points and stop_points else 1.0
+                risk_rules.append(
+                    {
+                        "ruleId": "hard_stop.fixed_points",
+                        "layer": "risk",
+                        "type": "hardStop",
+                        "enabled": True,
+                        "params": {
+                            "mode": "fixed_points",
+                            "value": stop_points,
+                            "unit": "points",
+                            "orderType": "stop_market",
+                        },
+                    }
+                )
+                max_holding_bars = _holding_minutes_to_bars(_coerce_float(params.get("timeExitMinutes")), timeframe)
+                if max_holding_bars is not None:
+                    risk_rules.append(
+                        {
+                            "ruleId": "time_stop.not_profitable",
+                            "layer": "risk",
+                            "type": "timeStop",
+                            "enabled": True,
+                            "params": {
+                                "maxHoldingBars": max_holding_bars,
+                                "onlyWhenNotProfitable": True,
+                                "action": "exit_position",
+                            },
+                        }
+                    )
+                profit_rules.append(
+                    {
+                        "ruleId": "take_profit.rr",
+                        "layer": "profit",
+                        "type": "takeProfit",
+                        "enabled": True,
+                        "params": {
+                            "mode": "risk_reward",
+                            "rr": take_profit_rr,
+                            "initialRiskPoints": stop_points,
+                            "action": "exit_position",
+                            "orderType": "limit",
+                        },
+                    }
+                )
+                profit_rules.append(
+                    {
+                        "ruleId": "break_even.after_rr",
+                        "layer": "profit",
+                        "type": "breakEven",
+                        "enabled": True,
+                        "params": {
+                            "activateAtRR": break_even_rr,
+                            "offset": 0,
+                            "unit": "points",
+                            "onceOnly": True,
+                        },
+                    }
+                )
+        strategy_spec["layers"] = {
+            "risk": risk_rules,
+            "profit": profit_rules,
+            "state": state_rules,
+        }
+    strategy_spec.pop("schemaVersion", None)
+    strategy_spec.pop("templates", None)
+    strategy_spec.pop("activation", None)
+    strategy_spec["runtime"] = {
+        **(dict(strategy_spec.get("runtime")) if isinstance(strategy_spec.get("runtime"), Mapping) else {}),
+        "timeframe": timeframe,
+    }
+    strategy_spec.setdefault(
+        "arbitration",
+        {
+            "decisionPolicy": "highest_priority",
+            "profitLayerMayOnlyTightenRisk": True,
+            "oneCloseActionPerEvaluation": True,
+        },
+    )
+    strategy_spec.setdefault("telemetry", settings.pop("telemetry", {"emitDecisionTrace": True, "emitStateSnapshot": True}))
+    settings["strategyEESpec"] = strategy_spec
+    settings.pop("telemetry", None)
+    return settings
+
+
 def _deep_apply_template_parameters(value: Any, parameters: Mapping[str, Any]) -> Any:
     if isinstance(value, str):
         result = value
@@ -731,6 +876,40 @@ class StrategyStudioService:
         return self._workspace_store.list_workspaces()
 
     def list_workflows(self) -> StrategyStudioWorkflowListResponse:
+        if self._workflow_store is not None:
+            items: list[StrategyStudioWorkflowSummary] = []
+            for workflow, source_workspace_id in self._workflow_store.list_items():
+                try:
+                    workspace = self._workspace_store.get_workspace(source_workspace_id)
+                    fallback_binding = workspace.binding
+                    updated_at = self._workflow_store.updated_at
+                except KeyError:
+                    fallback_binding = StrategyStudioBinding()
+                    updated_at = self._workflow_store.updated_at
+                binding = (
+                    self._binding_store.get_binding(workflow.workflow_id)
+                    if self._binding_store is not None
+                    else fallback_binding
+                )
+                items.append(
+                    StrategyStudioWorkflowSummary(
+                        workflowId=workflow.workflow_id,
+                        name=workflow.name,
+                        category=workflow.category,
+                        description=workflow.description,
+                        tags=workflow.tags,
+                        status=workflow.status,
+                        publishable=workflow.output_contract.publishable,
+                        sourceWorkspaceId=source_workspace_id,
+                        boundStrategyId=binding.strategy_id,
+                        boundStrategyName=binding.strategy_name,
+                        online=bool(binding.online),
+                        updatedAt=updated_at,
+                    )
+                )
+            items.sort(key=lambda item: item.name.lower())
+            return StrategyStudioWorkflowListResponse(items=items)
+
         workspaces = self._workspace_store.list_workspace_models()
         items: list[StrategyStudioWorkflowSummary] = []
         for workspace in workspaces:
@@ -1441,8 +1620,25 @@ class StrategyStudioService:
         clone_from_workflow_id: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
         workspace = self._workspace_store.get_workspace()
+        template_workflow: StrategyStudioWorkflowDefinition | None = None
+        if self._workflow_store is not None:
+            selected_id = _coerce_non_empty_str(workspace.selected_workflow_id)
+            if selected_id:
+                try:
+                    candidate, source_workspace_id = self._workflow_store.get_workflow(selected_id)
+                    if source_workspace_id == workspace.workspace_id:
+                        template_workflow = candidate
+                except KeyError:
+                    template_workflow = None
+            if template_workflow is None:
+                for candidate, source_workspace_id in self._workflow_store.list_items():
+                    if source_workspace_id == workspace.workspace_id:
+                        template_workflow = candidate
+                        break
         base_workflow = (
-            workspace.workflow_definitions[0].model_copy(deep=True)
+            template_workflow.model_copy(deep=True)
+            if template_workflow is not None
+            else workspace.workflow_definitions[0].model_copy(deep=True)
             if workspace.workflow_definitions
             else StrategyStudioWorkflowDefinition(
                 workflowId=f"workflow-{uuid4().hex[:10]}",
@@ -1471,10 +1667,10 @@ class StrategyStudioService:
             base_workflow.description = description.strip() or None
         if isinstance(category, str) and category.strip():
             base_workflow.category = category.strip()
-        workspace.workflow_definitions = [*workspace.workflow_definitions, base_workflow]
         workspace.selected_workflow_id = base_workflow.workflow_id
         if self._workflow_store is not None:
             await self._workflow_store.save_workflow(base_workflow, source_workspace_id=workspace.workspace_id)
+        workspace.workflow_definitions = []
         await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
         self._emit_audit_event(
             "strategy_studio.workflow.created",
@@ -1490,7 +1686,16 @@ class StrategyStudioService:
         strategy_name: str | None = None,
     ) -> StrategyStudioWorkspaceResponse:
         created = await self._workspace_store.create_workspace(name=name, strategy_name=strategy_name)
-        hydrated_workspace = self._hydrate_workspace_strategy_spec(created.workspace)
+        workspace = created.workspace
+        if self._workflow_store is not None:
+            for workflow in workspace.workflow_definitions:
+                await self._workflow_store.save_workflow(
+                    workflow,
+                    source_workspace_id=workspace.workspace_id,
+                    record_version=False,
+                )
+        workspace.workflow_definitions = []
+        hydrated_workspace = self._hydrate_workspace_strategy_spec(workspace)
         if hydrated_workspace.model_dump(by_alias=True) != created.workspace.model_dump(by_alias=True):
             created = await self._workspace_store.save_workspace(hydrated_workspace)
         self._emit_audit_event(
@@ -1513,6 +1718,14 @@ class StrategyStudioService:
         self,
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkspaceResponse:
+        if self._workflow_store is not None:
+            for workflow in workspace.workflow_definitions:
+                await self._workflow_store.save_workflow(
+                    workflow,
+                    source_workspace_id=workspace.workspace_id,
+                    record_version=False,
+                )
+        workspace.workflow_definitions = []
         hydrated_workspace = self._hydrate_workspace_strategy_spec(workspace)
         saved = await self._workspace_store.save_workspace(hydrated_workspace)
         self._emit_audit_event(
@@ -1555,10 +1768,8 @@ class StrategyStudioService:
                 source_workspace_id=workspace.workspace_id,
                 record_version=record_version,
             )
-        workflow_definitions = [item for item in workspace.workflow_definitions if item.workflow_id != workflow.workflow_id]
-        workflow_definitions.append(workflow)
-        workspace.workflow_definitions = workflow_definitions
         workspace.selected_workflow_id = workflow.workflow_id
+        workspace.workflow_definitions = []
         await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
         self._emit_audit_event(
             "strategy_studio.workflow.saved",
@@ -1566,6 +1777,50 @@ class StrategyStudioService:
             params={"workflow_id": workflow.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
         return await self.get_workflow_detail(workflow.workflow_id)
+
+    async def update_workflow_metadata(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        *,
+        source_workspace_id: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workspace, existing = self._find_workflow(workflow.workflow_id)
+        if source_workspace_id:
+            workspace = self._workspace_store.get_workspace(source_workspace_id)
+        updated = existing.model_copy(deep=True)
+        updated.name = workflow.name
+        updated.category = workflow.category
+        updated.description = workflow.description
+        updated.tags = list(workflow.tags)
+        updated.status = workflow.status
+        updated.entry_workflow = workflow.entry_workflow
+        updated.execution_profile = workflow.execution_profile.model_copy(deep=True)
+        updated.workflow_config = workflow.workflow_config.model_copy(deep=True) if workflow.workflow_config is not None else None
+        updated.universe_spec = workflow.universe_spec.model_copy(deep=True) if workflow.universe_spec is not None else None
+        updated.data_subscription_spec = (
+            workflow.data_subscription_spec.model_copy(deep=True)
+            if workflow.data_subscription_spec is not None
+            else None
+        )
+        updated.metadata = dict(workflow.metadata or {})
+        updated.simulation_spec = dict(workflow.simulation_spec or {})
+
+        if self._workflow_store is not None:
+            await self._workflow_store.save_workflow(
+                updated,
+                source_workspace_id=workspace.workspace_id,
+                record_version=False,
+            )
+
+        workspace.selected_workflow_id = updated.workflow_id
+        workspace.workflow_definitions = []
+        await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
+        self._emit_audit_event(
+            "strategy_studio.workflow.metadata_saved",
+            strategy_id=updated.workflow_id,
+            params={"workflow_id": updated.workflow_id, "source_workspace_id": workspace.workspace_id},
+        )
+        return await self.get_workflow_detail(updated.workflow_id)
 
     async def delete_workspace(self, workspace_id: str) -> bool:
         deleted = await self._workspace_store.delete_workspace(workspace_id)
@@ -1578,20 +1833,29 @@ class StrategyStudioService:
         return deleted
 
     async def delete_workflow(self, workflow_id: str) -> bool:
+        source_workspace_id: str | None = None
+        if self._workflow_store is not None:
+            try:
+                _, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
+            except KeyError:
+                source_workspace_id = None
         workspaces = [
             workspace
             for workspace in self._workspace_store.list_workspace_models()
-            if any(workflow.workflow_id == workflow_id for workflow in workspace.workflow_definitions)
+            if workspace.workspace_id == source_workspace_id or workspace.selected_workflow_id == workflow_id
         ]
-        source_workspace_id = workspaces[0].workspace_id if workspaces else None
         if self._binding_store is not None:
             await self._binding_store.delete_binding(workflow_id)
         if self._run_store is not None:
             await self._run_store.delete_workflow_runs(workflow_id)
         deleted = False
         for workspace in workspaces:
-            removed = await self._workspace_store.delete_workflow(workspace.workspace_id, workflow_id)
-            deleted = deleted or removed
+            workspace.workflow_definitions = [
+                item for item in workspace.workflow_definitions if item.workflow_id != workflow_id
+            ]
+            if workspace.selected_workflow_id == workflow_id:
+                workspace.selected_workflow_id = None
+            await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
         if self._workflow_store is not None:
             removed = await self._workflow_store.delete_workflow(workflow_id)
             deleted = deleted or removed
@@ -1725,6 +1989,17 @@ class StrategyStudioService:
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkflowDefinition:
         selected_id = _coerce_non_empty_str(workspace.selected_workflow_id)
+        if self._workflow_store is not None:
+            if selected_id:
+                try:
+                    workflow, source_workspace_id = self._workflow_store.get_workflow(selected_id)
+                    if source_workspace_id == workspace.workspace_id:
+                        return workflow
+                except KeyError:
+                    pass
+            for workflow, source_workspace_id in self._workflow_store.list_items():
+                if source_workspace_id == workspace.workspace_id:
+                    return workflow
         for workflow in workspace.workflow_definitions:
             if selected_id and workflow.workflow_id == selected_id:
                 return workflow
@@ -2030,6 +2305,11 @@ class StrategyStudioService:
             if workflow.runtime_specs.ee_spec
             else {}
         )
+        if exit_engine_settings:
+            exit_engine_settings = _normalize_exit_engine_settings(
+                exit_engine_settings,
+                timeframe=workflow.execution_profile.timeframe,
+            )
         order_settings = (
             dict(workflow.runtime_specs.order_spec)
             if workflow.runtime_specs.order_spec
@@ -2170,11 +2450,12 @@ class StrategyStudioService:
             else self._workspace_store.get_workspace()
         )
         if workflow_id:
-            matched = next(
-                (item for item in hydrated.workflow_definitions if item.workflow_id == workflow_id),
-                None,
-            )
-            if matched is not None and hydrated.selected_workflow_id != workflow_id:
+            try:
+                self._find_workflow(workflow_id)
+                matched = True
+            except KeyError:
+                matched = False
+            if matched and hydrated.selected_workflow_id != workflow_id:
                 hydrated.selected_workflow_id = workflow_id
                 hydrated = self._hydrate_workspace_strategy_spec(hydrated)
         return hydrated
@@ -4290,6 +4571,12 @@ class StrategyStudioService:
         self,
         workflow_id: str,
     ) -> tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition]:
+        if self._workflow_store is not None:
+            try:
+                workflow, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
+                return self._workspace_store.get_workspace(source_workspace_id), workflow
+            except KeyError:
+                pass
         selected_workspace_id = self._workspace_store.selected_workspace_id
         fallback_match: tuple[StrategyStudioWorkspace, StrategyStudioWorkflowDefinition] | None = None
         for workspace in self._workspace_store.list_workspace_models():
@@ -4302,12 +4589,6 @@ class StrategyStudioService:
                         fallback_match = match
         if fallback_match is not None:
             return fallback_match
-        if self._workflow_store is not None:
-            try:
-                workflow, source_workspace_id = self._workflow_store.get_workflow(workflow_id)
-                return self._workspace_store.get_workspace(source_workspace_id), workflow
-            except KeyError:
-                pass
         raise KeyError(workflow_id)
 
     def _resolve_artifact_payload(

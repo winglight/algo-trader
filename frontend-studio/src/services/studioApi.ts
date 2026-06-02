@@ -959,6 +959,22 @@ export function saveWorkflow(
   );
 }
 
+export function saveWorkflowMetadata(
+  workflowId: string,
+  payload: {
+    workflow: StudioWorkflowDefinition;
+    sourceWorkspaceId?: string | null;
+  }
+) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/metadata`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }
+  );
+}
+
 export function deleteWorkflow(workflowId: string) {
   return requestJson<{ deleted: boolean }>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}`,

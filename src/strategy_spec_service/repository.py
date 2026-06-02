@@ -401,6 +401,8 @@ class StrategySpecRepository(BaseRepository):
         overwrite_existing: bool,
         installed_from_release_uri: str | None = None,
         update_channel: str | None = None,
+        remote_package_key: str | None = None,
+        remote_version_label: str | None = None,
         import_diagnostics: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         package_key = bundle.release_metadata.package_key
@@ -486,8 +488,8 @@ class StrategySpecRepository(BaseRepository):
             source,
             bundle_hash,
             bundle.release_metadata.exported_by,
-            bundle.release_metadata.package_key,
-            bundle.release_metadata.version_label,
+            remote_package_key or bundle.release_metadata.package_key,
+            remote_version_label or bundle.release_metadata.version_label,
             remote_published_at,
             update_channel,
             installed_from_release_uri,
