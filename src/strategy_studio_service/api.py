@@ -257,9 +257,10 @@ async def create_workflow(
 async def get_workflow(
     workflow_id: str,
     request: Request,
+    include_runs: bool = False,
 ) -> StrategyStudioWorkflowDetailResponse:
     try:
-        return await _get_service(request).get_workflow_detail(workflow_id)
+        return await _get_service(request).get_workflow_detail(workflow_id, include_runs=include_runs)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
 

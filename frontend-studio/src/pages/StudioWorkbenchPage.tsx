@@ -1171,6 +1171,7 @@ function StudioWorkbenchPage() {
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
   const [agentSessions, setAgentSessions] = useState<StudioAgentSessionListResponse['items']>([]);
   const [selectedAgentHistorySessionId, setSelectedAgentHistorySessionId] = useState<string | null>(null);
+  const loadedAgentSessionIdsRef = useRef<Set<string>>(new Set());
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
   const [deployNote, setDeployNote] = useState('');
@@ -1442,12 +1443,6 @@ function StudioWorkbenchPage() {
       scopedWorkflows[0]?.workflowId ??
       null;
 
-    const [specResponse, deploymentResponse, runtimeResponse] = await Promise.all([
-      fetchSpecSummary({ workspaceId, workflowId: effectiveWorkflowId }),
-      fetchSpecDeployments({ workspaceId, workflowId: effectiveWorkflowId }),
-      fetchRuntimeSummary({ workspaceId, workflowId: effectiveWorkflowId })
-    ]);
-
     setWorkspace({
       ...effectiveWorkspace,
       workspaceId,
@@ -1459,9 +1454,6 @@ function StudioWorkbenchPage() {
     setRuntimeProfiles(runtimeProfileResponse.items);
     setNodeRegistry(registryResponse.items);
     nodeRegistryRef.current = registryResponse.items;
-    setSpecSummary(specResponse);
-    setDeployments(deploymentResponse.items);
-    setRuntimeSummary(runtimeResponse);
     setSelectedPresetId((previous) =>
       presetResponse.items.some((item) => item.presetId === previous) ? previous : presetResponse.items[0]?.presetId ?? null
     );
@@ -1499,11 +1491,15 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadAgentSessions = async () => {
+      if (activeView !== 'agents') {
+        return;
+      }
       try {
         const response = await fetchAgentSessions();
         if (cancelled) {
           return;
         }
+        loadedAgentSessionIdsRef.current.clear();
         setAgentSessions(response.items ?? []);
         setSelectedAgentHistorySessionId((previous) =>
           (response.items ?? []).some((item) => item.sessionId === previous)
@@ -1520,7 +1516,44 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [agentSession?.sessionId, agentSession?.updatedAt]);
+  }, [activeView]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSelectedAgentSession = async () => {
+      if (activeView !== 'agents' || !selectedAgentHistorySessionId) {
+        return;
+      }
+      if (loadedAgentSessionIdsRef.current.has(selectedAgentHistorySessionId)) {
+        return;
+      }
+      try {
+        const session = await fetchAgentSession(selectedAgentHistorySessionId);
+        if (cancelled) {
+          return;
+        }
+        loadedAgentSessionIdsRef.current.add(session.sessionId);
+        setAgentSession(session);
+        setAgentSessions((current) => {
+          const index = current.findIndex((item) => item.sessionId === session.sessionId);
+          if (index < 0) {
+            return [session, ...current];
+          }
+          const next = current.slice();
+          next[index] = session;
+          return next;
+        });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : 'Failed to load agent session detail');
+        }
+      }
+    };
+    void loadSelectedAgentSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeView, selectedAgentHistorySessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1626,6 +1659,9 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadSupportSpecs = async () => {
+      if (activeView !== 'spec-market') {
+        return;
+      }
       if (!workflowDraft) {
         setRiskSpecSummary(null);
         setSimulationTemplates([]);
@@ -1660,11 +1696,14 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
+  }, [activeView, workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
 
   useEffect(() => {
     let cancelled = false;
     const loadPackageDetail = async () => {
+      if (activeView !== 'releases') {
+        return;
+      }
       const packageKey = selectedPackageKey ?? defaultPackageKey;
       if (!packageKey) {
         setReleasePackageDetail(null);
@@ -1693,11 +1732,14 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [defaultPackageKey, selectedPackageKey]);
+  }, [activeView, defaultPackageKey, selectedPackageKey]);
 
   useEffect(() => {
     let cancelled = false;
     const loadVersions = async () => {
+      if (activeView !== 'releases') {
+        return;
+      }
       const packageKey = selectedPackageKey ?? defaultPackageKey;
       if (!packageKey) {
         setReleaseVersions([]);
@@ -1724,11 +1766,14 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [defaultPackageKey, selectedPackageKey]);
+  }, [activeView, defaultPackageKey, selectedPackageKey]);
 
   useEffect(() => {
     let cancelled = false;
     const loadBundle = async () => {
+      if (activeView !== 'releases') {
+        return;
+      }
       const packageKey = selectedPackageKey ?? defaultPackageKey;
       const versionLabel = selectedReleaseVersion?.versionLabel ?? null;
       if (!packageKey || !versionLabel) {
@@ -1751,7 +1796,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [defaultPackageKey, selectedPackageKey, selectedReleaseVersion?.versionLabel]);
+  }, [activeView, defaultPackageKey, selectedPackageKey, selectedReleaseVersion?.versionLabel]);
 
   useEffect(() => {
     if (!releaseVersions.length) {
@@ -1767,6 +1812,9 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadCompare = async () => {
+      if (activeView !== 'releases') {
+        return;
+      }
       const packageKey = selectedPackageKey ?? defaultPackageKey;
       if (!packageKey || !compareLeftVersionLabel || !compareRightVersionLabel) {
         setReleaseCompareResult(null);
@@ -1788,11 +1836,14 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [compareLeftVersionLabel, compareRightVersionLabel, defaultPackageKey, selectedPackageKey]);
+  }, [activeView, compareLeftVersionLabel, compareRightVersionLabel, defaultPackageKey, selectedPackageKey]);
 
   useEffect(() => {
     let cancelled = false;
     const loadPresetDetail = async () => {
+      if (activeView !== 'workflow-market') {
+        return;
+      }
       if (!selectedPresetId) {
         setPresetDetail(null);
         setPresetYamlText('');
@@ -1818,7 +1869,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedPresetId]);
+  }, [activeView, selectedPresetId]);
 
   useEffect(() => {
     if (!selectedPresetId) {
@@ -1968,6 +2019,9 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadWorkflowRuns = async () => {
+      if (activeView !== 'runtime') {
+        return;
+      }
       if (!selectedWorkflowId) {
         setWorkflowRuns([]);
         setWorkflowRun(null);
@@ -1998,7 +2052,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedWorkflowId]);
+  }, [activeView, selectedWorkflowId]);
 
   useEffect(() => {
     if (!workflowRun || (workflowRun.status !== 'queued' && workflowRun.status !== 'running')) {
@@ -2033,6 +2087,9 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadRunDetail = async () => {
+      if (activeView !== 'runtime') {
+        return;
+      }
       if (!workflowRun?.runId) {
         setRunNodes([]);
         setSelectedRunNodeId(null);
@@ -2059,11 +2116,14 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
+  }, [activeView, workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
 
   useEffect(() => {
     let cancelled = false;
     const loadArtifact = async () => {
+      if (activeView !== 'runtime') {
+        return;
+      }
       if (!workflowRun?.runId || !selectedRunNodeId) {
         setArtifactPreview(null);
         setArtifactPage(null);
@@ -2095,7 +2155,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedRunNodeId, workflowRun?.runId]);
+  }, [activeView, selectedRunNodeId, workflowRun?.runId]);
 
   const updateWorkflowDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
@@ -6034,7 +6094,6 @@ function StudioWorkbenchPage() {
               className={clsx(styles.workflowItem, item.sessionId === selectedAgentHistorySessionId && styles.workflowItemActive)}
               onClick={() => {
                 setSelectedAgentHistorySessionId(item.sessionId);
-                setAgentSession(item);
               }}
             >
               <strong>{item.title}</strong>

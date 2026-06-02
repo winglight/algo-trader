@@ -59,20 +59,64 @@ export interface StudioAgentSessionListResponse {
   updatedAt?: string | null;
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(resolveApiUrl(path), {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers ?? {})
+type AgentsRequestInit = RequestInit & {
+  cacheTtlMs?: number;
+};
+
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+const cachedGetResponses = new Map<string, { expiresAt: number; value: unknown }>();
+
+async function requestJson<T>(path: string, init: AgentsRequestInit = {}): Promise<T> {
+  const { cacheTtlMs, ...fetchInit } = init;
+  const method = String(fetchInit.method ?? 'GET').toUpperCase();
+  const url = resolveApiUrl(path);
+  const cacheKey = method === 'GET' ? url : null;
+  if (cacheKey && cacheTtlMs && cacheTtlMs > 0) {
+    const cached = cachedGetResponses.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value as T;
     }
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(text || 'Agents request failed');
+    cachedGetResponses.delete(cacheKey);
   }
-  return (await response.json()) as T;
+  if (cacheKey) {
+    const existing = inFlightGetRequests.get(cacheKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  }
+
+  const request = (async (): Promise<T> => {
+    const response = await fetch(url, {
+      ...fetchInit,
+      headers: {
+        Accept: 'application/json',
+        ...(fetchInit.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(fetchInit.headers ?? {})
+      }
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(text || 'Agents request failed');
+    }
+    const value = (await response.json()) as T;
+    if (cacheKey && cacheTtlMs && cacheTtlMs > 0) {
+      cachedGetResponses.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs, value });
+    }
+    return value;
+  })();
+
+  if (cacheKey) {
+    inFlightGetRequests.set(cacheKey, request);
+    request.then(
+      () => {
+        inFlightGetRequests.delete(cacheKey);
+      },
+      () => {
+        inFlightGetRequests.delete(cacheKey);
+      }
+    );
+  }
+  return request;
 }
 
 export function createStrategyStudioAgentSession(

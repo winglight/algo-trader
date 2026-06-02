@@ -938,14 +938,16 @@ class StrategyStudioService:
         items.sort(key=lambda item: item.name.lower())
         return StrategyStudioWorkflowListResponse(items=items)
 
-    def get_workflow(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
+    def get_workflow(self, workflow_id: str, *, include_runs: bool = False) -> StrategyStudioWorkflowDetailResponse:
         workspace, workflow = self._find_workflow(workflow_id)
         binding = self._binding_store.get_binding(workflow.workflow_id) if self._binding_store is not None else workspace.binding
-        workflow_runs = self._run_store.list_runs(workflow.workflow_id) if self._run_store is not None else {
-            run_id: run
-            for run_id, run in workspace.workflow_runs.items()
-            if run.workflow_id == workflow.workflow_id
-        }
+        workflow_runs = {}
+        if include_runs:
+            workflow_runs = self._run_store.list_runs(workflow.workflow_id) if self._run_store is not None else {
+                run_id: run
+                for run_id, run in workspace.workflow_runs.items()
+                if run.workflow_id == workflow.workflow_id
+            }
         return StrategyStudioWorkflowDetailResponse(
             workflow=workflow,
             sourceWorkspaceId=workspace.workspace_id,
@@ -954,8 +956,8 @@ class StrategyStudioService:
             updatedAt=(self._workflow_store.updated_at if self._workflow_store is not None else self._workspace_store.updated_at),
         )
 
-    async def get_workflow_detail(self, workflow_id: str) -> StrategyStudioWorkflowDetailResponse:
-        detail = self.get_workflow(workflow_id)
+    async def get_workflow_detail(self, workflow_id: str, *, include_runs: bool = False) -> StrategyStudioWorkflowDetailResponse:
+        detail = self.get_workflow(workflow_id, include_runs=include_runs)
         if self._workflow_store is None:
             return detail
         version_number, _, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
@@ -3768,11 +3770,34 @@ class StrategyStudioService:
                     if workflow_id is None or run.workflow_id == workflow_id
                 )
         runs.sort(key=lambda run: run.started_at or "", reverse=True)
-        return StrategyStudioWorkflowRunListResponse(items=runs)
+        return StrategyStudioWorkflowRunListResponse(items=[self._summarize_workflow_run(run) for run in runs])
 
     def list_workflow_run_nodes(self, run_id: str) -> StrategyStudioWorkflowNodeRunListResponse:
         run = self.get_workflow_run(run_id)
-        return StrategyStudioWorkflowNodeRunListResponse(runId=run.run_id, items=run.node_runs)
+        return StrategyStudioWorkflowNodeRunListResponse(
+            runId=run.run_id,
+            items=[self._summarize_workflow_node_run(node_run) for node_run in run.node_runs],
+        )
+
+    @staticmethod
+    def _summarize_workflow_run(run: StrategyStudioWorkflowRunState) -> StrategyStudioWorkflowRunState:
+        return run.model_copy(
+            deep=True,
+            update={
+                "output": None,
+                "node_runs": [],
+            },
+        )
+
+    @staticmethod
+    def _summarize_workflow_node_run(node_run: StrategyStudioWorkflowNodeRun) -> StrategyStudioWorkflowNodeRun:
+        return node_run.model_copy(
+            deep=True,
+            update={
+                "inputs": {},
+                "output": None,
+            },
+        )
 
     def list_workflow_run_events(self, run_id: str) -> dict[str, Any]:
         return {"runId": run_id, "items": list(self._workflow_run_events.get(run_id, []))}

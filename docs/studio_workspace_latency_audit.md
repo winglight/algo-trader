@@ -281,3 +281,92 @@ After the P0/P1 changes, expected `/workspace` first-load target:
 - Initial encoded API bytes: under 200 KB, excluding user-opened detail panels.
 - Most first-load requests: under 500 ms locally through Vite proxy.
 - Heavy data such as workflow run nodes, artifacts, full agent sessions, and release bundles should load only on demand.
+
+## Fix Progress
+
+Updated: 2026-06-02
+
+### Completed Fixes
+
+1. Added in-flight GET request coalescing.
+   - Files:
+     - `frontend-studio/src/services/studioApi.ts`
+     - `frontend-studio/src/services/agentsApi.ts`
+   - Effect: duplicate StrictMode GETs for identical URLs share one network request.
+
+2. Added short TTL caching for static Studio metadata.
+   - Cached endpoints:
+     - `/strategy-studio/node-registry`
+     - `/strategy-studio/runtime/profiles`
+     - `/strategy-studio/spec-templates/risk`
+     - `/strategy-studio/spec-templates/ee`
+     - `/sim/templates`
+
+3. Removed duplicate spec/runtime prefetch from `refreshBase()`.
+   - File: `frontend-studio/src/pages/StudioWorkbenchPage.tsx`
+   - Effect: `spec/summary`, `spec/deployments`, and `runtime/summary` are loaded by the selected workflow detail path only.
+
+4. Deferred non-workspace data loads by active view.
+   - Agents sessions load only in `agents`.
+   - Preset detail loads only in `workflow-market`.
+   - Release package detail/version/bundle/compare loads only in `releases`.
+   - Workflow runs, run nodes, and artifact previews load only in `runtime`.
+   - Support spec/template data loads only in `spec-market`.
+
+5. Reduced heavy backend payloads while keeping detail endpoints intact.
+   - `GET /strategy-studio/workflows/{workflow_id}` no longer includes `workflowRuns` by default.
+   - `GET /strategy-studio/workflows/{workflow_id}?include_runs=true` remains available for callers that explicitly need embedded runs.
+   - `GET /strategy-studio/runs?workflow_id=...` returns run summaries with `output=null` and `nodeRuns=[]`.
+   - `GET /strategy-studio/runs/{run_id}/nodes` returns node summaries with `inputs={}` and `output=null`.
+   - `GET /strategy-studio/runs/{run_id}` and `/runs/{run_id}/nodes/{node_id}` still return full details.
+   - `GET /agents/chat/sessions` returns session summaries; `GET /agents/chat/sessions/{session_id}` returns full session detail.
+
+6. Updated Agents frontend detail loading.
+   - Session list uses lightweight summaries.
+   - Selected session detail is fetched lazily and cached in the page state.
+
+### Verification
+
+Commands run:
+
+| Command | Result |
+| --- | --- |
+| `npm run build` in `frontend-studio` | Passed |
+| `source /Users/chenyu/opt/miniconda3/etc/profile.d/conda.sh && conda activate py311 && python -m pytest tests/test_server_agents_proxy_auth.py tests/common/test_strategy_studio_phase2.py -q` | Passed: 7 tests |
+| `./scripts/run/frontend_studio.sh check` | Still blocked by existing ESLint 9 flat-config issue: `eslint.config.js` missing |
+
+Services restarted:
+
+```bash
+docker compose -f docker/docker-compose.yml restart frontend-studio strategy-studio-service agents-service
+```
+
+### Post-Fix Browser Measurement
+
+Fresh load: `http://127.0.0.1:5174/workspace`, waited 15 seconds after `domcontentloaded`.
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Fetch request count | 35 | 10 |
+| Duplicate GET groups | Multiple | 0 |
+| Max request duration | 2834 ms | 59 ms |
+| `GET /strategy-studio/workflows/{workflow_id}` payload | about 353 KB | about 16.7 KB |
+| Agents sessions on workspace first paint | 2 requests, about 384 KB total | 0 requests |
+| Runs list on workspace first paint | 1 request, about 337 KB | 0 requests |
+| Run nodes on workspace first paint | 2 requests, about 347 KB total | 0 requests |
+| Artifact preview/page/chart on workspace first paint | 3 requests | 0 requests |
+
+Post-fix first-load request groups:
+
+| Request | Count | Max duration | Encoded bytes |
+| --- | ---: | ---: | ---: |
+| `/strategy-studio/workflows/wf-852022f9be` | 1 | 59 ms | 16692 |
+| `/strategy-studio/spec/summary?...wf-852022f9be` | 1 | 56 ms | 5651 |
+| `/strategy-studio/spec/deployments?...wf-852022f9be` | 1 | 54 ms | 12 |
+| `/strategy-studio/runtime/summary?...wf-852022f9be` | 1 | 53 ms | 2577 |
+| `/strategy-studio/workspace` | 1 | 49 ms | 34299 |
+| `/strategy-studio/workflows` | 1 | 48 ms | 2391 |
+| `/studio/releases/packages` | 1 | 47 ms | 12 |
+| `/strategy-studio/node-registry` | 1 | 47 ms | 17253 |
+| `/strategy-studio/presets` | 1 | 45 ms | 3653 |
+| `/strategy-studio/runtime/profiles` | 1 | 45 ms | 1011 |

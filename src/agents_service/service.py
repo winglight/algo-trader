@@ -99,12 +99,24 @@ class AgentsService:
 
     def list_sessions(self) -> AgentChatSessionListResponse:
         return AgentChatSessionListResponse(
-            items=[self._with_llm_logs(item) for item in self._session_store.list_sessions()],
+            items=[self._summarize_session(item) for item in self._session_store.list_sessions()],
             updatedAt=self._session_store.updated_at,
         )
 
     def get_session(self, session_id: str) -> AgentChatSession:
         return self._with_llm_logs(self._session_store.get_session(session_id))
+
+    @staticmethod
+    def _summarize_session(session: AgentChatSession) -> AgentChatSession:
+        return session.model_copy(
+            deep=True,
+            update={
+                "messages": [],
+                "artifacts": [],
+                "context": {},
+                "llm_logs": [],
+            },
+        )
 
     def _with_llm_logs(self, session: AgentChatSession) -> AgentChatSession:
         if self._llm_log_store is None:

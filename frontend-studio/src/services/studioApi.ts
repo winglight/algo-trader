@@ -851,20 +851,64 @@ const parseErrorText = (raw: string): string => {
   return text;
 };
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(resolveApiUrl(path), {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers ?? {})
+type StudioRequestInit = RequestInit & {
+  cacheTtlMs?: number;
+};
+
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+const cachedGetResponses = new Map<string, { expiresAt: number; value: unknown }>();
+
+async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promise<T> {
+  const { cacheTtlMs, ...fetchInit } = init;
+  const method = String(fetchInit.method ?? 'GET').toUpperCase();
+  const url = resolveApiUrl(path);
+  const cacheKey = method === 'GET' ? url : null;
+  if (cacheKey && cacheTtlMs && cacheTtlMs > 0) {
+    const cached = cachedGetResponses.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value as T;
     }
-  });
-  if (!response.ok) {
-    const text = await response.text();
-    throw new StudioApiError(parseErrorText(text), response.status);
+    cachedGetResponses.delete(cacheKey);
   }
-  return (await response.json()) as T;
+  if (cacheKey) {
+    const existing = inFlightGetRequests.get(cacheKey);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+  }
+
+  const request = (async (): Promise<T> => {
+    const response = await fetch(url, {
+      ...fetchInit,
+      headers: {
+        Accept: 'application/json',
+        ...(fetchInit.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(fetchInit.headers ?? {})
+      }
+    });
+    if (!response.ok) {
+      const text = await response.text();
+      throw new StudioApiError(parseErrorText(text), response.status);
+    }
+    const value = (await response.json()) as T;
+    if (cacheKey && cacheTtlMs && cacheTtlMs > 0) {
+      cachedGetResponses.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs, value });
+    }
+    return value;
+  })();
+
+  if (cacheKey) {
+    inFlightGetRequests.set(cacheKey, request);
+    request.then(
+      () => {
+        inFlightGetRequests.delete(cacheKey);
+      },
+      () => {
+        inFlightGetRequests.delete(cacheKey);
+      }
+    );
+  }
+  return request;
 }
 
 const buildQuery = (params: Record<string, string | null | undefined>): string => {
@@ -995,7 +1039,7 @@ export function validateWorkflow(workflowId: string, payload: { workflow: Studio
 }
 
 export function fetchSpecTemplates(kind: 'risk' | 'ee') {
-  return requestJson<StudioSpecTemplateListResponse>(`/strategy-studio/spec-templates/${kind}`);
+  return requestJson<StudioSpecTemplateListResponse>(`/strategy-studio/spec-templates/${kind}`, { cacheTtlMs: 60_000 });
 }
 
 export function validateRiskEeSpec(payload: {
@@ -1031,7 +1075,7 @@ export function resolveWorkflowBindings(workflowId: string, payload: { workflow:
 }
 
 export function fetchNodeRegistry() {
-  return requestJson<StudioNodeRegistryResponse>('/strategy-studio/node-registry');
+  return requestJson<StudioNodeRegistryResponse>('/strategy-studio/node-registry', { cacheTtlMs: 60_000 });
 }
 
 export function fetchSpecSummary(params: { workspaceId?: string | null; workflowId?: string | null }) {
@@ -1062,7 +1106,7 @@ export function fetchRuntimeSummary(params: { workspaceId?: string | null; workf
 }
 
 export function fetchRuntimeProfiles() {
-  return requestJson<StudioRuntimeProfileListResponse>('/strategy-studio/runtime/profiles');
+  return requestJson<StudioRuntimeProfileListResponse>('/strategy-studio/runtime/profiles', { cacheTtlMs: 60_000 });
 }
 
 export function checkRuntimeCompatibility(payload: {
@@ -1214,7 +1258,7 @@ export function fetchStudioRiskSpecSummary(params: { symbol?: string | null } = 
 }
 
 export function fetchStudioSimulationTemplates() {
-  return requestJson<StudioSimulationTemplate[]>('/sim/templates');
+  return requestJson<StudioSimulationTemplate[]>('/sim/templates', { cacheTtlMs: 60_000 });
 }
 
 export function compareReleaseVersions(packageKey: string, leftVersionLabel: string, rightVersionLabel: string) {
