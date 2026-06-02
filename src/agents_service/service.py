@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import re
@@ -290,9 +291,18 @@ class AgentsService:
             return await self._append_assistant_message(
                 session,
                 content=(
-                    "可用命令：`/help`、`/examples`、`/status`、`/artifacts`、"
-                    "`/generate_strategy_intent`、`/generate_preset_yaml`、"
-                    "`/create_workflow_from_preset`、`/modify_preset`、`/modify_workflow`。"
+                    "Strategy Studio Agent 使用说明：\n"
+                    "- 直接输入自然语言：生成或修改当前对象。Workflow 修改支持节点/连线，以及 `Risk Policy`、`Exit Engine`、`Order Spec`、`Simulation` 四类配置；可以只改其中一类或多类。\n"
+                    "- 评估当前 Workflow：输入“评估当前 workflow”、“分析策略劣势”、“推荐风控类型”、“建议退出规则”等，Agent 会把结论写入修订稿的 `description`。\n"
+                    "- `/help`：显示完整说明。\n"
+                    "- `/examples`：查看示例请求。\n"
+                    "- `/status`：查看当前会话状态。\n"
+                    "- `/artifacts`：查看已生成的 intent、preset、workflow revision、validation 等结果。\n"
+                    "- `/generate_strategy_intent`：从需求生成 Strategy Intent。\n"
+                    "- `/generate_preset_yaml`：从 Strategy Intent 生成 SPEC V2 Preset。\n"
+                    "- `/create_workflow_from_preset`：把当前 Preset 导入 Studio 并创建 Workflow。\n"
+                    "- `/modify_preset`：基于当前 Preset 生成修订稿。\n"
+                    "- `/modify_workflow`：基于当前 Workflow 生成修订稿，可修改节点、runtime rules、order spec、simulation spec，或只追加评估结论。"
                 ),
                 actions=self._build_contextual_actions(session),
                 state="awaiting_user_input",
@@ -531,6 +541,16 @@ class AgentsService:
             session=session,
             llm_variables=llm_variables,
         )
+        preset_content = self._with_preset_workflow_description_note(
+            preset_content,
+            self._build_generated_workflow_description_note(strategy_intent),
+        )
+        validation = await self._validate_preset_content(preset_content, content_type="json")
+        if not bool(validation.get("ok")):
+            raise RuntimeError(f"preset validation failed after description update: {validation.get('issues')}")
+        normalized_preset = validation.get("normalizedPreset")
+        if isinstance(normalized_preset, Mapping):
+            preset_content = normalized_preset
         artifacts = [
             AgentArtifact(
                 artifactId=f"artifact-{uuid4().hex[:10]}",
@@ -793,6 +813,16 @@ class AgentsService:
         if not prompt_result.ok:
             raise RuntimeError(prompt_result.error or "preset revision generation failed")
         revised_preset, validation = await self._extract_and_validate_preset_response(prompt_result)
+        revised_preset = self._with_preset_workflow_description_note(
+            revised_preset,
+            self._build_workflow_revision_description_note(session),
+        )
+        validation = await self._validate_preset_content(revised_preset, content_type="json")
+        if not bool(validation.get("ok")):
+            raise RuntimeError(f"preset revision validation failed after description update: {validation.get('issues')}")
+        normalized_preset = validation.get("normalizedPreset")
+        if isinstance(normalized_preset, Mapping):
+            revised_preset = normalized_preset
         diff_summary = self._build_revision_diff_summary(current_preset, revised_preset)
         updated_session = self._session_store.get_session(session.session_id)
         updated_session = await self._save_artifact(
@@ -931,6 +961,10 @@ class AgentsService:
         revised_workflow = self._extract_workflow_content(prompt_result.json_payload)
         if not isinstance(revised_workflow, Mapping):
             raise RuntimeError("workflow revision response did not return workflow object")
+        revised_workflow = self._with_workflow_description_note(
+            revised_workflow,
+            self._build_workflow_revision_description_note(session),
+        )
         validation = await self._validate_workflow_content(workflow_id, revised_workflow)
         if not bool(validation.get("ok")):
             raise RuntimeError(f"workflow revision validation failed: {validation.get('issues')}")
@@ -1367,6 +1401,7 @@ class AgentsService:
                 "必须生成完整 runtimeSpecs.riskSpec / runtimeSpecs.eeSpec / runtimeSpecs.orderSpec；"
                 "riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing；"
                 "eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec，legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee；"
+                " workflow.description 必须包含简短 Agent 结论：策略主要劣势、推荐风控类型、建议退出规则和人工复核点；"
                 "不要复述历史对话，也不要把原始策略描述再次展开到正文中。"
             ),
             "files": [],
@@ -1524,12 +1559,75 @@ class AgentsService:
                 "这是对现有 SPEC V2 workflow 的定向修改，不是重建整个 workflow。"
                 " 必须尽量保留现有节点、边、runtime specs、simulation specs 和 metadata，"
                 " 只实现用户明确要求的变更，并保持可通过 Strategy Studio validate。"
+                " 用户可以只要求修改 `Risk Policy`、`Exit Engine`、`Order Spec`、`Simulation` 四类配置中的任意一类或多类；"
+                " 对应字段分别是 runtimeSpecs.riskSpec、runtimeSpecs.eeSpec、runtimeSpecs.orderSpec、simulationSpec。"
+                " 如果用户只要求评估/分析/建议，则可以不改节点与 runtime 配置，但必须把评估结论追加到 workflow.description。"
+                " description 追加内容需要覆盖：策略劣势、推荐风控类型、建议退出规则、需要人工复核的风险点。"
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
                 " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
                 " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }
+
+    def _build_generated_workflow_description_note(self, strategy_intent: Mapping[str, Any]) -> str:
+        summary = self._string_value(strategy_intent.get("summary"), fallback="Agent generated strategy workflow.")
+        risk_rules = self._collect_rule_items(strategy_intent, "risk")
+        exit_rules = self._collect_rule_items(strategy_intent, "exit")
+        risk_text = "; ".join(risk_rules[:3]) if risk_rules else "Use explicit position sizing, max loss, and order guardrails before live trading."
+        exit_text = "; ".join(exit_rules[:3]) if exit_rules else "Use hard stop plus profit-taking rules aligned with the strategy timeframe."
+        return (
+            f"Agent conclusion ({_now()}): {summary} "
+            f"Recommended risk controls: {risk_text} "
+            f"Suggested exit rules: {exit_text} "
+            "Review market regime fit, slippage assumptions, and live-order permissions before syncing this workflow to a preset."
+        )
+
+    def _build_workflow_revision_description_note(self, session: AgentChatSession) -> str:
+        request = self._latest_user_request(session)
+        request = re.sub(r"\s+", " ", request).strip()
+        if not request or request.startswith("/"):
+            request = "Workflow revision requested from the agent dialog."
+        if len(request) > 360:
+            request = request[:359].rstrip() + "…"
+        return (
+            f"Agent conclusion ({_now()}): {request} "
+            "The revision should be reviewed for strategy weaknesses, risk policy fit, exit-rule coverage, order safety, and simulation assumptions before live deployment or preset sync."
+        )
+
+    @staticmethod
+    def _append_description_note(description: Any, note: str) -> str:
+        existing = str(description or "").strip()
+        normalized_note = note.strip()
+        if not normalized_note:
+            return existing
+        if normalized_note in existing:
+            return existing
+        if not existing:
+            return normalized_note
+        return f"{existing}\n\n{normalized_note}"
+
+    def _with_workflow_description_note(
+        self,
+        workflow: Mapping[str, Any],
+        note: str,
+    ) -> dict[str, Any]:
+        updated = copy.deepcopy(dict(workflow))
+        updated["description"] = self._append_description_note(updated.get("description"), note)
+        return updated
+
+    def _with_preset_workflow_description_note(
+        self,
+        preset: Mapping[str, Any],
+        note: str,
+    ) -> dict[str, Any]:
+        updated = copy.deepcopy(dict(preset))
+        workflow = updated.get("workflow")
+        if isinstance(workflow, Mapping):
+            workflow_dict = copy.deepcopy(dict(workflow))
+            workflow_dict["description"] = self._append_description_note(workflow_dict.get("description"), note)
+            updated["workflow"] = workflow_dict
+        return updated
 
     def _build_preset_content(
         self,

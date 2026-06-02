@@ -146,6 +146,21 @@ type ArtifactChartMarker = {
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
 type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow';
 
+const AGENT_COMMAND_HINTS = [
+  '/help full usage guide',
+  '/examples sample prompts',
+  '/status session state',
+  '/artifacts generated results',
+  '/modify_workflow revise or evaluate the current workflow'
+];
+
+const WORKFLOW_AGENT_SCOPE_HINTS = [
+  'Risk Policy: risk schema, mode, rule groups, fallback policy, risk templates.',
+  'Exit Engine: strategy EE, risk/profit/state layers, hard stop, take profit, fallback policy.',
+  'Order Spec: entry/exit order modes, slippage ticks, review and live-order guards.',
+  'Simulation: enablement, profile selection, configured profiles, backend templates.'
+];
+
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
   { key: 'workflow-market', label: 'Presets', short: 'PR' },
@@ -3252,6 +3267,30 @@ function StudioWorkbenchPage() {
     }
   };
 
+  const handleSendAgentHelp = async () => {
+    if (!agentDialogMode) {
+      return;
+    }
+    setAgentBusy(true);
+    setAgentDialogError(null);
+    try {
+      const session =
+        agentSession ??
+        (await createStrategyStudioAgentSession(
+          `Open agent help.\n\nMode: ${agentDialogMode}.`,
+          agentDialogMode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
+          agentDialogContext
+        ));
+      const updated = await appendAgentSessionMessage(session.sessionId, '/help');
+      setAgentSession(updated);
+      setAgentPrompt('');
+    } catch (agentError) {
+      setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to load agent help');
+    } finally {
+      setAgentBusy(false);
+    }
+  };
+
   const handleRunAgentAction = async (actionId: string) => {
     if (!agentSession) {
       return;
@@ -3425,13 +3464,33 @@ function StudioWorkbenchPage() {
                 </div>
                 <div className={styles.agentComposer}>
                   {agentDialogError ? <div className={styles.errorBanner}>{agentDialogError}</div> : null}
+                  <div className={styles.agentCommandGuide}>
+                    <div className={styles.agentCommandGuideHeader}>
+                      <span>Type a request or start with a command.</span>
+                      <button type="button" className={styles.linkButton} onClick={() => void handleSendAgentHelp()} disabled={agentBusy}>
+                        /help
+                      </button>
+                    </div>
+                    <div className={styles.agentCommandList}>
+                      {AGENT_COMMAND_HINTS.map((item) => (
+                        <span key={item}>{item}</span>
+                      ))}
+                    </div>
+                    {agentDialogMode === 'modify-workflow' ? (
+                      <div className={styles.agentScopeList}>
+                        {WORKFLOW_AGENT_SCOPE_HINTS.map((item) => (
+                          <span key={item}>{item}</span>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
                   <textarea
                     className={styles.agentPromptInput}
                     value={agentPrompt}
                     onChange={(event) => setAgentPrompt(event.target.value)}
                     placeholder={
                       agentDialogMode === 'modify-workflow'
-                        ? 'Describe the workflow change you want the agent to apply.'
+                        ? 'Examples: evaluate this workflow; tighten Risk Policy max loss; enable Simulation profile; change Exit Engine hard stop and take profit; update Order Spec slippage guards.'
                         : agentDialogMode === 'modify-preset'
                           ? 'Describe how the selected preset should change.'
                           : 'Describe a new SPEC V2 preset to generate.'
