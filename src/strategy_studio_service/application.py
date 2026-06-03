@@ -442,6 +442,7 @@ def create_app(
             app.state.strategy_studio_research_service = StudioResearchService(
                 research_repository,
                 llm_service=llm_service,
+                studio_service=service,
                 tenant_id="public-cloud",
                 workspace_id=settings.default_workspace_id,
             )

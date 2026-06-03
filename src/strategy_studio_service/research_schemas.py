@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .schemas import StrategyStudioPreset, StrategyStudioWorkflowValidationIssue
+
 
 class StudioResearchDedupSettings(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
@@ -123,6 +125,25 @@ class StudioResearchEvaluationResponse(BaseModel):
     evaluation: dict[str, Any] | None = None
     error: str | None = None
     llm_log_id: str | None = Field(default=None, alias="llmLogId")
+
+
+class StudioResearchGeneratePresetRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    preset_id: str | None = Field(default=None, alias="presetId")
+    name: str | None = None
+    category: str = "research"
+    conflict_policy: Literal["reject", "overwrite", "version"] = Field(default="version", alias="conflictPolicy")
+
+
+class StudioResearchGeneratePresetResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    preset: StrategyStudioPreset
+    source: StudioResearchSourceSummary
+    created: bool
+    issues: list[StrategyStudioWorkflowValidationIssue] = Field(default_factory=list)
+    updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
 class StudioResearchSettingsResponse(BaseModel):

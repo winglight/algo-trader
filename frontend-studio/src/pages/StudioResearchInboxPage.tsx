@@ -5,10 +5,13 @@ import {
   evaluateResearchSource,
   fetchResearchSettings,
   fetchResearchSources,
+  generateResearchPreset,
   saveResearchSettings,
   type StudioResearchSettings,
   type StudioResearchSource
 } from '@services/studioApi';
+import { useAppDispatch } from '@store/hooks';
+import { setActiveView } from '@store/studioShellSlice';
 import styles from './StudioResearchInboxPage.module.css';
 
 const defaultSettings: StudioResearchSettings = {
@@ -33,7 +36,15 @@ const splitList = (value: string): string[] =>
     .map((item) => item.trim())
     .filter(Boolean);
 
+const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key: string): string => {
+  const value = evaluation?.[key];
+  return typeof value === 'number' ? value.toFixed(0) : 'n/a';
+};
+
+const jsonText = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+
 function StudioResearchInboxPage() {
+  const dispatch = useAppDispatch();
   const [sources, setSources] = useState<StudioResearchSource[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settings, setSettings] = useState<StudioResearchSettings>(defaultSettings);
@@ -49,6 +60,14 @@ function StudioResearchInboxPage() {
     tags: '',
     note: ''
   });
+  const [filters, setFilters] = useState({
+    status: '',
+    sourceType: '',
+    query: ''
+  });
+  const [noteText, setNoteText] = useState('');
+  const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
+  const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
 
   const selected = useMemo(
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
@@ -60,7 +79,11 @@ function StudioResearchInboxPage() {
     setError(null);
     try {
       const [sourcePayload, settingsPayload] = await Promise.all([
-        fetchResearchSources(),
+        fetchResearchSources({
+          status: filters.status || undefined,
+          sourceType: filters.sourceType || undefined,
+          query: filters.query || undefined
+        }),
         fetchResearchSettings()
       ]);
       setSources(sourcePayload.items);
@@ -75,7 +98,7 @@ function StudioResearchInboxPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [filters.query, filters.sourceType, filters.status]);
 
   useEffect(() => {
     void refresh();
@@ -124,6 +147,52 @@ function StudioResearchInboxPage() {
     await applyResearchSourceAction(sourceId, { actionType });
     setFeedback(`Marked ${actionType}.`);
     await refresh();
+  };
+
+  const addNote = async (sourceId: string) => {
+    if (!noteText.trim()) {
+      setError('Note is required.');
+      return;
+    }
+    setError(null);
+    await applyResearchSourceAction(sourceId, { actionType: 'add_note', note: noteText.trim() });
+    setNoteText('');
+    setFeedback('Note saved.');
+    await refresh();
+  };
+
+  const markDuplicate = async (sourceId: string) => {
+    if (!duplicateOfSourceId.trim()) {
+      setError('Duplicate source id is required.');
+      return;
+    }
+    setError(null);
+    await applyResearchSourceAction(sourceId, {
+      actionType: 'mark_duplicate',
+      duplicateOfSourceId: duplicateOfSourceId.trim()
+    });
+    setDuplicateOfSourceId('');
+    setFeedback('Duplicate link saved.');
+    await refresh();
+  };
+
+  const generatePreset = async (source: StudioResearchSource) => {
+    setError(null);
+    setFeedback(null);
+    try {
+      const result = await generateResearchPreset(source.sourceId, {
+        presetId: presetDraft.presetId || null,
+        name: presetDraft.name || source.title,
+        category: 'research',
+        conflictPolicy: 'version'
+      });
+      setPresetDraft({ presetId: '', name: '' });
+      setFeedback(`Preset generated: ${result.preset.presetId}`);
+      await refresh();
+      dispatch(setActiveView('workspace'));
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to generate preset.');
+    }
   };
 
   const saveSettings = async () => {
@@ -202,10 +271,36 @@ function StudioResearchInboxPage() {
           </form>
           <div className={styles.list}>
             <h3>Ideas {loading ? '...' : `(${sources.length})`}</h3>
+            <div className={styles.filters}>
+              <input
+                placeholder="Search"
+                value={filters.query}
+                onChange={(event) => setFilters({ ...filters, query: event.target.value })}
+              />
+              <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
+                <option value="">All status</option>
+                <option value="collected">Collected</option>
+                <option value="evaluated">Evaluated</option>
+                <option value="duplicate">Duplicate</option>
+                <option value="llm_disabled">LLM disabled</option>
+                <option value="llm_not_configured">LLM not configured</option>
+                <option value="llm_request_failed">LLM failed</option>
+              </select>
+              <select value={filters.sourceType} onChange={(event) => setFilters({ ...filters, sourceType: event.target.value })}>
+                <option value="">All sources</option>
+                <option value="manual">Manual</option>
+                <option value="github">GitHub</option>
+                <option value="youtube">YouTube</option>
+                <option value="reddit">Reddit</option>
+                <option value="tradingview">TradingView</option>
+              </select>
+              <button type="button" onClick={() => void refresh()}>Apply</button>
+            </div>
             {sources.map((source) => (
               <button key={source.sourceId} type="button" className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item} onClick={() => setSelectedId(source.sourceId)}>
                 <strong>{source.title}</strong>
                 <span>{source.sourceType} · {source.processingStatus}</span>
+                <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
               </button>
             ))}
           </div>
@@ -214,17 +309,47 @@ function StudioResearchInboxPage() {
               <>
                 <h3>{selected.title}</h3>
                 <p>{String(selected.source.description || '')}</p>
+                <div className={styles.metaGrid}>
+                  <span>Source ID</span>
+                  <strong>{selected.sourceId}</strong>
+                  <span>Status</span>
+                  <strong>{selected.processingStatus}</strong>
+                  <span>Action</span>
+                  <strong>{String(selected.latestAction?.actionType || 'none')}</strong>
+                  <span>Recommended</span>
+                  <strong>{String(selected.latestEvaluation?.recommendedAction || 'n/a')}</strong>
+                </div>
+                <div className={styles.scoreGrid}>
+                  <div><span>Overall</span><strong>{scoreValue(selected.latestEvaluation, 'overallScore')}</strong></div>
+                  <div><span>Research</span><strong>{scoreValue(selected.latestEvaluation, 'researchValueScore')}</strong></div>
+                  <div><span>Clarity</span><strong>{scoreValue(selected.latestEvaluation, 'clarityScore')}</strong></div>
+                  <div><span>Risk</span><strong>{scoreValue(selected.latestEvaluation, 'riskScore')}</strong></div>
+                </div>
                 <div className={styles.tags}>
                   {selected.symbolsMentioned.map((item) => <span key={item}>{item}</span>)}
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
                 </div>
-                <pre>{JSON.stringify(selected.latestEvaluation ?? selected.latestAction ?? selected.source, null, 2)}</pre>
                 <div className={styles.actions}>
                   <button type="button" onClick={() => void runEvaluation(selected.sourceId)}>Evaluate</button>
                   <button type="button" onClick={() => void applyAction(selected.sourceId, 'watch')}>Watch</button>
                   <button type="button" onClick={() => void applyAction(selected.sourceId, 'review')}>Review</button>
                   <button type="button" onClick={() => void applyAction(selected.sourceId, 'reject')}>Reject</button>
                 </div>
+                <div className={styles.inlineForm}>
+                  <textarea placeholder="Add note" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
+                  <button type="button" onClick={() => void addNote(selected.sourceId)}>Add Note</button>
+                </div>
+                <div className={styles.inlineForm}>
+                  <input placeholder="Duplicate of source id" value={duplicateOfSourceId} onChange={(event) => setDuplicateOfSourceId(event.target.value)} />
+                  <button type="button" onClick={() => void markDuplicate(selected.sourceId)}>Mark Duplicate</button>
+                </div>
+                <div className={styles.generateBox}>
+                  <h4>Generate Preset</h4>
+                  <input placeholder="Preset id optional" value={presetDraft.presetId} onChange={(event) => setPresetDraft({ ...presetDraft, presetId: event.target.value })} />
+                  <input placeholder="Preset name" value={presetDraft.name} onChange={(event) => setPresetDraft({ ...presetDraft, name: event.target.value })} />
+                  <button type="button" className={styles.primary} onClick={() => void generatePreset(selected)}>Generate Preset</button>
+                </div>
+                <pre>{jsonText({ evaluation: selected.latestEvaluation, action: selected.latestAction, source: selected.source })}</pre>
               </>
             ) : (
               <div className={styles.empty}>No strategy ideas yet.</div>

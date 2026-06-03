@@ -4,7 +4,12 @@
 
 ## 1. 当前结论
 
-本轮已完成 Strategy Ideas 手工录入、云端 Studio Research Inbox / Settings、后端 Research 数据模型与 API、SPEC Runtime Evaluation 后端 API、以及本地 `/spec-runtime` 参数设置和报告生成入口的 MVP 开发。
+本轮已按阶段完成 Phase 1 和 Phase 2：
+
+1. Phase 1：Research Inbox MVP。
+2. Phase 2：Research 到 Preset 衔接。
+
+此外，前一轮已完成的 SPEC Runtime Evaluation MVP 代码仍保留，但本次开发和验证重点限定在 Phase 1/2。
 
 当前实现遵循以下边界：
 
@@ -13,6 +18,7 @@
 3. 云端 Studio 的新参数设置已放入 Research 页面内的 Settings 面板。
 4. 本地 SPEC Runtime 的新参数设置已放入 `/spec-runtime` 的 deployment detail 区域。
 5. LLM 不可用或未启用时不伪造评估结果，返回明确状态。
+6. Phase 1/2 已使用真实 MariaDB、真实 Redis registry、真实 Strategy Studio API 做 smoke test。
 
 ## 2. 已完成开发项
 
@@ -38,6 +44,7 @@
 5. `GET /strategy-studio/research/sources/{source_id}`
 6. `POST /strategy-studio/research/sources/{source_id}/actions`
 7. `POST /strategy-studio/research/sources/{source_id}/evaluate`
+8. `POST /strategy-studio/research/sources/{source_id}/generate-preset`
 
 已实现能力：
 
@@ -47,6 +54,10 @@
 4. Research 参数保存与读取。
 5. LLM 评估触发入口。
 6. LLM 未启用、模板缺失或调用失败时返回明确失败状态。
+7. 从 Research source 显式生成人工审核 draft preset。
+8. 生成 preset 时写入 `researchSourceId` / `researchEvaluationId` metadata。
+9. 生成 preset 走现有 preset validate/import 流程，校验失败时直接返回错误。
+10. 生成 preset 内显式包含 `risk.v2`、`ee.v2`、`order.v2`、disabled `simulation.v0`，不依赖 validate 兜底补全。
 
 ### 2.2 Research LLM 模板
 
@@ -141,7 +152,11 @@
 2. Research Inbox 展示 sources 列表和详情。
 3. 支持手工录入 Strategy Idea。
 4. 支持 Evaluate / Watch / Review / Reject 操作。
-5. 支持 Research Settings 参数设置：
+5. 支持 Add Note / Mark Duplicate 操作。
+6. 支持筛选：status / source type / query。
+7. 支持评分展示：overall / research / clarity / risk。
+8. 支持 Generate Preset，成功后切换回工作台继续现有 Preset/Workflow 流程。
+9. 支持 Research Settings 参数设置：
    - collection enabled
    - manual source auto evaluation
    - LLM enabled
@@ -171,22 +186,38 @@
 以下内容没有在本轮完成，不能视为已交付：
 
 1. 外部平台自动采集器未实现，当前只有 `manual` 手工录入。
-2. Strategy Idea 到 Generate Preset 的前后端完整链路未实现。
-3. Backtest completed run 的 LLM evaluation 接口未实现。
-4. Research Daily Report 的定时任务未实现。
-5. SPEC Runtime report 的 LLM 文本解释未实现，当前 report 中 `llmStatus` 为 `not_requested` 或 `not_implemented`。
-6. SPEC Runtime drift analysis 仍是 MVP 状态，尚未实现严格的 backtest vs paper 统计归因。
-7. Cloud Studio Settings 当前实现为 Research 页面内 Settings 面板，不是独立全局设置页面。
-8. `/spec-runtime` Settings 当前嵌入 deployment detail，不是独立设置页。
-9. 尚未补充自动化单元测试或集成测试。
+2. Backtest completed run 的 LLM evaluation 接口未实现，属于 Phase 3。
+3. Research Daily Report 的定时任务未实现，属于后续阶段。
+4. SPEC Runtime report 的 LLM 文本解释未实现，当前 report 中 `llmStatus` 为 `not_requested` 或 `not_implemented`。
+5. SPEC Runtime drift analysis 仍是 MVP 状态，尚未实现严格的 backtest vs paper 统计归因。
+6. Cloud Studio Settings 当前实现为 Research 页面内 Settings 面板，不是独立全局设置页面。
+7. `/spec-runtime` Settings 当前嵌入 deployment detail，不是独立设置页。
+8. 浏览器 UI 点击验证已尝试，但 Browser 插件启动 Chrome 失败，未形成有效页面点击结果。
 
 ## 4. 验证结果
 
 已通过：
 
-1. `python3 -m compileall -q src/strategy_studio_service src/strategy_spec_service src/llm`
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_studio_service`
 2. `npm run build` in `frontend-studio`
 3. `npm run build` in `frontend`
+4. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/strategy_studio_service/test_research_phase1_phase2_integration.py`
+
+真实服务 smoke test：
+
+1. MariaDB 表结构已在真实 `algo_trader` 数据库确认存在：
+   - `studio_strategy_sources`
+   - `studio_strategy_ai_evaluations`
+   - `studio_strategy_idea_actions`
+   - `studio_research_settings`
+   - `studio_preset`
+2. Redis `services:registry` 已确认 `strategy-studio` 在线。
+3. `PUT /strategy-studio/research/settings` 已真实写入 settings。
+4. `POST /strategy-studio/research/sources/manual` 已真实创建 source：`src_20989103c17542c1`。
+5. `POST /strategy-studio/research/sources/{source_id}/actions` 已真实写入 Watch 和 Add Note action。
+6. `POST /strategy-studio/research/sources/{source_id}/evaluate` 在当前 LLM 不可用时返回明确失败：`LLM request failed`。
+7. `POST /strategy-studio/research/sources/{source_id}/generate-preset` 已真实生成 preset：`research_phase_2_generated_momentum_preset_7542c1`，返回 `issues=[]`。
+8. MariaDB 已确认该 source、action、preset 真实落库。
 
 部分通过 / 有阻塞：
 
@@ -194,21 +225,15 @@
 2. 失败原因是现有 `frontend/src/components/modals/MarketDataModal.tsx` 中存在两个 ESLint warning，而脚本使用 `--max-warnings 0`。
 3. 本轮新增的 `SpecRuntimePage.tsx` TypeScript 解析问题已修复，主前端生产构建已通过。
 
-未执行：
+未完成验证：
 
-1. 未重启 docker 服务。
-2. 未执行真实 API curl 验证。
-3. 未执行浏览器 UI 验证。
-4. 未执行完整 `pytest`。
+1. 浏览器 UI 点击验证未完成：Browser 插件启动 Chrome 时页面上下文关闭，并在清理 Chrome 子进程时遇到 EPERM。
+2. 未执行完整 `pytest`。
 
 ## 5. 下一步建议
 
 建议下一轮按以下顺序推进：
 
-1. 重启 `strategy-studio-service` 与 `strategy-spec-service` 所在后端容器，执行 API smoke test。
-2. 在云端 Studio UI 手工录入一条 Strategy Idea，验证 source 入库、action 入库、settings 保存。
-3. 在 `/spec-runtime` 选择一个 deployment，保存 Runtime Evaluation 设置并生成 daily report。
-4. 补充后端 repository/service 层单元测试。
-5. 实现 Strategy Idea 到 Generate Preset 的显式人工触发链路。
-6. 实现 Backtest completed run 的 LLM evaluation。
-7. 将 Research Settings 从页面内面板升级为云端 Studio 独立 Settings 页面，或确认当前嵌入式 Settings 即为目标形态。
+1. 在可用浏览器环境中补做 UI 点击验证：Research Inbox 手工录入、筛选、Note、Duplicate、Generate Preset。
+2. 开始 Phase 3：Backtest completed run 的 LLM evaluation。
+3. 将 Research Settings 从页面内面板升级为云端 Studio 独立 Settings 页面，或确认当前嵌入式 Settings 即为目标形态。

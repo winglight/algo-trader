@@ -88,7 +88,12 @@
 
 .form input,
 .form textarea,
-.settingsGrid input {
+.settingsGrid input,
+.filters input,
+.filters select,
+.inlineForm input,
+.inlineForm textarea,
+.generateBox input {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid #cbd5e1;
@@ -100,6 +105,23 @@
 .form textarea {
   min-height: 92px;
   resize: vertical;
+}
+
+.filters {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.filters button,
+.inlineForm button,
+.generateBox button {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+  padding: 8px 10px;
+  cursor: pointer;
 }
 
 .primary {
@@ -151,6 +173,47 @@
   padding: 12px;
 }
 
+.metaGrid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 10px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 10px 0;
+}
+
+.metaGrid span,
+.scoreGrid span {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.metaGrid strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.scoreGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.scoreGrid div {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px;
+  background: #f8fafc;
+}
+
+.scoreGrid strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 20px;
+}
+
 .tags,
 .actions {
   display: flex;
@@ -170,6 +233,25 @@
 .actions button {
   border-radius: 6px;
   border: 1px solid #cbd5e1;
+}
+
+.inlineForm,
+.generateBox {
+  display: grid;
+  gap: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 10px;
+  margin-top: 10px;
+}
+
+.inlineForm textarea {
+  min-height: 72px;
+  resize: vertical;
+}
+
+.generateBox h4 {
+  margin: 0;
 }
 
 .settingsGrid {

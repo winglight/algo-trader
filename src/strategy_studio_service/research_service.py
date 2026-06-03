@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+from src.common.risk_ee_spec import (
+    build_default_order_spec,
+    build_minimal_risk_management_spec,
+    build_percent_exit_engine_spec,
+)
 from src.llm import LlmService
 
 from .research_repository import StudioResearchRepository
 from .research_schemas import (
     StudioResearchActionRequest,
+    StudioResearchGeneratePresetRequest,
+    StudioResearchGeneratePresetResponse,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
     StudioResearchSourceSummary,
 )
+from .schemas import StrategyStudioPresetImportRequest
 
 
 class StudioResearchService:
@@ -24,11 +33,13 @@ class StudioResearchService:
         repository: StudioResearchRepository,
         *,
         llm_service: LlmService | None = None,
+        studio_service: Any | None = None,
         tenant_id: str = "public-cloud",
         workspace_id: str = "guest-default-workspace",
     ) -> None:
         self._repository = repository
         self._llm_service = llm_service
+        self._studio_service = studio_service
         self._tenant_id = tenant_id
         self._workspace_id = workspace_id
 
@@ -184,6 +195,57 @@ class StudioResearchService:
             llm_log_id=result.log_id,
         )
 
+    async def generate_preset(
+        self,
+        source_id: str,
+        payload: StudioResearchGeneratePresetRequest,
+        *,
+        studio_service: Any | None = None,
+        user_id: str = "guest",
+    ) -> StudioResearchGeneratePresetResponse:
+        service = studio_service or self._studio_service
+        if service is None:
+            raise RuntimeError("Strategy Studio service is not configured")
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        summary = await self._source_summary(source)
+        evaluation = summary.latest_evaluation or {}
+        evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
+        preset_payload = self._build_preset_payload(summary, evaluation, payload)
+        import_request = StrategyStudioPresetImportRequest(
+            contentType="json",
+            content={"preset": preset_payload},
+            conflictPolicy=payload.conflict_policy,
+        )
+        validation = service.validate_preset(import_request)
+        if not validation.ok:
+            raise ValueError("preset validation failed")
+        imported = await service.import_preset(import_request)
+        action, updated_source = await self.apply_action(
+            source_id,
+            StudioResearchActionRequest(
+                actionType="link_strategy",
+                linkedPresetId=imported.preset.preset_id,
+                note="Generated draft preset from research source.",
+                metadata={
+                    "generatedPresetId": imported.preset.preset_id,
+                    "generatedPresetVersion": imported.preset.version,
+                    "evaluationId": evaluation_id,
+                    "sourceId": source_id,
+                },
+            ),
+            user_id=user_id,
+        )
+        _ = action
+        return StudioResearchGeneratePresetResponse(
+            preset=imported.preset,
+            source=updated_source,
+            created=imported.created,
+            issues=validation.issues,
+            updatedAt=imported.updated_at,
+        )
+
     async def _source_summary(self, source: dict[str, Any]) -> StudioResearchSourceSummary:
         payload = dict(source)
         payload["latestEvaluation"] = await self._repository.latest_evaluation(str(source["sourceId"]))
@@ -213,3 +275,137 @@ class StudioResearchService:
         if score < settings.thresholds.review_below:
             return "review"
         return "high_priority_review"
+
+    def _build_preset_payload(
+        self,
+        source: StudioResearchSourceSummary,
+        evaluation: dict[str, Any],
+        payload: StudioResearchGeneratePresetRequest,
+    ) -> dict[str, Any]:
+        source_doc = source.source if isinstance(source.source, dict) else {}
+        description = str(source_doc.get("description") or source.title).strip()
+        symbols = [str(item).strip().upper() for item in source.symbols_mentioned if str(item).strip()]
+        timeframes = [str(item).strip() for item in source.timeframes_mentioned if str(item).strip()]
+        primary_symbol = symbols[0] if symbols else "SPY"
+        primary_timeframe = timeframes[0] if timeframes else "1d"
+        base_name = (payload.name or source.title or "Research Strategy Idea").strip()
+        preset_id = (payload.preset_id or f"research_{self._slug(base_name)}_{source.source_id[-6:]}").strip()
+        evaluation_id = str(evaluation.get("evaluationId") or "").strip() or None
+        tags = [
+            "research-generated",
+            *[str(item).strip() for item in source_doc.get("tags", []) if str(item).strip()],
+        ]
+        metadata = {
+            "researchSourceId": source.source_id,
+            "researchEvaluationId": evaluation_id,
+            "researchRecommendedAction": evaluation.get("recommendedAction"),
+            "researchOverallScore": evaluation.get("overallScore"),
+            "sourceType": source.source_type,
+            "rightsStatus": source.rights_status,
+        }
+        risk_spec = build_minimal_risk_management_spec(
+            workflow_id=preset_id,
+            strategy_id=preset_id,
+            symbols=symbols or [primary_symbol],
+            asset_class="NON_OPTION",
+        )
+        ee_spec = build_percent_exit_engine_spec(
+            workflow_id=preset_id,
+            strategy_id=preset_id,
+            symbols=symbols or [primary_symbol],
+            timeframe=primary_timeframe,
+            stop_loss_pct=0.005,
+            take_profit_pct=0.01,
+        ).model_dump(by_alias=True, mode="json")
+        order_spec = build_default_order_spec()
+        return {
+            "presetId": preset_id,
+            "version": "v1",
+            "baseName": base_name,
+            "name": base_name,
+            "category": payload.category or "research",
+            "description": description,
+            "lifecycle": {
+                "status": "draft",
+                "requires_review": True,
+                "generated_from_research": True,
+            },
+            "tags": list(dict.fromkeys(tags)),
+            "parameters": {
+                "fields": [
+                    {"key": "symbol", "type": "string", "default": primary_symbol, "label": "Symbol"},
+                    {"key": "timeframe", "type": "string", "default": primary_timeframe, "label": "Timeframe"},
+                ],
+                "research": metadata,
+            },
+            "source": "strategy_studio_research",
+            "workflow": {
+                "workflowId": preset_id,
+                "name": base_name,
+                "category": "research",
+                "description": description,
+                "tags": list(dict.fromkeys(tags)),
+                "status": "draft",
+                "executionProfile": {
+                    "mode": "research",
+                    "symbol": primary_symbol,
+                    "timeframe": primary_timeframe,
+                    "duration": "180d",
+                    "timezone": "America/New_York",
+                },
+                "workflowConfig": {
+                    "runtimeMode": "research",
+                    "timezone": "America/New_York",
+                    "liveTradingEnabled": False,
+                },
+                "universeSpec": {
+                    "symbols": symbols or [primary_symbol],
+                    "primaryTimeframe": primary_timeframe,
+                    "currency": "USD",
+                },
+                "dataSubscriptionSpec": {
+                    "subscriptions": [
+                        {
+                            "subscriptionId": f"bars:{primary_symbol}:{primary_timeframe}",
+                            "symbol": primary_symbol,
+                            "stream": "bars",
+                            "timeframe": primary_timeframe,
+                            "historyLookback": "180d",
+                            "realtimeRequired": True,
+                            "metadata": {"source": "research_generate_preset"},
+                        }
+                    ]
+                },
+                "outputContract": {"type": "trade_signal_batch", "publishable": False},
+                "runtimeSpecs": {
+                    "riskSpec": risk_spec,
+                    "eeSpec": ee_spec,
+                    "orderSpec": order_spec,
+                },
+                "simulationSpec": {"schemaVersion": "simulation.v0", "enabled": False},
+                "nodes": [
+                    {
+                        "nodeId": "market_bars",
+                        "type": "source.market_bars",
+                        "title": "Market Bars",
+                        "description": description,
+                        "config": {
+                            "symbol": primary_symbol,
+                            "timeframe": primary_timeframe,
+                            "lookbackBars": 180,
+                            "sourceId": source.source_id,
+                            "evaluationId": evaluation_id,
+                            "idea": description,
+                        },
+                    }
+                ],
+                "edges": [],
+                "outputNodeId": "market_bars",
+                "metadata": metadata,
+            },
+        }
+
+    @staticmethod
+    def _slug(value: str) -> str:
+        normalized = re.sub(r"[^a-zA-Z0-9]+", "_", value.strip().lower()).strip("_")
+        return normalized[:48] or "strategy_idea"

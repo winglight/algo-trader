@@ -1549,9 +1549,22 @@ export function saveResearchSettings(settings: StudioResearchSettings) {
   );
 }
 
-export function fetchResearchSources() {
+export function fetchResearchSources(params: {
+  status?: string;
+  sourceType?: string;
+  query?: string;
+  page?: number;
+  pageSize?: number;
+} = {}) {
+  const search = new URLSearchParams();
+  if (params.status) search.set('status', params.status);
+  if (params.sourceType) search.set('source_type', params.sourceType);
+  if (params.query) search.set('query', params.query);
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  const suffix = search.toString() ? `?${search.toString()}` : '';
   return requestJson<{ items: StudioResearchSource[]; total: number; page: number; pageSize: number }>(
-    '/strategy-studio/research/sources'
+    `/strategy-studio/research/sources${suffix}`
   );
 }
 
@@ -1580,10 +1593,28 @@ export function evaluateResearchSource(sourceId: string) {
 
 export function applyResearchSourceAction(
   sourceId: string,
-  payload: { actionType: 'reject' | 'watch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note'; note?: string | null }
+  payload: {
+    actionType: 'reject' | 'watch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note';
+    note?: string | null;
+    duplicateOfSourceId?: string | null;
+    linkedPresetId?: string | null;
+    linkedWorkflowId?: string | null;
+    linkedStrategyId?: string | null;
+    metadata?: Record<string, unknown>;
+  }
 ) {
   return requestJson<{ action: Record<string, unknown>; source: StudioResearchSource }>(
     `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/actions`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+}
+
+export function generateResearchPreset(
+  sourceId: string,
+  payload: { presetId?: string | null; name?: string | null; category?: string; conflictPolicy?: 'reject' | 'overwrite' | 'version' } = {}
+) {
+  return requestJson<{ preset: StudioPresetDefinition; source: StudioResearchSource; created: boolean; issues: StudioWorkflowValidationIssue[]; updatedAt?: string | null }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/generate-preset`,
     { method: 'POST', body: JSON.stringify(payload) }
   );
 }
