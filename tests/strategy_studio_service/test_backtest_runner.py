@@ -42,6 +42,7 @@ def _generic_signal_workflow(strategy_type: str = "new_custom_rule_strategy") ->
     return SimpleNamespace(
         nodes=[
             SimpleNamespace(
+                node_id="mnq_5m_bars",
                 type="source.market_bars",
                 config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
             ),
@@ -58,6 +59,38 @@ def _generic_signal_workflow(strategy_type: str = "new_custom_rule_strategy") ->
                 config={"publishable": True},
             ),
         ]
+    )
+
+
+def _combined_rsi_pivot_reversal_workflow() -> SimpleNamespace:
+    return SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="mnq_5m_bars",
+                type="source.market_bars",
+                enabled=True,
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
+            ),
+            SimpleNamespace(
+                node_id="intraday_indicator_features",
+                type="feature.indicator_pack",
+                enabled=True,
+                config={"hmaLen": 21, "rsiLen": 14, "atrLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            SimpleNamespace(
+                node_id="rsi_pivot_reversal_rules",
+                type="decision.signal_rule_engine",
+                enabled=True,
+                config={"strategyType": "combined_rsi_pivot_reversal", "direction": "long_short"},
+            ),
+            SimpleNamespace(
+                node_id="signal_guardrails",
+                type="risk.signal_guardrails",
+                enabled=True,
+                config={"maxPositions": 1, "allowNewPositions": True},
+            ),
+        ],
+        execution_profile=SimpleNamespace(subscription_targets=[]),
     )
 
 
@@ -151,6 +184,34 @@ def test_new_signal_rule_engine_strategy_uses_generic_fast_signal_path() -> None
     first_signal = next(item for item in signals if item is not None)
     assert first_signal["action"] == "BUY"
     assert first_signal["reason"] == "signal_rule_engine"
+
+
+def test_single_timeframe_node_scoped_bars_do_not_force_full_vector_run() -> None:
+    class _Engine:
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            raise AssertionError("single-timeframe signal workflow should use the specialized vectorizer")
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(_workflow_engine=_Engine())
+    bars = _uptrend_bars()
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+    workflow = _combined_rsi_pivot_reversal_workflow()
+    market_data = _BacktestMarketData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=bars,
+        bars_by_subscription={"mnq_5m_bars": bars},
+        subscriptions=[
+            _BarSubscription(node_id="mnq_5m_bars", symbol="MNQ", timeframe="5m"),
+            _BarSubscription(node_id=None, symbol="MNQ", timeframe="5m"),
+        ],
+    )
+
+    assert not runner._workflow_requires_full_vector_run(workflow, market_data)
+    signals = runner._try_compute_fast_signals(workflow, bars, request, market_data)
+
+    assert signals is not None
+    assert len(signals) == len(bars)
 
 
 def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
@@ -348,6 +409,11 @@ def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
     assert projected.nodes[0].config["symbol"] == "MES"
     assert projected.nodes[1].config["symbol"] == "MES"
     assert projected.nodes[2].config["symbol"] == "MNQ"
+    assert [
+        (item.node_id, item.symbol, item.timeframe)
+        for item in subscriptions
+        if item.symbol == "MES" and item.timeframe == "5m"
+    ] == [("bars_5m", "MES", "5m")]
     assert {(item.symbol, item.timeframe) for item in subscriptions} == {
         ("MES", "5m"),
         ("MES", "1h"),

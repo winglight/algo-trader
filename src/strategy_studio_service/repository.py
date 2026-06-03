@@ -228,6 +228,19 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             ADD COLUMN IF NOT EXISTS synced_to_preset_at DATETIME NULL
             """
         )
+        await self.execute(
+            """
+            ALTER TABLE studio_workflow_versions
+            ADD COLUMN IF NOT EXISTS updated_at DATETIME NULL
+            """
+        )
+        await self.execute(
+            """
+            UPDATE studio_workflow_versions
+            SET updated_at = created_at
+            WHERE updated_at IS NULL
+            """
+        )
         self._version_schema_ready = True
 
     async def load(self) -> tuple[list[tuple[StrategyStudioWorkflowDefinition, str]], str | None, str | None] | None:
@@ -331,8 +344,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at)
-                    VALUES (?, ?, ?, ?, NULL, 0, NULL)
+                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
+                    VALUES (?, ?, ?, ?, NULL, 0, NULL, CURRENT_TIMESTAMP)
                     """,
                     (
                         workflow.workflow_id,
@@ -345,8 +358,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             await self.execute(
                 """
                 INSERT INTO studio_workflow_versions
-                (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at)
-                VALUES (?, ?, ?, ?, NULL, 0, NULL)
+                (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
+                VALUES (?, ?, ?, ?, NULL, 0, NULL, CURRENT_TIMESTAMP)
                 """,
                 (
                     workflow.workflow_id,
@@ -364,8 +377,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     INSERT INTO studio_workflow_versions
-                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at)
-                    VALUES (?, ?, ?, ?, NULL, 0, NULL)
+                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
+                    VALUES (?, ?, ?, ?, NULL, 0, NULL, CURRENT_TIMESTAMP)
                     """,
                     (
                         workflow.workflow_id,
@@ -378,7 +391,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     UPDATE studio_workflow_versions
-                    SET workflow_json = ?, change_note = ?
+                    SET workflow_json = ?, change_note = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE workflow_id = ? AND version = ?
                     """,
                     (
@@ -424,7 +437,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         await self._ensure_workflow_version_schema()
         row = await self.fetch_one(
             """
-            SELECT d.current_version, d.updated_at, v.synced_to_preset, v.synced_to_preset_at
+            SELECT d.current_version, v.updated_at, v.synced_to_preset, v.synced_to_preset_at
             FROM studio_workflow_definitions d
             LEFT JOIN studio_workflow_versions v
               ON v.workflow_id = d.workflow_id AND v.version = d.current_version
@@ -449,7 +462,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         await self._ensure_workflow_version_schema()
         row = await self.fetch_one(
             """
-            SELECT workflow_json, created_at, synced_to_preset, synced_to_preset_at
+            SELECT workflow_json, updated_at, synced_to_preset, synced_to_preset_at
             FROM studio_workflow_versions
             WHERE workflow_id = ? AND version = ?
             """,
@@ -461,7 +474,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         workflow = StrategyStudioWorkflowDefinition.model_validate(payload)
         return (
             workflow,
-            _normalize_timestamp(row.get("created_at")),
+            _normalize_timestamp(row.get("updated_at")),
             bool(row.get("synced_to_preset")),
             _normalize_timestamp(row.get("synced_to_preset_at")),
         )
@@ -471,7 +484,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         workflow_id: str,
         version: int,
     ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
-        workflow, _, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
+        workflow, version_updated_at, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
         workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
         layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
         settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
@@ -479,7 +492,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             """
             UPDATE studio_workflow_definitions
             SET name = ?, category = ?, description = ?, status = ?, entry_workflow = ?, current_version = ?,
-                workflow_json = ?, layout_json = ?, settings_json = ?, updated_by = NULL
+                workflow_json = ?, layout_json = ?, settings_json = ?, updated_by = NULL, updated_at = updated_at
             WHERE workflow_id = ?
             """,
             (
@@ -497,13 +510,9 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         )
         if getattr(result, "rowcount", 0) == 0:
             raise KeyError(workflow_id)
-        row = await self.fetch_one(
-            "SELECT updated_at FROM studio_workflow_definitions WHERE workflow_id = ?",
-            (workflow_id,),
-        )
         return (
             workflow,
-            _normalize_timestamp(row.get("updated_at") if row else None),
+            version_updated_at,
             synced_to_preset,
             synced_to_preset_at,
         )
@@ -530,7 +539,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         offset = max(page - 1, 0) * page_size
         rows = await self.fetch_all(
             f"""
-            SELECT version, created_at, synced_to_preset, synced_to_preset_at
+            SELECT version, updated_at, synced_to_preset, synced_to_preset_at
             FROM studio_workflow_versions
             WHERE {where_clause}
             ORDER BY version DESC
@@ -541,7 +550,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         items = [
             {
                 "version": int(row.get("version") or 0),
-                "updatedAt": _normalize_timestamp(row.get("created_at")),
+                "updatedAt": _normalize_timestamp(row.get("updated_at")),
                 "syncedToPreset": bool(row.get("synced_to_preset")),
                 "syncedToPresetAt": _normalize_timestamp(row.get("synced_to_preset_at")),
             }

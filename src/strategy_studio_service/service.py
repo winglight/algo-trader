@@ -964,7 +964,7 @@ class StrategyStudioService:
         detail = self.get_workflow(workflow_id, include_runs=include_runs)
         if self._workflow_store is None:
             return detail
-        version_number, _, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
+        version_number, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
         latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         return detail.model_copy(
             update={
@@ -975,6 +975,7 @@ class StrategyStudioService:
                 "latest_version_number": latest_version or version_number,
                 "is_active_version": True,
                 "is_latest_version": latest_version == version_number,
+                "updated_at": updated_at,
             }
         )
 

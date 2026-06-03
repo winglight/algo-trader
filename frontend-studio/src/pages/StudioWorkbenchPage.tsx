@@ -2859,7 +2859,8 @@ function StudioWorkbenchPage() {
         setDetailTab('designer');
         setIsWorkflowVersionsModalOpen(false);
         setStatus(`Workflow version ${version} is now active.`);
-        await refreshBase();
+        await refreshBase(response.workflow.workflowId);
+        setSelectedWorkflowId(response.workflow.workflowId);
       } catch (loadError) {
         setError(loadError instanceof Error ? loadError.message : 'Failed to activate workflow version');
       } finally {

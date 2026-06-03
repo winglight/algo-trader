@@ -1358,6 +1358,7 @@ class StudioBacktestRunner:
     def _derive_bar_subscriptions(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> list[_BarSubscription]:
         subscriptions: list[_BarSubscription] = []
         seen: set[tuple[str | None, str, str]] = set()
+        seen_pairs: set[tuple[str, str]] = set()
         request_symbol = str(request.symbols[0]).strip().upper()
 
         def append(node_id: str | None, symbol: Any, timeframe: Any, history_lookback: Any = None) -> None:
@@ -1365,10 +1366,14 @@ class StudioBacktestRunner:
             timeframe_text = str(timeframe or request.timeframe).strip()
             if not symbol_text or not timeframe_text:
                 return
+            pair = (symbol_text, timeframe_text)
+            if node_id is None and pair in seen_pairs:
+                return
             key = (node_id, symbol_text, timeframe_text)
             if key in seen:
                 return
             seen.add(key)
+            seen_pairs.add(pair)
             subscriptions.append(
                 _BarSubscription(
                     node_id=node_id,
@@ -1616,9 +1621,11 @@ class StudioBacktestRunner:
 
     @staticmethod
     def _workflow_requires_full_vector_run(workflow: Any, market_data: _BacktestMarketData) -> bool:
-        if len({(item.symbol, item.timeframe) for item in market_data.subscriptions}) > 1:
+        primary_key = (market_data.primary_symbol, market_data.primary_timeframe)
+        subscription_keys = {(item.symbol, item.timeframe) for item in market_data.subscriptions}
+        if len(subscription_keys) > 1:
             return True
-        return bool(market_data.bars_by_subscription)
+        return any((item.symbol, item.timeframe) != primary_key for item in market_data.subscriptions if item.node_id)
 
     @staticmethod
     def _resolve_indicator_pack_config(workflow: Any) -> Mapping[str, Any]:
