@@ -589,6 +589,49 @@ async def test_record_workflow_runtime_events_keeps_node_summaries() -> None:
 
 
 @pytest.mark.asyncio
+async def test_record_workflow_runtime_events_writes_risk_node_log() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository)
+
+    await service._record_workflow_runtime_events(
+        deployment={"deployment_id": 8, "package_id": 3, "version_id": 5},
+        run_id="run-1",
+        workflow_events=[
+            {
+                "nodeId": "trend_guardrails",
+                "nodeType": "risk.trend_guardrails",
+                "kind": "node_completed",
+                "timestamp": "2026-06-03T11:40:15Z",
+                "metrics": {
+                    "explain": {
+                        "decision": {
+                            "action": "HOLD",
+                            "reason": "trend_guardrails blocked entry",
+                            "symbol": "MNQ",
+                        },
+                        "stats": {"block": 1, "allow": 0, "score": 0.4},
+                        "trace": {"reasons": ["1h trend conflict"]},
+                        "guardrails": {
+                            "preEntryRisk": {
+                                "decision": "block",
+                                "reasons": ["1h trend conflict"],
+                            }
+                        },
+                    }
+                },
+            }
+        ],
+    )
+
+    risk_event = next(item for item in repository.events if item["event_name"] == "workflow.risk_node_evaluated")
+    assert risk_event["event_type"] == "risk"
+    assert risk_event["node_id"] == "trend_guardrails"
+    assert risk_event["payload"]["decision"]["reason"] == "trend_guardrails blocked entry"
+    assert risk_event["payload"]["stats"]["block"] == 1
+    assert risk_event["payload"]["guardrails"]["preEntryRisk"]["decision"] == "block"
+
+
+@pytest.mark.asyncio
 async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)

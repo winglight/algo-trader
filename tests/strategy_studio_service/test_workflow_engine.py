@@ -1304,14 +1304,6 @@ def generate_signal(inputs, config, helpers):
 
 @pytest.mark.asyncio
 async def test_signal_guardrails_accepts_unwrapped_data_inputs(tmp_path) -> None:
-    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
-    service = StrategyStudioService(
-        workspace_store=store,
-        signal_channel="strategy_studio.trade_signals",
-        stage_job_channel="strategy_studio.job",
-        market_data_service_url=None,
-        market_data_request_timeout=5.0,
-    )
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-unwrapped-guardrails",
         name="Unwrapped Guardrails",
@@ -1388,16 +1380,111 @@ def generate_signal(inputs, config, helpers):
         outputNodeId="signals",
     )
 
-    response = await service.run_workflow(
-        StrategyStudioWorkflowRunRequest(workflow=workflow)
-    )
+    run = await StrategyStudioWorkflowEngine().run(workflow)
 
-    assert response.run.status == "completed"
-    assert response.run.output["type"] == "trade_signal_batch"
-    signal = response.run.output["data"]["signals"][0]
+    assert run.status == "completed"
+    assert run.output["type"] == "trade_signal_batch"
+    signal = run.output["data"]["signals"][0]
     assert signal["symbol"] == "SPY"
     assert signal["action"] == "BUY"
     assert signal["entryPrice"] == 505.5
+
+
+@pytest.mark.asyncio
+async def test_signal_guardrails_counts_only_active_positions(tmp_path) -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-active-position-guardrails",
+        name="Active Position Guardrails",
+        category="signal",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.coded_signal",
+                title="Decision",
+                config={
+                    "sourceCode": """
+def generate_signal(inputs, config, helpers):
+    return {
+        "action": "BUY",
+        "symbol": "MNQ",
+        "confidence": 0.82,
+        "price": 30750.0,
+        "reason": "coded_signal",
+    }
+""",
+                },
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="account",
+                type="source.account_positions",
+                title="Account",
+                config={"symbol": "MNQ"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="guardrails",
+                type="risk.signal_guardrails",
+                title="Guardrails",
+                config={"maxPositions": 1},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="signals",
+                type="execution.trade_signal_batch",
+                title="Signals",
+                config={},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="decision",
+                toNodeId="guardrails",
+                toInputKey="decision",
+                fromPath="$.data",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="account",
+                toNodeId="guardrails",
+                toInputKey="account",
+                fromPath="$.data",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="guardrails",
+                toNodeId="signals",
+                toInputKey="decision",
+                fromPath="$.data",
+            ),
+        ],
+        outputNodeId="signals",
+    )
+
+    flat_response = await StrategyStudioWorkflowEngine().run(
+        workflow,
+        inputs={
+            "positions": [
+                {"symbol": "MES", "position": 0.0},
+                {"symbol": "MNQ", "position": 0.0},
+            ]
+        },
+    )
+
+    assert flat_response.output["data"]["latestSignal"]["action"] == "BUY"
+    guardrail_run = next(item for item in flat_response.node_runs if item.node_id == "guardrails")
+    assert guardrail_run.output["stats"]["rawPositions"] == 2
+    assert guardrail_run.output["stats"]["activePositions"] == 0
+
+    active_response = await StrategyStudioWorkflowEngine().run(
+        workflow,
+        inputs={
+            "positions": [
+                {"symbol": "SPY", "position": 50.0},
+                {"symbol": "MNQ", "position": 0.0},
+            ]
+        },
+    )
+
+    assert active_response.output["data"]["signals"] == []
+    guardrail_run = next(item for item in active_response.node_runs if item.node_id == "guardrails")
+    assert guardrail_run.output["data"]["reason"] == "signal_guardrails blocked due to max positions"
+    assert guardrail_run.output["stats"]["activePositions"] == 1
 
 
 @pytest.mark.asyncio
