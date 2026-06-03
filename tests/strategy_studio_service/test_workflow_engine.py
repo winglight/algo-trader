@@ -23,6 +23,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowEdge,
     StrategyStudioWorkflowExecutionProfile,
     StrategyStudioWorkflowFromPresetRequest,
+    StrategyStudioWorkflowSummary,
     StrategyStudioWorkflowNode,
     StrategyStudioWorkflowOutputContract,
     StrategyStudioWorkflowRunRequest,
@@ -32,6 +33,19 @@ from src.strategy_studio_service.schemas import (
 )
 from src.strategy_studio_service.service import StrategyStudioService
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine, _extract_runtime_signal_rows
+
+
+def test_workflow_summary_preserves_preset_metadata() -> None:
+    summary = StrategyStudioWorkflowSummary(
+        workflowId="wf-from-preset",
+        name="Generated Workflow",
+        tags=[],
+        sourceWorkspaceId="guest",
+        metadata={"presetId": "trend_coded"},
+    )
+
+    assert summary.metadata["presetId"] == "trend_coded"
+    assert summary.model_dump(by_alias=True)["metadata"]["presetId"] == "trend_coded"
 
 
 def _build_bars(count: int = 720) -> list[dict[str, object]]:
@@ -831,6 +845,10 @@ async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     coded_signal = next(node for node in installed.workflow.nodes if node.node_id == "coded-signal")
     assert "executionFeatures" in str(coded_signal.config.get("sourceCode") or "")
     assert "trendFeatures" in str(coded_signal.config.get("sourceCode") or "")
+    workflow_summaries = service.list_workflows().items
+    installed_summary = next(item for item in workflow_summaries if item.workflow_id == installed.workflow.workflow_id)
+    assert installed_summary.origin.preset_id == "trend_coded"
+    assert installed_summary.metadata["presetId"] == "trend_coded"
 
     installed_with_defaults = await service.create_workflow_from_preset(
         StrategyStudioWorkflowFromPresetRequest(

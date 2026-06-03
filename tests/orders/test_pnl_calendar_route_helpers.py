@@ -1,8 +1,15 @@
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
+
+import pytest
 
 from src.common.orders import OrderSide
 from src.orders.models import OrderRecord
-from src.orders.routes.orders import _build_pnl_calendar_overview, _build_pnl_calendar_trade
+from src.orders.routes.orders import (
+    _build_pnl_calendar_overview,
+    _build_pnl_calendar_trade,
+    get_pnl_calendar_overview,
+)
 
 
 def test_build_pnl_calendar_trade_sets_buy_sell_from_order_side() -> None:
@@ -74,3 +81,31 @@ def test_build_pnl_calendar_overview_populates_group_roi_from_backend() -> None:
     group = overview["days"][0]["groups"][0]
     assert group["netRoi"] == -0.1
     assert group["roi"] == -0.1
+
+
+@pytest.mark.asyncio
+async def test_pnl_calendar_overview_defaults_to_anchor_month_window() -> None:
+    class Repository:
+        def __init__(self) -> None:
+            self.query = None
+
+        async def list_for_pnl_calendar(self, query):
+            self.query = query
+            return []
+
+    repository = Repository()
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(order_repository=repository)))
+
+    overview = await get_pnl_calendar_overview(
+        request,
+        start=None,
+        end=None,
+        symbol=None,
+        strategy=None,
+        month_anchor=date(2026, 6, 1),
+    )
+
+    assert overview["month_anchor"] == "2026-06-01"
+    assert repository.query is not None
+    assert repository.query.created_from == datetime(2026, 5, 30, 4, 0, tzinfo=timezone.utc)
+    assert repository.query.created_to == datetime(2026, 7, 3, 4, 0, tzinfo=timezone.utc)

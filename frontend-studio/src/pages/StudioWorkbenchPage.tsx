@@ -476,6 +476,10 @@ const getWorkflowSummaryPresetId = (workflow?: StudioWorkflowSummary | null): st
   if (typeof originPresetId === 'string' && originPresetId.trim()) {
     return originPresetId.trim();
   }
+  const metadataPresetId = workflow?.metadata?.presetId;
+  if (typeof metadataPresetId === 'string' && metadataPresetId.trim()) {
+    return metadataPresetId.trim();
+  }
   return null;
 };
 
@@ -5788,12 +5792,8 @@ function StudioWorkbenchPage() {
                   <strong className={styles.compactMetaValue}>{selectedPreset.presetId}</strong>
                   <span className={styles.compactMetaLabel}>Version</span>
                   <strong className={styles.compactMetaValue}>{presetDetail?.preset.version ?? selectedPreset.version}</strong>
-                  <span className={styles.compactMetaLabel}>Revision</span>
-                  <strong className={styles.compactMetaValue}>{presetDetail?.preset.revisionNumber ?? selectedPreset.revisionNumber}</strong>
                   <span className={styles.compactMetaLabel}>Status</span>
                   <strong className={styles.compactMetaValue}>{selectedPreset.status}</strong>
-                  <span className={styles.compactMetaLabel}>Installs</span>
-                  <strong className={styles.compactMetaValue}>{selectedPreset.installCount}</strong>
                 </div>
                 <div className={styles.compactMetaLine}>
                   <span className={styles.compactMetaLabel}>Updated</span>
@@ -5817,15 +5817,7 @@ function StudioWorkbenchPage() {
                   onClick={() => void handleInstallPreset(selectedPreset.presetId)}
                   disabled={installingPresetId === selectedPreset.presetId}
                 >
-                  {installingPresetId === selectedPreset.presetId ? 'Installing...' : 'Install to Guest Workspace'}
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => void handleDeletePreset()}
-                  disabled={deletingPresetId === selectedPreset.presetId}
-                >
-                  {deletingPresetId === selectedPreset.presetId ? 'Deleting...' : 'Delete Preset'}
+                  {installingPresetId === selectedPreset.presetId ? 'Generating...' : 'Generate Workflow'}
                 </button>
                 <button
                   type="button"
@@ -5837,6 +5829,14 @@ function StudioWorkbenchPage() {
                 </button>
                 <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('modify-preset')} disabled={agentBusy || !selectedPreset}>
                   Modify in Agent
+                </button>
+                <button
+                  type="button"
+                  className={clsx(styles.secondaryButton, styles.deletePresetButton)}
+                  onClick={() => void handleDeletePreset()}
+                  disabled={deletingPresetId === selectedPreset.presetId}
+                >
+                  {deletingPresetId === selectedPreset.presetId ? 'Deleting...' : 'Delete Preset'}
                 </button>
               </div>
             </div>

@@ -905,6 +905,7 @@ class StrategyStudioService:
                         boundStrategyName=binding.strategy_name,
                         online=bool(binding.online),
                         origin=workflow.origin,
+                        metadata=workflow.metadata or {},
                         updatedAt=updated_at,
                     )
                 )
@@ -934,6 +935,7 @@ class StrategyStudioService:
                         boundStrategyName=binding.strategy_name,
                         online=bool(binding.online),
                         origin=workflow.origin,
+                        metadata=workflow.metadata or {},
                         updatedAt=self._workspace_store.updated_at,
                     )
                 )

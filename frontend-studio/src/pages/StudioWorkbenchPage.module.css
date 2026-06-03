@@ -246,6 +246,10 @@
   justify-content: space-between;
 }
 
+.deletePresetButton {
+  margin-left: auto;
+}
+
 .inlineForm {
   margin-top: 16px;
   flex-direction: column;
@@ -1325,6 +1329,10 @@
   .tabRow,
   .cardActions {
     flex-direction: column;
+  }
+
+  .deletePresetButton {
+    margin-left: 0;
   }
 
   .formGrid {

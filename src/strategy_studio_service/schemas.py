@@ -803,6 +803,7 @@ class StrategyStudioWorkflowSummary(BaseModel):
     bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
     online: bool = False
     origin: StrategyStudioWorkflowOrigin = Field(default_factory=StrategyStudioWorkflowOrigin)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 

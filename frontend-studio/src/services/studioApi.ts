@@ -29,6 +29,7 @@ export interface StudioWorkflowSummary {
   boundStrategyName?: string | null;
   online: boolean;
   origin?: StudioWorkflowOriginDefinition;
+  metadata?: Record<string, unknown>;
   updatedAt?: string | null;
 }
 
