@@ -100,6 +100,7 @@ class _RecoveryAttemptState:
     last_service_restart_requested_at: datetime | None = None
     last_service_restart_reason: str | None = None
     service_restart_pending_escalation: bool = False
+    service_restart_confirmed: bool = False
     last_ib_restart_requested_at: datetime | None = None
     last_ib_restart_reason: str | None = None
 
@@ -413,6 +414,7 @@ def _recovery_attempt_state_to_dict(state: _RecoveryAttemptState) -> dict[str, A
         "service_restart_pending_escalation": bool(
             state.service_restart_pending_escalation
         ),
+        "service_restart_confirmed": bool(state.service_restart_confirmed),
         "last_ib_restart_requested_at": _serialize_datetime(
             state.last_ib_restart_requested_at
         ),
@@ -6443,6 +6445,7 @@ class MarketDataService:
         )
         reason = payload.get("last_service_restart_reason")
         pending_escalation = bool(payload.get("service_restart_pending_escalation"))
+        restart_confirmed = bool(payload.get("service_restart_confirmed"))
         last_ib_requested_at = _parse_iso_timestamp(
             payload.get("last_ib_restart_requested_at")
         )
@@ -6451,6 +6454,7 @@ class MarketDataService:
             last_service_restart_requested_at=last_requested_at,
             last_service_restart_reason=str(reason) if reason else None,
             service_restart_pending_escalation=pending_escalation,
+            service_restart_confirmed=restart_confirmed,
             last_ib_restart_requested_at=last_ib_requested_at,
             last_ib_restart_reason=str(last_ib_reason) if last_ib_reason else None,
         )
@@ -6475,6 +6479,7 @@ class MarketDataService:
                     service_restart_pending_escalation=bool(
                         _restart_reason_family(reason)
                     ),
+                    service_restart_confirmed=True,
                     last_ib_restart_requested_at=existing.last_ib_restart_requested_at,
                     last_ib_restart_reason=existing.last_ib_restart_reason,
                 )
@@ -6512,6 +6517,8 @@ class MarketDataService:
 
     async def _has_recent_service_restart_attempt(self) -> bool:
         state = await self._load_recent_service_restart_attempt()
+        if not state.service_restart_confirmed:
+            return False
         if state.service_restart_pending_escalation and _restart_reason_family(
             state.last_service_restart_reason
         ):
@@ -7264,7 +7271,6 @@ class MarketDataService:
                     "source": "market-data:auto-recovery",
                 }
                 try:
-                    await self._record_service_restart_attempt(reason=reason)
                     async with httpx.AsyncClient(timeout=10.0) as client:
                         response = await client.post(service_restart_url, json=payload)
                     result = {
@@ -7313,7 +7319,6 @@ class MarketDataService:
 
                 controller = DockerRuntimeController(host=docker_host, timeout=10.0)
                 try:
-                    await self._record_service_restart_attempt(reason=reason)
                     result = await controller.container_action(container_id, "restart")
                 except Exception as exc:
                     payload = {
@@ -7345,6 +7350,7 @@ class MarketDataService:
             if details:
                 payload["details"] = dict(details)
             if succeeded:
+                await self._record_service_restart_attempt(reason=reason)
                 self._last_service_restart_at = now
                 LOGGER.error("market.service.restart_triggered", extra=payload)
                 await self._notify_recovery_escalation(

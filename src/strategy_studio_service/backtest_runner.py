@@ -10,7 +10,7 @@ import json
 import re
 import shutil
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from itertools import product
 from pathlib import Path
 from typing import Any, Mapping
@@ -1278,6 +1278,11 @@ class StudioBacktestRunner:
                     f"No historical bars available for {subscription.symbol} {subscription.timeframe} "
                     "in the requested date range."
                 )
+        if request.data_source.require_complete_coverage:
+            self._validate_market_data_coverage(
+                primary=primary,
+                bars_by_key=bars_by_key,
+            )
         primary_bars = bars_by_key.get((primary.symbol, primary.timeframe), [])
         bars_by_subscription = {
             subscription.node_id: bars_by_key[(subscription.symbol, subscription.timeframe)]
@@ -1291,6 +1296,64 @@ class StudioBacktestRunner:
             bars_by_subscription=bars_by_subscription,
             subscriptions=subscriptions,
         )
+
+    def _validate_market_data_coverage(
+        self,
+        *,
+        primary: _BarSubscription,
+        bars_by_key: Mapping[tuple[str, str], list[dict[str, Any]]],
+    ) -> None:
+        primary_bars = bars_by_key.get((primary.symbol, primary.timeframe), [])
+        primary_start, primary_end = self._bar_time_bounds(primary_bars)
+        if primary_start is None or primary_end is None:
+            return
+        for key, bars in bars_by_key.items():
+            symbol, timeframe = key
+            if key == (primary.symbol, primary.timeframe):
+                continue
+            start, end = self._bar_time_bounds(bars)
+            if start is None or end is None:
+                raise ValueError(f"No historical bars available for {symbol} {timeframe} in the requested date range.")
+            tolerance = timedelta(seconds=max(self._timeframe_seconds(timeframe), 1))
+            if start > primary_start + tolerance:
+                raise ValueError(
+                    f"Incomplete historical bars for {symbol} {timeframe}: first bar {start.isoformat()} "
+                    f"is later than primary {primary.timeframe} first bar {primary_start.isoformat()}."
+                )
+            if end < primary_end - tolerance:
+                raise ValueError(
+                    f"Incomplete historical bars for {symbol} {timeframe}: last bar {end.isoformat()} "
+                    f"is earlier than primary {primary.timeframe} last bar {primary_end.isoformat()}."
+                )
+
+    @classmethod
+    def _bar_time_bounds(cls, bars: list[dict[str, Any]]) -> tuple[datetime | None, datetime | None]:
+        timestamps = [
+            timestamp
+            for timestamp in (cls._coerce_timestamp(item.get("timestamp") or item.get("time")) for item in bars)
+            if timestamp is not None
+        ]
+        if not timestamps:
+            return None, None
+        return min(timestamps), max(timestamps)
+
+    @staticmethod
+    def _timeframe_seconds(timeframe: str) -> int:
+        text = str(timeframe or "").strip().lower()
+        if text.startswith("bar_"):
+            text = text[4:]
+        match = re.fullmatch(r"(\d+)(s|m|h|d)", text)
+        if not match:
+            return 60
+        value = max(int(match.group(1)), 1)
+        unit = match.group(2)
+        if unit == "s":
+            return value
+        if unit == "m":
+            return value * 60
+        if unit == "h":
+            return value * 3600
+        return value * 86400
 
     def _derive_bar_subscriptions(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> list[_BarSubscription]:
         subscriptions: list[_BarSubscription] = []
