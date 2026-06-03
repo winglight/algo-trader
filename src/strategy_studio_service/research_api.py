@@ -1,0 +1,118 @@
+"""HTTP routes for Strategy Studio research automation."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException, Request, status
+
+from .research_schemas import (
+    StudioResearchActionRequest,
+    StudioResearchActionResponse,
+    StudioResearchEvaluationResponse,
+    StudioResearchManualSourceRequest,
+    StudioResearchSettings,
+    StudioResearchSettingsResponse,
+    StudioResearchSourceListResponse,
+    StudioResearchSourceResponse,
+)
+from .research_service import StudioResearchService
+
+router = APIRouter(tags=["strategy-studio-research"])
+
+
+def _service(request: Request) -> StudioResearchService:
+    service = getattr(request.app.state, "strategy_studio_research_service", None)
+    if not isinstance(service, StudioResearchService):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy Studio research service unavailable",
+        )
+    return service
+
+
+@router.get("/strategy-studio/research/settings", response_model=StudioResearchSettingsResponse)
+async def get_research_settings(request: Request) -> StudioResearchSettingsResponse:
+    settings, updated_at = await _service(request).get_settings()
+    return StudioResearchSettingsResponse(settings=settings, updatedAt=updated_at)
+
+
+@router.put("/strategy-studio/research/settings", response_model=StudioResearchSettingsResponse)
+async def save_research_settings(
+    payload: StudioResearchSettings,
+    request: Request,
+) -> StudioResearchSettingsResponse:
+    settings, updated_at = await _service(request).save_settings(payload)
+    return StudioResearchSettingsResponse(settings=settings, updatedAt=updated_at)
+
+
+@router.get("/strategy-studio/research/sources", response_model=StudioResearchSourceListResponse)
+async def list_research_sources(
+    request: Request,
+    status: str | None = None,
+    source_type: str | None = None,
+    query: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> StudioResearchSourceListResponse:
+    items, total = await _service(request).list_sources(
+        status=status,
+        source_type=source_type,
+        query=query,
+        page=max(page, 1),
+        page_size=min(max(page_size, 1), 200),
+    )
+    return StudioResearchSourceListResponse(items=items, total=total, page=page, pageSize=page_size)
+
+
+@router.post(
+    "/strategy-studio/research/sources/manual",
+    response_model=StudioResearchSourceResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_manual_research_source(
+    payload: StudioResearchManualSourceRequest,
+    request: Request,
+) -> StudioResearchSourceResponse:
+    try:
+        source = await _service(request).create_manual_source(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StudioResearchSourceResponse(source=source)
+
+
+@router.get("/strategy-studio/research/sources/{source_id}", response_model=StudioResearchSourceResponse)
+async def get_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
+    try:
+        source = await _service(request).get_source(source_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    return StudioResearchSourceResponse(source=source)
+
+
+@router.post(
+    "/strategy-studio/research/sources/{source_id}/actions",
+    response_model=StudioResearchActionResponse,
+)
+async def apply_research_source_action(
+    source_id: str,
+    payload: StudioResearchActionRequest,
+    request: Request,
+) -> StudioResearchActionResponse:
+    try:
+        action, source = await _service(request).apply_action(source_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    return StudioResearchActionResponse(action=action, source=source)
+
+
+@router.post(
+    "/strategy-studio/research/sources/{source_id}/evaluate",
+    response_model=StudioResearchEvaluationResponse,
+)
+async def evaluate_research_source(source_id: str, request: Request) -> StudioResearchEvaluationResponse:
+    try:
+        evaluation = await _service(request).evaluate_source(source_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    except RuntimeError as exc:
+        return StudioResearchEvaluationResponse(ok=False, sourceId=source_id, error=str(exc))
+    return StudioResearchEvaluationResponse(ok=True, sourceId=source_id, evaluation=evaluation)

@@ -118,6 +118,7 @@ import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
 import styles from './StudioWorkbenchPage.module.css';
 import StudioBacktestsPage from './StudioBacktestsPage';
+import StudioResearchInboxPage from './StudioResearchInboxPage';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
@@ -165,6 +166,7 @@ const WORKFLOW_AGENT_SCOPE_HINTS = [
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
+  { key: 'research', label: 'Research', short: 'RS' },
   { key: 'workflow-market', label: 'Presets', short: 'PR' },
   { key: 'releases', label: 'Releases', short: 'RL' },
   { key: 'runtime', label: 'Runtime', short: 'RT' },
@@ -6376,6 +6378,7 @@ function StudioWorkbenchPage() {
         {error ? <div className={styles.errorBanner}>{error}</div> : null}
         {loading ? <div className={styles.loadingState}>Loading studio workspace...</div> : null}
         {!loading && activeView === 'workspace' ? workspaceView : null}
+        {!loading && activeView === 'research' ? <StudioResearchInboxPage /> : null}
         {!loading && activeView === 'workflow-market' ? presetView : null}
         {!loading && activeView === 'releases' ? releaseView : null}
         {!loading && activeView === 'runtime' ? runtimeView : null}

@@ -1,0 +1,132 @@
+"""Schemas for Strategy Studio research automation."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class StudioResearchDedupSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    enabled: bool = True
+    title_similarity_threshold: float = Field(default=0.86, alias="titleSimilarityThreshold")
+    content_hash_enabled: bool = Field(default=True, alias="contentHashEnabled")
+
+
+class StudioResearchLlmSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    enabled: bool = True
+    summary_template_id: str = Field(default="strategy-research-summary-default", alias="summaryTemplateId")
+    evaluation_template_id: str = Field(default="strategy-research-evaluation-default", alias="evaluationTemplateId")
+
+
+class StudioResearchThresholdSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    reject_below: float = Field(default=40, alias="rejectBelow")
+    watch_below: float = Field(default=60, alias="watchBelow")
+    review_below: float = Field(default=75, alias="reviewBelow")
+
+
+class StudioResearchSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    collect_enabled: bool = Field(default=False, alias="collectEnabled")
+    allowed_sources: list[str] = Field(
+        default_factory=lambda: ["manual", "github", "youtube", "reddit", "tradingview"],
+        alias="allowedSources",
+    )
+    manual_entry_auto_evaluate: bool = Field(default=True, alias="manualEntryAutoEvaluate")
+    collect_cron: str = Field(default="0 8 * * *", alias="collectCron")
+    max_sources_per_run: int = Field(default=100, alias="maxSourcesPerRun")
+    dedup: StudioResearchDedupSettings = Field(default_factory=StudioResearchDedupSettings)
+    llm: StudioResearchLlmSettings = Field(default_factory=StudioResearchLlmSettings)
+    thresholds: StudioResearchThresholdSettings = Field(default_factory=StudioResearchThresholdSettings)
+    research_daily_report_enabled: bool = Field(default=True, alias="researchDailyReportEnabled")
+
+
+class StudioResearchManualSourceRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    title: str | None = None
+    description: str
+    source_url: str | None = Field(default=None, alias="sourceUrl")
+    author: str | None = None
+    symbols_mentioned: list[str] = Field(default_factory=list, alias="symbolsMentioned")
+    timeframes_mentioned: list[str] = Field(default_factory=list, alias="timeframesMentioned")
+    tags: list[str] = Field(default_factory=list)
+    rights_status: str = Field(default="user_provided", alias="rightsStatus")
+    note: str | None = None
+
+
+class StudioResearchSourceSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    source_id: str = Field(alias="sourceId")
+    source_type: str = Field(alias="sourceType")
+    title: str
+    url: str | None = None
+    author: str | None = None
+    collected_at: str | None = Field(default=None, alias="collectedAt")
+    symbols_mentioned: list[str] = Field(default_factory=list, alias="symbolsMentioned")
+    timeframes_mentioned: list[str] = Field(default_factory=list, alias="timeframesMentioned")
+    rights_status: str = Field(alias="rightsStatus")
+    processing_status: str = Field(alias="processingStatus")
+    duplicate_of_source_id: str | None = Field(default=None, alias="duplicateOfSourceId")
+    latest_evaluation: dict[str, Any] | None = Field(default=None, alias="latestEvaluation")
+    latest_action: dict[str, Any] | None = Field(default=None, alias="latestAction")
+    source: dict[str, Any] = Field(default_factory=dict)
+
+
+class StudioResearchSourceListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StudioResearchSourceSummary]
+    total: int
+    page: int = 1
+    page_size: int = Field(default=50, alias="pageSize")
+
+
+class StudioResearchSourceResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    source: StudioResearchSourceSummary
+
+
+class StudioResearchActionRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    action_type: Literal["reject", "watch", "review", "mark_duplicate", "link_strategy", "add_note"] = Field(alias="actionType")
+    note: str | None = None
+    duplicate_of_source_id: str | None = Field(default=None, alias="duplicateOfSourceId")
+    linked_strategy_id: str | None = Field(default=None, alias="linkedStrategyId")
+    linked_workflow_id: str | None = Field(default=None, alias="linkedWorkflowId")
+    linked_preset_id: str | None = Field(default=None, alias="linkedPresetId")
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class StudioResearchActionResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    action: dict[str, Any]
+    source: StudioResearchSourceSummary
+
+
+class StudioResearchEvaluationResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ok: bool
+    source_id: str = Field(alias="sourceId")
+    evaluation: dict[str, Any] | None = None
+    error: str | None = None
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
+
+
+class StudioResearchSettingsResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    settings: StudioResearchSettings
+    updated_at: str | None = Field(default=None, alias="updatedAt")

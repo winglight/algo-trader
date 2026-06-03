@@ -45,6 +45,8 @@ from .config import (
     load_strategy_spec_service_settings,
 )
 from .repository import StrategySpecRepository
+from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
+from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
 from .service import StrategySpecService
 
 __all__ = ["app", "create_app"]
@@ -224,6 +226,7 @@ def create_app(
         app.state.redis_publisher = None
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
+        app.state.strategy_spec_runtime_evaluation_service = None
         app.state.resume_running_deployments_task = None
         app.state.market_data_subscription_sync_task = None
 
@@ -233,6 +236,7 @@ def create_app(
 
         database_engine: AsyncEngine | None = None
         repository: StrategySpecRepository | None = None
+        runtime_evaluation_repository: StrategySpecRuntimeEvaluationRepository | None = None
         if _should_auto_configure_database(env_map):
             auto_factory = _build_database_factory_from_env(env_map)
             if auto_factory is not None:
@@ -241,6 +245,10 @@ def create_app(
                 repository = StrategySpecRepository(database_engine.session_factory())
                 await repository.ensure_compat_schema()
                 app.state.strategy_spec_repository = repository
+                runtime_evaluation_repository = StrategySpecRuntimeEvaluationRepository(
+                    database_engine.session_factory()
+                )
+                await runtime_evaluation_repository.ensure_schema()
 
         redis_manager: RedisClientManager | None = None
         redis_publisher: PubSubChannel | None = None
@@ -373,6 +381,11 @@ def create_app(
             bundle_signature_secret=settings.bundle_signature_secret,
             require_bundle_signature=settings.require_bundle_signature,
         )
+        if runtime_evaluation_repository is not None:
+            app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
+                runtime_evaluation_repository,
+                spec_service=app.state.strategy_spec_service,
+            )
         if repository is not None:
             async def _resume_running_deployments() -> None:
                 try:

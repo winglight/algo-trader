@@ -1,0 +1,415 @@
+"""Database repository for Strategy Studio research automation."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any, Mapping
+
+from src.database import BaseRepository
+
+from .research_schemas import StudioResearchSettings
+
+_SOURCE_TABLE = "studio_strategy_sources"
+_EVALUATION_TABLE = "studio_strategy_ai_evaluations"
+_ACTION_TABLE = "studio_strategy_idea_actions"
+_SETTINGS_TABLE = "studio_research_settings"
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _json_loads(value: Any, fallback: Any) -> Any:
+    if value in (None, "", b""):
+        return fallback
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except Exception:
+        return fallback
+
+
+def _format_ts(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=value.tzinfo or UTC).isoformat()
+    text = str(value).strip()
+    return text or None
+
+
+class StudioResearchRepository(BaseRepository):
+    async def ensure_schema(self) -> None:
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SOURCE_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                source_id VARCHAR(191) NOT NULL,
+                tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+                source_type VARCHAR(64) NOT NULL,
+                title VARCHAR(512) NOT NULL,
+                url TEXT NULL,
+                author VARCHAR(255) NULL,
+                published_at DATETIME NULL,
+                collected_at DATETIME NOT NULL,
+                raw_content_ref TEXT NULL,
+                raw_content_hash VARCHAR(128) NULL,
+                symbols_json LONGTEXT NULL,
+                timeframes_json LONGTEXT NULL,
+                has_code TINYINT(1) NOT NULL DEFAULT 0,
+                public_code TINYINT(1) NOT NULL DEFAULT 0,
+                rights_status VARCHAR(64) NOT NULL,
+                processing_status VARCHAR(64) NOT NULL,
+                duplicate_of_source_id VARCHAR(191) NULL,
+                source_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_studio_strategy_sources_source_id UNIQUE KEY (source_id),
+                KEY idx_studio_strategy_sources_workspace_status (workspace_id, processing_status),
+                KEY idx_studio_strategy_sources_collected_at (collected_at),
+                KEY idx_studio_strategy_sources_hash (raw_content_hash)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_EVALUATION_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                evaluation_id VARCHAR(191) NOT NULL,
+                source_id VARCHAR(191) NOT NULL,
+                llm_log_id VARCHAR(191) NULL,
+                overall_score DOUBLE NOT NULL DEFAULT 0,
+                research_value_score DOUBLE NOT NULL DEFAULT 0,
+                clarity_score DOUBLE NOT NULL DEFAULT 0,
+                implementability_score DOUBLE NOT NULL DEFAULT 0,
+                risk_score DOUBLE NOT NULL DEFAULT 0,
+                overfitting_risk_score DOUBLE NOT NULL DEFAULT 0,
+                source_reliability_score DOUBLE NOT NULL DEFAULT 0,
+                studio_compatibility_score DOUBLE NOT NULL DEFAULT 0,
+                recommended_action VARCHAR(64) NOT NULL,
+                evaluation_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_studio_strategy_ai_evaluations_eval_id UNIQUE KEY (evaluation_id),
+                KEY idx_studio_strategy_ai_evaluations_source_id (source_id),
+                KEY idx_studio_strategy_ai_evaluations_score (overall_score)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_ACTION_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                action_id VARCHAR(191) NOT NULL,
+                source_id VARCHAR(191) NOT NULL,
+                user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
+                action_type VARCHAR(64) NOT NULL,
+                note TEXT NULL,
+                linked_workflow_id VARCHAR(191) NULL,
+                linked_preset_id VARCHAR(191) NULL,
+                linked_strategy_id VARCHAR(191) NULL,
+                metadata_json LONGTEXT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_studio_strategy_idea_actions_action_id UNIQUE KEY (action_id),
+                KEY idx_studio_strategy_idea_actions_source_id (source_id),
+                KEY idx_studio_strategy_idea_actions_type (action_type)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SETTINGS_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+                workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+                settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
+                settings_json LONGTEXT NOT NULL,
+                updated_by VARCHAR(191) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
+            )
+            """
+        )
+
+    async def load_settings(self, *, tenant_id: str, workspace_id: str, settings_key: str = "default") -> tuple[StudioResearchSettings, str | None]:
+        row = await self.fetch_one(
+            f"""
+            SELECT settings_json, updated_at FROM {_SETTINGS_TABLE}
+            WHERE tenant_id = ? AND workspace_id = ? AND settings_key = ?
+            """,
+            (tenant_id, workspace_id, settings_key),
+        )
+        if row is None:
+            return StudioResearchSettings(), None
+        payload = _json_loads(row.get("settings_json"), {})
+        return StudioResearchSettings.model_validate(payload), _format_ts(row.get("updated_at"))
+
+    async def save_settings(
+        self,
+        settings: StudioResearchSettings,
+        *,
+        tenant_id: str,
+        workspace_id: str,
+        settings_key: str = "default",
+        updated_by: str | None = None,
+    ) -> tuple[StudioResearchSettings, str | None]:
+        await self.execute(
+            f"""
+            INSERT INTO {_SETTINGS_TABLE}
+            (tenant_id, workspace_id, settings_key, settings_json, updated_by)
+            VALUES (?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                settings_json = VALUES(settings_json),
+                updated_by = VALUES(updated_by)
+            """,
+            (
+                tenant_id,
+                workspace_id,
+                settings_key,
+                settings.model_dump_json(by_alias=True),
+                updated_by,
+            ),
+        )
+        return await self.load_settings(tenant_id=tenant_id, workspace_id=workspace_id, settings_key=settings_key)
+
+    async def create_source(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_SOURCE_TABLE}
+            (source_id, tenant_id, workspace_id, source_type, title, url, author, published_at,
+             collected_at, raw_content_ref, raw_content_hash, symbols_json, timeframes_json,
+             has_code, public_code, rights_status, processing_status, duplicate_of_source_id, source_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["source_id"],
+                payload.get("tenant_id") or "public-cloud",
+                payload.get("workspace_id") or "guest-default-workspace",
+                payload["source_type"],
+                payload["title"],
+                payload.get("url"),
+                payload.get("author"),
+                payload.get("published_at"),
+                payload["collected_at"],
+                payload.get("raw_content_ref"),
+                payload.get("raw_content_hash"),
+                _json_dumps(payload.get("symbols_mentioned") or []),
+                _json_dumps(payload.get("timeframes_mentioned") or []),
+                1 if payload.get("has_code") else 0,
+                1 if payload.get("public_code") else 0,
+                payload.get("rights_status") or "user_provided",
+                payload.get("processing_status") or "collected",
+                payload.get("duplicate_of_source_id"),
+                _json_dumps(payload.get("source") or {}),
+            ),
+        )
+        return await self.get_source(str(payload["source_id"]))  # type: ignore[return-value]
+
+    async def get_source(self, source_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT * FROM {_SOURCE_TABLE} WHERE source_id = ?",
+            (source_id,),
+        )
+        return self._hydrate_source(row) if row else None
+
+    async def find_source_by_hash(self, content_hash: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT * FROM {_SOURCE_TABLE} WHERE raw_content_hash = ? ORDER BY collected_at DESC LIMIT 1",
+            (content_hash,),
+        )
+        return self._hydrate_source(row) if row else None
+
+    async def list_sources(
+        self,
+        *,
+        status: str | None = None,
+        source_type: str | None = None,
+        query: str | None = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> tuple[list[dict[str, Any]], int]:
+        filters: list[str] = []
+        params: list[Any] = []
+        if status:
+            filters.append("processing_status = ?")
+            params.append(status)
+        if source_type:
+            filters.append("source_type = ?")
+            params.append(source_type)
+        if query:
+            filters.append("(title LIKE ? OR author LIKE ?)")
+            like = f"%{query}%"
+            params.extend([like, like])
+        where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
+        count_row = await self.fetch_one(
+            f"SELECT COUNT(*) AS total FROM {_SOURCE_TABLE} {where_sql}",
+            params,
+        )
+        offset = max(page - 1, 0) * page_size
+        rows = await self.fetch_all(
+            f"""
+            SELECT * FROM {_SOURCE_TABLE}
+            {where_sql}
+            ORDER BY collected_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (*params, page_size, offset),
+        )
+        return [self._hydrate_source(row) for row in rows], int((count_row or {}).get("total") or 0)
+
+    async def save_evaluation(
+        self,
+        *,
+        evaluation_id: str,
+        source_id: str,
+        evaluation: Mapping[str, Any],
+        llm_log_id: str | None = None,
+    ) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_EVALUATION_TABLE}
+            (evaluation_id, source_id, llm_log_id, overall_score, research_value_score,
+             clarity_score, implementability_score, risk_score, overfitting_risk_score,
+             source_reliability_score, studio_compatibility_score, recommended_action, evaluation_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                evaluation_id,
+                source_id,
+                llm_log_id,
+                float(evaluation.get("overallScore") or evaluation.get("overall_score") or 0),
+                float(evaluation.get("researchValueScore") or 0),
+                float(evaluation.get("clarityScore") or 0),
+                float(evaluation.get("implementabilityScore") or 0),
+                float(evaluation.get("riskScore") or 0),
+                float(evaluation.get("overfittingRiskScore") or 0),
+                float(evaluation.get("sourceReliabilityScore") or 0),
+                float(evaluation.get("studioCompatibilityScore") or 0),
+                str(evaluation.get("recommendedAction") or "watch"),
+                _json_dumps(evaluation),
+            ),
+        )
+        await self.update_source_status(source_id, "evaluated")
+        return await self.latest_evaluation(source_id) or {}
+
+    async def latest_evaluation(self, source_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_EVALUATION_TABLE}
+            WHERE source_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (source_id,),
+        )
+        if row is None:
+            return None
+        payload = _json_loads(row.get("evaluation_json"), {})
+        if isinstance(payload, dict):
+            payload.setdefault("evaluationId", row.get("evaluation_id"))
+            payload.setdefault("llmLogId", row.get("llm_log_id"))
+            payload.setdefault("createdAt", _format_ts(row.get("created_at")))
+        return payload
+
+    async def create_action(
+        self,
+        *,
+        action_id: str,
+        source_id: str,
+        user_id: str,
+        action_type: str,
+        note: str | None,
+        linked_workflow_id: str | None,
+        linked_preset_id: str | None,
+        linked_strategy_id: str | None,
+        metadata: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_ACTION_TABLE}
+            (action_id, source_id, user_id, action_type, note, linked_workflow_id,
+             linked_preset_id, linked_strategy_id, metadata_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                action_id,
+                source_id,
+                user_id,
+                action_type,
+                note,
+                linked_workflow_id,
+                linked_preset_id,
+                linked_strategy_id,
+                _json_dumps(metadata),
+            ),
+        )
+        if action_type == "mark_duplicate":
+            duplicate_of = metadata.get("duplicateOfSourceId") or metadata.get("duplicate_of_source_id")
+            await self.mark_duplicate(source_id, str(duplicate_of or ""))
+        elif action_type in {"reject", "watch", "review"}:
+            await self.update_source_status(source_id, f"user_{action_type}")
+        return await self.latest_action(source_id) or {}
+
+    async def latest_action(self, source_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_ACTION_TABLE}
+            WHERE source_id = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (source_id,),
+        )
+        if row is None:
+            return None
+        return {
+            "actionId": row.get("action_id"),
+            "sourceId": row.get("source_id"),
+            "userId": row.get("user_id"),
+            "actionType": row.get("action_type"),
+            "note": row.get("note"),
+            "linkedWorkflowId": row.get("linked_workflow_id"),
+            "linkedPresetId": row.get("linked_preset_id"),
+            "linkedStrategyId": row.get("linked_strategy_id"),
+            "metadata": _json_loads(row.get("metadata_json"), {}),
+            "createdAt": _format_ts(row.get("created_at")),
+        }
+
+    async def update_source_status(self, source_id: str, status: str) -> None:
+        await self.execute(
+            f"UPDATE {_SOURCE_TABLE} SET processing_status = ? WHERE source_id = ?",
+            (status, source_id),
+        )
+
+    async def mark_duplicate(self, source_id: str, duplicate_of_source_id: str) -> None:
+        await self.execute(
+            f"""
+            UPDATE {_SOURCE_TABLE}
+            SET processing_status = 'duplicate', duplicate_of_source_id = ?
+            WHERE source_id = ?
+            """,
+            (duplicate_of_source_id or None, source_id),
+        )
+
+    def _hydrate_source(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "sourceId": row.get("source_id"),
+            "sourceType": row.get("source_type"),
+            "title": row.get("title"),
+            "url": row.get("url"),
+            "author": row.get("author"),
+            "publishedAt": _format_ts(row.get("published_at")),
+            "collectedAt": _format_ts(row.get("collected_at")),
+            "rawContentHash": row.get("raw_content_hash"),
+            "symbolsMentioned": _json_loads(row.get("symbols_json"), []),
+            "timeframesMentioned": _json_loads(row.get("timeframes_json"), []),
+            "hasCode": bool(row.get("has_code")),
+            "publicCode": bool(row.get("public_code")),
+            "rightsStatus": row.get("rights_status"),
+            "processingStatus": row.get("processing_status"),
+            "duplicateOfSourceId": row.get("duplicate_of_source_id"),
+            "source": _json_loads(row.get("source_json"), {}),
+        }

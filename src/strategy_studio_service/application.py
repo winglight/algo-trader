@@ -61,6 +61,9 @@ from .config import (
     StrategyStudioServiceSettings,
     load_strategy_studio_service_settings,
 )
+from .research_api import router as research_router
+from .research_repository import StudioResearchRepository
+from .research_service import StudioResearchService
 from .repository import (
     StrategyStudioBindingStore,
     StrategyStudioBindingRepository,
@@ -252,6 +255,7 @@ def create_app(
         binding_repository: StrategyStudioBindingRepository | None = None
         run_repository: StrategyStudioWorkflowRunRepository | None = None
         preset_repository: StrategyStudioPresetRepository | None = None
+        research_repository: StudioResearchRepository | None = None
         workspace_store: StrategyStudioWorkspaceStore | None = None
         workflow_store: StrategyStudioWorkflowDefinitionStore | None = None
         binding_store: StrategyStudioBindingStore | None = None
@@ -283,6 +287,8 @@ def create_app(
             preset_repository = StrategyStudioPresetRepository(
                 database_engine.session_factory()
             )
+            research_repository = StudioResearchRepository(database_engine.session_factory())
+            await research_repository.ensure_schema()
 
             workspace_store = StrategyStudioWorkspaceStore(
                 resolve_strategy_studio_workspace_path(settings.workspace_path),
@@ -433,6 +439,12 @@ def create_app(
             )
             app.state.strategy_studio_service = service
             app.state.strategy_studio_backtest_runner = StudioBacktestRunner(service)
+            app.state.strategy_studio_research_service = StudioResearchService(
+                research_repository,
+                llm_service=llm_service,
+                tenant_id="public-cloud",
+                workspace_id=settings.default_workspace_id,
+            )
             app.state.llm_config_store = llm_config_store
             app.state.llm_template_store = llm_template_store
             app.state.llm_log_store = llm_log_store
@@ -467,6 +479,7 @@ def create_app(
     app.add_middleware(RequestIdMiddleware)
     app.include_router(router, prefix=settings.api_prefix)
     app.include_router(backtest_router, prefix=settings.api_prefix)
+    app.include_router(research_router, prefix=settings.api_prefix)
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app
 

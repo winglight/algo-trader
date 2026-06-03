@@ -1415,3 +1415,159 @@ DEALLOCATE PREPARE stmt;
 --   deployments, runtime runs, and Studio audit events.
 -- - agents: cloud Agents configuration, providers, prompt templates,
 --   revisions, sessions, runs, and Agents audit events.
+
+-- Strategy Studio Upgrade4 research automation tables.
+CREATE TABLE IF NOT EXISTS studio_strategy_sources (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    source_id VARCHAR(191) NOT NULL,
+    tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+    workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    source_type VARCHAR(64) NOT NULL,
+    title VARCHAR(512) NOT NULL,
+    url TEXT NULL,
+    author VARCHAR(255) NULL,
+    published_at DATETIME NULL,
+    collected_at DATETIME NOT NULL,
+    raw_content_ref TEXT NULL,
+    raw_content_hash VARCHAR(128) NULL,
+    symbols_json LONGTEXT NULL,
+    timeframes_json LONGTEXT NULL,
+    has_code TINYINT(1) NOT NULL DEFAULT 0,
+    public_code TINYINT(1) NOT NULL DEFAULT 0,
+    rights_status VARCHAR(64) NOT NULL,
+    processing_status VARCHAR(64) NOT NULL,
+    duplicate_of_source_id VARCHAR(191) NULL,
+    source_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_strategy_sources_source_id UNIQUE KEY (source_id),
+    KEY idx_studio_strategy_sources_workspace_status (workspace_id, processing_status),
+    KEY idx_studio_strategy_sources_collected_at (collected_at),
+    KEY idx_studio_strategy_sources_hash (raw_content_hash)
+);
+
+CREATE TABLE IF NOT EXISTS studio_strategy_ai_evaluations (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    evaluation_id VARCHAR(191) NOT NULL,
+    source_id VARCHAR(191) NOT NULL,
+    llm_log_id VARCHAR(191) NULL,
+    overall_score DOUBLE NOT NULL DEFAULT 0,
+    research_value_score DOUBLE NOT NULL DEFAULT 0,
+    clarity_score DOUBLE NOT NULL DEFAULT 0,
+    implementability_score DOUBLE NOT NULL DEFAULT 0,
+    risk_score DOUBLE NOT NULL DEFAULT 0,
+    overfitting_risk_score DOUBLE NOT NULL DEFAULT 0,
+    source_reliability_score DOUBLE NOT NULL DEFAULT 0,
+    studio_compatibility_score DOUBLE NOT NULL DEFAULT 0,
+    recommended_action VARCHAR(64) NOT NULL,
+    evaluation_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_strategy_ai_evaluations_eval_id UNIQUE KEY (evaluation_id),
+    KEY idx_studio_strategy_ai_evaluations_source_id (source_id),
+    KEY idx_studio_strategy_ai_evaluations_score (overall_score)
+);
+
+CREATE TABLE IF NOT EXISTS studio_strategy_idea_actions (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    action_id VARCHAR(191) NOT NULL,
+    source_id VARCHAR(191) NOT NULL,
+    user_id VARCHAR(191) NOT NULL DEFAULT 'guest',
+    action_type VARCHAR(64) NOT NULL,
+    note TEXT NULL,
+    linked_workflow_id VARCHAR(191) NULL,
+    linked_preset_id VARCHAR(191) NULL,
+    linked_strategy_id VARCHAR(191) NULL,
+    metadata_json LONGTEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_strategy_idea_actions_action_id UNIQUE KEY (action_id),
+    KEY idx_studio_strategy_idea_actions_source_id (source_id),
+    KEY idx_studio_strategy_idea_actions_type (action_type)
+);
+
+CREATE TABLE IF NOT EXISTS studio_research_settings (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    tenant_id VARCHAR(191) NOT NULL DEFAULT 'public-cloud',
+    workspace_id VARCHAR(191) NOT NULL DEFAULT 'guest-default-workspace',
+    settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
+    settings_json LONGTEXT NOT NULL,
+    updated_by VARCHAR(191) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
+);
+
+-- Strategy Spec Runtime evaluation tables.
+CREATE TABLE IF NOT EXISTS spec_runtime_backtest_baselines (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    baseline_id VARCHAR(191) NOT NULL,
+    deployment_id BIGINT UNSIGNED NULL,
+    package_id VARCHAR(191) NULL,
+    version_id VARCHAR(191) NULL,
+    workflow_id VARCHAR(191) NULL,
+    backtest_run_id VARCHAR(191) NULL,
+    source_id VARCHAR(191) NULL,
+    baseline_json LONGTEXT NOT NULL,
+    imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_backtest_baselines_baseline_id UNIQUE KEY (baseline_id),
+    KEY idx_spec_runtime_backtest_baselines_deployment_id (deployment_id),
+    KEY idx_spec_runtime_backtest_baselines_package_id (package_id)
+);
+
+CREATE TABLE IF NOT EXISTS spec_runtime_daily_performance (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    performance_id VARCHAR(191) NOT NULL,
+    deployment_id BIGINT UNSIGNED NOT NULL,
+    package_id VARCHAR(191) NULL,
+    version_id VARCHAR(191) NULL,
+    trade_date DATE NOT NULL,
+    realized_pnl DOUBLE NOT NULL DEFAULT 0,
+    unrealized_pnl DOUBLE NOT NULL DEFAULT 0,
+    total_pnl DOUBLE NOT NULL DEFAULT 0,
+    trade_count INT NOT NULL DEFAULT 0,
+    win_rate DOUBLE NULL,
+    average_win DOUBLE NULL,
+    average_loss DOUBLE NULL,
+    expectancy DOUBLE NULL,
+    profit_factor DOUBLE NULL,
+    max_drawdown DOUBLE NULL,
+    consecutive_losses INT NULL,
+    average_slippage DOUBLE NULL,
+    order_rejections INT NOT NULL DEFAULT 0,
+    kill_switch_events INT NOT NULL DEFAULT 0,
+    metrics_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_daily_performance_id UNIQUE KEY (performance_id),
+    CONSTRAINT uq_spec_runtime_daily_performance_deployment_date UNIQUE KEY (deployment_id, trade_date),
+    KEY idx_spec_runtime_daily_performance_date (trade_date)
+);
+
+CREATE TABLE IF NOT EXISTS spec_runtime_performance_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    report_id VARCHAR(191) NOT NULL,
+    deployment_id BIGINT UNSIGNED NULL,
+    package_id VARCHAR(191) NULL,
+    version_id VARCHAR(191) NULL,
+    period_type VARCHAR(32) NOT NULL,
+    period_start DATETIME NOT NULL,
+    period_end DATETIME NOT NULL,
+    recommendation VARCHAR(64) NOT NULL,
+    drift_type VARCHAR(64) NULL,
+    llm_log_id VARCHAR(191) NULL,
+    report_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_performance_reports_report_id UNIQUE KEY (report_id),
+    KEY idx_spec_runtime_performance_reports_deployment_period (deployment_id, period_type, period_start),
+    KEY idx_spec_runtime_performance_reports_package_period (package_id, period_type, period_start),
+    KEY idx_spec_runtime_performance_reports_created_at (created_at)
+);
+
+CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
+    settings_json LONGTEXT NOT NULL,
+    updated_by VARCHAR(191) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_evaluation_settings_key UNIQUE KEY (settings_key)
+);

@@ -1494,3 +1494,96 @@ export function createBacktestBatch(payload: Record<string, unknown>) {
 export function buildBacktestStreamUrl(runId: string) {
   return resolveApiUrl(`/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/stream`);
 }
+
+export interface StudioResearchSettings {
+  collectEnabled: boolean;
+  allowedSources: string[];
+  manualEntryAutoEvaluate: boolean;
+  collectCron: string;
+  maxSourcesPerRun: number;
+  dedup: {
+    enabled: boolean;
+    titleSimilarityThreshold: number;
+    contentHashEnabled: boolean;
+  };
+  llm: {
+    enabled: boolean;
+    summaryTemplateId: string;
+    evaluationTemplateId: string;
+  };
+  thresholds: {
+    rejectBelow: number;
+    watchBelow: number;
+    reviewBelow: number;
+  };
+  researchDailyReportEnabled: boolean;
+}
+
+export interface StudioResearchSource {
+  sourceId: string;
+  sourceType: string;
+  title: string;
+  url?: string | null;
+  author?: string | null;
+  collectedAt?: string | null;
+  symbolsMentioned: string[];
+  timeframesMentioned: string[];
+  rightsStatus: string;
+  processingStatus: string;
+  duplicateOfSourceId?: string | null;
+  latestEvaluation?: Record<string, unknown> | null;
+  latestAction?: Record<string, unknown> | null;
+  source: Record<string, unknown>;
+}
+
+export function fetchResearchSettings() {
+  return requestJson<{ settings: StudioResearchSettings; updatedAt?: string | null }>(
+    '/strategy-studio/research/settings'
+  );
+}
+
+export function saveResearchSettings(settings: StudioResearchSettings) {
+  return requestJson<{ settings: StudioResearchSettings; updatedAt?: string | null }>(
+    '/strategy-studio/research/settings',
+    { method: 'PUT', body: JSON.stringify(settings) }
+  );
+}
+
+export function fetchResearchSources() {
+  return requestJson<{ items: StudioResearchSource[]; total: number; page: number; pageSize: number }>(
+    '/strategy-studio/research/sources'
+  );
+}
+
+export function createManualResearchSource(payload: {
+  title?: string | null;
+  description: string;
+  sourceUrl?: string | null;
+  author?: string | null;
+  symbolsMentioned?: string[];
+  timeframesMentioned?: string[];
+  tags?: string[];
+  note?: string | null;
+}) {
+  return requestJson<{ source: StudioResearchSource }>('/strategy-studio/research/sources/manual', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function evaluateResearchSource(sourceId: string) {
+  return requestJson<{ ok: boolean; sourceId: string; evaluation?: Record<string, unknown> | null; error?: string | null }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/evaluate`,
+    { method: 'POST' }
+  );
+}
+
+export function applyResearchSourceAction(
+  sourceId: string,
+  payload: { actionType: 'reject' | 'watch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note'; note?: string | null }
+) {
+  return requestJson<{ action: Record<string, unknown>; source: StudioResearchSource }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/actions`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+}

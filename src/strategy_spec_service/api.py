@@ -40,6 +40,18 @@ from .schemas import (
     StrategySpecUpdateCheckResponse,
     StrategySpecVersionSummary,
 )
+from .runtime_evaluation_schemas import (
+    StrategySpecRuntimeBaselineRequest,
+    StrategySpecRuntimeBaselineResponse,
+    StrategySpecRuntimeDriftResponse,
+    StrategySpecRuntimeEvaluationSettings,
+    StrategySpecRuntimeEvaluationSettingsResponse,
+    StrategySpecRuntimeRecommendationResponse,
+    StrategySpecRuntimeReportGenerateRequest,
+    StrategySpecRuntimeReportListResponse,
+    StrategySpecRuntimeReportSummary,
+)
+from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
 from .service import StrategySpecService
 
 router = APIRouter(tags=["strategy-spec"])
@@ -62,6 +74,16 @@ def _get_service(request: Request) -> StrategySpecService:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Strategy Spec service unavailable",
+        )
+    return service
+
+
+def _get_evaluation_service(request: Request) -> StrategySpecRuntimeEvaluationService:
+    service = getattr(request.app.state, "strategy_spec_runtime_evaluation_service", None)
+    if not isinstance(service, StrategySpecRuntimeEvaluationService):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy Spec runtime evaluation service unavailable",
         )
     return service
 
@@ -700,3 +722,148 @@ async def get_deployment_performance(
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.get(
+    "/spec/runtime/evaluation/settings",
+    response_model=StrategySpecRuntimeEvaluationSettingsResponse,
+)
+async def get_runtime_evaluation_settings(
+    request: Request,
+) -> StrategySpecRuntimeEvaluationSettingsResponse:
+    settings, updated_at = await _get_evaluation_service(request).get_settings()
+    return StrategySpecRuntimeEvaluationSettingsResponse(settings=settings, updatedAt=updated_at)
+
+
+@router.put(
+    "/spec/runtime/evaluation/settings",
+    response_model=StrategySpecRuntimeEvaluationSettingsResponse,
+)
+async def save_runtime_evaluation_settings(
+    payload: StrategySpecRuntimeEvaluationSettings,
+    request: Request,
+) -> StrategySpecRuntimeEvaluationSettingsResponse:
+    settings, updated_at = await _get_evaluation_service(request).save_settings(payload)
+    return StrategySpecRuntimeEvaluationSettingsResponse(settings=settings, updatedAt=updated_at)
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/evaluation/baseline",
+    response_model=StrategySpecRuntimeBaselineResponse,
+)
+async def get_runtime_evaluation_baseline(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRuntimeBaselineResponse:
+    try:
+        return await _get_evaluation_service(request).get_baseline(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Baseline not found") from exc
+
+
+@router.put(
+    "/spec/deployments/{deployment_id}/evaluation/baseline",
+    response_model=StrategySpecRuntimeBaselineResponse,
+)
+async def save_runtime_evaluation_baseline(
+    deployment_id: int,
+    payload: StrategySpecRuntimeBaselineRequest,
+    request: Request,
+) -> StrategySpecRuntimeBaselineResponse:
+    return await _get_evaluation_service(request).save_baseline(deployment_id, payload)
+
+
+@router.post(
+    "/spec/runtime/evaluation/reports/generate",
+    response_model=StrategySpecRuntimeReportSummary,
+    status_code=status.HTTP_201_CREATED,
+)
+async def generate_runtime_evaluation_report(
+    payload: StrategySpecRuntimeReportGenerateRequest,
+    request: Request,
+) -> StrategySpecRuntimeReportSummary:
+    try:
+        return await _get_evaluation_service(request).generate_report(payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.get(
+    "/spec/runtime/evaluation/reports",
+    response_model=StrategySpecRuntimeReportListResponse,
+)
+async def list_runtime_evaluation_reports(
+    request: Request,
+    deployment_id: int | None = None,
+    period_type: str | None = None,
+    limit: int = 50,
+) -> StrategySpecRuntimeReportListResponse:
+    items, total = await _get_evaluation_service(request).list_reports(
+        deployment_id=deployment_id,
+        period_type=period_type,
+        limit=limit,
+    )
+    return StrategySpecRuntimeReportListResponse(items=items, total=total)
+
+
+@router.get(
+    "/spec/runtime/evaluation/reports/{report_id}",
+    response_model=StrategySpecRuntimeReportSummary,
+)
+async def get_runtime_evaluation_report(
+    report_id: str,
+    request: Request,
+) -> StrategySpecRuntimeReportSummary:
+    try:
+        return await _get_evaluation_service(request).get_report(report_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/evaluation/drift",
+    response_model=StrategySpecRuntimeDriftResponse,
+)
+async def get_runtime_evaluation_drift(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRuntimeDriftResponse:
+    try:
+        return await _get_evaluation_service(request).get_drift(deployment_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deployment not found") from exc
+
+
+@router.post(
+    "/spec/deployments/{deployment_id}/evaluation/evaluate",
+    response_model=StrategySpecRuntimeReportSummary,
+    status_code=status.HTTP_201_CREATED,
+)
+async def evaluate_runtime_deployment(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRuntimeReportSummary:
+    return await _get_evaluation_service(request).generate_report(
+        StrategySpecRuntimeReportGenerateRequest(deploymentId=deployment_id, periodType="daily", includeLlm=True)
+    )
+
+
+@router.get(
+    "/spec/deployments/{deployment_id}/evaluation/recommendation",
+    response_model=StrategySpecRuntimeRecommendationResponse,
+)
+async def get_runtime_evaluation_recommendation(
+    deployment_id: int,
+    request: Request,
+) -> StrategySpecRuntimeRecommendationResponse:
+    recommendation, summary, report = await _get_evaluation_service(request).get_recommendation(deployment_id)
+    return StrategySpecRuntimeRecommendationResponse(
+        deploymentId=deployment_id,
+        recommendation=recommendation,
+        summary=summary,
+        report=report,
+    )

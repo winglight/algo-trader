@@ -1230,6 +1230,29 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             enabled=True,
             updated_at=now,
         ),
+        LlmPromptTemplate(
+            id="strategy-research-evaluation-default",
+            module="strategy_research_evaluation",
+            group="research",
+            name="Strategy Research Idea Evaluation",
+            description="Evaluate a manually entered or collected strategy idea for Research Inbox triage.",
+            template=(
+                "你是 Strategy Studio 的策略研究评估助手。请严格输出 JSON，不要输出额外文字。\n"
+                "Strategy source: {{source}}\n"
+                "Recommendation thresholds: {{thresholds}}\n"
+                "请评估该策略 idea 是否值得进入 Preset / Workflow / Backtest 流程。\n"
+                "输出 JSON 结构必须包含："
+                "{\"overallScore\":0,\"researchValueScore\":0,\"clarityScore\":0,"
+                "\"implementabilityScore\":0,\"riskScore\":0,\"overfittingRiskScore\":0,"
+                "\"sourceReliabilityScore\":0,\"studioCompatibilityScore\":0,"
+                "\"recommendedAction\":\"watch\",\"strategySummary\":\"\","
+                "\"keyLogic\":[\"\"],\"missingInformation\":[\"\"],"
+                "\"riskWarnings\":[\"\"],\"reasoningSummary\":\"\"}"
+            ),
+            output_schema_hint="Strategy research evaluation JSON",
+            enabled=True,
+            updated_at=now,
+        ),
     ]
 
 
