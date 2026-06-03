@@ -133,6 +133,53 @@ def _log(message: str) -> None:
     print(f"[service-watchdog] {now} {message}", flush=True)
 
 
+def _forward_failure_metadata(exc: Exception, *, url: str, timeout: float) -> dict[str, Any]:
+    error_type = exc.__class__.__name__
+    error_message = str(exc).strip() or error_type
+    status_code: int | None = None
+
+    if isinstance(exc, urllib_error.HTTPError):
+        status_code = int(getattr(exc, "code", 0) or 0) or None
+        reason = getattr(exc, "reason", None)
+        reason_text = str(reason).strip() if reason is not None else ""
+        error_message = reason_text or error_message
+    elif isinstance(exc, urllib_error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, BaseException):
+            error_type = reason.__class__.__name__
+            error_message = str(reason).strip() or error_type
+        elif reason is not None:
+            error_message = str(reason).strip() or error_message
+
+    message_lower = error_message.lower()
+    is_timeout = (
+        isinstance(exc, TimeoutError)
+        or isinstance(exc, socket.timeout)
+        or "timed out" in message_lower
+        or message_lower == "timeout"
+    )
+
+    if status_code is not None:
+        reason = f"POST {url} failed with HTTP {status_code}"
+        if error_message and error_message != str(status_code):
+            reason = f"{reason}: {error_message}"
+    elif is_timeout:
+        reason = f"POST {url} timed out after {timeout:.1f}s"
+    else:
+        reason = f"POST {url} failed: {error_message}"
+
+    return {
+        "reason": reason,
+        "method": "POST",
+        "operation": "forward_audit_events",
+        "target_url": url,
+        "timeout_seconds": round(max(0.0, float(timeout)), 3),
+        "status_code": status_code,
+        "error_type": error_type,
+        "error_message": error_message,
+    }
+
+
 def _normalize_license_service_name(name: str) -> str:
     token = (name or "").strip().lower()
     return _LICENSE_SERVICE_NAME_MAP.get(token, token.replace("-", "_"))
@@ -483,6 +530,7 @@ class EventCollector:
         reason: str | None = None,
         batch_size: int = 0,
         sample_events: Sequence[Mapping[str, Any]] | None = None,
+        details: Mapping[str, Any] | None = None,
     ) -> None:
         sample_payload: list[dict[str, Any]] = []
         for item in sample_events or []:
@@ -506,16 +554,18 @@ class EventCollector:
             )
             if len(sample_payload) >= 5:
                 break
+        failure_payload: dict[str, Any] = {
+            "at": _utc_now().isoformat(),
+            "reason": reason,
+            "batch_size": max(0, int(batch_size)),
+            "sample_events": sample_payload,
+        }
+        for key, value in (details or {}).items():
+            if value is not None:
+                failure_payload[str(key)] = value
         with self._lock:
             self._forward_failures += 1
-            self._forward_failure_events.append(
-                {
-                    "at": _utc_now().isoformat(),
-                    "reason": reason,
-                    "batch_size": max(0, int(batch_size)),
-                    "sample_events": sample_payload,
-                }
-            )
+            self._forward_failure_events.append(failure_payload)
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -838,13 +888,15 @@ async def _flush_collector_events(collector: EventCollector) -> None:
         await asyncio.to_thread(_forward)
         collector.mark_forward_success(len(events))
     except Exception as exc:
+        failure_details = _forward_failure_metadata(exc, url=url, timeout=timeout)
         collector.mark_forward_failure(
-            reason=str(exc),
+            reason=str(failure_details.get("reason") or str(exc)),
             batch_size=len(events),
             sample_events=events,
+            details=failure_details,
         )
         collector.requeue_front(events)
-        _log(f"collector forward failed ({exc}); requeued {len(events)} events")
+        _log(f"collector forward failed: {failure_details['reason']}; requeued {len(events)} events")
 
 
 def _restore_states(

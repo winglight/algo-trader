@@ -1010,6 +1010,30 @@ def _summarize_reason_list(reasons: Sequence[str], *, max_items: int = 3) -> str
     return summary
 
 
+def _append_spec_issue(
+    issues: list[dict[str, Any]],
+    *,
+    deployment_id: int,
+    name: str,
+    stage: str,
+    title: str,
+    detail: str,
+    severity: str = "warning",
+    node_id: str | None = None,
+) -> None:
+    issue = {
+        "deployment_id": deployment_id,
+        "deployment_name": name,
+        "stage": stage,
+        "severity": severity,
+        "title": title,
+        "detail": detail,
+    }
+    if node_id:
+        issue["node_id"] = node_id
+    issues.append(issue)
+
+
 async def _run_spec_strategy_signal_check(
     request: Request,
     params: Mapping[str, Any],
@@ -1041,6 +1065,7 @@ async def _run_spec_strategy_signal_check(
         return False, "SPEC deployment 列表返回格式异常", output, {"findings": ["SPEC deployment 列表返回格式异常"]}
 
     findings: list[str] = []
+    issues: list[dict[str, Any]] = []
     checked: list[dict[str, Any]] = []
     for deployment in deployments:
         if not isinstance(deployment, Mapping):
@@ -1055,6 +1080,7 @@ async def _run_spec_strategy_signal_check(
             continue
 
         item_findings: list[str] = []
+        item_issues: list[dict[str, Any]] = []
         try:
             log_groups = await asyncio.to_thread(
                 _fetch_json_request,
@@ -1086,9 +1112,25 @@ async def _run_spec_strategy_signal_check(
         trade_count = _coerce_int(performance.get("tradeCount") or performance.get("trade_count"))
 
         if status_text != "running":
-            item_findings.append(f"deployment 状态为 {status_text or 'unknown'}，不会产生交易")
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="deployment",
+                severity="error",
+                title="deployment 未运行",
+                detail=f"当前状态为 {status_text or 'unknown'}，不会产生交易。",
+            )
         if not subscription_events:
-            item_findings.append("未发现订阅事件，信号链路停在数据订阅前")
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="subscription",
+                severity="error",
+                title="未发现行情订阅事件",
+                detail="信号链路停在数据订阅前。先确认 deployment 已启动并已向 market-data 注册订阅。",
+            )
         else:
             bad_subscription_reasons: list[str] = []
             for event in subscription_events:
@@ -1096,12 +1138,32 @@ async def _run_spec_strategy_signal_check(
                     continue
                 payload = _event_payload(event)
                 status_value = _to_text(payload.get("status")).lower()
-                if status_value and status_value not in {"active", "ok", "ready", "healthy"}:
+                reasons = _event_reasons(event)
+                has_recovery_reason = any("未找到当前订阅" in reason or "自动恢复" in reason for reason in reasons)
+                if status_value and status_value not in {"active", "ok", "ready", "healthy", "attached"}:
                     bad_subscription_reasons.extend(_event_reasons(event) or [f"subscription status={status_value}"])
+                elif has_recovery_reason:
+                    bad_subscription_reasons.extend(reasons)
             if bad_subscription_reasons:
-                item_findings.append(f"订阅异常: {_summarize_reason_list(bad_subscription_reasons)}")
+                _append_spec_issue(
+                    item_issues,
+                    deployment_id=deployment_id,
+                    name=name,
+                    stage="subscription",
+                    severity="warning",
+                    title="行情订阅正在恢复或曾缺失",
+                    detail=_summarize_reason_list(bad_subscription_reasons, max_items=2),
+                )
         if subscription_events and not processing_events:
-            item_findings.append("已有订阅事件，但未发现 runtime/processing 事件，链路停在数据处理前")
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="processing",
+                severity="error",
+                title="订阅后没有数据处理事件",
+                detail="已有订阅事件，但未发现 runtime/processing 事件，链路停在数据处理前。",
+            )
 
         generated_signals = [event for event in signal_events if isinstance(event, Mapping) and _has_signal_action(event)]
         not_generated = [
@@ -1110,39 +1172,112 @@ async def _run_spec_strategy_signal_check(
             and _to_text(event.get("eventName") or event.get("event_name")) == "signal.not_generated"
         ]
         if processing_events and not signal_events:
-            item_findings.append("已有处理事件，但未进入信号节点或未记录 signal 事件")
-        if signal_events and not generated_signals:
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="signal",
+                severity="error",
+                title="数据已处理但没有信号事件",
+                detail="已有处理事件，但未进入信号节点或未记录 signal 事件。",
+            )
+        has_trade_activity = bool(order_events) or filled_orders > 0 or trade_count > 0
+        if signal_events and not generated_signals and not has_trade_activity:
             node_reasons: dict[str, list[str]] = defaultdict(list)
             for event in not_generated or [event for event in signal_events if isinstance(event, Mapping)]:
                 node_reasons[_event_node_id(event)].extend(_event_reasons(event))
             if node_reasons:
                 for node_id, reasons in list(node_reasons.items())[:5]:
-                    item_findings.append(f"信号节点 {node_id} 未生成交易信号: {_summarize_reason_list(reasons)}")
+                    title = "信号节点未生成交易信号"
+                    detail = _summarize_reason_list(reasons)
+                    if not reasons:
+                        detail = "最近 signal 事件没有 BUY/SELL/CLOSE 动作，且事件 payload 未提供 reason。需要检查该节点运行输出是否写入 reason。"
+                    _append_spec_issue(
+                        item_issues,
+                        deployment_id=deployment_id,
+                        name=name,
+                        stage="signal",
+                        severity="warning",
+                        title=title,
+                        detail=detail,
+                        node_id=None if node_id == "unknown" else node_id,
+                    )
             else:
-                item_findings.append("有 signal 事件但没有 BUY/SELL/CLOSE 动作，未提供详细 reason")
+                _append_spec_issue(
+                    item_issues,
+                    deployment_id=deployment_id,
+                    name=name,
+                    stage="signal",
+                    severity="warning",
+                    title="信号事件没有交易动作",
+                    detail="有 signal 事件但没有 BUY/SELL/CLOSE 动作，且未提供详细 reason。",
+                )
 
         allowed_risk = any(_risk_decision(event) in {"allow", "passed", "pass", "ok"} for event in risk_events if isinstance(event, Mapping))
         blocked_risk = [event for event in risk_events if isinstance(event, Mapping) and _risk_decision(event) in {"block", "blocked", "fail", "failed", "reject", "rejected"}]
         if generated_signals and not risk_events:
-            item_findings.append("信号已生成，但未发现风控事件，链路停在 risk 前")
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="risk",
+                severity="error",
+                title="信号后没有风控事件",
+                detail="信号已生成，但未发现风控事件，链路停在 risk 前。",
+            )
         for event in blocked_risk[:5]:
-            item_findings.append(f"风控阻断: {_summarize_reason_list(_event_reasons(event))}")
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="risk",
+                severity="warning",
+                title="近期有风控阻断",
+                detail=_summarize_reason_list(_event_reasons(event)),
+                node_id=_event_node_id(event) if _event_node_id(event) != "unknown" else None,
+            )
 
         failed_orders = [event for event in order_events if isinstance(event, Mapping) and _order_failed(event)]
         if generated_signals and allowed_risk and not order_events and filled_orders <= 0:
-            item_findings.append("信号和风控已通过，但未发现订单事件，链路停在下单前")
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="order",
+                severity="error",
+                title="风控通过后没有订单事件",
+                detail="信号和风控已通过，但未发现订单事件，链路停在下单前。",
+            )
         for event in failed_orders[:5]:
-            item_findings.append(f"订单失败: {_summarize_reason_list(_event_reasons(event))}")
+            reason_text = _summarize_reason_list(_event_reasons(event))
+            if any(issue.get("stage") == "risk" and issue.get("detail") == reason_text for issue in item_issues):
+                continue
+            _append_spec_issue(
+                item_issues,
+                deployment_id=deployment_id,
+                name=name,
+                stage="order",
+                severity="warning",
+                title="近期订单失败",
+                detail=reason_text,
+                node_id=_event_node_id(event) if _event_node_id(event) != "unknown" else None,
+            )
 
         status_summary = (
             f"deployment#{deployment_id} {name or '-'} status={status_text or '-'} "
             f"sub={len(subscription_events)} proc={len(processing_events)} signal={len(signal_events)} "
             f"risk={len(risk_events)} order={len(order_events)} filled={filled_orders} trades={trade_count}"
         )
-        output.append(f"[spec] {status_summary} findings={len(item_findings)}")
-        for finding in item_findings[:20]:
-            full = f"{name or 'deployment'}#{deployment_id}: {finding}"
+        item_findings = [
+            f"{issue['title']}: {issue['detail']}"
+            for issue in item_issues
+        ]
+        output.append(f"[spec] {status_summary} issues={len(item_issues)}")
+        for issue in item_issues[:20]:
+            node_suffix = f" node={issue['node_id']}" if issue.get("node_id") else ""
+            full = f"{name or 'deployment'}#{deployment_id}: [{issue['stage']}] {issue['title']}{node_suffix} - {issue['detail']}"
             findings.append(full)
+            issues.append(issue)
             output.append(f"[finding] {full}")
         checked.append(
             {
@@ -1158,6 +1293,7 @@ async def _run_spec_strategy_signal_check(
                 },
                 "filled_order_count": filled_orders,
                 "trade_count": trade_count,
+                "issues": item_issues,
                 "findings": item_findings,
             }
         )
@@ -1167,7 +1303,7 @@ async def _run_spec_strategy_signal_check(
     if not checked:
         summary = "没有需要检查的 SPEC deployment"
         output.append("[result] 没有匹配的 SPEC deployment")
-    return success, summary, output, {"checked": checked, "findings": findings}
+    return success, summary, output, {"checked": checked, "issues": issues, "findings": findings}
 
 
 async def _trigger_orders_sync(request: Request) -> tuple[bool, list[str], Mapping[str, Any]]:

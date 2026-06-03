@@ -56,7 +56,7 @@ def test_collector_flush_failure_requeues(monkeypatch, tmp_path: Path) -> None:
     collector.enqueue_many([_event("evt-err-1")])
 
     def _raise_url_error(*_args, **_kwargs):  # type: ignore[no-untyped-def]
-        raise urllib_error.URLError("network down")
+        raise urllib_error.URLError("timed out")
 
     monkeypatch.setattr("tools.service_watchdog.urllib_request.urlopen", _raise_url_error)
 
@@ -66,6 +66,15 @@ def test_collector_flush_failure_requeues(monkeypatch, tmp_path: Path) -> None:
     stats = collector.stats()
     assert stats["forward_failures"] == 1
     assert stats["forwarded"] == 0
+    assert len(stats["recent_forward_failures"]) == 1
+    failure = stats["recent_forward_failures"][0]
+    assert failure["reason"] == "POST http://127.0.0.1:8109/audit/events/ingest timed out after 0.5s"
+    assert failure["method"] == "POST"
+    assert failure["operation"] == "forward_audit_events"
+    assert failure["target_url"] == "http://127.0.0.1:8109/audit/events/ingest"
+    assert failure["timeout_seconds"] == 0.5
+    assert failure["error_type"] == "URLError"
+    assert failure["error_message"] == "timed out"
 
 
 def test_collector_flush_success_dequeues(monkeypatch, tmp_path: Path) -> None:

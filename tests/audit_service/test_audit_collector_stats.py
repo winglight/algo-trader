@@ -34,7 +34,13 @@ def test_collector_stats_endpoint_success(monkeypatch) -> None:
                 "recent_forward_failures": [
                     {
                         "at": "2026-02-26T13:03:00Z",
-                        "reason": "connection reset",
+                        "reason": "POST http://collector.test:8109/audit/events/ingest timed out after 1.5s",
+                        "method": "POST",
+                        "operation": "forward_audit_events",
+                        "target_url": "http://collector.test:8109/audit/events/ingest",
+                        "timeout_seconds": 1.5,
+                        "error_type": "TimeoutError",
+                        "error_message": "timed out",
                         "batch_size": 2,
                         "sample_events": [
                             {
@@ -72,3 +78,6 @@ def test_collector_stats_endpoint_success(monkeypatch) -> None:
         assert payload["queue_size"] == 3
         assert payload["collector_enabled"] is True
         assert len(payload["recent_forward_failures"]) == 1
+        failure = payload["recent_forward_failures"][0]
+        assert failure["target_url"] == "http://collector.test:8109/audit/events/ingest"
+        assert failure["timeout_seconds"] == 1.5
