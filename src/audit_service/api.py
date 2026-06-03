@@ -110,7 +110,9 @@ def _fetch_json_request(
     body: bytes | None = None
     request_headers: dict[str, str] = {"Accept": "application/json"}
     if headers:
-        request_headers.update({str(key): str(value) for key, value in headers.items() if str(value).strip()})
+        request_headers.update(
+            {str(key): str(value) for key, value in headers.items() if str(value).strip()}
+        )
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
@@ -139,7 +141,9 @@ def _fetch_json_request_value(
     body: bytes | None = None
     request_headers: dict[str, str] = {"Accept": "application/json"}
     if headers:
-        request_headers.update({str(key): str(value) for key, value in headers.items() if str(value).strip()})
+        request_headers.update(
+            {str(key): str(value) for key, value in headers.items() if str(value).strip()}
+        )
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
         request_headers["Content-Type"] = "application/json"
@@ -651,6 +655,10 @@ def _is_unhealthy_subscription_state(state: str) -> bool:
     return any(keyword in token for keyword in bad_keywords)
 
 
+def _tool_api_headers(request: Request) -> dict[str, str]:
+    return _build_api_headers(request)
+
+
 async def _run_strategy_subscription_runtime_check(
     request: Request,
     params: Mapping[str, Any],
@@ -658,6 +666,7 @@ async def _run_strategy_subscription_runtime_check(
     output: list[str] = []
     api_base = _state_service_url(request, "audit_api_service_url", "http://algo-trader-backend:8000")
     timeout = _toolbox_timeout_seconds(request)
+    headers = _tool_api_headers(request)
     only_active = _coerce_bool_value(params.get("only_active"), default=True)
     refresh = _coerce_bool_value(params.get("runtime_refresh"), default=False)
     output.append(f"[start] strategy_subscription_runtime_check api={api_base} only_active={only_active} refresh={refresh}")
@@ -667,6 +676,7 @@ async def _run_strategy_subscription_runtime_check(
             f"{api_base}/strategies",
             timeout_seconds=timeout,
             method="GET",
+            headers=headers,
         )
     except Exception as exc:
         output.append(f"[strategies] fetch failed: {exc}")
@@ -700,6 +710,7 @@ async def _run_strategy_subscription_runtime_check(
                 runtime_url,
                 timeout_seconds=timeout,
                 method="GET",
+                headers=headers,
             )
         except Exception as exc:
             msg = f"{strategy_name}({strategy_id}) runtime 获取失败: {exc}"
@@ -758,6 +769,7 @@ async def _run_services_healthz_check(
     output: list[str] = []
     api_base = _state_service_url(request, "audit_api_service_url", "http://algo-trader-backend:8000")
     timeout = _toolbox_timeout_seconds(request)
+    headers = _tool_api_headers(request)
     check_functional = _coerce_bool_value(params.get("check_functional"), default=True)
     output.append(f"[start] services_healthz_check api={api_base} functional={check_functional}")
 
@@ -767,6 +779,7 @@ async def _run_services_healthz_check(
             f"{api_base}/services",
             timeout_seconds=timeout,
             method="GET",
+            headers=headers,
         )
     except Exception as exc:
         output.append(f"[services] fetch failed: {exc}")
@@ -796,6 +809,12 @@ async def _run_services_healthz_check(
             "error": error_text or None,
             "functional_checks": [],
         }
+        normalized_name = name.strip().lower().replace("_", "-")
+        if normalized_name in {"ai-model-ops", "ai-model-ops-service", "ai", "news", "news-service"}:
+            output.append(f"[service] {name} ignored")
+            items.append(item)
+            continue
+
         output.append(f"[service] {name} healthy={healthy} status={status_text} code={status_code}")
         if not healthy:
             findings.append(f"{name} 健康检查失败: {error_text or status_text or 'unknown'}")
@@ -826,11 +845,24 @@ async def _run_services_healthz_check(
                     ("/healthz", "health"),
                     ("/strategies?limit=1", "object"),
                 ],
+                "simulation": [
+                    ("/healthz", "health"),
+                    ("/readyz", "health"),
+                ],
+                "strategy-studio": [
+                    ("/healthz", "health"),
+                ],
+                "strategy-spec": [
+                    ("/healthz", "health"),
+                    ("/service-info", "object"),
+                    ("/spec/runtime/summary", "object"),
+                    ("/spec/deployments", "object"),
+                ],
                 "audit": [
                     ("/healthz", "health"),
                     ("/audit/funnel", "object"),
                 ],
-            }.get(name, [("/healthz", "health")])
+            }.get(normalized_name, [("/healthz", "health")])
             service_base = _service_base_url(service, api_base)
             for path, expected in functional_checks:
                 url = f"{service_base}{path}"
@@ -843,6 +875,7 @@ async def _run_services_healthz_check(
                         url,
                         timeout_seconds=timeout,
                         method="GET",
+                        headers=headers,
                     )
                     code = 200
                     if expected == "health":
@@ -885,6 +918,256 @@ async def _run_services_healthz_check(
     for finding in findings[:80]:
         output.append(f"[finding] {finding}")
     return success, summary, output, {"services": items, "findings": findings}
+
+
+def _event_payload(event: Mapping[str, Any]) -> Mapping[str, Any]:
+    payload = event.get("payload")
+    return payload if isinstance(payload, Mapping) else {}
+
+
+def _event_node_id(event: Mapping[str, Any]) -> str:
+    payload = _event_payload(event)
+    for value in (
+        event.get("nodeId"),
+        event.get("node_id"),
+        payload.get("nodeId"),
+        payload.get("node_id"),
+        payload.get("signalNodeId"),
+    ):
+        text = _to_text(value)
+        if text:
+            return text
+    return "unknown"
+
+
+def _collect_reason_texts(value: Any, result: list[str]) -> None:
+    if value is None:
+        return
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            result.append(text)
+        return
+    if isinstance(value, Mapping):
+        for key in ("reason", "message", "detail", "error", "description", "explanation"):
+            candidate = value.get(key)
+            if isinstance(candidate, (str, Mapping, list, tuple)):
+                _collect_reason_texts(candidate, result)
+        for key in ("reasons", "events", "checks", "matchedRules", "issues", "diagnostics"):
+            candidate = value.get(key)
+            if isinstance(candidate, (list, tuple)):
+                _collect_reason_texts(candidate, result)
+        return
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, str)):
+        for item in value:
+            _collect_reason_texts(item, result)
+
+
+def _event_reasons(event: Mapping[str, Any]) -> list[str]:
+    raw: list[str] = []
+    _collect_reason_texts(_event_payload(event), raw)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        text = " ".join(item.split())
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        deduped.append(text[:240])
+    return deduped
+
+
+def _has_signal_action(event: Mapping[str, Any]) -> bool:
+    payload = _event_payload(event)
+    for key in ("action", "side", "latestSignalAction"):
+        text = _to_text(payload.get(key)).upper()
+        if text in {"BUY", "SELL", "LONG", "SHORT", "CLOSE"}:
+            return True
+    raw_signal = payload.get("rawSignal")
+    if isinstance(raw_signal, Mapping):
+        return _to_text(raw_signal.get("action")).upper() in {"BUY", "SELL", "LONG", "SHORT", "CLOSE"}
+    return False
+
+
+def _risk_decision(event: Mapping[str, Any]) -> str:
+    payload = _event_payload(event)
+    return _to_text(payload.get("riskDecision") or payload.get("decision") or payload.get("status")).lower()
+
+
+def _order_failed(event: Mapping[str, Any]) -> bool:
+    payload = _event_payload(event)
+    name = _to_text(event.get("eventName") or event.get("event_name")).lower()
+    status_text = _to_text(payload.get("status")).lower()
+    return any(token in name or token in status_text for token in ("failed", "rejected", "blocked", "error"))
+
+
+def _summarize_reason_list(reasons: Sequence[str], *, max_items: int = 3) -> str:
+    if not reasons:
+        return "未提供详细 reason"
+    summary = "; ".join(reasons[:max_items])
+    if len(reasons) > max_items:
+        summary += f"; 另 {len(reasons) - max_items} 条"
+    return summary
+
+
+async def _run_spec_strategy_signal_check(
+    request: Request,
+    params: Mapping[str, Any],
+) -> tuple[bool, str, list[str], dict[str, Any]]:
+    output: list[str] = []
+    api_base = _state_service_url(request, "audit_api_service_url", "http://algo-trader-backend:8000")
+    timeout = _toolbox_timeout_seconds(request)
+    headers = _tool_api_headers(request)
+    only_running = _coerce_bool_value(params.get("only_running"), default=True)
+    event_limit = max(1, min(50, _coerce_int(params.get("event_limit"), default=20)))
+    orders_page_size = max(1, min(100, _coerce_int(params.get("orders_page_size"), default=20)))
+    output.append(
+        f"[start] spec_strategy_signal_check api={api_base} only_running={only_running} event_limit={event_limit}"
+    )
+    try:
+        deployments_payload = await asyncio.to_thread(
+            _fetch_json_request,
+            f"{api_base}/specs/deployments",
+            timeout_seconds=timeout,
+            method="GET",
+            headers=headers,
+        )
+    except Exception as exc:
+        output.append(f"[spec-deployments] fetch failed: {exc}")
+        return False, "SPEC deployment 列表获取失败", output, {"findings": ["SPEC deployment 列表获取失败"]}
+
+    deployments = deployments_payload.get("items")
+    if not isinstance(deployments, list):
+        return False, "SPEC deployment 列表返回格式异常", output, {"findings": ["SPEC deployment 列表返回格式异常"]}
+
+    findings: list[str] = []
+    checked: list[dict[str, Any]] = []
+    for deployment in deployments:
+        if not isinstance(deployment, Mapping):
+            continue
+        deployment_id = _coerce_int(deployment.get("deploymentId") or deployment.get("deployment_id"))
+        if deployment_id <= 0:
+            continue
+        name = _to_text(deployment.get("packageName") or deployment.get("package_name") or deployment.get("packageKey"))
+        status_text = _to_text(deployment.get("status")).lower()
+        if only_running and status_text != "running":
+            output.append(f"[skip] deployment#{deployment_id} {name or '-'} status={status_text or '-'}")
+            continue
+
+        item_findings: list[str] = []
+        try:
+            log_groups = await asyncio.to_thread(
+                _fetch_json_request,
+                f"{api_base}/specs/deployments/{deployment_id}/runtime-log-groups?limit={event_limit}",
+                timeout_seconds=timeout,
+                method="GET",
+                headers=headers,
+            )
+            performance = await asyncio.to_thread(
+                _fetch_json_request,
+                f"{api_base}/specs/deployments/{deployment_id}/performance?orders_page=1&orders_page_size={orders_page_size}",
+                timeout_seconds=timeout,
+                method="GET",
+                headers=headers,
+            )
+        except Exception as exc:
+            message = f"deployment#{deployment_id} {name or '-'} 运行详情获取失败: {exc}"
+            findings.append(message)
+            output.append(f"[deployment] {message}")
+            checked.append({"deployment_id": deployment_id, "name": name, "status": status_text, "findings": [message]})
+            continue
+
+        subscription_events = log_groups.get("subscription") if isinstance(log_groups.get("subscription"), list) else []
+        processing_events = log_groups.get("processing") if isinstance(log_groups.get("processing"), list) else []
+        signal_events = log_groups.get("signal") if isinstance(log_groups.get("signal"), list) else []
+        risk_events = log_groups.get("risk") if isinstance(log_groups.get("risk"), list) else []
+        order_events = log_groups.get("order") if isinstance(log_groups.get("order"), list) else []
+        filled_orders = _coerce_int(performance.get("filledOrderCount") or performance.get("filled_order_count"))
+        trade_count = _coerce_int(performance.get("tradeCount") or performance.get("trade_count"))
+
+        if status_text != "running":
+            item_findings.append(f"deployment 状态为 {status_text or 'unknown'}，不会产生交易")
+        if not subscription_events:
+            item_findings.append("未发现订阅事件，信号链路停在数据订阅前")
+        else:
+            bad_subscription_reasons: list[str] = []
+            for event in subscription_events:
+                if not isinstance(event, Mapping):
+                    continue
+                payload = _event_payload(event)
+                status_value = _to_text(payload.get("status")).lower()
+                if status_value and status_value not in {"active", "ok", "ready", "healthy"}:
+                    bad_subscription_reasons.extend(_event_reasons(event) or [f"subscription status={status_value}"])
+            if bad_subscription_reasons:
+                item_findings.append(f"订阅异常: {_summarize_reason_list(bad_subscription_reasons)}")
+        if subscription_events and not processing_events:
+            item_findings.append("已有订阅事件，但未发现 runtime/processing 事件，链路停在数据处理前")
+
+        generated_signals = [event for event in signal_events if isinstance(event, Mapping) and _has_signal_action(event)]
+        not_generated = [
+            event for event in signal_events
+            if isinstance(event, Mapping)
+            and _to_text(event.get("eventName") or event.get("event_name")) == "signal.not_generated"
+        ]
+        if processing_events and not signal_events:
+            item_findings.append("已有处理事件，但未进入信号节点或未记录 signal 事件")
+        if signal_events and not generated_signals:
+            node_reasons: dict[str, list[str]] = defaultdict(list)
+            for event in not_generated or [event for event in signal_events if isinstance(event, Mapping)]:
+                node_reasons[_event_node_id(event)].extend(_event_reasons(event))
+            if node_reasons:
+                for node_id, reasons in list(node_reasons.items())[:5]:
+                    item_findings.append(f"信号节点 {node_id} 未生成交易信号: {_summarize_reason_list(reasons)}")
+            else:
+                item_findings.append("有 signal 事件但没有 BUY/SELL/CLOSE 动作，未提供详细 reason")
+
+        allowed_risk = any(_risk_decision(event) in {"allow", "passed", "pass", "ok"} for event in risk_events if isinstance(event, Mapping))
+        blocked_risk = [event for event in risk_events if isinstance(event, Mapping) and _risk_decision(event) in {"block", "blocked", "fail", "failed", "reject", "rejected"}]
+        if generated_signals and not risk_events:
+            item_findings.append("信号已生成，但未发现风控事件，链路停在 risk 前")
+        for event in blocked_risk[:5]:
+            item_findings.append(f"风控阻断: {_summarize_reason_list(_event_reasons(event))}")
+
+        failed_orders = [event for event in order_events if isinstance(event, Mapping) and _order_failed(event)]
+        if generated_signals and allowed_risk and not order_events and filled_orders <= 0:
+            item_findings.append("信号和风控已通过，但未发现订单事件，链路停在下单前")
+        for event in failed_orders[:5]:
+            item_findings.append(f"订单失败: {_summarize_reason_list(_event_reasons(event))}")
+
+        status_summary = (
+            f"deployment#{deployment_id} {name or '-'} status={status_text or '-'} "
+            f"sub={len(subscription_events)} proc={len(processing_events)} signal={len(signal_events)} "
+            f"risk={len(risk_events)} order={len(order_events)} filled={filled_orders} trades={trade_count}"
+        )
+        output.append(f"[spec] {status_summary} findings={len(item_findings)}")
+        for finding in item_findings[:20]:
+            full = f"{name or 'deployment'}#{deployment_id}: {finding}"
+            findings.append(full)
+            output.append(f"[finding] {full}")
+        checked.append(
+            {
+                "deployment_id": deployment_id,
+                "name": name,
+                "status": status_text,
+                "event_counts": {
+                    "subscription": len(subscription_events),
+                    "processing": len(processing_events),
+                    "signal": len(signal_events),
+                    "risk": len(risk_events),
+                    "order": len(order_events),
+                },
+                "filled_order_count": filled_orders,
+                "trade_count": trade_count,
+                "findings": item_findings,
+            }
+        )
+
+    success = len(findings) == 0
+    summary = "SPEC 策略交易信号检查通过" if success else f"发现 {len(findings)} 个 SPEC 信号链路问题"
+    if not checked:
+        summary = "没有需要检查的 SPEC deployment"
+        output.append("[result] 没有匹配的 SPEC deployment")
+    return success, summary, output, {"checked": checked, "findings": findings}
 
 
 async def _trigger_orders_sync(request: Request) -> tuple[bool, list[str], Mapping[str, Any]]:
@@ -1325,6 +1608,9 @@ async def _run_toolbox_task(
 
     if tool_id == "services_healthz_check":
         return await _run_services_healthz_check(request, params)
+
+    if tool_id == "spec_strategy_signal_check":
+        return await _run_spec_strategy_signal_check(request, params)
 
     if tool_id == "orders_sync_reconcile":
         return await _run_orders_sync_reconcile(request, params)

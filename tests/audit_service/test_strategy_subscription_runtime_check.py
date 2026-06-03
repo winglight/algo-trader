@@ -103,9 +103,11 @@ def test_strategy_subscription_runtime_check_skips_screener_and_uses_targets(
         *,
         timeout_seconds: float,
         method: str = "GET",
+        headers: dict[str, str] | None = None,
     ) -> dict[str, object]:
         assert timeout_seconds > 0
         assert method == "GET"
+        assert headers == {}
         if url.endswith("/strategies"):
             return strategies_payload
         if url.endswith("/strategies/12/runtime"):
