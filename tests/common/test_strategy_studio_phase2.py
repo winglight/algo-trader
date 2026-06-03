@@ -62,6 +62,71 @@ def _legacy_workflow() -> StrategyStudioWorkflowDefinition:
     )
 
 
+class _WorkflowVersionUpdatedAtStore:
+    def __init__(self, workflow: StrategyStudioWorkflowDefinition, source_workspace_id: str) -> None:
+        self._workflow = workflow
+        self._source_workspace_id = source_workspace_id
+        self._version_updated_at = "2026-06-01T07:18:11+00:00"
+        self._definition_updated_at = "2026-06-03T08:22:50+00:00"
+
+    @property
+    def updated_at(self) -> str:
+        return self._definition_updated_at
+
+    def get_workflow(self, workflow_id: str | None = None) -> tuple[StrategyStudioWorkflowDefinition, str]:
+        if workflow_id not in (None, self._workflow.workflow_id):
+            raise KeyError(workflow_id)
+        return self._workflow.model_copy(deep=True), self._source_workspace_id
+
+    async def get_current_version_state(self, workflow_id: str) -> tuple[int | None, str | None, bool, str | None]:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return 3, self._version_updated_at, False, None
+
+    async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return 3
+
+    async def get_workflow_version(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+        if workflow_id != self._workflow.workflow_id or version != 3:
+            raise KeyError(workflow_id)
+        return self._workflow.model_copy(deep=True), self._version_updated_at, False, None
+
+    async def activate_workflow_version(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+        return await self.get_workflow_version(workflow_id, version)
+
+    async def list_workflow_versions(
+        self,
+        workflow_id: str,
+        *,
+        page: int,
+        page_size: int,
+        exclude_synced: bool,
+    ) -> tuple[list[dict[str, object]], int]:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return (
+            [
+                {
+                    "version": 3,
+                    "updatedAt": self._version_updated_at,
+                    "syncedToPreset": False,
+                    "syncedToPresetAt": None,
+                }
+            ],
+            1,
+        )
+
+
 def test_phase2_spec_template_api_service_methods(tmp_path) -> None:
     service = _service(tmp_path)
 
@@ -148,3 +213,30 @@ def test_phase2_validate_accepts_frontend_ee_template_id(tmp_path) -> None:
     assert validation.ok is True
     assert preview.exit_engine_spec is not None
     assert preview.exit_engine_spec["strategyEESpec"]["templateId"] == "ee_template.intraday_trend_atr_trailing"
+
+
+@pytest.mark.asyncio
+async def test_workflow_detail_uses_active_version_updated_at(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow = _legacy_workflow()
+    workspace = store.get_workspace().model_copy(deep=True)
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    store._workspaces = {workspace.workspace_id: workspace}
+    store._selected_workspace_id = workspace.workspace_id
+    version_store = _WorkflowVersionUpdatedAtStore(workflow, workspace.workspace_id)
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=version_store,  # type: ignore[arg-type]
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+
+    detail = await service.get_workflow_detail(workflow.workflow_id)
+    versions = await service.list_workflow_versions(workflow.workflow_id, exclude_synced=False)
+    activated = await service.activate_workflow_version(workflow.workflow_id, 3)
+
+    assert detail.updated_at == "2026-06-01T07:18:11+00:00"
+    assert versions.items[0].updated_at == detail.updated_at
+    assert activated.updated_at == detail.updated_at
