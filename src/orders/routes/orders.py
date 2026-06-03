@@ -654,6 +654,15 @@ def _to_day_start_utc(value: date) -> datetime:
     return datetime(value.year, value.month, value.day, tzinfo=_MARKET_TZ).astimezone(timezone.utc)
 
 
+def _month_bounds(value: date) -> tuple[date, date]:
+    month_start = date(value.year, value.month, 1)
+    if value.month == 12:
+        next_month = date(value.year + 1, 1, 1)
+    else:
+        next_month = date(value.year, value.month + 1, 1)
+    return month_start, next_month - timedelta(days=1)
+
+
 def _build_pnl_calendar_overview(
     records: list[OrderRecord],
     *,
@@ -990,6 +999,7 @@ def _build_pnl_calendar_overview(
 
     return {
         "trades": filtered_trades,
+        "month_anchor": month_anchor.isoformat(),
         "strategy_options": strategy_options,
         "base_symbol_options": base_symbol_options,
         "trade_dates": trade_dates,
@@ -1087,8 +1097,14 @@ async def get_pnl_calendar_overview(
     repository = _get_repository(request)
     today_market = datetime.now(_MARKET_TZ).date()
     resolved_month_anchor = month_anchor or date(today_market.year, today_market.month, 1)
-    query_start = _to_day_start_utc(start - timedelta(days=2)) if start is not None else None
-    query_end = _to_day_start_utc(end + timedelta(days=3)) if end is not None else None
+    resolved_month_anchor = date(resolved_month_anchor.year, resolved_month_anchor.month, 1)
+    effective_start = start
+    effective_end = end
+    if effective_start is None and effective_end is None:
+        effective_start, effective_end = _month_bounds(resolved_month_anchor)
+
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2)) if effective_start is not None else None
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3)) if effective_end is not None else None
     records = await repository.list_for_pnl_calendar(
         OrderQuery(
             created_from=query_start,
@@ -1099,8 +1115,8 @@ async def get_pnl_calendar_overview(
     )
     return _build_pnl_calendar_overview(
         records,
-        start=start,
-        end=end,
+        start=effective_start,
+        end=effective_end,
         symbol_filter=symbol,
         strategy_filter=strategy,
         month_anchor=resolved_month_anchor,

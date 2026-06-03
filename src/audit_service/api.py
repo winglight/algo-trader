@@ -105,13 +105,16 @@ def _fetch_json_request(
     timeout_seconds: float,
     method: str = "GET",
     payload: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> Mapping[str, Any]:
     body: bytes | None = None
-    headers: dict[str, str] = {"Accept": "application/json"}
+    request_headers: dict[str, str] = {"Accept": "application/json"}
+    if headers:
+        request_headers.update({str(key): str(value) for key, value in headers.items() if str(value).strip()})
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    request = urllib_request.Request(url, data=body, method=method.upper(), headers=headers)
+        request_headers["Content-Type"] = "application/json"
+    request = urllib_request.Request(url, data=body, method=method.upper(), headers=request_headers)
     with urllib_request.urlopen(request, timeout=max(0.1, float(timeout_seconds))) as response:
         status_code = int(getattr(response, "status", response.getcode()))
         raw = response.read()
@@ -131,13 +134,16 @@ def _fetch_json_request_value(
     timeout_seconds: float,
     method: str = "GET",
     payload: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
 ) -> Any:
     body: bytes | None = None
-    headers: dict[str, str] = {"Accept": "application/json"}
+    request_headers: dict[str, str] = {"Accept": "application/json"}
+    if headers:
+        request_headers.update({str(key): str(value) for key, value in headers.items() if str(value).strip()})
     if payload is not None:
         body = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    request = urllib_request.Request(url, data=body, method=method.upper(), headers=headers)
+        request_headers["Content-Type"] = "application/json"
+    request = urllib_request.Request(url, data=body, method=method.upper(), headers=request_headers)
     with urllib_request.urlopen(request, timeout=max(0.1, float(timeout_seconds))) as response:
         status_code = int(getattr(response, "status", response.getcode()))
         raw = response.read()
@@ -176,6 +182,13 @@ _AUDIT_TOOLBOX_DEFINITIONS: list[AuditToolDefinition] = [
         description="检查 managed services 健康状态，并补充核心功能接口可用性检查。",
         category="diagnostics",
         default_params={"check_functional": True},
+    ),
+    AuditToolDefinition(
+        id="spec_strategy_signal_check",
+        title="SPEC 策略交易信号自检",
+        description="检查 SPEC deployment 的订阅、处理、信号、风控和订单链路，直接定位无交易原因。",
+        category="diagnostics",
+        default_params={"only_running": True, "event_limit": 20, "orders_page_size": 20},
     ),
     AuditToolDefinition(
         id="orders_sync_reconcile",
