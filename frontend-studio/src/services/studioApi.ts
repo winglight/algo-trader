@@ -288,38 +288,6 @@ export interface StudioSpecSummaryResponse {
   executionWiring: Record<string, unknown>;
 }
 
-export interface StudioSpecDeploymentRecord {
-  deploymentId: string;
-  packageKey: string;
-  versionLabel: string;
-  workflowId: string;
-  workflowName: string;
-  schemaVersion: string;
-  specHash: string;
-  deployedAt: string;
-  changeNote?: string | null;
-}
-
-export interface StudioSpecDeploymentListResponse {
-  items: StudioSpecDeploymentRecord[];
-}
-
-export interface StudioRuntimeSummaryResponse {
-  workspaceId: string;
-  workflowId: string;
-  runId?: string | null;
-  status: string;
-  dataStatus: Record<string, unknown>;
-  latestDeployment?: StudioSpecDeploymentRecord | null;
-  objectSummaries: Array<{
-    nodeId: string;
-    nodeType: string;
-    objectType: string;
-    status: string;
-    preview: Record<string, unknown>;
-  }>;
-}
-
 export interface StudioRiskSpecRulePayload {
   ruleId: string;
   scope: string;
@@ -350,36 +318,6 @@ export interface StudioSimulationTemplate {
   name: string;
   enabled: boolean;
   config: Record<string, unknown>;
-}
-
-export interface StudioRuntimeProfile {
-  profileKey: string;
-  runtimeFamily: string;
-  runtimeVersion: string;
-  supportedNodeTypes: string[];
-  supportedOrderModes: string[];
-  supportedRiskSpecTypes: string[];
-  supportedMarketStreams: string[];
-}
-
-export interface StudioRuntimeProfileListResponse {
-  items: StudioRuntimeProfile[];
-}
-
-export interface StudioCompatibilityCheckResponse {
-  workspaceId: string;
-  workflowId: string;
-  runtimeProfile: StudioRuntimeProfile;
-  compatible: boolean;
-  issues: string[];
-  warnings: string[];
-  reports: Array<{
-    runtimeFamily: string;
-    runtimeVersion: string;
-    compatible: boolean;
-    issues: string[];
-    warnings: string[];
-  }>;
 }
 
 export interface StudioWorkflowNodeRun {
@@ -660,90 +598,6 @@ export interface StudioArtifactChartResponse {
   chart: Record<string, unknown>;
 }
 
-export interface StudioReleasePackageSummary {
-  packageKey: string;
-  packageName: string;
-  workspaceId: string;
-  workspaceName: string;
-  workflowId: string;
-  workflowName: string;
-  latestVersionLabel: string;
-  latestSpecHash: string;
-  publishedAt: string;
-  releaseCount: number;
-}
-
-export interface StudioReleasePackageListResponse {
-  items: StudioReleasePackageSummary[];
-}
-
-export interface StudioReleasePackageDetailResponse {
-  package: StudioReleasePackageSummary;
-  latestVersion: StudioReleaseVersionSummary;
-  versionCount: number;
-}
-
-export interface StudioReleaseVersionSummary {
-  packageKey: string;
-  packageName: string;
-  workspaceId: string;
-  workspaceName: string;
-  workflowId: string;
-  workflowName: string;
-  versionLabel: string;
-  specHash: string;
-  schemaVersion: string;
-  publishedAt: string;
-  releaseNotes?: string | null;
-  downloadUrl?: string | null;
-  bundleDownloadUrl?: string | null;
-}
-
-export interface StudioReleaseVersionListResponse {
-  items: StudioReleaseVersionSummary[];
-}
-
-export interface StudioReleaseBundleCompatibilityReport {
-  runtimeFamily: string;
-  runtimeVersion: string;
-  compatible: boolean;
-  issues: string[];
-  warnings: string[];
-}
-
-export interface StudioReleaseBundle {
-  manifest: Record<string, unknown>;
-  normalizedSpec: Record<string, unknown>;
-  compiledSpec: Record<string, unknown>;
-  uiLayout: Record<string, unknown>;
-  compileDiagnostics: Record<string, unknown>;
-  simulationSummary: Record<string, unknown>;
-  releaseMetadata: {
-    bundleVersion: string;
-    schemaVersion: string;
-    packageKey: string;
-    versionLabel: string;
-    specHash: string;
-    compilerVersion: string;
-    exportedAt: string;
-    exportedBy: string;
-    releaseNotes?: string | null;
-    signature?: Record<string, unknown> | null;
-  };
-  compatibilityReports: StudioReleaseBundleCompatibilityReport[];
-}
-
-export interface StudioReleaseBundleResponse {
-  bundle: StudioReleaseBundle;
-}
-
-export interface StudioDeployResponse {
-  ok: boolean;
-  deployment: StudioSpecDeploymentRecord;
-  normalizedSpec: Record<string, unknown>;
-  summary: StudioSpecSummaryResponse;
-}
-
 export interface StudioPresetSummary {
   presetId: string;
   version: string;
@@ -844,17 +698,6 @@ export interface StudioWorkflowSyncPresetResponse {
   skippedSections: string[];
   preset: StudioPresetDefinition;
   updatedAt?: string | null;
-}
-
-export interface StudioReleaseCompareResponse {
-  packageKey: string;
-  leftVersionLabel: string;
-  rightVersionLabel: string;
-  changedPaths: string[];
-  manifestChangedPaths: string[];
-  normalizedSpecChangedPaths: string[];
-  leftBundle: Record<string, unknown>;
-  rightBundle: Record<string, unknown>;
 }
 
 class StudioApiError extends Error {
@@ -1125,73 +968,6 @@ export function fetchSpecSummary(params: { workspaceId?: string | null; workflow
   );
 }
 
-export function fetchSpecDeployments(params: { workspaceId?: string | null; workflowId?: string | null }) {
-  return requestJson<StudioSpecDeploymentListResponse>(
-    `/strategy-studio/spec/deployments${buildQuery({
-      workspace_id: params.workspaceId,
-      workflow_id: params.workflowId
-    })}`
-  );
-}
-
-export function fetchRuntimeSummary(params: { workspaceId?: string | null; workflowId?: string | null }) {
-  return requestJson<StudioRuntimeSummaryResponse>(
-    `/strategy-studio/runtime/summary${buildQuery({
-      workspace_id: params.workspaceId,
-      workflow_id: params.workflowId
-    })}`
-  );
-}
-
-export function fetchRuntimeProfiles() {
-  return requestJson<StudioRuntimeProfileListResponse>('/strategy-studio/runtime/profiles', { cacheTtlMs: 60_000 });
-}
-
-export function checkRuntimeCompatibility(payload: {
-  workflowId?: string | null;
-  runtimeProfileKey?: string | null;
-}) {
-  return requestJson<StudioCompatibilityCheckResponse>('/strategy-studio/spec/compatibility-check', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
-}
-
-export function deploySpec(payload: { workflowId?: string | null; changeNote?: string | null; runtimeProfileKey?: string | null } = {}) {
-  return requestJson<StudioDeployResponse>('/strategy-studio/spec/deploy', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  });
-}
-
-export function fetchReleasePackages() {
-  return requestJson<StudioReleasePackageListResponse>('/studio/releases/packages');
-}
-
-export function fetchReleasePackageDetail(packageKey: string) {
-  return requestJson<StudioReleasePackageDetailResponse>(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}`
-  );
-}
-
-export function fetchReleaseVersions(packageKey: string) {
-  return requestJson<StudioReleaseVersionListResponse>(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions`
-  );
-}
-
-export function fetchLatestReleaseVersion(packageKey: string) {
-  return requestJson<StudioReleaseVersionSummary>(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/latest`
-  );
-}
-
-export function fetchReleaseBundle(packageKey: string, versionLabel: string) {
-  return requestJson<StudioReleaseBundleResponse>(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/${encodeURIComponent(versionLabel)}/bundle`
-  );
-}
-
 export function fetchPresets() {
   return requestJson<StudioPresetListResponse>('/strategy-studio/presets');
 }
@@ -1297,18 +1073,6 @@ export function fetchStudioRiskSpecSummary(params: { symbol?: string | null } = 
 
 export function fetchStudioSimulationTemplates() {
   return requestJson<StudioSimulationTemplate[]>('/sim/templates', { cacheTtlMs: 60_000 });
-}
-
-export function compareReleaseVersions(packageKey: string, leftVersionLabel: string, rightVersionLabel: string) {
-  return requestJson<StudioReleaseCompareResponse>(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}/compare?left_version_label=${encodeURIComponent(leftVersionLabel)}&right_version_label=${encodeURIComponent(rightVersionLabel)}`
-  );
-}
-
-export function buildReleaseBundleUrl(packageKey: string, versionLabel: string): string {
-  return resolveApiUrl(
-    `/studio/releases/packages/${encodeURIComponent(packageKey)}/versions/${encodeURIComponent(versionLabel)}/bundle?download=1`
-  );
 }
 
 export function runWorkflowAsync(payload: {

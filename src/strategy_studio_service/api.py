@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
-from fastapi.responses import Response
 from pydantic import ValidationError
 
 from src.common.schemas import StrategySpecDocument
@@ -33,14 +31,6 @@ from .schemas import (
     StrategyStudioStageRunResponse,
     StrategyStudioStrategyDraftRequest,
     StrategyStudioStrategyDraftResponse,
-    StrategyStudioStrategySpecDeployRequest,
-    StrategyStudioStrategySpecDeployResponse,
-    StrategyStudioSpecDeploymentListResponse,
-    StrategyStudioReleasePackageListResponse,
-    StrategyStudioReleasePackageDetailResponse,
-    StrategyStudioReleaseCompareResponse,
-    StrategyStudioReleaseVersionListResponse,
-    StrategyStudioReleaseVersionSummary,
     StrategyStudioSpecSummaryResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
@@ -53,10 +43,6 @@ from .schemas import (
     StrategyStudioArtifactPreviewResponse,
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactChartResponse,
-    StrategyStudioCompatibilityCheckRequest,
-    StrategyStudioCompatibilityCheckResponse,
-    StrategyStudioRuntimeSummaryResponse,
-    StrategyStudioRuntimeProfileListResponse,
     StrategyStudioWorkflowMetadataUpdateRequest,
     StrategyStudioWorkflowUpdateRequest,
     StrategyStudioWorkflowValidateRequest,
@@ -96,10 +82,6 @@ def _get_service(request: Request) -> StrategyStudioService:
             detail="Strategy Studio service unavailable",
         )
     return service
-
-
-def _absolute_url(request: Request, path: str) -> str:
-    return str(request.base_url).rstrip("/") + path
 
 
 async def _resolve_upstream_base_url(request: Request, service_names: tuple[str, ...]) -> str:
@@ -492,211 +474,6 @@ async def get_strategy_spec_summary(
 ) -> StrategyStudioSpecSummaryResponse:
     try:
         return _get_service(request).get_strategy_spec_summary(
-            workspace_id=workspace_id,
-            workflow_id=workflow_id,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
-
-
-@router.get(
-    "/strategy-studio/spec/deployments",
-    response_model=StrategyStudioSpecDeploymentListResponse,
-)
-async def list_strategy_spec_deployments(
-    request: Request,
-    workspace_id: str | None = None,
-    workflow_id: str | None = None,
-) -> StrategyStudioSpecDeploymentListResponse:
-    try:
-        return _get_service(request).list_spec_deployments(
-            workspace_id=workspace_id,
-            workflow_id=workflow_id,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found") from exc
-
-
-@router.post(
-    "/strategy-studio/spec/deploy",
-    response_model=StrategyStudioStrategySpecDeployResponse,
-)
-async def deploy_strategy_spec(
-    request: Request,
-    payload: StrategyStudioStrategySpecDeployRequest,
-) -> StrategyStudioStrategySpecDeployResponse:
-    try:
-        return await _get_service(request).deploy_strategy_spec(payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.get(
-    "/strategy-studio/runtime/profiles",
-    response_model=StrategyStudioRuntimeProfileListResponse,
-)
-async def list_runtime_profiles(request: Request) -> StrategyStudioRuntimeProfileListResponse:
-    return _get_service(request).list_runtime_profiles()
-
-
-@router.post(
-    "/strategy-studio/spec/compatibility-check",
-    response_model=StrategyStudioCompatibilityCheckResponse,
-)
-async def check_runtime_compatibility(
-    request: Request,
-    payload: StrategyStudioCompatibilityCheckRequest,
-) -> StrategyStudioCompatibilityCheckResponse:
-    try:
-        return _get_service(request).check_runtime_compatibility(payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Runtime profile or workflow not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-
-
-@router.get(
-    "/studio/releases/packages",
-    response_model=StrategyStudioReleasePackageListResponse,
-)
-async def list_release_packages(request: Request) -> StrategyStudioReleasePackageListResponse:
-    return _get_service(request).list_release_packages()
-
-
-@router.get(
-    "/studio/releases/packages/{package_key}",
-    response_model=StrategyStudioReleasePackageDetailResponse,
-)
-async def get_release_package(
-    package_key: str,
-    request: Request,
-) -> StrategyStudioReleasePackageDetailResponse:
-    try:
-        item = _get_service(request).get_release_package(package_key)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release package not found") from exc
-    path = f"/studio/releases/packages/{package_key}/versions/{item.latest_version.version_label}/bundle"
-    item.latest_version.download_url = _absolute_url(request, path)
-    item.latest_version.bundle_download_url = item.latest_version.download_url
-    return item
-
-
-@router.get(
-    "/studio/releases/packages/{package_key}/versions",
-    response_model=StrategyStudioReleaseVersionListResponse,
-)
-async def list_release_versions(
-    package_key: str,
-    request: Request,
-) -> StrategyStudioReleaseVersionListResponse:
-    try:
-        response = _get_service(request).list_release_versions(package_key)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release package not found") from exc
-    for item in response.items:
-        path = f"/studio/releases/packages/{package_key}/versions/{item.version_label}/bundle"
-        item.download_url = _absolute_url(request, path)
-        item.bundle_download_url = item.download_url
-    return response
-
-
-@router.get(
-    "/studio/releases/packages/{package_key}/versions/latest",
-    response_model=StrategyStudioReleaseVersionSummary,
-)
-async def get_latest_release_version(
-    package_key: str,
-    request: Request,
-) -> StrategyStudioReleaseVersionSummary:
-    try:
-        item = _get_service(request).get_release_version(package_key)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release package not found") from exc
-    path = f"/studio/releases/packages/{package_key}/versions/{item.version_label}/bundle"
-    item.download_url = _absolute_url(request, path)
-    item.bundle_download_url = item.download_url
-    return item
-
-
-@router.get(
-    "/studio/releases/packages/{package_key}/versions/{version_label}",
-    response_model=StrategyStudioReleaseVersionSummary,
-)
-async def get_release_version(
-    package_key: str,
-    version_label: str,
-    request: Request,
-) -> StrategyStudioReleaseVersionSummary:
-    try:
-        item = _get_service(request).get_release_version(package_key, version_label=version_label)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
-    path = f"/studio/releases/packages/{package_key}/versions/{item.version_label}/bundle"
-    item.download_url = _absolute_url(request, path)
-    item.bundle_download_url = item.download_url
-    return item
-
-
-@router.get("/studio/releases/packages/{package_key}/versions/{version_label}/bundle")
-async def download_release_bundle(
-    package_key: str,
-    version_label: str,
-    request: Request,
-    download: bool = False,
-) -> dict[str, Any]:
-    try:
-        bundle = _get_service(request).get_release_bundle(package_key, version_label)
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-    if download:
-        filename = f"{package_key}-{version_label}.bundle.json"
-        return Response(
-            content=bundle.model_dump_json(by_alias=True, indent=2),
-            media_type="application/json",
-            headers={
-                "Content-Disposition": f'attachment; filename="{filename}"',
-            },
-        )
-    return {"bundle": bundle.model_dump(by_alias=True, mode="json")}
-
-
-@router.get(
-    "/studio/releases/packages/{package_key}/compare",
-    response_model=StrategyStudioReleaseCompareResponse,
-)
-async def compare_release_versions(
-    package_key: str,
-    left_version_label: str,
-    right_version_label: str,
-    request: Request,
-) -> StrategyStudioReleaseCompareResponse:
-    try:
-        return _get_service(request).compare_release_versions(
-            package_key,
-            left_version_label,
-            right_version_label,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Release version not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
-
-
-@router.get(
-    "/strategy-studio/runtime/summary",
-    response_model=StrategyStudioRuntimeSummaryResponse,
-)
-async def get_runtime_summary(
-    request: Request,
-    workspace_id: str | None = None,
-    workflow_id: str | None = None,
-) -> StrategyStudioRuntimeSummaryResponse:
-    try:
-        return _get_service(request).get_runtime_summary(
             workspace_id=workspace_id,
             workflow_id=workflow_id,
         )

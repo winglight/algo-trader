@@ -29,15 +29,11 @@ import {
 } from '@services/agentsApi';
 import {
   activateWorkflowVersion,
-  checkRuntimeCompatibility,
-  buildReleaseBundleUrl,
-  compareReleaseVersions,
   createWorkflow,
   createWorkflowFromPreset,
   deleteWorkflow,
   deletePreset,
   debugRunNode,
-  deploySpec,
   fetchArtifactChart,
   fetchArtifactPage,
   fetchArtifactPreview,
@@ -47,16 +43,8 @@ import {
   fetchPresetVersionDetail,
   fetchPresetVersions,
   fetchPresets,
-  fetchReleaseBundle,
-  fetchReleasePackageDetail,
-  fetchReleasePackages,
-  fetchLatestReleaseVersion,
-  fetchReleaseVersions,
-  fetchRuntimeProfiles,
-  fetchRuntimeSummary,
   fetchStudioRiskSpecSummary,
   fetchStudioSimulationTemplates,
-  fetchSpecDeployments,
   fetchSpecSummary,
   fetchSpecTemplates,
   fetchStageJob,
@@ -85,17 +73,8 @@ import {
   type StudioPresetSummary,
   type StudioPresetValidateResponse,
   type StudioPresetVersionListResponse,
-  type StudioReleaseCompareResponse,
-  type StudioReleaseBundle,
-  type StudioReleasePackageDetailResponse,
-  type StudioReleasePackageSummary,
-  type StudioReleaseVersionSummary,
-  type StudioRuntimeProfile,
-  type StudioCompatibilityCheckResponse,
   type StudioSubscriptionTargetDefinition,
-  type StudioRuntimeSummaryResponse,
   type StudioRiskEEValidateResponse,
-  type StudioSpecDeploymentRecord,
   type StudioEffectiveRuntimePreviewResponse,
   type StudioSimulationTemplate,
   type StudioSpecTemplateListResponse,
@@ -168,8 +147,6 @@ const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
   { key: 'research', label: 'Research', short: 'RS' },
   { key: 'workflow-market', label: 'Presets', short: 'PR' },
-  { key: 'releases', label: 'Releases', short: 'RL' },
-  { key: 'runtime', label: 'Runtime', short: 'RT' },
   { key: 'agents', label: 'Agents', short: 'AG' },
   { key: 'backtests', label: 'Backtests', short: 'BT' }
 ];
@@ -1167,25 +1144,9 @@ function StudioWorkbenchPage() {
   const [loadingPresetVersions, setLoadingPresetVersions] = useState(false);
   const [loadingPresetRevisionNumber, setLoadingPresetRevisionNumber] = useState<number | null>(null);
 
-  const [releasePackages, setReleasePackages] = useState<StudioReleasePackageSummary[]>([]);
-  const [selectedPackageKey, setSelectedPackageKey] = useState<string | null>(null);
-  const [releasePackageDetail, setReleasePackageDetail] = useState<StudioReleasePackageDetailResponse | null>(null);
-  const [latestReleaseVersion, setLatestReleaseVersion] = useState<StudioReleaseVersionSummary | null>(null);
-  const [releaseVersions, setReleaseVersions] = useState<StudioReleaseVersionSummary[]>([]);
-  const [selectedVersionLabel, setSelectedVersionLabel] = useState<string | null>(null);
-  const [releaseBundle, setReleaseBundle] = useState<StudioReleaseBundle | null>(null);
-  const [compareLeftVersionLabel, setCompareLeftVersionLabel] = useState<string | null>(null);
-  const [compareRightVersionLabel, setCompareRightVersionLabel] = useState<string | null>(null);
-  const [releaseCompareResult, setReleaseCompareResult] = useState<StudioReleaseCompareResponse | null>(null);
-  const [runtimeProfiles, setRuntimeProfiles] = useState<StudioRuntimeProfile[]>([]);
-  const [selectedRuntimeProfileKey, setSelectedRuntimeProfileKey] = useState<string>('algo-trader-local-default');
-  const [compatibilityResult, setCompatibilityResult] = useState<StudioCompatibilityCheckResponse | null>(null);
-
   const [specSummary, setSpecSummary] = useState<StudioSpecSummaryResponse | null>(null);
-  const [runtimeSummary, setRuntimeSummary] = useState<StudioRuntimeSummaryResponse | null>(null);
   const [riskSpecSummary, setRiskSpecSummary] = useState<StudioRiskSpecSummaryResponse | null>(null);
   const [simulationTemplates, setSimulationTemplates] = useState<StudioSimulationTemplate[]>([]);
-  const [deployments, setDeployments] = useState<StudioSpecDeploymentRecord[]>([]);
   const [workflowRun, setWorkflowRun] = useState<StudioWorkflowRunState | null>(null);
   const [workflowRuns, setWorkflowRuns] = useState<StudioWorkflowRunState[]>([]);
   const [runNodes, setRunNodes] = useState<StudioWorkflowNodeRun[]>([]);
@@ -1220,8 +1181,6 @@ function StudioWorkbenchPage() {
   const loadedAgentSessionIdsRef = useRef<Set<string>>(new Set());
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
-  const [deployNote, setDeployNote] = useState('');
-  const [isPublishModalOpen, setIsPublishModalOpen] = useState(false);
   const [isWorkflowSourceModalOpen, setIsWorkflowSourceModalOpen] = useState(false);
   const [workflowSourceFormat, setWorkflowSourceFormat] = useState<'json' | 'yaml'>('json');
   const [workflowSourceText, setWorkflowSourceText] = useState('');
@@ -1256,7 +1215,6 @@ function StudioWorkbenchPage() {
   const [creatingWorkflow, setCreatingWorkflow] = useState(false);
   const [savingWorkflow, setSavingWorkflow] = useState(false);
   const [refreshingWorkflowSource, setRefreshingWorkflowSource] = useState(false);
-  const [deploying, setDeploying] = useState(false);
   const [runningWorkflow, setRunningWorkflow] = useState(false);
   const [debuggingNode, setDebuggingNode] = useState(false);
   const [installingPresetId, setInstallingPresetId] = useState<string | null>(null);
@@ -1350,14 +1308,6 @@ function StudioWorkbenchPage() {
       : agentDialogMode === 'modify-workflow'
         ? 'Generate Workflow Revision'
         : 'Generate Preset';
-  const selectedReleasePackage = useMemo(
-    () => releasePackages.find((item) => item.packageKey === selectedPackageKey) ?? null,
-    [releasePackages, selectedPackageKey]
-  );
-  const selectedReleaseVersion = useMemo(
-    () => releaseVersions.find((item) => item.versionLabel === selectedVersionLabel) ?? releaseVersions[0] ?? null,
-    [releaseVersions, selectedVersionLabel]
-  );
   const selectedEditorNode = useMemo(
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
     [selectedEditorNodeId, workflowDraft]
@@ -1366,7 +1316,6 @@ function StudioWorkbenchPage() {
     () => nodeRegistry.find((item) => item.nodeType === selectedEditorNode?.type) ?? null,
     [nodeRegistry, selectedEditorNode]
   );
-  const selectedReleaseMetadata = releaseBundle?.releaseMetadata ?? null;
   const selectedStageState = stageJobs[selectedStageId];
   const groupedNodeRegistry = useMemo(() => {
     const groups = new Map<string, StudioNodeRegistryResponse['items']>();
@@ -1383,14 +1332,6 @@ function StudioWorkbenchPage() {
         items: [...items].sort((left, right) => left.title.localeCompare(right.title))
       }));
   }, [nodeRegistry]);
-  const releaseManifestMetadata = useMemo(() => {
-    const manifest = releaseBundle?.manifest;
-    if (!manifest || typeof manifest !== 'object') {
-      return {};
-    }
-    const metadata = (manifest as { metadata?: unknown }).metadata;
-    return metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>) : {};
-  }, [releaseBundle]);
   const nodePositions = useMemo(() => readNodePositions(workflowDraft), [workflowDraft]);
   const flowNodes = useMemo(
     () => buildFlowNodes(workflowDraft, nodePositions, runNodes),
@@ -1407,16 +1348,6 @@ function StudioWorkbenchPage() {
     workflowDesignerBaseline !== null &&
     currentWorkflowDesignerSignature !== null &&
     currentWorkflowDesignerSignature !== workflowDesignerBaseline;
-  const defaultPackageKey = useMemo(
-    () =>
-      releasePackages.find(
-        (item) => item.workflowId === selectedWorkflowId && item.workspaceId === (workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID)
-      )?.packageKey ??
-      releasePackages[0]?.packageKey ??
-      null,
-    [releasePackages, selectedWorkflowId, workspace?.workspaceId]
-  );
-
   const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? DEFAULT_RISK_SPEC) as Record<string, unknown>;
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
   const currentOrderSpec = (workflowDraft?.runtimeSpecs?.orderSpec ?? DEFAULT_ORDER_SPEC) as Record<string, unknown>;
@@ -1491,13 +1422,11 @@ function StudioWorkbenchPage() {
   );
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
-    const [workspaceResponse, workflowResponse, presetResponse, releaseResponse, registryResponse, runtimeProfileResponse] = await Promise.all([
+    const [workspaceResponse, workflowResponse, presetResponse, registryResponse] = await Promise.all([
       fetchActiveWorkspace(),
       fetchWorkflows(),
       fetchPresets(),
-      fetchReleasePackages(),
-      fetchNodeRegistry(),
-      fetchRuntimeProfiles()
+      fetchNodeRegistry()
     ]);
 
     const effectiveWorkspace = workspaceResponse.workspace;
@@ -1515,17 +1444,10 @@ function StudioWorkbenchPage() {
     });
     setWorkflows(scopedWorkflows);
     setPresets(presetResponse.items);
-    setReleasePackages(releaseResponse.items);
-    setRuntimeProfiles(runtimeProfileResponse.items);
     setNodeRegistry(registryResponse.items);
     nodeRegistryRef.current = registryResponse.items;
     setSelectedPresetId((previous) =>
       presetResponse.items.some((item) => item.presetId === previous) ? previous : presetResponse.items[0]?.presetId ?? null
-    );
-    setSelectedRuntimeProfileKey((previous) =>
-      runtimeProfileResponse.items.some((item) => item.profileKey === previous)
-        ? previous
-        : runtimeProfileResponse.items[0]?.profileKey ?? 'algo-trader-local-default'
     );
     setSelectedWorkflowId(effectiveWorkflowId);
   }, []);
@@ -1630,8 +1552,6 @@ function StudioWorkbenchPage() {
         setSelectedEditorNodeId(null);
         setWorkflowVersions(null);
         setSpecSummary(null);
-        setDeployments([]);
-        setRuntimeSummary(null);
         return;
       }
       setLoadingWorkflowDetail(true);
@@ -1645,11 +1565,9 @@ function StudioWorkbenchPage() {
       setNodeDebugResult(null);
       try {
         const workspaceId = workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID;
-        const [response, specResponse, deploymentResponse, runtimeResponse] = await Promise.all([
+        const [response, specResponse] = await Promise.all([
           fetchWorkflowDetail(selectedWorkflowId),
-          fetchSpecSummary({ workspaceId, workflowId: selectedWorkflowId }),
-          fetchSpecDeployments({ workspaceId, workflowId: selectedWorkflowId }),
-          fetchRuntimeSummary({ workspaceId, workflowId: selectedWorkflowId })
+          fetchSpecSummary({ workspaceId, workflowId: selectedWorkflowId })
         ]);
         if (cancelled) {
           return;
@@ -1658,8 +1576,6 @@ function StudioWorkbenchPage() {
         setWorkflowDraft(response.workflow);
         setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
         setSpecSummary(specResponse);
-        setDeployments(deploymentResponse.items);
-        setRuntimeSummary(runtimeResponse);
         setSelectedEditorNodeId((previous) =>
           response.workflow.nodes.some((item) => item.nodeId === previous)
             ? previous
@@ -1765,146 +1681,6 @@ function StudioWorkbenchPage() {
 
   useEffect(() => {
     let cancelled = false;
-    const loadPackageDetail = async () => {
-      if (activeView !== 'releases') {
-        return;
-      }
-      const packageKey = selectedPackageKey ?? defaultPackageKey;
-      if (!packageKey) {
-        setReleasePackageDetail(null);
-        setLatestReleaseVersion(null);
-        return;
-      }
-      try {
-        const [packageResponse, latestResponse] = await Promise.all([
-          fetchReleasePackageDetail(packageKey),
-          fetchLatestReleaseVersion(packageKey)
-        ]);
-        if (cancelled) {
-          return;
-        }
-        setReleasePackageDetail(packageResponse);
-        setLatestReleaseVersion(latestResponse);
-      } catch (loadError) {
-        if (!cancelled) {
-          setReleasePackageDetail(null);
-          setLatestReleaseVersion(null);
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load release feed metadata');
-        }
-      }
-    };
-    void loadPackageDetail();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, defaultPackageKey, selectedPackageKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadVersions = async () => {
-      if (activeView !== 'releases') {
-        return;
-      }
-      const packageKey = selectedPackageKey ?? defaultPackageKey;
-      if (!packageKey) {
-        setReleaseVersions([]);
-        setSelectedVersionLabel(null);
-        setReleaseBundle(null);
-        return;
-      }
-      try {
-        const response = await fetchReleaseVersions(packageKey);
-        if (cancelled) {
-          return;
-        }
-        setReleaseVersions(response.items);
-        setSelectedVersionLabel((previous) =>
-          response.items.some((item) => item.versionLabel === previous) ? previous : response.items[0]?.versionLabel ?? null
-        );
-      } catch (loadError) {
-        if (!cancelled) {
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load release versions');
-        }
-      }
-    };
-    void loadVersions();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, defaultPackageKey, selectedPackageKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadBundle = async () => {
-      if (activeView !== 'releases') {
-        return;
-      }
-      const packageKey = selectedPackageKey ?? defaultPackageKey;
-      const versionLabel = selectedReleaseVersion?.versionLabel ?? null;
-      if (!packageKey || !versionLabel) {
-        setReleaseBundle(null);
-        return;
-      }
-      try {
-        const response = await fetchReleaseBundle(packageKey, versionLabel);
-        if (!cancelled) {
-          setReleaseBundle(response.bundle);
-        }
-      } catch (loadError) {
-        if (!cancelled) {
-          setReleaseBundle(null);
-          setError(loadError instanceof Error ? loadError.message : 'Failed to load release bundle');
-        }
-      }
-    };
-    void loadBundle();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, defaultPackageKey, selectedPackageKey, selectedReleaseVersion?.versionLabel]);
-
-  useEffect(() => {
-    if (!releaseVersions.length) {
-      setCompareLeftVersionLabel(null);
-      setCompareRightVersionLabel(null);
-      setReleaseCompareResult(null);
-      return;
-    }
-    setCompareLeftVersionLabel((previous) => previous ?? releaseVersions[0]?.versionLabel ?? null);
-    setCompareRightVersionLabel((previous) => previous ?? releaseVersions[1]?.versionLabel ?? releaseVersions[0]?.versionLabel ?? null);
-  }, [releaseVersions]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const loadCompare = async () => {
-      if (activeView !== 'releases') {
-        return;
-      }
-      const packageKey = selectedPackageKey ?? defaultPackageKey;
-      if (!packageKey || !compareLeftVersionLabel || !compareRightVersionLabel) {
-        setReleaseCompareResult(null);
-        return;
-      }
-      try {
-        const response = await compareReleaseVersions(packageKey, compareLeftVersionLabel, compareRightVersionLabel);
-        if (!cancelled) {
-          setReleaseCompareResult(response);
-        }
-      } catch (loadError) {
-        if (!cancelled) {
-          setReleaseCompareResult(null);
-          setError(loadError instanceof Error ? loadError.message : 'Failed to compare release versions');
-        }
-      }
-    };
-    void loadCompare();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeView, compareLeftVersionLabel, compareRightVersionLabel, defaultPackageKey, selectedPackageKey]);
-
-  useEffect(() => {
-    let cancelled = false;
     const loadPresetDetail = async () => {
       if (activeView !== 'workflow-market') {
         return;
@@ -1971,10 +1747,6 @@ function StudioWorkbenchPage() {
       cancelled = true;
     };
   }, [isPresetVersionsModalOpen, presetVersionPage, selectedPresetId]);
-
-  useEffect(() => {
-    setCompatibilityResult(null);
-  }, [selectedRuntimeProfileKey, selectedWorkflowId, workflowDraft]);
 
   useEffect(() => {
     if (!selectedEditorNode) {
@@ -2084,7 +1856,7 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadWorkflowRuns = async () => {
-      if (activeView !== 'runtime') {
+      if (activeView !== 'workspace' || detailTab !== 'runs') {
         return;
       }
       if (!selectedWorkflowId) {
@@ -2117,7 +1889,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeView, selectedWorkflowId]);
+  }, [activeView, detailTab, selectedWorkflowId]);
 
   useEffect(() => {
     if (!workflowRun || (workflowRun.status !== 'queued' && workflowRun.status !== 'running')) {
@@ -2152,7 +1924,7 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadRunDetail = async () => {
-      if (activeView !== 'runtime') {
+      if (activeView !== 'workspace' || detailTab !== 'runs') {
         return;
       }
       if (!workflowRun?.runId) {
@@ -2181,12 +1953,12 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeView, workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
+  }, [activeView, detailTab, workflowDraft?.nodes, workflowRun?.runId, workflowRun?.status]);
 
   useEffect(() => {
     let cancelled = false;
     const loadArtifact = async () => {
-      if (activeView !== 'runtime') {
+      if (activeView !== 'workspace' || detailTab !== 'runs') {
         return;
       }
       if (!workflowRun?.runId || !selectedRunNodeId) {
@@ -2220,7 +1992,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeView, selectedRunNodeId, workflowRun?.runId]);
+  }, [activeView, detailTab, selectedRunNodeId, workflowRun?.runId]);
 
   const updateWorkflowDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
@@ -3001,61 +2773,6 @@ function StudioWorkbenchPage() {
     setBacktestCreateNonce((current) => (current === requestKey ? 0 : current));
   }, []);
 
-  const handleCheckCompatibility = async (): Promise<StudioCompatibilityCheckResponse | null> => {
-    if (!selectedWorkflowId) {
-      return null;
-    }
-    try {
-      const response = await checkRuntimeCompatibility({
-        workflowId: selectedWorkflowId,
-        runtimeProfileKey: selectedRuntimeProfileKey || null
-      });
-      setCompatibilityResult(response);
-      return response;
-    } catch (compatibilityError) {
-      setCompatibilityResult(null);
-      setError(compatibilityError instanceof Error ? compatibilityError.message : 'Failed to check runtime compatibility');
-      return null;
-    }
-  };
-
-  const handleDeploy = async () => {
-    if (!selectedWorkflowId) {
-      return;
-    }
-    setDeploying(true);
-    setError(null);
-    try {
-      if (workflowDraft) {
-        const runtimeValidation = await validateRuntimeRulesDraft(workflowDraft);
-        if (!runtimeValidation || !runtimeValidation.ok) {
-          setError('Risk / EE validation failed. Fix Runtime Rules before publishing the SPEC.');
-          return;
-        }
-      }
-      const compatibility = await handleCheckCompatibility();
-      if (!compatibility) {
-        return;
-      }
-      if (!compatibility.compatible) {
-        setError(`Runtime compatibility check failed: ${compatibility.issues.join('; ')}`);
-        return;
-      }
-      await deploySpec({
-        workflowId: selectedWorkflowId,
-        changeNote: deployNote.trim() || null,
-        runtimeProfileKey: selectedRuntimeProfileKey || null
-      });
-      setDeployNote('');
-      setIsPublishModalOpen(false);
-      await refreshBase();
-    } catch (deployError) {
-      setError(deployError instanceof Error ? deployError.message : 'Failed to publish spec release');
-    } finally {
-      setDeploying(false);
-    }
-  };
-
   const handleStartStageJob = async (stageId: StageId, action: 'collect' | 'analyze') => {
     if (!workflowDraft) {
       return;
@@ -3288,18 +3005,6 @@ function StudioWorkbenchPage() {
     setAgentDialogMode(null);
     setAgentBusy(false);
     setAgentDialogError(null);
-  };
-
-  const openPublishModal = () => {
-    setIsPublishModalOpen(true);
-    setError(null);
-  };
-
-  const closePublishModal = () => {
-    if (deploying) {
-      return;
-    }
-    setIsPublishModalOpen(false);
   };
 
   const handleRunAgent = async (mode: AgentDialogMode) => {
@@ -3619,41 +3324,6 @@ function StudioWorkbenchPage() {
                 </div>
               </div>
             </div>
-          </div>
-        </div>
-      </div>
-    );
-
-  const publishModal =
-    !isPublishModalOpen ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closePublishModal}>
-        <div className={clsx(styles.modalCard, styles.publishModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
-          <div className={styles.sectionHeader}>
-            <div>
-              <div className={styles.sectionEyebrow}>Publish</div>
-              <h3 className={styles.sectionTitle}>Publish SPEC</h3>
-            </div>
-            <button type="button" className={styles.linkButton} onClick={closePublishModal} disabled={deploying}>
-              Close
-            </button>
-          </div>
-          <label className={styles.field}>
-            <span className={styles.label}>Release Notes</span>
-            <textarea
-              className={styles.configEditor}
-              value={deployNote}
-              onChange={(event) => setDeployNote(event.target.value)}
-              placeholder="Summarize the workflow/spec changes in this release."
-              spellCheck={false}
-            />
-          </label>
-          <div className={styles.cardActions}>
-            <button type="button" className={styles.secondaryButton} onClick={closePublishModal} disabled={deploying}>
-              Cancel
-            </button>
-            <button type="button" className={styles.primaryButton} onClick={handleDeploy} disabled={deploying}>
-              {deploying ? 'Publishing...' : 'Publish SPEC'}
-            </button>
           </div>
         </div>
       </div>
@@ -4734,14 +4404,6 @@ function StudioWorkbenchPage() {
             disabled={savingWorkflow || !workflowDraft || !isWorkflowDesignerDirty}
           >
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
-          </button>
-          <button
-            type="button"
-            className={styles.primaryButton}
-            onClick={openPublishModal}
-            disabled={deploying}
-          >
-            Publish SPEC
           </button>
         </div>
       </div>
@@ -5891,354 +5553,6 @@ function StudioWorkbenchPage() {
     </section>
   );
 
-  const releaseView = (
-    <section className={styles.contentLayout}>
-      <aside className={styles.workflowRail}>
-        <div className={styles.workspaceSummary}>
-          <div className={styles.workspaceBadge}>Packages</div>
-          <h2>Release Packages</h2>
-          <p>Cloud release feed for manual update checks and bundle export.</p>
-        </div>
-        <div className={styles.workflowList}>
-          {releasePackages.map((item) => (
-            <button
-              key={item.packageKey}
-              type="button"
-              className={clsx(styles.workflowItem, item.packageKey === (selectedPackageKey ?? defaultPackageKey) && styles.workflowItemActive)}
-              onClick={() => setSelectedPackageKey(item.packageKey)}
-            >
-              <strong>{item.packageName}</strong>
-              <span>{item.workflowName}</span>
-              <span>{item.latestVersionLabel}</span>
-            </button>
-          ))}
-        </div>
-      </aside>
-      <section className={styles.detailPane}>
-        <div className={styles.detailHeader}>
-          <div>
-            <div className={styles.sectionEyebrow}>Package Detail</div>
-            <h2 className={styles.detailTitle}>{selectedReleasePackage?.packageName ?? 'Release package'}</h2>
-            <div className={styles.breadcrumbs}>
-              <span>{selectedReleasePackage?.packageKey ?? 'package'}</span>
-              <span>/</span>
-              <span>{selectedReleaseVersion?.versionLabel ?? 'latest'}</span>
-            </div>
-          </div>
-        </div>
-        <div className={styles.detailGrid}>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Version List</div>
-                <h3 className={styles.sectionTitle}>Published Versions</h3>
-              </div>
-            </div>
-            <div className={styles.workflowList}>
-              {releaseVersions.map((item) => (
-                <button
-                  key={`${item.packageKey}-${item.versionLabel}`}
-                  type="button"
-                  className={clsx(styles.workflowItem, item.versionLabel === selectedReleaseVersion?.versionLabel && styles.workflowItemActive)}
-                  onClick={() => setSelectedVersionLabel(item.versionLabel)}
-                >
-                  <strong>{item.versionLabel}</strong>
-                  <span>{compactHash(item.specHash)}</span>
-                  <span>{formatTime(item.publishedAt)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className={styles.card}>
-            <div className={styles.dataList}>
-              <div className={styles.dataRow}><span>Latest</span><strong>{latestReleaseVersion?.versionLabel ?? '—'}</strong></div>
-              <div className={styles.dataRow}><span>Selected</span><strong>{selectedReleaseVersion?.versionLabel ?? '—'}</strong></div>
-              <div className={styles.dataRow}><span>Versions</span><strong>{releasePackageDetail?.versionCount ?? selectedReleasePackage?.releaseCount ?? 0}</strong></div>
-              <div className={styles.dataRow}><span>Schema</span><strong>{selectedReleaseVersion?.schemaVersion ?? latestReleaseVersion?.schemaVersion ?? '—'}</strong></div>
-              <div className={styles.dataRow}><span>Hash</span><strong>{compactHash(selectedReleaseVersion?.specHash ?? latestReleaseVersion?.specHash ?? null)}</strong></div>
-              <div className={styles.dataRow}><span>Published</span><strong>{formatTime(selectedReleaseVersion?.publishedAt ?? latestReleaseVersion?.publishedAt ?? null)}</strong></div>
-              <div className={styles.dataRow}><span>Compiler</span><strong>{selectedReleaseMetadata?.compilerVersion ?? '—'}</strong></div>
-            </div>
-            {selectedReleaseVersion || latestReleaseVersion ? (
-              <div className={styles.cardActions}>
-                <a
-                  className={styles.primaryButton}
-                  href={buildReleaseBundleUrl(
-                    (selectedReleaseVersion ?? latestReleaseVersion)?.packageKey ?? '',
-                    (selectedReleaseVersion ?? latestReleaseVersion)?.versionLabel ?? ''
-                  )}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Download Bundle
-                </a>
-              </div>
-            ) : null}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Release Feed</div>
-                <h3 className={styles.sectionTitle}>Manual Update Metadata</h3>
-              </div>
-            </div>
-            {releasePackageDetail && latestReleaseVersion ? (
-              <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Package Key</span><strong>{releasePackageDetail.package.packageKey}</strong></div>
-                  <div className={styles.dataRow}><span>Latest Version</span><strong>{latestReleaseVersion.versionLabel}</strong></div>
-                  <div className={styles.dataRow}><span>Published</span><strong>{formatTime(latestReleaseVersion.publishedAt)}</strong></div>
-                  <div className={styles.dataRow}><span>Release Notes</span><strong>{latestReleaseVersion.releaseNotes ?? '—'}</strong></div>
-                  <div className={styles.dataRow}><span>Download URL</span><strong>{latestReleaseVersion.bundleDownloadUrl ?? latestReleaseVersion.downloadUrl ?? '—'}</strong></div>
-                </div>
-                <div className={styles.previewBlock}>
-                  <pre>{formatJson({ package: releasePackageDetail.package, latestVersion: latestReleaseVersion })}</pre>
-                </div>
-              </>
-            ) : (
-              <div className={styles.empty}>Release feed metadata is unavailable.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Release Metadata</div>
-                <h3 className={styles.sectionTitle}>Export Envelope</h3>
-              </div>
-              <span className={styles.badge}>{selectedReleaseMetadata?.bundleVersion ?? '—'}</span>
-            </div>
-            {selectedReleaseMetadata ? (
-              <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Package Key</span><strong>{selectedReleaseMetadata.packageKey}</strong></div>
-                  <div className={styles.dataRow}><span>Exported At</span><strong>{formatTime(selectedReleaseMetadata.exportedAt)}</strong></div>
-                  <div className={styles.dataRow}><span>Exported By</span><strong>{selectedReleaseMetadata.exportedBy}</strong></div>
-                  <div className={styles.dataRow}><span>Bundle Schema</span><strong>{selectedReleaseMetadata.schemaVersion}</strong></div>
-                </div>
-                <div className={styles.previewBlock}>
-                  <pre>{formatJson(selectedReleaseMetadata)}</pre>
-                </div>
-              </>
-            ) : (
-              <div className={styles.empty}>Select a version to inspect release metadata.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Manifest</div>
-                <h3 className={styles.sectionTitle}>Package Identity</h3>
-              </div>
-            </div>
-            {releaseBundle ? (
-              <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Name</span><strong>{String(releaseManifestMetadata.name ?? selectedReleasePackage?.packageName ?? '—')}</strong></div>
-                  <div className={styles.dataRow}><span>Workspace</span><strong>{String(releaseManifestMetadata.workspaceName ?? selectedReleasePackage?.workspaceName ?? '—')}</strong></div>
-                  <div className={styles.dataRow}><span>Workflow</span><strong>{String(releaseManifestMetadata.workflowName ?? selectedReleasePackage?.workflowName ?? '—')}</strong></div>
-                  <div className={styles.dataRow}><span>Type</span><strong>{String((releaseBundle.manifest as { packageType?: unknown }).packageType ?? '—')}</strong></div>
-                </div>
-                <div className={styles.previewBlock}>
-                  <pre>{formatJson(releaseBundle.manifest)}</pre>
-                </div>
-              </>
-            ) : (
-              <div className={styles.empty}>Bundle manifest is not loaded.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Compatibility</div>
-                <h3 className={styles.sectionTitle}>Runtime Checks</h3>
-              </div>
-            </div>
-            {releaseBundle?.compatibilityReports?.length ? (
-              <div className={styles.timelineList}>
-                {releaseBundle.compatibilityReports.map((item) => (
-                  <div key={`${item.runtimeFamily}-${item.runtimeVersion}`} className={styles.workflowItem}>
-                    <strong>{item.runtimeFamily}</strong>
-                    <span>{item.runtimeVersion}</span>
-                    <span>{item.compatible ? 'compatible' : 'incompatible'}</span>
-                    <span>Warnings: {item.warnings.length} / Issues: {item.issues.length}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className={styles.empty}>No compatibility report available for this bundle.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Compile Diagnostics</div>
-                <h3 className={styles.sectionTitle}>Compiler Output</h3>
-              </div>
-            </div>
-            {releaseBundle ? (
-              <div className={styles.previewBlock}>
-                <pre>{formatJson(releaseBundle.compileDiagnostics)}</pre>
-              </div>
-            ) : (
-              <div className={styles.empty}>Compile diagnostics are unavailable.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Version Compare</div>
-                <h3 className={styles.sectionTitle}>Bundle Diff</h3>
-              </div>
-            </div>
-            <div className={styles.formGrid}>
-              <select className={styles.formInput} value={compareLeftVersionLabel ?? ''} onChange={(event) => setCompareLeftVersionLabel(event.target.value)}>
-                {releaseVersions.map((item) => (
-                  <option key={`left-${item.versionLabel}`} value={item.versionLabel}>
-                    {item.versionLabel}
-                  </option>
-                ))}
-              </select>
-              <select className={styles.formInput} value={compareRightVersionLabel ?? ''} onChange={(event) => setCompareRightVersionLabel(event.target.value)}>
-                {releaseVersions.map((item) => (
-                  <option key={`right-${item.versionLabel}`} value={item.versionLabel}>
-                    {item.versionLabel}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {releaseCompareResult ? (
-              <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Changed Paths</span><strong>{Array.isArray(releaseCompareResult.changedPaths) ? releaseCompareResult.changedPaths.length : 0}</strong></div>
-                  <div className={styles.dataRow}><span>Manifest Diff</span><strong>{Array.isArray(releaseCompareResult.manifestChangedPaths) ? releaseCompareResult.manifestChangedPaths.length : 0}</strong></div>
-                  <div className={styles.dataRow}><span>Normalized SPEC Diff</span><strong>{Array.isArray(releaseCompareResult.normalizedSpecChangedPaths) ? releaseCompareResult.normalizedSpecChangedPaths.length : 0}</strong></div>
-                </div>
-                <div className={styles.previewBlock}>
-                  <pre>{formatJson(releaseCompareResult)}</pre>
-                </div>
-              </>
-            ) : (
-              <div className={styles.empty}>Select two versions to compare bundle changes.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Normalized SPEC</div>
-                <h3 className={styles.sectionTitle}>Canonical Strategy Document</h3>
-              </div>
-            </div>
-            {releaseBundle ? (
-              <div className={styles.previewBlock}>
-                <pre>{formatJson(releaseBundle.normalizedSpec)}</pre>
-              </div>
-            ) : (
-              <div className={styles.empty}>Normalized SPEC is unavailable.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Compiled SPEC</div>
-                <h3 className={styles.sectionTitle}>Runtime Projection</h3>
-              </div>
-            </div>
-            {releaseBundle ? (
-              <div className={styles.previewBlock}>
-                <pre>{formatJson(releaseBundle.compiledSpec)}</pre>
-              </div>
-            ) : (
-              <div className={styles.empty}>Compiled SPEC is unavailable.</div>
-            )}
-          </div>
-        </div>
-      </section>
-    </section>
-  );
-
-  const runtimeView = (
-    <section className={styles.contentLayout}>
-      <aside className={styles.workflowRail}>
-        <div className={styles.workspaceSummary}>
-          <div className={styles.workspaceBadge}>Runtime</div>
-          <h2>Deployments</h2>
-          <p>Current local-facing release and runtime summary snapshots.</p>
-        </div>
-        <div className={styles.workflowList}>
-          {deployments.map((item) => (
-            <button key={item.deploymentId} type="button" className={styles.workflowItem}>
-              <strong>{item.versionLabel}</strong>
-              <span>{item.workflowName}</span>
-              <span>{formatTime(item.deployedAt)}</span>
-            </button>
-          ))}
-        </div>
-      </aside>
-      <section className={styles.detailPane}>
-        <div className={styles.detailHeader}>
-          <div>
-            <div className={styles.sectionEyebrow}>Runtime Detail</div>
-            <h2 className={styles.detailTitle}>{runtimeSummary?.workflowId ?? 'Runtime summary'}</h2>
-          </div>
-        </div>
-        <div className={styles.detailGrid}>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Deployment</div>
-                <h3 className={styles.sectionTitle}>Latest Published Snapshot</h3>
-              </div>
-            </div>
-            {runtimeSummary?.latestDeployment ? (
-              <>
-                <div className={styles.dataList}>
-                  <div className={styles.dataRow}><span>Deployment</span><strong>{runtimeSummary.latestDeployment.deploymentId}</strong></div>
-                  <div className={styles.dataRow}><span>Package</span><strong>{runtimeSummary.latestDeployment.packageKey}</strong></div>
-                  <div className={styles.dataRow}><span>Version</span><strong>{runtimeSummary.latestDeployment.versionLabel}</strong></div>
-                  <div className={styles.dataRow}><span>Spec Hash</span><strong>{runtimeSummary.latestDeployment.specHash}</strong></div>
-                </div>
-                <div className={styles.previewBlock}>
-                  <pre>{formatJson(runtimeSummary.latestDeployment)}</pre>
-                </div>
-              </>
-            ) : (
-              <div className={styles.empty}>No published deployment snapshot yet.</div>
-            )}
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Objects</div>
-                <h3 className={styles.sectionTitle}>Runtime Object Summary</h3>
-              </div>
-            </div>
-            <div className={styles.timelineList}>
-              {(runtimeSummary?.objectSummaries ?? []).map((item) => (
-                <div key={`${item.nodeId}-${item.objectType}`} className={styles.timelineItem}>
-                  <strong>{item.nodeId}</strong>
-                  <span>{item.objectType}</span>
-                  <span>{item.status}</span>
-                  <span>{summarizeValue(item.preview)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-          <div className={styles.card}>
-            <div className={styles.sectionHeader}>
-              <div>
-                <div className={styles.sectionEyebrow}>Data Status</div>
-                <h3 className={styles.sectionTitle}>Subscriptions</h3>
-              </div>
-            </div>
-            <div className={styles.previewBlock}>
-              <pre>{JSON.stringify(runtimeSummary?.dataStatus ?? {}, null, 2)}</pre>
-            </div>
-          </div>
-        </div>
-      </section>
-    </section>
-  );
-
   const agentsView = (
     <section className={styles.contentLayout}>
       <aside className={styles.workflowRail}>
@@ -6368,7 +5682,7 @@ function StudioWorkbenchPage() {
               Single-workspace editor for guest users, with a real drag-and-drop workflow designer.
             </h1>
             <p className={styles.headerText}>
-              The studio is currently fixed to the default guest user and the default workspace. Presets, workflows, releases, and runtime snapshots are shown as progressive list/detail views instead of parallel panels.
+              The studio is currently fixed to the default guest user and the default workspace. Presets, workflows, agents, and backtests are shown as progressive list/detail views instead of parallel panels.
             </p>
           </div>
           <div className={styles.headerMeta}>
@@ -6384,8 +5698,6 @@ function StudioWorkbenchPage() {
         {!loading && activeView === 'workspace' ? workspaceView : null}
         {!loading && activeView === 'research' ? <StudioResearchInboxPage /> : null}
         {!loading && activeView === 'workflow-market' ? presetView : null}
-        {!loading && activeView === 'releases' ? releaseView : null}
-        {!loading && activeView === 'runtime' ? runtimeView : null}
         {!loading && activeView === 'agents' ? agentsView : null}
         {!loading && activeView === 'backtests' ? (
           <StudioBacktestsPage
@@ -6401,7 +5713,6 @@ function StudioWorkbenchPage() {
       {workflowVersionsModal}
       {presetVersionsModal}
       {agentDialogModal}
-      {publishModal}
       {workflowMetadataModal}
     </div>
   );
