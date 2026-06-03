@@ -8,6 +8,12 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 
 from .backtest_runner import StudioBacktestRunner
+from .backtest_evaluation_schemas import (
+    StudioBacktestAiEvaluationGenerateRequest,
+    StudioBacktestAiEvaluationGenerateResponse,
+    StudioBacktestAiEvaluationResponse,
+)
+from .backtest_evaluation_service import StudioBacktestAiEvaluationService
 from .backtest_schemas import (
     StudioBacktestBatchCreateRequest,
     StudioBacktestBatchPreviewRequest,
@@ -39,6 +45,16 @@ def _runner(request: Request) -> StudioBacktestRunner:
             detail="Strategy Studio backtest runner unavailable",
         )
     return runner
+
+
+def _ai_evaluation_service(request: Request) -> StudioBacktestAiEvaluationService:
+    service = getattr(request.app.state, "strategy_studio_backtest_ai_evaluation_service", None)
+    if not isinstance(service, StudioBacktestAiEvaluationService):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy Studio backtest AI evaluation service unavailable",
+        )
+    return service
 
 
 @router.get("/strategy-studio/backtests/runs", response_model=StudioBacktestRunsResponse)
@@ -212,6 +228,42 @@ async def get_backtest_chart(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chart not found") from exc
 
 
+@router.get(
+    "/strategy-studio/backtests/runs/{run_id}/ai-evaluation",
+    response_model=StudioBacktestAiEvaluationResponse,
+)
+async def get_backtest_ai_evaluation(run_id: str, request: Request) -> StudioBacktestAiEvaluationResponse:
+    try:
+        evaluation = await _ai_evaluation_service(request).latest(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    return StudioBacktestAiEvaluationResponse(runId=run_id, evaluation=evaluation)
+
+
+@router.post(
+    "/strategy-studio/backtests/runs/{run_id}/ai-evaluation",
+    response_model=StudioBacktestAiEvaluationGenerateResponse,
+)
+async def generate_backtest_ai_evaluation(
+    run_id: str,
+    payload: StudioBacktestAiEvaluationGenerateRequest,
+    request: Request,
+) -> StudioBacktestAiEvaluationGenerateResponse:
+    try:
+        evaluation = await _ai_evaluation_service(request).generate(run_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    ok = str(evaluation.get("status") or "") == "evaluated"
+    return StudioBacktestAiEvaluationGenerateResponse(
+        ok=ok,
+        runId=run_id,
+        evaluation=evaluation,
+        error=None if ok else str(evaluation.get("error") or "Backtest AI evaluation failed"),
+    )
+
+
 @router.post("/strategy-studio/backtests/compare", response_model=StudioBacktestCompareResponse)
 async def compare_backtests(
     payload: StudioBacktestCompareRequest,
@@ -219,6 +271,8 @@ async def compare_backtests(
 ) -> StudioBacktestCompareResponse:
     try:
         return _runner(request).compare(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 

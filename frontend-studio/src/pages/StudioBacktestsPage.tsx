@@ -8,6 +8,7 @@ import {
   createBacktestRun,
   deleteBacktestRuns,
   fetchBacktestChart,
+  fetchBacktestAiEvaluation,
   fetchBacktestCurves,
   fetchBacktestLogs,
   fetchBacktestReportSummary,
@@ -15,6 +16,8 @@ import {
   fetchBacktestTrades,
   fetchWorkflowDetail,
   fetchWorkflows,
+  generateBacktestAiEvaluation,
+  type StudioBacktestAiEvaluation,
   type StudioBacktestCompareEntry,
   type StudioBacktestLogEntry,
   type StudioBacktestReportSummary,
@@ -78,6 +81,7 @@ interface StudioBacktestsPageProps {
   embedded?: boolean;
   initialWorkflowId?: string | null;
   autoOpenCreateKey?: number;
+  onAutoOpenCreateHandled?: (requestKey: number) => void;
 }
 
 const numberFmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -961,6 +965,22 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: '
   );
 }
 
+function EvaluationList({ title, items }: { title: string; items?: string[] }) {
+  const visibleItems = Array.isArray(items) ? items.filter(Boolean) : [];
+  return (
+    <div>
+      <div className={styles.aiEvalSectionTitle}>{title}</div>
+      {visibleItems.length ? (
+        <ul className={styles.aiEvalList}>
+          {visibleItems.map((item) => <li key={item}>{item}</li>)}
+        </ul>
+      ) : (
+        <div className={styles.empty}>No items.</div>
+      )}
+    </div>
+  );
+}
+
 const MemoLineChart = memo(LineChart);
 const MemoCandleChart = memo(CandleChart);
 
@@ -970,7 +990,12 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
   return undefined;
 }
 
-export default function StudioBacktestsPage({ embedded = false, initialWorkflowId = null, autoOpenCreateKey = 0 }: StudioBacktestsPageProps) {
+export default function StudioBacktestsPage({
+  embedded = false,
+  initialWorkflowId = null,
+  autoOpenCreateKey = 0,
+  onAutoOpenCreateHandled
+}: StudioBacktestsPageProps) {
   const [searchParams] = useSearchParams();
   const lastAutoOpenCreateKey = useRef(0);
   const suppressWorkflowDefaultsRef = useRef(false);
@@ -986,6 +1011,8 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   const [tradeTotal, setTradeTotal] = useState(0);
   const [loadedTradePage, setLoadedTradePage] = useState<number | null>(null);
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
+  const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
+  const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [curvesLoading, setCurvesLoading] = useState(false);
@@ -1057,10 +1084,11 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     if (autoOpenCreateKey > lastAutoOpenCreateKey.current) {
       lastAutoOpenCreateKey.current = autoOpenCreateKey;
       setModalOpen(true);
+      onAutoOpenCreateHandled?.(autoOpenCreateKey);
     } else {
       lastAutoOpenCreateKey.current = autoOpenCreateKey;
     }
-  }, [autoOpenCreateKey]);
+  }, [autoOpenCreateKey, onAutoOpenCreateHandled]);
 
   const applyWorkflowDefaults = useCallback(async (workflowId: string) => {
     if (!workflowId) return;
@@ -1125,6 +1153,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       setTradeTotal(0);
       setLoadedTradePage(null);
       setSelectedLogs([]);
+      setAiEvaluation(null);
       const source = new EventSource(buildBacktestStreamUrl(selectedRunId));
       const applyPayload = (payload: BacktestStreamPayload) => {
         if (payload.run) {
@@ -1159,6 +1188,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       setTradeTotal(0);
       setLoadedTradePage(null);
       setSelectedLogs([]);
+      setAiEvaluation(null);
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
@@ -1169,6 +1199,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       setDetailTrades([]);
       setTradeTotal(0);
       setLoadedTradePage(null);
+      setAiEvaluation(null);
       setLoading(false);
       setCompare(null);
       return;
@@ -1181,6 +1212,7 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     setTradeTotal(0);
     setLoadedTradePage(null);
     setSelectedLogs([]);
+    setAiEvaluation(null);
     if (selected?.status === 'failed' || selected?.status === 'cancelled') {
       setReport(null);
       setLoading(false);
@@ -1190,6 +1222,23 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
       .then(setReport)
       .catch(() => setReport(null))
       .finally(() => setLoading(false));
+  }, [runs, selectedRunId]);
+
+  useEffect(() => {
+    if (!selectedRunId) {
+      setAiEvaluation(null);
+      return;
+    }
+    const selected = runs.find((item) => item.runId === selectedRunId);
+    if (selected?.status !== 'completed') {
+      setAiEvaluation(null);
+      return;
+    }
+    setAiEvaluationLoading(true);
+    fetchBacktestAiEvaluation(selectedRunId)
+      .then((response) => setAiEvaluation(response.evaluation))
+      .catch(() => setAiEvaluation(null))
+      .finally(() => setAiEvaluationLoading(false));
   }, [runs, selectedRunId]);
 
   useEffect(() => {
@@ -1255,6 +1304,11 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
     return Array.from(groups.entries());
   }, [filteredRuns]);
   const allVisibleSelected = filteredRuns.length > 0 && filteredRuns.every((run) => selectedIds.has(run.runId));
+  const selectedRuns = useMemo(
+    () => runs.filter((run) => selectedIds.has(run.runId)),
+    [runs, selectedIds]
+  );
+  const compareEligible = selectedRuns.length > 0 && selectedRuns.every((run) => run.status === 'completed');
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
@@ -1441,12 +1495,37 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
   };
 
   const runCompare = async () => {
-    const ids = Array.from(selectedIds);
-    if (!ids.length) return;
+    if (!selectedRuns.length) return;
+    if (!compareEligible) {
+      setError('Compare only supports completed backtest runs.');
+      return;
+    }
+    const ids = selectedRuns.map((run) => run.runId);
     const response = await compareBacktests(ids);
     setCompareSort(null);
     setCompare(response.items);
     setReport(null);
+  };
+
+  const runAiEvaluation = async () => {
+    if (!selectedRunId) return;
+    setError(null);
+    setAiEvaluationLoading(true);
+    try {
+      const response = await generateBacktestAiEvaluation(selectedRunId, {
+        templateId: 'strategy-backtest-evaluation-default',
+        includeTrades: 40,
+        includeCurves: true
+      });
+      setAiEvaluation(response.evaluation);
+      if (!response.ok && response.error) {
+        setError(response.error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAiEvaluationLoading(false);
+    }
   };
 
   const exportTrades = async () => {
@@ -1524,7 +1603,13 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
             <button className={styles.secondaryButton} type="button" onClick={() => void loadRuns()}>
               Refresh
             </button>
-            <button className={styles.secondaryButton} type="button" disabled={!selectedIds.size} onClick={() => void runCompare()}>
+            <button
+              className={styles.secondaryButton}
+              type="button"
+              disabled={!compareEligible}
+              title={selectedRuns.length && !compareEligible ? 'Compare only supports completed backtests.' : undefined}
+              onClick={() => void runCompare()}
+            >
               Compare ({selectedIds.size})
             </button>
             <button className={styles.dangerButton} type="button" disabled={!selectedIds.size} onClick={() => void deleteSelected()}>
@@ -1716,6 +1801,35 @@ export default function StudioBacktestsPage({ embedded = false, initialWorkflowI
               <Metric label="Profit Factor" value={numberFmt.format(asNumber(report.trades.profitFactor))} />
               <Metric label="Max Drawdown" value={formatMoney(report.execution.maxDrawdown)} tone="negative" />
               <Metric label="Commission" value={formatMoney(report.execution.commission)} />
+            </div>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
+                  <div className={styles.cardTitle}>AI Evaluation</div>
+                  <p className={styles.subtitle}>
+                    {aiEvaluation ? `Status ${aiEvaluation.status}` : 'Generate a structured review for this completed backtest.'}
+                  </p>
+                </div>
+                <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || selectedRun?.status !== 'completed'} onClick={() => void runAiEvaluation()}>
+                  {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
+                </button>
+              </div>
+              {aiEvaluation ? (
+                <div className={styles.aiEvalGrid}>
+                  <Metric label="Recommendation" value={String(aiEvaluation.paperTestRecommendation ?? aiEvaluation.recommendation ?? 'n/a')} />
+                  <Metric label="Confidence" value={aiEvaluation.confidenceScore == null ? 'n/a' : numberFmt.format(aiEvaluation.confidenceScore)} />
+                  <Metric label="LLM Log" value={aiEvaluation.llmLogId ? compact(aiEvaluation.llmLogId) : 'n/a'} />
+                  <Metric label="Updated" value={aiEvaluation.updatedAt ? formatTime(aiEvaluation.updatedAt) : 'n/a'} />
+                  {aiEvaluation.summary ? <p className={styles.aiEvalSummary}>{aiEvaluation.summary}</p> : null}
+                  {aiEvaluation.error ? <div className={styles.errorText}>{aiEvaluation.error}</div> : null}
+                  <EvaluationList title="Strengths" items={aiEvaluation.strengths} />
+                  <EvaluationList title="Weaknesses" items={aiEvaluation.weaknesses} />
+                  <EvaluationList title="Risk Warnings" items={aiEvaluation.riskWarnings} />
+                  <EvaluationList title="Next Actions" items={aiEvaluation.nextActions} />
+                </div>
+              ) : (
+                <div className={styles.empty}>{aiEvaluationLoading ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
+              )}
             </div>
             <div className={styles.card} ref={equitySectionRef}>
               <div className={styles.cardTitle}>Equity Curve</div>

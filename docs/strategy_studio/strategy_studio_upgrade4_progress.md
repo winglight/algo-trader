@@ -4,12 +4,13 @@
 
 ## 1. 当前结论
 
-本轮已按阶段完成 Phase 1 和 Phase 2：
+当前已按阶段完成 Phase 1、Phase 2 和 Phase 3：
 
 1. Phase 1：Research Inbox MVP。
 2. Phase 2：Research 到 Preset 衔接。
+3. Phase 3：Backtest LLM Evaluation。
 
-此外，前一轮已完成的 SPEC Runtime Evaluation MVP 代码仍保留，但本次开发和验证重点限定在 Phase 1/2。
+此外，前一轮已完成的 SPEC Runtime Evaluation MVP 代码仍保留。
 
 当前实现遵循以下边界：
 
@@ -18,7 +19,8 @@
 3. 云端 Studio 的新参数设置已放入 Research 页面内的 Settings 面板。
 4. 本地 SPEC Runtime 的新参数设置已放入 `/spec-runtime` 的 deployment detail 区域。
 5. LLM 不可用或未启用时不伪造评估结果，返回明确状态。
-6. Phase 1/2 已使用真实 MariaDB、真实 Redis registry、真实 Strategy Studio API 做 smoke test。
+6. Phase 1/2/3 已使用真实 MariaDB、真实 Redis registry、真实 Strategy Studio API 做 smoke test。
+7. `/spec-runtime` 的 Runtime Evaluation 调用已统一改为正式 `GET /spec/runtime/evaluation/settings`；主程序 API 网关新增 `/spec/*` 代理入口，转发到新的 `strategy_spec_service` 下游 `/spec/*`，认证后接口返回 200。
 
 ## 2. 已完成开发项
 
@@ -59,15 +61,52 @@
 9. 生成 preset 走现有 preset validate/import 流程，校验失败时直接返回错误。
 10. 生成 preset 内显式包含 `risk.v2`、`ee.v2`、`order.v2`、disabled `simulation.v0`，不依赖 validate 兜底补全。
 
-### 2.2 Research LLM 模板
+### 2.2 Research / Backtest LLM 模板
 
 已在 `src/llm/service.py` 增加默认模板：
 
 1. `strategy-research-evaluation-default`
-2. module：`strategy_research_evaluation`
-3. 输出约定：JSON evaluation payload，包含 summary、scores、assumptions、missing information、risk warnings、recommended actions 等字段。
+2. `strategy-backtest-evaluation-default`
 
-### 2.3 SPEC Runtime Evaluation 后端
+### 2.3 Backtest AI Evaluation 后端
+
+新增模块：
+
+1. `src/strategy_studio_service/backtest_evaluation_schemas.py`
+2. `src/strategy_studio_service/backtest_evaluation_repository.py`
+3. `src/strategy_studio_service/backtest_evaluation_service.py`
+
+已接入：
+
+1. `src/strategy_studio_service/application.py`
+2. `src/strategy_studio_service/backtest_api.py`
+
+已提供 API：
+
+1. `GET /strategy-studio/backtests/runs/{run_id}/ai-evaluation`
+2. `POST /strategy-studio/backtests/runs/{run_id}/ai-evaluation`
+
+已实现能力：
+
+1. 只允许 completed backtest run 触发 AI evaluation。
+2. 基于现有 backtest runner 构造 report / trades / curves 摘要。
+3. 调用 LLM 模板 `strategy-backtest-evaluation-default`。
+4. LLM 成功时保存结构化 evaluation JSON。
+5. LLM 未配置、请求失败或解析失败时保存明确状态，不伪造评价。
+6. evaluation 结果写入真实 MariaDB 表 `studio_backtest_ai_evaluations`。
+
+Backtest evaluation 输出约定：
+
+1. summary。
+2. strengths。
+3. weaknesses。
+4. riskWarnings。
+5. overfittingConcerns。
+6. paperTestRecommendation。
+7. confidenceScore。
+8. nextActions。
+
+### 2.4 SPEC Runtime Evaluation 后端
 
 新增模块：
 
@@ -108,7 +147,7 @@
    - 无 baseline：`baseline_missing`
    - 有 baseline：`random_variation`
 
-### 2.4 数据库 Schema
+### 2.5 数据库 Schema
 
 已更新：
 
@@ -120,7 +159,7 @@
 
 1. `data/mariadb_init.sql` 包含云端 Research 表和本地 SPEC Runtime Evaluation 表。
 2. `public/mariadb_init.sql` 只包含本地 SPEC Runtime Evaluation 表。
-3. `cloud/data/mariadb_init.sql` 只包含云端 Research 表。
+3. `cloud/data/mariadb_init.sql` 包含云端 Research 表和 Backtest AI Evaluation 表。
 
 新增表：
 
@@ -128,12 +167,13 @@
 2. `studio_strategy_ai_evaluations`
 3. `studio_strategy_idea_actions`
 4. `studio_research_settings`
-5. `spec_runtime_backtest_baselines`
-6. `spec_runtime_daily_performance`
-7. `spec_runtime_performance_reports`
-8. `spec_runtime_evaluation_settings`
+5. `studio_backtest_ai_evaluations`
+6. `spec_runtime_backtest_baselines`
+7. `spec_runtime_daily_performance`
+8. `spec_runtime_performance_reports`
+9. `spec_runtime_evaluation_settings`
 
-### 2.5 云端 Studio 前端
+### 2.6 云端 Studio 前端
 
 已更新：
 
@@ -165,8 +205,11 @@
    - max sources per day
    - min novelty score
    - min feasibility score
+10. Backtests 页面新增 AI Evaluation panel。
+11. 支持生成 Backtest AI Evaluation。
+12. 支持展示 recommendation、confidence、LLM log、summary、strengths、weaknesses、risk warnings、next actions。
 
-### 2.6 本地 SPEC Runtime 前端
+### 2.7 本地 SPEC Runtime 前端
 
 已更新：
 
@@ -186,22 +229,24 @@
 以下内容没有在本轮完成，不能视为已交付：
 
 1. 外部平台自动采集器未实现，当前只有 `manual` 手工录入。
-2. Backtest completed run 的 LLM evaluation 接口未实现，属于 Phase 3。
-3. Research Daily Report 的定时任务未实现，属于后续阶段。
-4. SPEC Runtime report 的 LLM 文本解释未实现，当前 report 中 `llmStatus` 为 `not_requested` 或 `not_implemented`。
-5. SPEC Runtime drift analysis 仍是 MVP 状态，尚未实现严格的 backtest vs paper 统计归因。
-6. Cloud Studio Settings 当前实现为 Research 页面内 Settings 面板，不是独立全局设置页面。
-7. `/spec-runtime` Settings 当前嵌入 deployment detail，不是独立设置页。
-8. 浏览器 UI 点击验证已尝试，但 Browser 插件启动 Chrome 失败，未形成有效页面点击结果。
+2. Research Daily Report 的定时任务未实现，属于后续阶段。
+3. SPEC Runtime report 的 LLM 文本解释未实现，当前 report 中 `llmStatus` 为 `not_requested` 或 `not_implemented`。
+4. SPEC Runtime drift analysis 仍是 MVP 状态，尚未实现严格的 backtest vs paper 统计归因。
+5. Cloud Studio Settings 当前实现为 Research 页面内 Settings 面板，不是独立全局设置页面。
+6. `/spec-runtime` Settings 当前嵌入 deployment detail，不是独立设置页。
+7. 浏览器 UI 点击验证已尝试，但 Browser 插件启动 Chrome 失败，未形成有效页面点击结果。
 
 ## 4. 验证结果
 
 已通过：
 
-1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_studio_service`
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_studio_service src/llm`
 2. `npm run build` in `frontend-studio`
 3. `npm run build` in `frontend`
 4. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/strategy_studio_service/test_research_phase1_phase2_integration.py`
+5. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/strategy_studio_service/test_backtest_ai_evaluation_phase3_integration.py`
+6. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/server/routes/strategy_spec.py src/strategy_spec_service/api.py`
+7. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/test_server_license_route_guards.py tests/strategy_studio_service/test_research_phase1_phase2_integration.py tests/strategy_studio_service/test_backtest_ai_evaluation_phase3_integration.py`
 
 真实服务 smoke test：
 
@@ -211,6 +256,7 @@
    - `studio_strategy_idea_actions`
    - `studio_research_settings`
    - `studio_preset`
+   - `studio_backtest_ai_evaluations`
 2. Redis `services:registry` 已确认 `strategy-studio` 在线。
 3. `PUT /strategy-studio/research/settings` 已真实写入 settings。
 4. `POST /strategy-studio/research/sources/manual` 已真实创建 source：`src_20989103c17542c1`。
@@ -218,6 +264,14 @@
 6. `POST /strategy-studio/research/sources/{source_id}/evaluate` 在当前 LLM 不可用时返回明确失败：`LLM request failed`。
 7. `POST /strategy-studio/research/sources/{source_id}/generate-preset` 已真实生成 preset：`research_phase_2_generated_momentum_preset_7542c1`，返回 `issues=[]`。
 8. MariaDB 已确认该 source、action、preset 真实落库。
+9. Strategy Studio 容器已重启并确认 `GET /healthz` 返回 ok。
+10. `POST /strategy-studio/backtests/runs/sbt_a80e19f7f9da/ai-evaluation` 已真实执行。
+11. 当前 LLM 请求失败时，接口返回并保存明确状态：`llm_request_failed`。
+12. `GET /strategy-studio/backtests/runs/sbt_a80e19f7f9da/ai-evaluation` 已能读取最新 evaluation。
+13. MariaDB 已确认 `studio_backtest_ai_evaluations` 中存在 Phase 3 evaluation 记录。
+14. `GET http://127.0.0.1:8114/spec/runtime/evaluation/settings` 已真实返回 200。
+15. `GET http://127.0.0.1:8000/spec/runtime/evaluation/settings` 未带 token 时返回 401，说明网关正式 `/spec/*` 路径已存在。
+16. 使用真实登录 token 调用 `GET http://127.0.0.1:8000/spec/runtime/evaluation/settings` 已真实返回 200，响应包含 `settings.enabled`、`dailyReportTime`、`driftThresholds`、`baseline`。
 
 部分通过 / 有阻塞：
 
@@ -235,5 +289,5 @@
 建议下一轮按以下顺序推进：
 
 1. 在可用浏览器环境中补做 UI 点击验证：Research Inbox 手工录入、筛选、Note、Duplicate、Generate Preset。
-2. 开始 Phase 3：Backtest completed run 的 LLM evaluation。
+2. 开始 Phase 4：本地 SPEC Runtime Baseline、设置与日报。
 3. 将 Research Settings 从页面内面板升级为云端 Studio 独立 Settings 页面，或确认当前嵌入式 Settings 即为目标形态。

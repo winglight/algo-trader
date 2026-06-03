@@ -98,6 +98,19 @@ def _filter_headers(headers: Mapping[str, str]) -> dict[str, str]:
     return {key: value for key, value in headers.items() if key.lower() in allowed}
 
 
+def _strategy_spec_upstream_path(path: str) -> str:
+    normalized = path.strip("/")
+    if normalized == "specs":
+        return "/spec/packages"
+    if normalized.startswith("specs/"):
+        return f"/spec/{normalized[len('specs/'):]}"
+    if normalized == "spec":
+        return "/spec/packages"
+    if normalized.startswith("spec/"):
+        return f"/{normalized}"
+    return f"/spec/{normalized}" if normalized else "/spec/packages"
+
+
 async def _proxy_request(request: Request, path: str) -> Response:
     require_service_license(request, "strategy_spec", label="strategy spec")
     base_url, timeout, warning = await _resolve_service_url(request)
@@ -107,8 +120,7 @@ async def _proxy_request(request: Request, path: str) -> Response:
             detail=warning or "Strategy Spec service is unavailable",
         )
 
-    normalized = path.strip("/")
-    upstream_path = f"/{normalized}" if normalized.startswith("spec") else f"/spec/{normalized}" if normalized else "/spec/packages"
+    upstream_path = _strategy_spec_upstream_path(path)
     payload = await request.body()
     headers = _filter_headers(request.headers)
 
@@ -131,6 +143,31 @@ async def _proxy_request(request: Request, path: str) -> Response:
 
 
 @router.api_route(
+    "/spec/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    summary="Proxy Strategy Spec service requests",
+)
+async def proxy_strategy_spec_singular(
+    path: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, f"spec/{path}")
+
+
+@router.api_route(
+    "/spec",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    summary="Proxy Strategy Spec service root requests",
+)
+async def proxy_strategy_spec_root_singular(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, "spec/packages")
+
+
+@router.api_route(
     "/specs/{path:path}",
     methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     summary="Proxy Strategy Spec service requests",
@@ -149,6 +186,31 @@ async def proxy_strategy_spec(
     summary="Proxy Strategy Spec service root requests",
 )
 async def proxy_strategy_spec_root(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, "spec/packages")
+
+
+@compat_router.api_route(
+    "/spec/{path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    summary="Proxy Strategy Spec service requests",
+)
+async def proxy_strategy_spec_singular_compat(
+    path: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Response:
+    return await _proxy_request(request, f"spec/{path}")
+
+
+@compat_router.api_route(
+    "/spec",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    summary="Proxy Strategy Spec service root requests",
+)
+async def proxy_strategy_spec_root_singular_compat(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Response:

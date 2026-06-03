@@ -56,6 +56,8 @@ from src.server.middleware import RequestIdMiddleware
 
 from .api import router
 from .backtest_api import router as backtest_router
+from .backtest_evaluation_repository import StudioBacktestAiEvaluationRepository
+from .backtest_evaluation_service import StudioBacktestAiEvaluationService
 from .backtest_runner import StudioBacktestRunner
 from .config import (
     StrategyStudioServiceSettings,
@@ -288,7 +290,9 @@ def create_app(
                 database_engine.session_factory()
             )
             research_repository = StudioResearchRepository(database_engine.session_factory())
+            backtest_ai_evaluation_repository = StudioBacktestAiEvaluationRepository(database_engine.session_factory())
             await research_repository.ensure_schema()
+            await backtest_ai_evaluation_repository.ensure_schema()
 
             workspace_store = StrategyStudioWorkspaceStore(
                 resolve_strategy_studio_workspace_path(settings.workspace_path),
@@ -438,7 +442,13 @@ def create_app(
                 bundle_signature_secret=settings.bundle_signature_secret,
             )
             app.state.strategy_studio_service = service
-            app.state.strategy_studio_backtest_runner = StudioBacktestRunner(service)
+            backtest_runner = StudioBacktestRunner(service)
+            app.state.strategy_studio_backtest_runner = backtest_runner
+            app.state.strategy_studio_backtest_ai_evaluation_service = StudioBacktestAiEvaluationService(
+                backtest_ai_evaluation_repository,
+                runner=backtest_runner,
+                llm_service=llm_service,
+            )
             app.state.strategy_studio_research_service = StudioResearchService(
                 research_repository,
                 llm_service=llm_service,

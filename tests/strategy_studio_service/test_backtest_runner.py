@@ -7,7 +7,12 @@ import pytest
 
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription
-from src.strategy_studio_service.backtest_schemas import StudioBacktestBatchCreateRequest, StudioBacktestRunCreateRequest
+from src.strategy_studio_service.backtest_schemas import (
+    StudioBacktestBatchCreateRequest,
+    StudioBacktestCompareRequest,
+    StudioBacktestReportSummaryResponse,
+    StudioBacktestRunCreateRequest,
+)
 
 
 def _request(start: datetime) -> StudioBacktestRunCreateRequest:
@@ -573,6 +578,61 @@ def test_close_position_applies_ibkr_default_commission() -> None:
     assert cash == 100009.52
 
 
+def test_close_position_applies_ibkr_default_stock_commission_per_share() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    request = _request(start)
+    request.symbols = ["QQQ"]
+    request.execution.default_quantity = 100.0
+    request.execution.commission_model = "IBKR_DEFAULT"
+    state = SimpleNamespace(
+        request=request,
+        trades=[],
+        markers=[],
+    )
+    position = SimpleNamespace(
+        symbol="QQQ",
+        side="LONG",
+        quantity=100.0,
+        entry_time=start,
+        entry_price=100.0,
+        mae=0.0,
+        mfe=0.0,
+    )
+
+    _, cash = runner._close_position(
+        state=state,  # type: ignore[arg-type]
+        position=position,  # type: ignore[arg-type]
+        bar={"timestamp": start + timedelta(minutes=5)},
+        price=101.0,
+        cash=100000.0,
+        point_value=1.0,
+        reason="take_profit",
+        ee_rule_id="take_profit",
+    )
+
+    assert state.trades[0].grossPnl == 100.0
+    assert state.trades[0].commission == 2.0
+    assert state.trades[0].pnl == 98.0
+    assert cash == 100098.0
+
+
+def test_ibkr_default_stock_commission_respects_one_percent_cap_for_low_price_orders() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    execution = _request(datetime(2026, 1, 1, tzinfo=UTC)).execution
+    execution.commission_model = "IBKR_DEFAULT"
+
+    commission = runner._round_trip_commission(
+        execution,
+        "QQQ",
+        10.0,
+        entry_price=0.20,
+        exit_price=0.20,
+    )
+
+    assert commission == pytest.approx(0.04)
+
+
 def test_get_curves_backfills_buy_and_hold_for_persisted_legacy_run(tmp_path) -> None:
     runner = object.__new__(StudioBacktestRunner)
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -671,3 +731,53 @@ async def test_rerun_reuses_original_request_without_batch_id() -> None:
     assert captured[0].symbols == original.symbols
     assert captured[0].timeframes == ["5m", "1h"]
     assert captured[0].batch_id is None
+
+
+def _compare_summary(run_id: str, strategy_name: str) -> StudioBacktestReportSummaryResponse:
+    return StudioBacktestReportSummaryResponse(
+        runId=run_id,
+        workflow={"workflowId": f"wf_{run_id}", "name": strategy_name},
+        window={"startTime": "2026-01-01T00:00:00Z", "endTime": "2026-01-02T00:00:00Z"},
+        universe={"symbols": ["MNQ"], "timeframe": "5m"},
+        execution={"totalReturn": 0.12, "totalPnl": 1200.0, "maxDrawdown": -300.0},
+        orders={},
+        trades={
+            "winRate": 0.55,
+            "profitFactor": 1.8,
+            "total": 22,
+            "avgHoldingSeconds": 1800.0,
+            "largestWin": 320.0,
+            "largestLoss": -180.0,
+        },
+        exitEngine={"variantId": "fixed", "triggerCounts": {"takeProfit": 12}},
+        request={},
+        notes=[],
+        generatedAt=datetime(2026, 1, 3, tzinfo=UTC),
+    )
+
+
+def test_compare_uses_report_summary_without_loading_full_report() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_run = lambda run_id: SimpleNamespace(status="completed")
+    runner.get_report = lambda run_id: pytest.fail("compare should not read full report.json")
+    runner.get_report_summary = lambda run_id: _compare_summary(run_id, f"Strategy {run_id}")
+
+    response = StudioBacktestRunner.compare(
+        runner,
+        StudioBacktestCompareRequest(runIds=["sbt_compare_a", "sbt_compare_b"]),
+    )
+
+    assert [item.run_id for item in response.items] == ["sbt_compare_a", "sbt_compare_b"]
+    assert response.best_run_id == "sbt_compare_a"
+
+
+def test_compare_rejects_non_completed_runs() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_run = lambda run_id: SimpleNamespace(status="running" if run_id == "sbt_running" else "completed")
+    runner.get_report_summary = lambda run_id: _compare_summary(run_id, f"Strategy {run_id}")
+
+    with pytest.raises(ValueError, match="not completed"):
+        StudioBacktestRunner.compare(
+            runner,
+            StudioBacktestCompareRequest(runIds=["sbt_completed", "sbt_running"]),
+        )

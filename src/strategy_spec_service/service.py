@@ -1644,6 +1644,18 @@ class StrategySpecService:
                 }
                 if decision:
                     payload["decision"] = decision
+                stats = explain.get("stats")
+                if isinstance(stats, Mapping):
+                    payload["stats"] = dict(stats)
+                meta = explain.get("meta")
+                if isinstance(meta, Mapping):
+                    payload["meta"] = dict(meta)
+                trace = explain.get("trace")
+                if isinstance(trace, Mapping):
+                    payload["trace"] = dict(trace)
+                guardrails = explain.get("guardrails")
+                if isinstance(guardrails, Mapping):
+                    payload["guardrails"] = dict(guardrails)
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -1658,6 +1670,21 @@ class StrategySpecService:
                     severity="info",
                     payload=payload,
                 )
+                if node_type.startswith("risk."):
+                    await self.repository.record_event(
+                        package_id=package_id,
+                        version_id=version_id,
+                        deployment_id=deployment_id,
+                        run_id=run_id,
+                        node_id=node_id,
+                        event_scope="runtime",
+                        event_type="risk",
+                        event_name="workflow.risk_node_evaluated",
+                        trace_type="workflow_risk_node",
+                        trace_id=f"{run_id}:{node_id or 'risk_node'}:{index}:evaluated",
+                        severity="info",
+                        payload=payload,
+                    )
             elif kind == "node_failed" and node_type in {"source.market_bars", "input.market_bars", "source.realtime_subscription"}:
                 await self.repository.record_event(
                     package_id=package_id,

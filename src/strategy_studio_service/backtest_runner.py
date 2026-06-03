@@ -49,6 +49,9 @@ from .workflow_engine import (
 BACKTEST_MARKET_TIMEZONE = "America/New_York"
 IBKR_DEFAULT_FUTURES_COMMISSION = 0.85
 IBKR_DEFAULT_MICRO_FUTURES_COMMISSION = 0.62
+IBKR_DEFAULT_US_STOCK_PER_SHARE_COMMISSION = 0.005
+IBKR_DEFAULT_US_STOCK_MIN_PER_ORDER = 1.0
+IBKR_DEFAULT_US_STOCK_MAX_ORDER_PCT = 0.01
 MICRO_FUTURES_ROOTS = {"MES", "MNQ", "MYM", "M2K"}
 
 
@@ -419,7 +422,10 @@ class StudioBacktestRunner:
     def compare(self, request: StudioBacktestCompareRequest) -> StudioBacktestCompareResponse:
         entries: list[StudioBacktestCompareEntry] = []
         for run_id in request.run_ids:
-            report = self.get_report(run_id)
+            run = self.get_run(run_id)
+            if run.status != "completed":
+                raise ValueError(f"Backtest run {run_id} is not completed and cannot be compared")
+            report = self.get_report_summary(run_id)
             execution = report.execution
             trades = report.trades
             entries.append(
@@ -920,7 +926,13 @@ class StudioBacktestRunner:
         exit_time = bar["timestamp"]
         multiplier = 1 if position.side == "LONG" else -1
         gross_pnl = (price - position.entry_price) * position.quantity * multiplier * point_value
-        commission = self._round_trip_commission(state.request.execution, position.symbol, position.quantity)
+        commission = self._round_trip_commission(
+            state.request.execution,
+            position.symbol,
+            position.quantity,
+            entry_price=position.entry_price,
+            exit_price=price,
+        )
         pnl = gross_pnl - commission
         trade = StudioBacktestTradeRecord(
             tradeId=f"trade_{len(state.trades) + 1:04d}",
@@ -959,28 +971,68 @@ class StudioBacktestRunner:
         execution: StudioBacktestExecutionConfig,
         symbol: str,
         quantity: float,
+        *,
+        entry_price: float | None = None,
+        exit_price: float | None = None,
     ) -> float:
-        per_contract = self._commission_per_contract(execution, symbol)
-        if per_contract <= 0 or quantity <= 0:
+        if quantity <= 0:
             return 0.0
-        return abs(quantity) * per_contract * 2.0
+        commission_kind, rate = self._commission_rate(execution, symbol)
+        if rate <= 0:
+            return 0.0
+        if commission_kind == "per_share":
+            return self._stock_round_trip_commission(
+                quantity=quantity,
+                per_share=rate,
+                entry_price=entry_price,
+                exit_price=exit_price,
+            )
+        return abs(quantity) * rate * 2.0
 
     @staticmethod
-    def _commission_per_contract(execution: StudioBacktestExecutionConfig, symbol: str) -> float:
+    def _commission_rate(execution: StudioBacktestExecutionConfig, symbol: str) -> tuple[str, float]:
         if execution.commission_per_contract is not None:
-            return max(float(execution.commission_per_contract), 0.0)
+            return "per_contract", max(float(execution.commission_per_contract), 0.0)
         model = str(execution.commission_model or "none").strip().lower()
         if model in {"", "none", "zero", "no_commission"}:
-            return 0.0
+            return "per_contract", 0.0
         if model in {"ibkr_default", "ibkr", "interactive_brokers"}:
             root = extract_index_future_root(symbol)
-            return IBKR_DEFAULT_MICRO_FUTURES_COMMISSION if root in MICRO_FUTURES_ROOTS else IBKR_DEFAULT_FUTURES_COMMISSION
+            if resolve_index_future_point_value(symbol) is not None:
+                rate = IBKR_DEFAULT_MICRO_FUTURES_COMMISSION if root in MICRO_FUTURES_ROOTS else IBKR_DEFAULT_FUTURES_COMMISSION
+                return "per_contract", rate
+            return "per_share", IBKR_DEFAULT_US_STOCK_PER_SHARE_COMMISSION
         if model.startswith("fixed:"):
             try:
-                return max(float(model.split(":", 1)[1]), 0.0)
+                return "per_contract", max(float(model.split(":", 1)[1]), 0.0)
             except (TypeError, ValueError):
-                return 0.0
-        return 0.0
+                return "per_contract", 0.0
+        return "per_contract", 0.0
+
+    @staticmethod
+    def _stock_round_trip_commission(
+        *,
+        quantity: float,
+        per_share: float,
+        entry_price: float | None,
+        exit_price: float | None,
+    ) -> float:
+        shares = abs(quantity)
+        if shares <= 0 or per_share <= 0:
+            return 0.0
+        return StudioBacktestRunner._stock_order_commission(shares, per_share, entry_price) + StudioBacktestRunner._stock_order_commission(
+            shares,
+            per_share,
+            exit_price,
+        )
+
+    @staticmethod
+    def _stock_order_commission(quantity: float, per_share: float, fill_price: float | None) -> float:
+        base = quantity * per_share
+        commission = max(base, IBKR_DEFAULT_US_STOCK_MIN_PER_ORDER)
+        if fill_price is None or fill_price <= 0:
+            return commission
+        return min(commission, quantity * fill_price * IBKR_DEFAULT_US_STOCK_MAX_ORDER_PCT)
 
     def _close_if_stop_or_target_hit(
         self,

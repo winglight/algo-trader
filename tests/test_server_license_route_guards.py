@@ -20,6 +20,24 @@ from src.server.routes import strategy_spec as strategy_spec_routes
 from src.server.routes import strategy_studio as strategy_studio_routes
 
 
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("", "/spec/packages"),
+        ("spec", "/spec/packages"),
+        ("specs", "/spec/packages"),
+        ("packages", "/spec/packages"),
+        ("spec/packages", "/spec/packages"),
+        ("specs/packages", "/spec/packages"),
+        ("runtime/evaluation/settings", "/spec/runtime/evaluation/settings"),
+        ("spec/runtime/evaluation/settings", "/spec/runtime/evaluation/settings"),
+        ("/spec/runtime/evaluation/reports/generate/", "/spec/runtime/evaluation/reports/generate"),
+    ],
+)
+def test_strategy_spec_proxy_normalizes_plural_spec_paths(path: str, expected: str) -> None:
+    assert strategy_spec_routes._strategy_spec_upstream_path(path) == expected
+
+
 def _request_with_license_manager(manager: LocalLicenseManager, method: str = "GET") -> Request:
     app = SimpleNamespace(state=SimpleNamespace(license_manager=manager))
     scope = {

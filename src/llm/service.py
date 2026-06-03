@@ -1074,6 +1074,35 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="strategy-backtest-evaluation-default",
+            module="strategy_backtest_evaluation",
+            group="backtest",
+            name="Strategy Backtest AI Evaluation",
+            description="Evaluate a completed Strategy Studio backtest and return structured review JSON.",
+            template=(
+                "You are a senior quantitative strategy reviewer. Return strict JSON only.\n"
+                "Evaluate this completed Strategy Studio backtest. Do not recommend live trading.\n"
+                "Backtest summary JSON: {{backtest}}\n"
+                "Required JSON shape: {"
+                "\"summary\":\"\","
+                "\"strengths\":[\"\"],"
+                "\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],"
+                "\"overfittingConcerns\":[\"\"],"
+                "\"paperTestRecommendation\":\"do_not_promote|paper_test_candidate|needs_more_backtests|reject\","
+                "\"confidenceScore\":0,"
+                "\"nextActions\":[\"\"]"
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"strengths\":[\"\"],\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],\"overfittingConcerns\":[\"\"],"
+                "\"paperTestRecommendation\":\"needs_more_backtests\",\"confidenceScore\":0,\"nextActions\":[\"\"]}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="agents-strategy-studio-v2-preset-revision-default",
             module="agents_strategy_studio_v2_preset_revision",
             group="agents",

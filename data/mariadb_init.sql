@@ -1496,6 +1496,26 @@ CREATE TABLE IF NOT EXISTS studio_research_settings (
     CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
 );
 
+CREATE TABLE IF NOT EXISTS studio_backtest_ai_evaluations (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    evaluation_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    template_id VARCHAR(191) NULL,
+    llm_log_id VARCHAR(191) NULL,
+    recommendation VARCHAR(64) NULL,
+    confidence_score DOUBLE NULL,
+    input_summary_json LONGTEXT NOT NULL,
+    evaluation_json LONGTEXT NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_backtest_ai_eval_id UNIQUE KEY (evaluation_id),
+    KEY idx_studio_backtest_ai_eval_run_id (run_id),
+    KEY idx_studio_backtest_ai_eval_status (status),
+    KEY idx_studio_backtest_ai_eval_updated_at (updated_at)
+);
+
 -- Strategy Spec Runtime evaluation tables.
 CREATE TABLE IF NOT EXISTS spec_runtime_backtest_baselines (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,

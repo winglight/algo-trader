@@ -107,6 +107,25 @@ def _coerce_int(value: Any, *, default: int) -> int:
     return int(parsed)
 
 
+def _is_active_account_position(position: Mapping[str, Any]) -> bool:
+    for key in (
+        "position",
+        "netPosition",
+        "net_position",
+        "quantity",
+        "netQuantity",
+        "net_quantity",
+        "size",
+    ):
+        if key not in position:
+            continue
+        value = _coerce_float(position.get(key))
+        if value is None:
+            continue
+        return abs(value) > 1e-9
+    return True
+
+
 def _coerce_bool(value: Any, *, default: bool = False) -> bool:
     if isinstance(value, bool):
         return value
@@ -1336,6 +1355,7 @@ class StrategyStudioWorkflowEngine:
             )
             summary = output.get("summary")
             decision = None
+            guardrails: dict[str, Any] = {}
             if isinstance(data, Mapping):
                 action = data.get("action")
                 reason = data.get("reason")
@@ -1348,6 +1368,13 @@ class StrategyStudioWorkflowEngine:
                         "entryPrice": data.get("entryPrice") or data.get("price"),
                         "timestamp": data.get("timestamp"),
                     }
+                pre_entry_risk = data.get("preEntryRisk")
+                guardrails = {
+                    "preEntryRisk": dict(pre_entry_risk) if isinstance(pre_entry_risk, Mapping) else None,
+                    "quantityMultiplier": data.get("quantityMultiplier"),
+                    "effectiveQuantity": data.get("effectiveQuantity"),
+                    "marketPrice": data.get("marketPrice"),
+                }
             return {
                 "shape": "object",
                 "keys": sorted(str(key) for key in output.keys()),
@@ -1360,6 +1387,10 @@ class StrategyStudioWorkflowEngine:
                 ),
                 "decision": decision,
                 "summary": dict(summary) if isinstance(summary, Mapping) else None,
+                "meta": dict(output.get("meta")) if isinstance(output.get("meta"), Mapping) else None,
+                "stats": dict(output.get("stats")) if isinstance(output.get("stats"), Mapping) else None,
+                "trace": dict(output.get("trace")) if isinstance(output.get("trace"), Mapping) else None,
+                "guardrails": guardrails,
             }
         if isinstance(output, Sequence) and not isinstance(output, (str, bytes)):
             return {"shape": "array", "rows": len(output)}
@@ -2296,8 +2327,9 @@ class StrategyStudioWorkflowEngine:
             raw_positions = account_snapshot.get("positions")
             if isinstance(raw_positions, Sequence) and not isinstance(raw_positions, (str, bytes)):
                 account_positions = [dict(item) for item in raw_positions if isinstance(item, Mapping)]
+        active_positions = [item for item in account_positions if _is_active_account_position(item)]
         max_positions = max(_coerce_int(node.config.get("maxPositions"), default=5), 1)
-        if len(account_positions) >= max_positions:
+        if len(active_positions) >= max_positions:
             data["action"] = "HOLD"
             data["reason"] = "signal_guardrails blocked due to max positions"
         if market_price is not None:
@@ -2308,7 +2340,12 @@ class StrategyStudioWorkflowEngine:
             "meta": {"guardrailsApplied": True},
             "trace": {},
             "artifacts": {},
-            "stats": {"positions": len(account_positions)},
+            "stats": {
+                "positions": len(active_positions),
+                "rawPositions": len(account_positions),
+                "activePositions": len(active_positions),
+                "maxPositions": max_positions,
+            },
         }
 
     async def _execute_trend_guardrails(

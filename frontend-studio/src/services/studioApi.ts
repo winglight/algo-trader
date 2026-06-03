@@ -546,6 +546,28 @@ export interface StudioBacktestChartResponse {
   chart: StudioBacktestReport['chart'];
 }
 
+export interface StudioBacktestAiEvaluation {
+  evaluationId?: string;
+  runId: string;
+  status: string;
+  templateId?: string | null;
+  llmLogId?: string | null;
+  recommendation?: string | null;
+  paperTestRecommendation?: string | null;
+  confidenceScore?: number | null;
+  summary?: string;
+  strengths?: string[];
+  weaknesses?: string[];
+  riskWarnings?: string[];
+  overfittingConcerns?: string[];
+  nextActions?: string[];
+  inputSummary?: Record<string, unknown>;
+  evaluation?: Record<string, unknown> | null;
+  error?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface StudioBacktestCompareEntry {
   runId: string;
   workflowId: string;
@@ -1440,6 +1462,19 @@ export function fetchBacktestTrades(runId: string, params: { offset?: number; li
 export function fetchBacktestLogs(runId: string) {
   return requestJson<{ runId: string; items: StudioBacktestLogEntry[]; total: number }>(
     `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/logs`
+  );
+}
+
+export function fetchBacktestAiEvaluation(runId: string) {
+  return requestJson<{ runId: string; evaluation: StudioBacktestAiEvaluation | null }>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/ai-evaluation`
+  );
+}
+
+export function generateBacktestAiEvaluation(runId: string, payload: { templateId?: string; includeTrades?: number; includeCurves?: boolean } = {}) {
+  return requestJson<{ ok: boolean; runId: string; evaluation: StudioBacktestAiEvaluation | null; error?: string | null }>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/ai-evaluation`,
+    { method: 'POST', body: JSON.stringify(payload) }
   );
 }
 

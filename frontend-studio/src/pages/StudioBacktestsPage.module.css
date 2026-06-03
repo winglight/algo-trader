@@ -287,6 +287,46 @@
   color: #c02626;
 }
 
+.aiEvalGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.aiEvalSummary,
+.errorText {
+  grid-column: 1 / -1;
+  margin: 0;
+  border: 1px solid #dfe7f1;
+  border-radius: 6px;
+  padding: 12px;
+  line-height: 1.5;
+}
+
+.aiEvalSummary {
+  background: #f8fafc;
+  color: #334155;
+}
+
+.errorText {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.aiEvalSectionTitle {
+  font-size: 12px;
+  font-weight: 800;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.aiEvalList {
+  margin: 0;
+  padding-left: 18px;
+  color: #475569;
+  line-height: 1.5;
+}
+
 .chartGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -587,6 +627,10 @@
   }
 
   .formGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .aiEvalGrid {
     grid-template-columns: 1fr;
   }
 }

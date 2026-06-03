@@ -2997,6 +2997,10 @@ function StudioWorkbenchPage() {
     switchActiveView('backtests');
   };
 
+  const handleBacktestCreateAutoOpenHandled = useCallback((requestKey: number) => {
+    setBacktestCreateNonce((current) => (current === requestKey ? 0 : current));
+  }, []);
+
   const handleCheckCompatibility = async (): Promise<StudioCompatibilityCheckResponse | null> => {
     if (!selectedWorkflowId) {
       return null;
@@ -6388,6 +6392,7 @@ function StudioWorkbenchPage() {
             embedded
             initialWorkflowId={backtestWorkflowId ?? selectedWorkflowId}
             autoOpenCreateKey={backtestCreateNonce}
+            onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
           />
         ) : null}
       </main>
