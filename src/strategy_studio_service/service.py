@@ -904,6 +904,7 @@ class StrategyStudioService:
                         boundStrategyId=binding.strategy_id,
                         boundStrategyName=binding.strategy_name,
                         online=bool(binding.online),
+                        origin=workflow.origin,
                         updatedAt=updated_at,
                     )
                 )
@@ -932,6 +933,7 @@ class StrategyStudioService:
                         boundStrategyId=binding.strategy_id,
                         boundStrategyName=binding.strategy_name,
                         online=bool(binding.online),
+                        origin=workflow.origin,
                         updatedAt=self._workspace_store.updated_at,
                     )
                 )
@@ -961,12 +963,16 @@ class StrategyStudioService:
         if self._workflow_store is None:
             return detail
         version_number, _, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_current_version_state(workflow_id)
+        latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         return detail.model_copy(
             update={
                 "version_number": version_number,
                 "synced_to_preset": synced_to_preset,
                 "synced_to_preset_at": synced_to_preset_at,
-                "is_latest_version": True,
+                "active_version_number": version_number,
+                "latest_version_number": latest_version or version_number,
+                "is_active_version": True,
+                "is_latest_version": latest_version == version_number,
             }
         )
 
@@ -984,13 +990,56 @@ class StrategyStudioService:
             )
         workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.get_workflow_version(workflow_id, version)
         current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+        latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         return current_detail.model_copy(
             update={
                 "workflow": workflow,
                 "version_number": version,
                 "synced_to_preset": synced_to_preset,
                 "synced_to_preset_at": synced_to_preset_at,
-                "is_latest_version": current_version == version,
+                "active_version_number": current_version,
+                "latest_version_number": latest_version or current_version,
+                "is_active_version": current_version == version,
+                "is_latest_version": latest_version == version,
+                "updated_at": updated_at,
+            }
+        )
+
+    async def activate_workflow_version(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        if self._workflow_store is None:
+            if version != 1:
+                raise KeyError(workflow_id)
+            return self.get_workflow(workflow_id).model_copy(
+                update={
+                    "version_number": 1,
+                    "active_version_number": 1,
+                    "latest_version_number": 1,
+                    "is_active_version": True,
+                    "is_latest_version": True,
+                }
+            )
+        workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._workflow_store.activate_workflow_version(workflow_id, version)
+        current_detail = self.get_workflow(workflow_id)
+        latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
+        self._emit_audit_event(
+            "strategy_studio.workflow_version.activated",
+            strategy_id=workflow_id,
+            params={"workflow_id": workflow_id, "version": version},
+        )
+        return current_detail.model_copy(
+            update={
+                "workflow": workflow,
+                "version_number": version,
+                "synced_to_preset": synced_to_preset,
+                "synced_to_preset_at": synced_to_preset_at,
+                "active_version_number": version,
+                "latest_version_number": latest_version or version,
+                "is_active_version": True,
+                "is_latest_version": latest_version == version,
                 "updated_at": updated_at,
             }
         )
@@ -1013,12 +1062,14 @@ class StrategyStudioService:
             exclude_synced=exclude_synced,
         )
         current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
+        latest_version = await self._workflow_store.get_latest_workflow_version_number(workflow_id)
         normalized_items = [
             StrategyStudioWorkflowVersionSummary.model_validate(
                 {
                     **item,
                     "workflowId": workflow_id,
-                    "isLatestVersion": current_version == item.get("version"),
+                    "isActiveVersion": current_version == item.get("version"),
+                    "isLatestVersion": latest_version == item.get("version"),
                 }
             )
             for item in items

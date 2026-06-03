@@ -272,7 +272,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             (workflow.workflow_id,),
         )
         previous_version = int(existing.get("current_version") or 0) if existing else 0
-        current_version = previous_version + 1 if record_version or previous_version <= 0 else previous_version
+        latest_version = await self.get_latest_workflow_version_number(workflow.workflow_id)
+        current_version = max(previous_version, latest_version) + 1 if record_version or previous_version <= 0 else previous_version
         workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
         existing_workflow_json = str(existing.get("workflow_json") or "") if existing else ""
         layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
@@ -354,11 +355,67 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     "autosave",
                 ),
             )
+        elif current_version > 0:
+            version_row = await self.fetch_one(
+                "SELECT id FROM studio_workflow_versions WHERE workflow_id = ? AND version = ?",
+                (workflow.workflow_id, current_version),
+            )
+            if version_row is None:
+                await self.execute(
+                    """
+                    INSERT INTO studio_workflow_versions
+                    (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at)
+                    VALUES (?, ?, ?, ?, NULL, 0, NULL)
+                    """,
+                    (
+                        workflow.workflow_id,
+                        current_version,
+                        workflow_json,
+                        "active metadata update",
+                    ),
+                )
+            else:
+                await self.execute(
+                    """
+                    UPDATE studio_workflow_versions
+                    SET workflow_json = ?, change_note = ?
+                    WHERE workflow_id = ? AND version = ?
+                    """,
+                    (
+                        workflow_json,
+                        "active metadata update",
+                        workflow.workflow_id,
+                        current_version,
+                    ),
+                )
         row = await self.fetch_one(
             "SELECT updated_at FROM studio_workflow_definitions WHERE workflow_id = ?",
             (workflow.workflow_id,),
         )
         return _normalize_timestamp(row.get("updated_at") if row else None) or datetime.now(UTC).isoformat()
+
+    async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
+        await self._ensure_workflow_version_schema()
+        definition_row = await self.fetch_one(
+            """
+            SELECT current_version
+            FROM studio_workflow_definitions
+            WHERE workflow_id = ?
+            """,
+            (workflow_id,),
+        )
+        version_row = await self.fetch_one(
+            """
+            SELECT MAX(version) AS latest_version
+            FROM studio_workflow_versions
+            WHERE workflow_id = ?
+            """,
+            (workflow_id,),
+        )
+        return max(
+            int((definition_row or {}).get("current_version") or 0),
+            int((version_row or {}).get("latest_version") or 0),
+        )
 
     async def get_current_version_state(
         self,
@@ -407,6 +464,48 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
             _normalize_timestamp(row.get("created_at")),
             bool(row.get("synced_to_preset")),
             _normalize_timestamp(row.get("synced_to_preset_at")),
+        )
+
+    async def activate_workflow_version(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+        workflow, _, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
+        workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
+        layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
+        settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
+        result = await self.execute(
+            """
+            UPDATE studio_workflow_definitions
+            SET name = ?, category = ?, description = ?, status = ?, entry_workflow = ?, current_version = ?,
+                workflow_json = ?, layout_json = ?, settings_json = ?, updated_by = NULL
+            WHERE workflow_id = ?
+            """,
+            (
+                workflow.name,
+                workflow.category,
+                workflow.description,
+                workflow.status,
+                1 if workflow.entry_workflow else 0,
+                version,
+                workflow_json,
+                layout_json,
+                settings_json,
+                workflow_id,
+            ),
+        )
+        if getattr(result, "rowcount", 0) == 0:
+            raise KeyError(workflow_id)
+        row = await self.fetch_one(
+            "SELECT updated_at FROM studio_workflow_definitions WHERE workflow_id = ?",
+            (workflow_id,),
+        )
+        return (
+            workflow,
+            _normalize_timestamp(row.get("updated_at") if row else None),
+            synced_to_preset,
+            synced_to_preset_at,
         )
 
     async def list_workflow_versions(
@@ -1184,6 +1283,13 @@ class StrategyStudioWorkflowDefinitionStore:
             raise KeyError(workflow_id)
         return 1, self._updated_at, False, None
 
+    async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
+        if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
+            return await self._repository.get_latest_workflow_version_number(workflow_id)
+        if workflow_id not in self._items:
+            raise KeyError(workflow_id)
+        return 1
+
     async def get_workflow_version(
         self,
         workflow_id: str,
@@ -1195,6 +1301,22 @@ class StrategyStudioWorkflowDefinitionStore:
         if version != 1:
             raise KeyError(workflow_id)
         return workflow, self._updated_at, False, None
+
+    async def activate_workflow_version(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+        if isinstance(self._repository, StrategyStudioWorkflowDefinitionRepository):
+            workflow, updated_at, synced_to_preset, synced_to_preset_at = await self._repository.activate_workflow_version(workflow_id, version)
+            _, source_workspace_id = self.get_workflow(workflow_id)
+            self._items[workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
+            self._updated_at = updated_at or datetime.now(UTC).isoformat()
+            return workflow, self._updated_at, synced_to_preset, synced_to_preset_at
+        workflow, updated_at, synced_to_preset, synced_to_preset_at = await self.get_workflow_version(workflow_id, version)
+        self._items[workflow_id] = (workflow.model_copy(deep=True), self._items[workflow_id][1])
+        self._updated_at = updated_at or self._updated_at
+        return workflow, self._updated_at, synced_to_preset, synced_to_preset_at
 
     async def list_workflow_versions(
         self,

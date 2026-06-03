@@ -28,6 +28,7 @@ import {
   type StudioAgentSession
 } from '@services/agentsApi';
 import {
+  activateWorkflowVersion,
   checkRuntimeCompatibility,
   buildReleaseBundleUrl,
   compareReleaseVersions,
@@ -60,13 +61,11 @@ import {
   fetchSpecTemplates,
   fetchStageJob,
   fetchWorkflowDetail,
-  fetchWorkflowVersionDetail,
   fetchWorkflowVersions,
   fetchWorkflowRun,
   fetchWorkflowRunNodes,
   fetchWorkflowRuns,
   fetchWorkflows,
-  importPreset,
   previewEffectiveRuntime,
   resolveWorkflowBindings,
   runWorkflowAsync,
@@ -83,7 +82,6 @@ import {
   type StudioArtifactPreviewResponse,
   type StudioNodeRegistryResponse,
   type StudioPresetDetailResponse,
-  type StudioPresetImportResponse,
   type StudioPresetSummary,
   type StudioPresetValidateResponse,
   type StudioPresetVersionListResponse,
@@ -111,6 +109,7 @@ import {
   type StudioWorkflowRunState,
   type StudioWorkflowSummary,
   type StudioWorkflowVersionListResponse,
+  type StudioWorkflowValidationIssue,
   type StudioWorkflowValidateResponse,
   type StudioWorkspaceDetail,
   type StudioRiskSpecSummaryResponse
@@ -147,11 +146,14 @@ type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
 type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow';
 
 const AGENT_COMMAND_HINTS = [
-  '/help full usage guide',
-  '/examples sample prompts',
-  '/status session state',
-  '/artifacts generated results',
-  '/modify_workflow revise or evaluate the current workflow'
+  { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze weaknesses, risk type, and exit rules.', modes: ['modify-workflow'] },
+  { command: '/modify_workflow', label: 'Modify Workflow', description: 'Change nodes or runtime configuration.', modes: ['modify-workflow'] },
+  { command: '/modify_preset', label: 'Modify Preset', description: 'Generate a revised preset.', modes: ['modify-preset'] },
+  { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate'] },
+  { command: '/generate_preset_yaml', label: 'Preset YAML', description: 'Generate preset JSON/YAML from strategy intent.', modes: ['generate'] },
+  { command: '/examples', label: 'Examples', description: 'Show sample prompts.', modes: ['generate', 'modify-preset', 'modify-workflow'] },
+  { command: '/status', label: 'Status', description: 'Show session state.', modes: ['generate', 'modify-preset', 'modify-workflow'] },
+  { command: '/artifacts', label: 'Artifacts', description: 'Show generated results.', modes: ['generate', 'modify-preset', 'modify-workflow'] }
 ];
 
 const WORKFLOW_AGENT_SCOPE_HINTS = [
@@ -469,6 +471,14 @@ const getWorkflowPresetId = (workflow?: StudioWorkflowDefinition | null): string
   return null;
 };
 
+const getWorkflowSummaryPresetId = (workflow?: StudioWorkflowSummary | null): string | null => {
+  const originPresetId = workflow?.origin?.presetId;
+  if (typeof originPresetId === 'string' && originPresetId.trim()) {
+    return originPresetId.trim();
+  }
+  return null;
+};
+
 const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string | null => {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) {
@@ -485,6 +495,17 @@ const parseWorkflowEditorInput = (value: string, format: 'json' | 'yaml'): Recor
   const parsed = format === 'json' ? JSON.parse(value) as unknown : loadYaml(value);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Workflow source must be an object.');
+  }
+  return parsed as Record<string, unknown>;
+};
+
+const parsePresetEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
+  if (!value.trim()) {
+    throw new Error('Preset source is required.');
+  }
+  const parsed = format === 'json' ? JSON.parse(value) as unknown : loadYaml(value);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Preset source must be an object.');
   }
   return parsed as Record<string, unknown>;
 };
@@ -1129,7 +1150,11 @@ function StudioWorkbenchPage() {
   const [presetDetail, setPresetDetail] = useState<StudioPresetDetailResponse | null>(null);
   const [presetYamlText, setPresetYamlText] = useState('');
   const [presetValidation, setPresetValidation] = useState<StudioPresetValidateResponse | null>(null);
-  const [presetConflictPolicy, setPresetConflictPolicy] = useState<'reject' | 'overwrite' | 'version'>('overwrite');
+  const [isPresetSourceModalOpen, setIsPresetSourceModalOpen] = useState(false);
+  const [presetSourceText, setPresetSourceText] = useState('');
+  const [presetSourceFormat, setPresetSourceFormat] = useState<'json' | 'yaml'>('yaml');
+  const [presetSourceError, setPresetSourceError] = useState<string | null>(null);
+  const [presetSourceIssues, setPresetSourceIssues] = useState<StudioWorkflowValidationIssue[]>([]);
   const [isPresetVersionsModalOpen, setIsPresetVersionsModalOpen] = useState(false);
   const [presetVersionPage, setPresetVersionPage] = useState(1);
   const [presetVersions, setPresetVersions] = useState<StudioPresetVersionListResponse | null>(null);
@@ -1243,6 +1268,7 @@ function StudioWorkbenchPage() {
   const flowInstanceRef = useRef<ReactFlowInstance | null>(null);
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
+  const agentPromptRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     if (!isDesignerFullscreen) {
@@ -1272,6 +1298,10 @@ function StudioWorkbenchPage() {
   const selectedPreset = useMemo(
     () => presets.find((item) => item.presetId === selectedPresetId) ?? presets[0] ?? null,
     [presets, selectedPresetId]
+  );
+  const relatedPresetWorkflows = useMemo(
+    () => workflows.filter((item) => selectedPreset && getWorkflowSummaryPresetId(item) === selectedPreset.presetId),
+    [selectedPreset, workflows]
   );
   const selectedAgentHistorySession = useMemo(
     () => agentSessions.find((item) => item.sessionId === selectedAgentHistorySessionId) ?? null,
@@ -1438,6 +1468,20 @@ function StudioWorkbenchPage() {
       setSelectedWorkflowId((current) => (current === workflowId ? current : workflowId));
     },
     [isWorkflowDesignerDirty, selectedWorkflowId]
+  );
+
+  const handleOpenPresetWorkflow = useCallback(
+    (workflowId: string) => {
+      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty && !window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
+        return;
+      }
+      setSelectedWorkflowId(workflowId);
+      setDetailTab('designer');
+      startTransition(() => {
+        dispatch(setActiveView('workspace'));
+      });
+    },
+    [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
   );
 
   const refreshBase = useCallback(async (preferredWorkflowId?: string | null) => {
@@ -2792,9 +2836,10 @@ function StudioWorkbenchPage() {
       setLoadingWorkflowVersionNumber(version);
       setError(null);
       try {
-        const response = await fetchWorkflowVersionDetail(selectedWorkflowId, version);
+        const response = await activateWorkflowVersion(selectedWorkflowId, version);
         setWorkflowDetail(response);
         setWorkflowDraft(response.workflow);
+        setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
         setSelectedEditorNodeId((previous) =>
           response.workflow.nodes.some((item) => item.nodeId === previous)
             ? previous
@@ -2803,15 +2848,21 @@ function StudioWorkbenchPage() {
         setValidationResult(null);
         setBindingResolution(null);
         setNodeDebugResult(null);
+        setWorkflowRun(null);
+        setWorkflowRuns([]);
+        setRunNodes([]);
+        setSelectedRunNodeId(null);
         setDetailTab('designer');
         setIsWorkflowVersionsModalOpen(false);
+        setStatus(`Workflow version ${version} is now active.`);
+        await refreshBase();
       } catch (loadError) {
-        setError(loadError instanceof Error ? loadError.message : 'Failed to load workflow version');
+        setError(loadError instanceof Error ? loadError.message : 'Failed to activate workflow version');
       } finally {
         setLoadingWorkflowVersionNumber(null);
       }
     },
-    [selectedWorkflowId]
+    [refreshBase, selectedWorkflowId]
   );
 
   const handleWorkflowSourceFormatChange = useCallback(
@@ -3049,6 +3100,44 @@ function StudioWorkbenchPage() {
     setIsPresetVersionsModalOpen(false);
   }, []);
 
+  const openPresetSourceModal = useCallback(() => {
+    if (!selectedPresetId) {
+      return;
+    }
+    setPresetSourceFormat('yaml');
+    setPresetSourceText(presetYamlText || (presetDetail?.preset ? formatYaml(presetDetail.preset) : ''));
+    setPresetSourceError(null);
+    setPresetSourceIssues([]);
+    setIsPresetSourceModalOpen(true);
+  }, [presetDetail?.preset, presetYamlText, selectedPresetId]);
+
+  const closePresetSourceModal = useCallback(() => {
+    if (savingPreset || validatingPreset) {
+      return;
+    }
+    setIsPresetSourceModalOpen(false);
+    setPresetSourceError(null);
+    setPresetSourceIssues([]);
+  }, [savingPreset, validatingPreset]);
+
+  const handlePresetSourceFormatChange = useCallback(
+    (nextFormat: 'json' | 'yaml') => {
+      if (nextFormat === presetSourceFormat) {
+        return;
+      }
+      try {
+        const parsed = parsePresetEditorInput(presetSourceText, presetSourceFormat);
+        setPresetSourceText(nextFormat === 'yaml' ? formatYaml(parsed) : formatJson(parsed));
+        setPresetSourceFormat(nextFormat);
+        setPresetSourceError(null);
+        setPresetSourceIssues([]);
+      } catch (error) {
+        setPresetSourceError(error instanceof Error ? error.message : 'Failed to switch preset source format.');
+      }
+    },
+    [presetSourceFormat, presetSourceText]
+  );
+
   const handleLoadPresetVersion = useCallback(
     async (revisionNumber: number) => {
       if (!selectedPresetId) {
@@ -3071,68 +3160,50 @@ function StudioWorkbenchPage() {
     [selectedPresetId]
   );
 
-  const handleValidatePreset = async () => {
-    if (!presetYamlText.trim()) {
-      setError('Preset YAML is empty');
+  const handleSavePresetSource = async () => {
+    if (!selectedPresetId) {
+      return;
+    }
+    if (!presetSourceText.trim()) {
+      setPresetSourceError('Preset source is empty');
       return;
     }
     setValidatingPreset(true);
-    setError(null);
-    try {
-      const response = await validatePreset({
-        contentType: 'yaml',
-        content: presetYamlText
-      });
-      setPresetValidation(response);
-    } catch (validateError) {
-      setError(validateError instanceof Error ? validateError.message : 'Failed to validate preset');
-    } finally {
-      setValidatingPreset(false);
-    }
-  };
-
-  const handleImportPreset = async () => {
-    if (!presetYamlText.trim()) {
-      setError('Preset YAML is empty');
-      return;
-    }
     setSavingPreset(true);
+    setPresetSourceError(null);
+    setPresetSourceIssues([]);
     setError(null);
     try {
-      const response: StudioPresetImportResponse = await importPreset({
-        contentType: 'yaml',
-        content: presetYamlText,
-        conflictPolicy: presetConflictPolicy
+      const validation = await validatePreset({
+        contentType: presetSourceFormat,
+        content: presetSourceText
       });
-      await refreshBase();
-      setSelectedPresetId(response.preset.presetId);
-    } catch (importError) {
-      setError(importError instanceof Error ? importError.message : 'Failed to import preset');
-    } finally {
-      setSavingPreset(false);
-    }
-  };
-
-  const handleUpdatePreset = async () => {
-    if (!selectedPresetId || !presetYamlText.trim()) {
-      setError('Preset YAML is empty');
-      return;
-    }
-    setSavingPreset(true);
-    setError(null);
-    try {
+      setPresetValidation(validation);
+      setPresetSourceIssues(validation.issues ?? []);
+      if (!validation.ok || validation.issues.some((issue) => issue.severity === 'error')) {
+        setPresetSourceError('Validation failed. Fix the preset source and try again.');
+        return;
+      }
       await updatePreset(selectedPresetId, {
-        contentType: 'yaml',
-        content: presetYamlText,
+        contentType: presetSourceFormat,
+        content: presetSourceText,
         conflictPolicy: 'overwrite'
       });
       await refreshBase();
       const detailResponse = await fetchPresetDetail(selectedPresetId);
       setPresetDetail(detailResponse);
       setPresetYamlText(detailResponse.presetYaml ?? '');
+      setPresetSourceText(
+        presetSourceFormat === 'yaml'
+          ? detailResponse.presetYaml ?? formatYaml(detailResponse.preset)
+          : formatJson(detailResponse.preset)
+      );
+      setIsPresetSourceModalOpen(false);
+      setStatus('Preset source validated and saved.');
     } catch (updateError) {
-      setError(updateError instanceof Error ? updateError.message : 'Failed to update preset');
+      setPresetSourceError(updateError instanceof Error ? updateError.message : 'Failed to save preset source');
     } finally {
+      setValidatingPreset(false);
       setSavingPreset(false);
     }
   };
@@ -3230,19 +3301,12 @@ function StudioWorkbenchPage() {
     setAgentDialogError(null);
     try {
       const session = await createStrategyStudioAgentSession(
-        `${prompt}\n\nMode: ${mode}.`,
+        '',
         mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
         agentDialogContext
       );
-      const actionId =
-        mode === 'generate'
-          ? 'generate_strategy_intent'
-          : mode === 'modify-preset'
-            ? 'modify_preset'
-            : 'modify_workflow';
-      await triggerAgentSessionAction(session.sessionId, actionId);
-      const refreshed = await fetchAgentSession(session.sessionId);
-      setAgentSession(refreshed);
+      const updated = await appendAgentSessionMessage(session.sessionId, prompt);
+      setAgentSession(updated);
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to start agent session');
     } finally {
@@ -3277,7 +3341,7 @@ function StudioWorkbenchPage() {
       const session =
         agentSession ??
         (await createStrategyStudioAgentSession(
-          `Open agent help.\n\nMode: ${agentDialogMode}.`,
+          '',
           agentDialogMode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
           agentDialogContext
         ));
@@ -3289,6 +3353,17 @@ function StudioWorkbenchPage() {
     } finally {
       setAgentBusy(false);
     }
+  };
+
+  const handleInsertAgentCommand = (command: string) => {
+    setAgentPrompt((current) => {
+      const trimmed = current.trim();
+      if (!trimmed || trimmed.startsWith('/')) {
+        return `${command} `;
+      }
+      return `${command} ${trimmed}`;
+    });
+    window.setTimeout(() => agentPromptRef.current?.focus(), 0);
   };
 
   const handleRunAgentAction = async (actionId: string) => {
@@ -3472,9 +3547,21 @@ function StudioWorkbenchPage() {
                       </button>
                     </div>
                     <div className={styles.agentCommandList}>
-                      {AGENT_COMMAND_HINTS.map((item) => (
-                        <span key={item}>{item}</span>
-                      ))}
+                      {AGENT_COMMAND_HINTS
+                        .filter((item) => agentDialogMode !== null && item.modes.includes(agentDialogMode))
+                        .map((item) => (
+                          <button
+                            key={item.command}
+                            type="button"
+                            className={styles.agentCommandButton}
+                            onClick={() => handleInsertAgentCommand(item.command)}
+                            disabled={agentBusy}
+                            title={item.description}
+                          >
+                            <strong>{item.command}</strong>
+                            <span>{item.label}</span>
+                          </button>
+                        ))}
                     </div>
                     {agentDialogMode === 'modify-workflow' ? (
                       <div className={styles.agentScopeList}>
@@ -3485,6 +3572,7 @@ function StudioWorkbenchPage() {
                     ) : null}
                   </div>
                   <textarea
+                    ref={agentPromptRef}
                     className={styles.agentPromptInput}
                     value={agentPrompt}
                     onChange={(event) => setAgentPrompt(event.target.value)}
@@ -4317,6 +4405,65 @@ function StudioWorkbenchPage() {
       </div>
     );
 
+  const presetSourceModal =
+    !isPresetSourceModalOpen || !selectedPreset ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={closePresetSourceModal}>
+        <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Preset Source</div>
+              <h3 className={styles.sectionTitle}>Edit Preset Source</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closePresetSourceModal} disabled={savingPreset || validatingPreset}>
+              Close
+            </button>
+          </div>
+          <div className={styles.cardActions}>
+            <button
+              type="button"
+              className={presetSourceFormat === 'json' ? styles.primaryButton : styles.secondaryButton}
+              onClick={() => handlePresetSourceFormatChange('json')}
+              disabled={savingPreset || validatingPreset}
+            >
+              JSON
+            </button>
+            <button
+              type="button"
+              className={presetSourceFormat === 'yaml' ? styles.primaryButton : styles.secondaryButton}
+              onClick={() => handlePresetSourceFormatChange('yaml')}
+              disabled={savingPreset || validatingPreset}
+            >
+              YAML
+            </button>
+          </div>
+          <div className={styles.verificationWarning}>
+            Save validates the preset first. Only a valid SPEC V2 preset is written back.
+          </div>
+          <textarea
+            className={styles.configEditor}
+            value={presetSourceText}
+            onChange={(event) => setPresetSourceText(event.target.value)}
+            placeholder={presetSourceFormat === 'yaml' ? 'preset:\n  presetId: example\n...' : '{\n  "preset": {\n    "presetId": "example"\n  }\n}'}
+            spellCheck={false}
+          />
+          {presetSourceError ? <div className={styles.errorBanner}>{presetSourceError}</div> : null}
+          {presetSourceIssues.length ? (
+            <div className={styles.previewBlock}>
+              <pre>{presetSourceIssues.map((issue) => `[${issue.severity.toUpperCase()}] ${issue.path}: ${issue.message}`).join('\n')}</pre>
+            </div>
+          ) : null}
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryButton} onClick={closePresetSourceModal} disabled={savingPreset || validatingPreset}>
+              Cancel
+            </button>
+            <button type="button" className={styles.primaryButton} onClick={() => void handleSavePresetSource()} disabled={savingPreset || validatingPreset}>
+              {savingPreset || validatingPreset ? 'Saving...' : 'Save Preset'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
   const workflowSourceModal =
     !isWorkflowSourceModalOpen || !workflowDraft ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={closeWorkflowSourceModal}>
@@ -4407,7 +4554,14 @@ function StudioWorkbenchPage() {
                     <strong>Version {item.version}</strong>
                     <span>{formatTime(item.updatedAt)}</span>
                     <span>{item.syncedToPreset ? 'Synced to preset' : 'Not synced to preset'}</span>
-                    <span>{item.syncedToPresetAt ? `Synced at ${formatTime(item.syncedToPresetAt)}` : (item.isLatestVersion ? 'Latest' : 'Load into designer')}</span>
+                    <span>
+                      {item.syncedToPresetAt
+                        ? `Synced at ${formatTime(item.syncedToPresetAt)}`
+                        : item.isActiveVersion
+                          ? 'Active'
+                          : 'Activate and load'}
+                      {item.isLatestVersion && !item.isActiveVersion ? ' / Latest' : ''}
+                    </span>
                   </button>
                   {!item.syncedToPreset ? (
                     <div className={styles.workflowVersionActions}>
@@ -4418,6 +4572,7 @@ function StudioWorkbenchPage() {
                         disabled={
                           syncingPreset ||
                           !item.isLatestVersion ||
+                          !item.isActiveVersion ||
                           !pickFirstNonEmpty(
                             getWorkflowPresetId(workflowDetail?.workflow),
                             getWorkflowPresetId(workflowDraft),
@@ -4428,8 +4583,8 @@ function StudioWorkbenchPage() {
                       >
                         {syncingPreset && workflowDetail?.versionNumber === item.version ? 'Syncing...' : 'Sync To Preset'}
                       </button>
-                      {!item.isLatestVersion ? (
-                        <span className={styles.workflowVersionHint}>Only the latest version can sync directly.</span>
+                      {!item.isLatestVersion || !item.isActiveVersion ? (
+                        <span className={styles.workflowVersionHint}>Only the active latest version can sync directly.</span>
                       ) : null}
                     </div>
                   ) : null}
@@ -4542,6 +4697,10 @@ function StudioWorkbenchPage() {
           </button>
           <div className={styles.versionStatus}>
             <strong>V{workflowDetail?.versionNumber ?? '—'}</strong>
+            <span className={styles.badge}>{workflowDetail?.isActiveVersion === false ? 'loaded' : 'active'}</span>
+            {workflowDetail?.latestVersionNumber && workflowDetail.latestVersionNumber !== workflowDetail.versionNumber ? (
+              <span>Latest V{workflowDetail.latestVersionNumber}</span>
+            ) : null}
             <span className={styles.badge}>{workflowDetail?.syncedToPreset ? 'synced' : 'unsynced'}</span>
             <span>{formatTime(workflowDetail?.updatedAt)}</span>
           </div>
@@ -5613,7 +5772,7 @@ function StudioWorkbenchPage() {
         </div>
         {selectedPreset ? (
           <div className={styles.detailGrid}>
-            <div className={styles.card}>
+            <div className={clsx(styles.card, styles.fullWidthCard)}>
               <div className={styles.cardActions}>
                 <button type="button" className={styles.secondaryButton} onClick={openPresetVersionsModal}>
                   Versions
@@ -5623,20 +5782,32 @@ function StudioWorkbenchPage() {
                   <span>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</span>
                 </div>
               </div>
-              <div className={styles.dataList}>
-                <div className={styles.dataRow}><span>Preset ID</span><strong>{selectedPreset.presetId}</strong></div>
-                <div className={styles.dataRow}><span>Version</span><strong>{presetDetail?.preset.version ?? selectedPreset.version}</strong></div>
-                <div className={styles.dataRow}><span>Revision</span><strong>{presetDetail?.preset.revisionNumber ?? selectedPreset.revisionNumber}</strong></div>
-                <div className={styles.dataRow}><span>Status</span><strong>{selectedPreset.status}</strong></div>
-                <div className={styles.dataRow}><span>Installs</span><strong>{selectedPreset.installCount}</strong></div>
-                <div className={styles.dataRow}><span>Updated</span><strong>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</strong></div>
-                <div className={styles.dataRow}>
-                  <span>Risk / EE</span>
-                  <strong>{presetRuntimeCompleteness.risk ? 'risk.v2' : 'risk missing'} / {presetRuntimeCompleteness.ee ? 'ee.v2' : 'ee missing'}</strong>
+              <div className={styles.compactMetaStack}>
+                <div className={styles.compactMetaLine}>
+                  <span className={styles.compactMetaLabel}>Preset ID</span>
+                  <strong className={styles.compactMetaValue}>{selectedPreset.presetId}</strong>
+                  <span className={styles.compactMetaLabel}>Version</span>
+                  <strong className={styles.compactMetaValue}>{presetDetail?.preset.version ?? selectedPreset.version}</strong>
+                  <span className={styles.compactMetaLabel}>Revision</span>
+                  <strong className={styles.compactMetaValue}>{presetDetail?.preset.revisionNumber ?? selectedPreset.revisionNumber}</strong>
+                  <span className={styles.compactMetaLabel}>Status</span>
+                  <strong className={styles.compactMetaValue}>{selectedPreset.status}</strong>
+                  <span className={styles.compactMetaLabel}>Installs</span>
+                  <strong className={styles.compactMetaValue}>{selectedPreset.installCount}</strong>
                 </div>
-                <div className={styles.dataRow}>
-                  <span>Order / Simulation</span>
-                  <strong>{presetRuntimeCompleteness.order ? 'order set' : 'order missing'} / {presetRuntimeCompleteness.simulation ? 'simulation set' : 'simulation missing'}</strong>
+                <div className={styles.compactMetaLine}>
+                  <span className={styles.compactMetaLabel}>Updated</span>
+                  <strong className={styles.compactMetaValue}>{formatTime(presetDetail?.updatedAt ?? selectedPreset.updatedAt)}</strong>
+                  <span className={styles.compactMetaLabel}>Risk / EE</span>
+                  <strong className={styles.compactMetaValue}>{presetRuntimeCompleteness.risk ? 'risk.v2' : 'risk missing'} / {presetRuntimeCompleteness.ee ? 'ee.v2' : 'ee missing'}</strong>
+                  <span className={styles.compactMetaLabel}>Order / Simulation</span>
+                  <strong className={styles.compactMetaValue}>{presetRuntimeCompleteness.order ? 'order set' : 'order missing'} / {presetRuntimeCompleteness.simulation ? 'simulation set' : 'simulation missing'}</strong>
+                </div>
+                <div className={styles.compactMetaLine}>
+                  <span className={styles.compactMetaLabel}>Description</span>
+                  <strong className={clsx(styles.compactMetaValue, styles.compactMetaDescription)}>
+                    {presetDetail?.preset.description || selectedPreset.description || 'No preset description provided.'}
+                  </strong>
                 </div>
               </div>
               <div className={styles.cardActions}>
@@ -5656,129 +5827,53 @@ function StudioWorkbenchPage() {
                 >
                   {deletingPresetId === selectedPreset.presetId ? 'Deleting...' : 'Delete Preset'}
                 </button>
-              </div>
-            </div>
-            <div className={styles.card}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>Description</div>
-                  <h3 className={styles.sectionTitle}>What this preset generates</h3>
-                </div>
-              </div>
-              <p className={styles.cardText}>{selectedPreset.description || 'No preset description provided.'}</p>
-              <div className={styles.previewBlock}>
-                <pre>{formatJson({ source: presetDetail?.preset.source ?? selectedPreset.source, tags: selectedPreset.tags })}</pre>
-              </div>
-            </div>
-            <div className={styles.card}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>Agent</div>
-                  <h3 className={styles.sectionTitle}>V2 Agent Dialog</h3>
-                </div>
-                <span className={styles.badge}>
-                  {agentSession && agentDialogMode ? agentSession.state : 'idle'}
-                </span>
-              </div>
-              <p className={styles.cardText}>
-                Preset 和 workflow 的 agent 入口已统一为弹出对话窗。修订稿先生成完整可校验对象，再附带 diff 摘要，只有显式 apply 才会写回。
-              </p>
-              <div className={styles.cardActions}>
-                <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('generate')} disabled={agentBusy}>
-                  Generate Preset
+                <button
+                  type="button"
+                  className={styles.secondaryButton}
+                  onClick={openPresetSourceModal}
+                  disabled={savingPreset || validatingPreset || !selectedPresetId}
+                >
+                  Edit
                 </button>
                 <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('modify-preset')} disabled={agentBusy || !selectedPreset}>
-                  Modify Preset
-                </button>
-                <button type="button" className={styles.secondaryButton} onClick={() => openAgentDialog('modify-workflow')} disabled={agentBusy || !workflowDraft}>
-                  Modify Workflow
-                </button>
-              </div>
-              <div className={styles.verificationWarning}>
-                Workflow designer 示例：在弹窗里输入“增加 Trend Guardrails 节点的数据来源 1h 和 1d 的 K 线数据，确保和 5m 的趋势一致才能交易”，系统会生成 workflow 修订稿与 changed paths。
-              </div>
-            </div>
-            <div className={styles.card}>
-              <div className={styles.sectionHeader}>
-                <div>
-                  <div className={styles.sectionEyebrow}>Preset YAML</div>
-                  <h3 className={styles.sectionTitle}>Import / Update / Validate</h3>
-                </div>
-              </div>
-              <div className={styles.formGrid}>
-                <select
-                  className={styles.formInput}
-                  value={presetConflictPolicy}
-                  onChange={(event) =>
-                    setPresetConflictPolicy(event.target.value as 'reject' | 'overwrite' | 'version')
-                  }
-                >
-                  <option value="overwrite">overwrite</option>
-                  <option value="reject">reject</option>
-                  <option value="version">version</option>
-                </select>
-              </div>
-              <textarea
-                className={styles.configEditor}
-                value={presetYamlText}
-                onChange={(event) => setPresetYamlText(event.target.value)}
-                spellCheck={false}
-              />
-              <div className={styles.cardActions}>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => void handleValidatePreset()}
-                  disabled={validatingPreset}
-                >
-                  {validatingPreset ? 'Validating...' : 'Validate Preset'}
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => void handleUpdatePreset()}
-                  disabled={savingPreset || !selectedPresetId}
-                >
-                  {savingPreset ? 'Saving...' : 'Update Preset'}
-                </button>
-                <button
-                  type="button"
-                  className={styles.primaryButton}
-                  onClick={() => void handleImportPreset()}
-                  disabled={savingPreset}
-                >
-                  {savingPreset ? 'Saving...' : 'Import Preset'}
+                  Modify in Agent
                 </button>
               </div>
             </div>
-            <div className={styles.card}>
+            <div className={clsx(styles.card, styles.fullWidthCard)}>
               <div className={styles.sectionHeader}>
                 <div>
-                  <div className={styles.sectionEyebrow}>Validation</div>
-                  <h3 className={styles.sectionTitle}>Preset Diagnostics</h3>
+                  <div className={styles.sectionEyebrow}>Workflows</div>
+                  <h3 className={styles.sectionTitle}>Created From This Preset</h3>
                 </div>
-                <span className={styles.badge}>{presetValidation ? (presetValidation.ok ? 'valid' : 'issues') : 'idle'}</span>
+                <span className={styles.badge}>{relatedPresetWorkflows.length} workflow{relatedPresetWorkflows.length === 1 ? '' : 's'}</span>
               </div>
-              {presetValidation ? (
-                <>
-                  <div className={styles.timelineList}>
-                    {presetValidation.issues.map((issue, index) => (
-                      <div key={`${issue.path}-${index}`} className={styles.timelineItem}>
-                        <strong>{issue.severity}</strong>
-                        <span>{issue.path}</span>
-                        <span>{issue.message}</span>
+              {relatedPresetWorkflows.length ? (
+                <div className={styles.presetWorkflowGrid}>
+                  {relatedPresetWorkflows.map((item) => (
+                    <button
+                      key={item.workflowId}
+                      type="button"
+                      className={styles.presetWorkflowCard}
+                      onClick={() => handleOpenPresetWorkflow(item.workflowId)}
+                    >
+                      <strong>{item.name}</strong>
+                      <span>{item.description || item.category || 'general'}</span>
+                      <div className={styles.metaRow}>
+                        <span>{item.status ?? 'draft'}</span>
+                        <span>{item.publishable ? 'publishable' : 'not publishable'}</span>
+                        <span>{item.online ? 'online' : 'offline'}</span>
+                        <span>{formatTime(item.updatedAt)}</span>
                       </div>
-                    ))}
-                  </div>
-                  {!presetValidation.issues.length ? <div className={styles.empty}>No preset validation issues.</div> : null}
-                  {presetValidation.normalizedPreset ? (
-                    <div className={styles.previewBlock}>
-                      <pre>{formatJson(presetValidation.normalizedPreset)}</pre>
-                    </div>
-                  ) : null}
-                </>
+                      <div className={styles.metaRow}>
+                        <span>{item.workflowId}</span>
+                        <span>{item.sourceWorkspaceId}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
               ) : (
-                <div className={styles.empty}>Validate preset YAML to inspect normalized output.</div>
+                <div className={styles.empty}>No workflow has been created from this preset yet.</div>
               )}
             </div>
           </div>
@@ -6292,6 +6387,7 @@ function StudioWorkbenchPage() {
           />
         ) : null}
       </main>
+      {presetSourceModal}
       {workflowSourceModal}
       {workflowVersionsModal}
       {presetVersionsModal}

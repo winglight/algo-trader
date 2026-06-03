@@ -7,6 +7,7 @@ export interface StudioWorkspaceSummary {
   boundStrategyId?: string | null;
   boundStrategyName?: string | null;
   online: boolean;
+  origin?: StudioWorkflowOriginDefinition;
   updatedAt?: string | null;
 }
 
@@ -27,6 +28,7 @@ export interface StudioWorkflowSummary {
   boundStrategyId?: string | null;
   boundStrategyName?: string | null;
   online: boolean;
+  origin?: StudioWorkflowOriginDefinition;
   updatedAt?: string | null;
 }
 
@@ -141,6 +143,9 @@ export interface StudioWorkflowDetailResponse {
   versionNumber?: number | null;
   syncedToPreset?: boolean;
   syncedToPresetAt?: string | null;
+  activeVersionNumber?: number | null;
+  latestVersionNumber?: number | null;
+  isActiveVersion?: boolean;
   isLatestVersion?: boolean;
   updatedAt?: string | null;
 }
@@ -150,6 +155,7 @@ export interface StudioWorkflowVersionSummary {
   version: number;
   syncedToPreset: boolean;
   syncedToPresetAt?: string | null;
+  isActiveVersion: boolean;
   isLatestVersion: boolean;
   updatedAt?: string | null;
 }
@@ -984,6 +990,15 @@ export function fetchWorkflowVersions(
 export function fetchWorkflowVersionDetail(workflowId: string, version: number) {
   return requestJson<StudioWorkflowDetailResponse>(
     `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(String(version))}`
+  );
+}
+
+export function activateWorkflowVersion(workflowId: string, version: number) {
+  return requestJson<StudioWorkflowDetailResponse>(
+    `/strategy-studio/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(String(version))}/activate`,
+    {
+      method: 'POST'
+    }
   );
 }
 

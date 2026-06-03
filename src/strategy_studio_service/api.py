@@ -302,6 +302,21 @@ async def get_workflow_version(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
 
 
+@router.post(
+    "/strategy-studio/workflows/{workflow_id}/versions/{version}/activate",
+    response_model=StrategyStudioWorkflowDetailResponse,
+)
+async def activate_workflow_version(
+    workflow_id: str,
+    version: int,
+    request: Request,
+) -> StrategyStudioWorkflowDetailResponse:
+    try:
+        return await _get_service(request).activate_workflow_version(workflow_id, version)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow version not found") from exc
+
+
 @router.get(
     "/strategy-studio/workflows/{workflow_id}/binding",
     response_model=StrategyStudioWorkflowDetailResponse,

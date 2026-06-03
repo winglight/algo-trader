@@ -802,6 +802,7 @@ class StrategyStudioWorkflowSummary(BaseModel):
     bound_strategy_id: str | None = Field(default=None, alias="boundStrategyId")
     bound_strategy_name: str | None = Field(default=None, alias="boundStrategyName")
     online: bool = False
+    origin: StrategyStudioWorkflowOrigin = Field(default_factory=StrategyStudioWorkflowOrigin)
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
 
@@ -821,6 +822,9 @@ class StrategyStudioWorkflowDetailResponse(BaseModel):
     version_number: int | None = Field(default=None, alias="versionNumber")
     synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
     synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
+    active_version_number: int | None = Field(default=None, alias="activeVersionNumber")
+    latest_version_number: int | None = Field(default=None, alias="latestVersionNumber")
+    is_active_version: bool = Field(default=True, alias="isActiveVersion")
     is_latest_version: bool = Field(default=True, alias="isLatestVersion")
     updated_at: str | None = Field(default=None, alias="updatedAt")
 
@@ -832,6 +836,7 @@ class StrategyStudioWorkflowVersionSummary(BaseModel):
     version: int
     synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
     synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
+    is_active_version: bool = Field(default=False, alias="isActiveVersion")
     is_latest_version: bool = Field(default=False, alias="isLatestVersion")
     updated_at: str | None = Field(default=None, alias="updatedAt")
 

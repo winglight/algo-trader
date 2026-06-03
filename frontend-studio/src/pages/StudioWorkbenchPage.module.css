@@ -454,6 +454,12 @@
   line-height: 1.45;
 }
 
+.compactMetaDescription {
+  flex: 1 1 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .verificationPanel {
   padding: 16px 18px;
   border-top: 1px solid rgba(214, 225, 237, 0.96);
@@ -828,6 +834,10 @@
   gap: 16px;
 }
 
+.fullWidthCard {
+  grid-column: 1 / -1;
+}
+
 .agentDialogGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -860,6 +870,41 @@
   gap: 12px;
 }
 
+.presetWorkflowGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.presetWorkflowCard {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(208, 222, 236, 0.92);
+  background: #ffffff;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  min-width: 0;
+}
+
+.presetWorkflowCard:hover {
+  border-color: rgba(37, 99, 235, 0.42);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
+}
+
+.presetWorkflowCard strong {
+  color: #0f172a;
+}
+
+.presetWorkflowCard > span {
+  color: var(--text-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .summaryCardHeader {
   display: flex;
   justify-content: space-between;
@@ -880,6 +925,18 @@
 
 .dataRow span {
   color: var(--text-secondary);
+}
+
+.dataRowLong {
+  align-items: flex-start;
+}
+
+.dataRowLong strong {
+  max-width: min(760px, 74%);
+  text-align: right;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 
 .previewBlock {
@@ -995,13 +1052,32 @@
   gap: 6px;
 }
 
-.agentCommandList span {
+.agentCommandButton {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
   padding: 4px 7px;
   border: 1px solid rgba(203, 216, 230, 0.92);
   border-radius: 6px;
   background: #ffffff;
   color: #1f4ed8;
+  cursor: pointer;
+  font: inherit;
+  min-width: 0;
+}
+
+.agentCommandButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.agentCommandButton strong {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-weight: 700;
+}
+
+.agentCommandButton span {
+  color: var(--text-secondary);
 }
 
 .agentScopeList span {
