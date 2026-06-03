@@ -1,0 +1,304 @@
+"""Persistence for Strategy Spec runtime evaluation."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any, Mapping
+
+from src.database import BaseRepository
+
+from .runtime_evaluation_schemas import StrategySpecRuntimeEvaluationSettings
+
+_BASELINE_TABLE = "spec_runtime_backtest_baselines"
+_DAILY_TABLE = "spec_runtime_daily_performance"
+_REPORT_TABLE = "spec_runtime_performance_reports"
+_SETTINGS_TABLE = "spec_runtime_evaluation_settings"
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _load(value: Any, fallback: Any) -> Any:
+    if value in (None, "", b""):
+        return fallback
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(value)
+    except Exception:
+        return fallback
+
+
+def _ts(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.replace(tzinfo=value.tzinfo or UTC).isoformat()
+    text = str(value).strip()
+    return text or None
+
+
+class StrategySpecRuntimeEvaluationRepository(BaseRepository):
+    async def ensure_schema(self) -> None:
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_BASELINE_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                baseline_id VARCHAR(191) NOT NULL,
+                deployment_id BIGINT UNSIGNED NULL,
+                package_id VARCHAR(191) NULL,
+                version_id VARCHAR(191) NULL,
+                workflow_id VARCHAR(191) NULL,
+                backtest_run_id VARCHAR(191) NULL,
+                source_id VARCHAR(191) NULL,
+                baseline_json LONGTEXT NOT NULL,
+                imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_backtest_baselines_baseline_id UNIQUE KEY (baseline_id),
+                KEY idx_spec_runtime_backtest_baselines_deployment_id (deployment_id),
+                KEY idx_spec_runtime_backtest_baselines_package_id (package_id)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_DAILY_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                performance_id VARCHAR(191) NOT NULL,
+                deployment_id BIGINT UNSIGNED NOT NULL,
+                package_id VARCHAR(191) NULL,
+                version_id VARCHAR(191) NULL,
+                trade_date DATE NOT NULL,
+                realized_pnl DOUBLE NOT NULL DEFAULT 0,
+                unrealized_pnl DOUBLE NOT NULL DEFAULT 0,
+                total_pnl DOUBLE NOT NULL DEFAULT 0,
+                trade_count INT NOT NULL DEFAULT 0,
+                win_rate DOUBLE NULL,
+                average_win DOUBLE NULL,
+                average_loss DOUBLE NULL,
+                expectancy DOUBLE NULL,
+                profit_factor DOUBLE NULL,
+                max_drawdown DOUBLE NULL,
+                consecutive_losses INT NULL,
+                average_slippage DOUBLE NULL,
+                order_rejections INT NOT NULL DEFAULT 0,
+                kill_switch_events INT NOT NULL DEFAULT 0,
+                metrics_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_daily_performance_id UNIQUE KEY (performance_id),
+                CONSTRAINT uq_spec_runtime_daily_performance_deployment_date UNIQUE KEY (deployment_id, trade_date),
+                KEY idx_spec_runtime_daily_performance_date (trade_date)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_REPORT_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                report_id VARCHAR(191) NOT NULL,
+                deployment_id BIGINT UNSIGNED NULL,
+                package_id VARCHAR(191) NULL,
+                version_id VARCHAR(191) NULL,
+                period_type VARCHAR(32) NOT NULL,
+                period_start DATETIME NOT NULL,
+                period_end DATETIME NOT NULL,
+                recommendation VARCHAR(64) NOT NULL,
+                drift_type VARCHAR(64) NULL,
+                llm_log_id VARCHAR(191) NULL,
+                report_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_performance_reports_report_id UNIQUE KEY (report_id),
+                KEY idx_spec_runtime_performance_reports_deployment_period (deployment_id, period_type, period_start),
+                KEY idx_spec_runtime_performance_reports_package_period (package_id, period_type, period_start),
+                KEY idx_spec_runtime_performance_reports_created_at (created_at)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SETTINGS_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                settings_key VARCHAR(191) NOT NULL DEFAULT 'default',
+                settings_json LONGTEXT NOT NULL,
+                updated_by VARCHAR(191) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_evaluation_settings_key UNIQUE KEY (settings_key)
+            )
+            """
+        )
+
+    async def load_settings(self, settings_key: str = "default") -> tuple[StrategySpecRuntimeEvaluationSettings, str | None]:
+        row = await self.fetch_one(
+            f"SELECT settings_json, updated_at FROM {_SETTINGS_TABLE} WHERE settings_key = ?",
+            (settings_key,),
+        )
+        if row is None:
+            return StrategySpecRuntimeEvaluationSettings(), None
+        return StrategySpecRuntimeEvaluationSettings.model_validate(_load(row.get("settings_json"), {})), _ts(row.get("updated_at"))
+
+    async def save_settings(
+        self,
+        settings: StrategySpecRuntimeEvaluationSettings,
+        *,
+        settings_key: str = "default",
+        updated_by: str | None = None,
+    ) -> tuple[StrategySpecRuntimeEvaluationSettings, str | None]:
+        await self.execute(
+            f"""
+            INSERT INTO {_SETTINGS_TABLE} (settings_key, settings_json, updated_by)
+            VALUES (?, ?, ?)
+            ON DUPLICATE KEY UPDATE settings_json = VALUES(settings_json), updated_by = VALUES(updated_by)
+            """,
+            (settings_key, settings.model_dump_json(by_alias=True), updated_by),
+        )
+        return await self.load_settings(settings_key)
+
+    async def save_baseline(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_BASELINE_TABLE}
+            (baseline_id, deployment_id, package_id, version_id, workflow_id, backtest_run_id, source_id, baseline_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["baseline_id"],
+                payload.get("deployment_id"),
+                payload.get("package_id"),
+                payload.get("version_id"),
+                payload.get("workflow_id"),
+                payload.get("backtest_run_id"),
+                payload.get("source_id"),
+                _dump(payload.get("baseline") or {}),
+            ),
+        )
+        return await self.get_baseline(deployment_id=int(payload["deployment_id"])) or {}
+
+    async def get_baseline(self, *, deployment_id: int) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_BASELINE_TABLE}
+            WHERE deployment_id = ?
+            ORDER BY imported_at DESC, id DESC
+            LIMIT 1
+            """,
+            (deployment_id,),
+        )
+        if row is None:
+            return None
+        return self._baseline(row)
+
+    async def save_daily_performance(self, payload: Mapping[str, Any]) -> None:
+        await self.execute(
+            f"""
+            INSERT INTO {_DAILY_TABLE}
+            (performance_id, deployment_id, package_id, version_id, trade_date, realized_pnl,
+             unrealized_pnl, total_pnl, trade_count, win_rate, profit_factor, max_drawdown, metrics_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                realized_pnl = VALUES(realized_pnl),
+                unrealized_pnl = VALUES(unrealized_pnl),
+                total_pnl = VALUES(total_pnl),
+                trade_count = VALUES(trade_count),
+                win_rate = VALUES(win_rate),
+                profit_factor = VALUES(profit_factor),
+                max_drawdown = VALUES(max_drawdown),
+                metrics_json = VALUES(metrics_json)
+            """,
+            (
+                payload["performance_id"],
+                payload["deployment_id"],
+                payload.get("package_id"),
+                payload.get("version_id"),
+                payload["trade_date"],
+                payload.get("realized_pnl") or 0,
+                payload.get("unrealized_pnl") or 0,
+                payload.get("total_pnl") or 0,
+                payload.get("trade_count") or 0,
+                payload.get("win_rate"),
+                payload.get("profit_factor"),
+                payload.get("max_drawdown"),
+                _dump(payload.get("metrics") or {}),
+            ),
+        )
+
+    async def save_report(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_REPORT_TABLE}
+            (report_id, deployment_id, package_id, version_id, period_type, period_start,
+             period_end, recommendation, drift_type, llm_log_id, report_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["report_id"],
+                payload.get("deployment_id"),
+                payload.get("package_id"),
+                payload.get("version_id"),
+                payload["period_type"],
+                payload["period_start"],
+                payload["period_end"],
+                payload["recommendation"],
+                payload.get("drift_type"),
+                payload.get("llm_log_id"),
+                _dump(payload.get("report") or {}),
+            ),
+        )
+        return await self.get_report(str(payload["report_id"])) or {}
+
+    async def get_report(self, report_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(f"SELECT * FROM {_REPORT_TABLE} WHERE report_id = ?", (report_id,))
+        return self._report(row) if row else None
+
+    async def list_reports(
+        self,
+        *,
+        deployment_id: int | None = None,
+        period_type: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[dict[str, Any]], int]:
+        filters: list[str] = []
+        params: list[Any] = []
+        if deployment_id is not None:
+            filters.append("deployment_id = ?")
+            params.append(deployment_id)
+        if period_type:
+            filters.append("period_type = ?")
+            params.append(period_type)
+        where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
+        count = await self.fetch_one(f"SELECT COUNT(*) AS total FROM {_REPORT_TABLE} {where_sql}", params)
+        rows = await self.fetch_all(
+            f"SELECT * FROM {_REPORT_TABLE} {where_sql} ORDER BY created_at DESC, id DESC LIMIT ?",
+            (*params, max(1, min(limit, 200))),
+        )
+        return [self._report(row) for row in rows], int((count or {}).get("total") or 0)
+
+    def _baseline(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "baselineId": row.get("baseline_id"),
+            "deploymentId": row.get("deployment_id"),
+            "packageId": row.get("package_id"),
+            "versionId": row.get("version_id"),
+            "workflowId": row.get("workflow_id"),
+            "backtestRunId": row.get("backtest_run_id"),
+            "sourceId": row.get("source_id"),
+            "baseline": _load(row.get("baseline_json"), {}),
+            "importedAt": _ts(row.get("imported_at")),
+        }
+
+    def _report(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "reportId": row.get("report_id"),
+            "deploymentId": row.get("deployment_id"),
+            "packageId": row.get("package_id"),
+            "versionId": row.get("version_id"),
+            "periodType": row.get("period_type"),
+            "periodStart": _ts(row.get("period_start")),
+            "periodEnd": _ts(row.get("period_end")),
+            "recommendation": row.get("recommendation"),
+            "driftType": row.get("drift_type"),
+            "report": _load(row.get("report_json"), {}),
+            "createdAt": _ts(row.get("created_at")),
+        }

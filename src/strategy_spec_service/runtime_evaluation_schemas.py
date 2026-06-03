@@ -1,0 +1,121 @@
+"""Schemas for Strategy Spec runtime evaluation."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class StrategySpecRuntimeDriftThresholds(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    trade_count_deviation_warning: float = Field(default=0.4, alias="tradeCountDeviationWarning")
+    win_rate_deviation_warning: float = Field(default=0.15, alias="winRateDeviationWarning")
+    profit_factor_deviation_warning: float = Field(default=0.35, alias="profitFactorDeviationWarning")
+    slippage_deviation_warning: float = Field(default=2.0, alias="slippageDeviationWarning")
+    max_drawdown_warning_multiplier: float = Field(default=1.25, alias="maxDrawdownWarningMultiplier")
+
+
+class StrategySpecRuntimeBaselineSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    require_backtest_baseline: bool = Field(default=True, alias="requireBacktestBaseline")
+    allow_manual_baseline: bool = Field(default=True, alias="allowManualBaseline")
+
+
+class StrategySpecRuntimeEvaluationSettings(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    enabled: bool = True
+    daily_report_time: str = Field(default="17:10", alias="dailyReportTime")
+    weekly_report_day: str = Field(default="FRI", alias="weeklyReportDay")
+    monthly_report_day: str = Field(default="LAST_TRADING_DAY", alias="monthlyReportDay")
+    llm_enabled: bool = Field(default=True, alias="llmEnabled")
+    min_paper_trades_for_judgement: int = Field(default=30, alias="minPaperTradesForJudgement")
+    drift_thresholds: StrategySpecRuntimeDriftThresholds = Field(default_factory=StrategySpecRuntimeDriftThresholds, alias="driftThresholds")
+    baseline: StrategySpecRuntimeBaselineSettings = Field(default_factory=StrategySpecRuntimeBaselineSettings)
+
+
+class StrategySpecRuntimeEvaluationSettingsResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    settings: StrategySpecRuntimeEvaluationSettings
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+
+
+class StrategySpecRuntimeBaselineRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    package_id: str | None = Field(default=None, alias="packageId")
+    version_id: str | None = Field(default=None, alias="versionId")
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    backtest_run_id: str | None = Field(default=None, alias="backtestRunId")
+    source_id: str | None = Field(default=None, alias="sourceId")
+    baseline: dict[str, Any]
+
+
+class StrategySpecRuntimeBaselineResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    baseline_id: str = Field(alias="baselineId")
+    deployment_id: int | None = Field(default=None, alias="deploymentId")
+    package_id: str | None = Field(default=None, alias="packageId")
+    version_id: str | None = Field(default=None, alias="versionId")
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    backtest_run_id: str | None = Field(default=None, alias="backtestRunId")
+    source_id: str | None = Field(default=None, alias="sourceId")
+    baseline: dict[str, Any]
+    imported_at: str | None = Field(default=None, alias="importedAt")
+
+
+class StrategySpecRuntimeReportGenerateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    period_type: Literal["daily", "weekly", "monthly"] = Field(default="daily", alias="periodType")
+    deployment_id: int | None = Field(default=None, alias="deploymentId")
+    package_id: str | None = Field(default=None, alias="packageId")
+    period_start: str | None = Field(default=None, alias="periodStart")
+    period_end: str | None = Field(default=None, alias="periodEnd")
+    include_llm: bool = Field(default=True, alias="includeLlm")
+
+
+class StrategySpecRuntimeReportSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    report_id: str = Field(alias="reportId")
+    deployment_id: int | None = Field(default=None, alias="deploymentId")
+    package_id: str | None = Field(default=None, alias="packageId")
+    version_id: str | None = Field(default=None, alias="versionId")
+    period_type: str = Field(alias="periodType")
+    period_start: str = Field(alias="periodStart")
+    period_end: str = Field(alias="periodEnd")
+    recommendation: str
+    drift_type: str | None = Field(default=None, alias="driftType")
+    report: dict[str, Any]
+    created_at: str | None = Field(default=None, alias="createdAt")
+
+
+class StrategySpecRuntimeReportListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecRuntimeReportSummary]
+    total: int
+
+
+class StrategySpecRuntimeDriftResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_id: int = Field(alias="deploymentId")
+    drift_type: str = Field(alias="driftType")
+    summary: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class StrategySpecRuntimeRecommendationResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_id: int = Field(alias="deploymentId")
+    recommendation: str
+    summary: str
+    report: StrategySpecRuntimeReportSummary | None = None
