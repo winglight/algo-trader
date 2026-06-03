@@ -355,6 +355,48 @@ def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_backtest_rejects_secondary_timeframe_that_does_not_cover_primary_window() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    request = _request(datetime(2024, 6, 1, tzinfo=UTC))
+    request.end_time = datetime(2026, 6, 2, tzinfo=UTC)
+    request.timeframes = ["5m", "1h", "1d"]
+    primary_bars = [
+        {"timestamp": datetime(2024, 6, 2, 22, 0, tzinfo=UTC), "close": 100.0},
+        {"timestamp": datetime(2026, 6, 2, 3, 55, tzinfo=UTC), "close": 110.0},
+    ]
+    hourly_bars = [
+        {"timestamp": datetime(2025, 1, 14, 6, 0, tzinfo=UTC), "close": 100.0},
+        {"timestamp": datetime(2026, 6, 2, 3, 0, tzinfo=UTC), "close": 110.0},
+    ]
+    daily_bars = [
+        {"timestamp": datetime(2024, 6, 3, 4, 0, tzinfo=UTC), "close": 100.0},
+        {"timestamp": datetime(2026, 6, 1, 4, 0, tzinfo=UTC), "close": 110.0},
+    ]
+    bars_by_timeframe = {"5m": primary_bars, "1h": hourly_bars, "1d": daily_bars}
+
+    async def fake_load_bars(
+        _request: StudioBacktestRunCreateRequest,
+        *,
+        symbol: str | None = None,
+        timeframe: str | None = None,
+    ) -> list[dict[str, object]]:
+        return list(bars_by_timeframe[str(timeframe)])
+
+    runner._load_bars = fake_load_bars  # type: ignore[method-assign]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="mnq_5m_bars", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="mnq_1h_bars", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "1h"}),
+            SimpleNamespace(node_id="mnq_1d_bars", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "1d"}),
+        ],
+        execution_profile=SimpleNamespace(subscription_targets=[]),
+    )
+
+    with pytest.raises(ValueError, match="Incomplete historical bars for MNQ 1h"):
+        await runner._load_market_data(workflow, request)
+
+
 def test_buy_the_dip_fast_signal_path_respects_short_only_filter() -> None:
     runner = object.__new__(StudioBacktestRunner)
     bars = _dip_bars()

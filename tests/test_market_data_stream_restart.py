@@ -169,6 +169,28 @@ async def test_service_restart_respects_persistent_cooldown(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_unconfirmed_legacy_service_restart_state_does_not_block_recovery(
+    tmp_path,
+) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    service._recovery_state_path = tmp_path / "recovery.json"
+    service._recovery_state_path.write_text(
+        json.dumps(
+            {
+                "last_service_restart_requested_at": "2026-06-02T23:55:38.286066+00:00",
+                "last_service_restart_reason": "stream_restart_exhausted",
+                "service_restart_pending_escalation": True,
+                "last_ib_restart_requested_at": None,
+                "last_ib_restart_reason": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert await service._has_recent_service_restart_attempt() is False
+
+
+@pytest.mark.asyncio
 async def test_stop_bar_stream_force_detaches_stuck_task() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = _SubscriptionHandle(
@@ -1142,6 +1164,7 @@ async def test_request_service_restart_uses_backend_restart_url_and_persists_att
     assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
     assert payload["last_service_restart_requested_at"]
     assert payload["service_restart_pending_escalation"] is True
+    assert payload["service_restart_confirmed"] is True
 
 
 @pytest.mark.asyncio
@@ -1176,7 +1199,7 @@ async def test_ib_health_alert_escalates_to_ib_restart_after_recent_service_rest
 
 
 @pytest.mark.asyncio
-async def test_request_service_restart_timeout_still_persists_pending_escalation(
+async def test_request_service_restart_timeout_does_not_persist_pending_escalation(
     monkeypatch,
     tmp_path,
 ) -> None:
@@ -1206,10 +1229,8 @@ async def test_request_service_restart_timeout_still_persists_pending_escalation
     )
 
     assert restarted is False
-    payload = json.loads(service._recovery_state_path.read_text(encoding="utf-8"))
-    assert payload["last_service_restart_reason"] == "stream_restart_exhausted"
-    assert payload["service_restart_pending_escalation"] is True
-    assert await service._has_recent_service_restart_attempt() is True
+    assert not service._recovery_state_path.exists()
+    assert await service._has_recent_service_restart_attempt() is False
 
 
 @pytest.mark.asyncio
