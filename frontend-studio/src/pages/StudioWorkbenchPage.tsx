@@ -806,6 +806,60 @@ const updateRuntimeRuleParams = (
   };
 };
 
+const EE_RULE_CATALOG: Record<'risk' | 'profit' | 'state', Array<{ ruleId: string; label: string; type: string; defaultParams: Record<string, unknown> }>> = {
+  risk: [
+    { ruleId: 'hard_stop.fixed_points', label: 'Hard stop points', type: 'hardStop', defaultParams: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market' } },
+    { ruleId: 'hard_stop.atr_multiple', label: 'Hard stop ATR', type: 'hardStop', defaultParams: { mode: 'atr_multiple', value: 2, atrPeriod: 14, unit: 'atr', orderType: 'stop_market' } },
+    { ruleId: 'time_stop.not_profitable', label: 'Time stop', type: 'timeStop', defaultParams: { maxHoldingBars: 8, onlyWhenNotProfitable: true, action: 'exit_position' } },
+    { ruleId: 'max_unrealized_loss.points', label: 'Max unrealized loss', type: 'maxUnrealizedLoss', defaultParams: { value: 30, unit: 'points', action: 'exit_position' } },
+    { ruleId: 'stale_data.freeze_or_exit', label: 'Stale data exit', type: 'staleDataExit', defaultParams: { maxDataAgeSeconds: 10, action: 'freeze_or_exit' } }
+  ],
+  profit: [
+    { ruleId: 'take_profit.rr', label: 'Take profit RR', type: 'takeProfit', defaultParams: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit' } },
+    { ruleId: 'break_even.after_rr', label: 'Break-even', type: 'breakEven', defaultParams: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true } },
+    { ruleId: 'trailing_stop.atr', label: 'Trailing ATR', type: 'trailingStop', defaultParams: { activateAtRR: 1.5, atrMultiple: 2, monotonic: true } },
+    { ruleId: 'profit_giveback.percent', label: 'Profit giveback', type: 'profitGiveback', defaultParams: { maxGivebackPercent: 45, action: 'exit_position' } }
+  ],
+  state: [
+    { ruleId: 'reverse_signal.reduce_then_close', label: 'Reverse signal', type: 'reverseSignal', defaultParams: { policy: 'reduce_then_close' } },
+    { ruleId: 'emergency_exit.engine_or_order_error', label: 'Emergency exit', type: 'emergencyExit', defaultParams: { action: 'exit_position' } }
+  ]
+};
+
+const setEeRuleEnabled = (
+  spec: Record<string, unknown>,
+  layer: 'risk' | 'profit' | 'state',
+  ruleConfig: { ruleId: string; type: string; defaultParams: Record<string, unknown> },
+  enabled: boolean
+): Record<string, unknown> => {
+  const strategySpec = asRecord(spec.strategyEESpec);
+  const layers = asRecord(strategySpec.layers);
+  const currentRules = asArray(layers[layer]);
+  const existing = currentRules.find((rule) => rule.ruleId === ruleConfig.ruleId);
+  const nextRules = existing
+    ? currentRules.map((rule) => (rule.ruleId === ruleConfig.ruleId ? { ...rule, enabled } : rule))
+    : [
+        ...currentRules,
+        {
+          ruleId: ruleConfig.ruleId,
+          layer,
+          type: ruleConfig.type,
+          enabled,
+          params: ruleConfig.defaultParams
+        }
+      ];
+  return {
+    ...spec,
+    strategyEESpec: {
+      ...strategySpec,
+      layers: {
+        ...layers,
+        [layer]: nextRules
+      }
+    }
+  };
+};
+
 const parseSpecEditorInput = (value: string, format: 'json' | 'yaml'): Record<string, unknown> => {
   const parsed = format === 'yaml' ? loadYaml(value) : JSON.parse(value);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -819,6 +873,108 @@ const countRuntimeRules = (spec: Record<string, unknown>, group: string): number
 const findRiskRuleParams = (spec: Record<string, unknown>, group: string, type: string): Record<string, unknown> => {
   const rule = asArray(asRecord(spec.rules)[group]).find((item) => item.type === type || String(item.ruleId ?? '').startsWith(type));
   return asRecord(rule?.params);
+};
+
+const normalizeRiskRuleId = (ruleId: string): string => ruleId.replace(/\.(default|legacy)$/i, '');
+
+const riskRuleGroupFor = (ruleId: string): 'preEntry' | 'order' | 'position' | 'account' => {
+  const normalized = normalizeRiskRuleId(ruleId);
+  if (
+    [
+      'max_order_quantity',
+      'max_notional',
+      'max_risk_per_trade',
+      'slippage_guard',
+      'stale_quote_reject',
+      'limit_price_band',
+      'duplicate_order_guard',
+      'cooldown_after_order'
+    ].includes(normalized)
+  ) {
+    return 'order';
+  }
+  if (
+    [
+      'max_open_positions',
+      'max_symbol_position',
+      'max_strategy_exposure',
+      'max_unrealized_loss',
+      'max_position_age',
+      'reduce_on_risk_score'
+    ].includes(normalized)
+  ) {
+    return 'position';
+  }
+  if (['daily_max_loss', 'max_drawdown', 'max_margin_usage', 'global_halt', 'loss_streak_days'].includes(normalized)) {
+    return 'account';
+  }
+  return 'preEntry';
+};
+
+const defaultRiskRuleParams = (ruleId: string): Record<string, unknown> => {
+  switch (normalizeRiskRuleId(ruleId)) {
+    case 'daily_trade_limit':
+      return { maxTradesPerDay: 5 };
+    case 'max_order_quantity':
+      return { maxQuantity: 1 };
+    case 'max_open_positions':
+      return { maxOpenPositions: 1 };
+    case 'daily_max_loss':
+      return { maxDailyLoss: 500 };
+    case 'market_data_freshness_gate':
+    case 'stale_quote_reject':
+      return { maxAgeSeconds: 10 };
+    case 'max_risk_per_trade':
+      return { maxRiskPerTrade: 100 };
+    case 'max_unrealized_loss':
+      return { maxUnrealizedLoss: 300, unit: 'currency' };
+    case 'max_position_age':
+      return { maxHoldingMinutes: 240 };
+    case 'cooldown_after_order':
+      return { cooldownSeconds: 60 };
+    default:
+      return {};
+  }
+};
+
+const findRiskRule = (spec: Record<string, unknown>, ruleId: string): Record<string, unknown> | null => {
+  const normalized = normalizeRiskRuleId(ruleId);
+  const rules = asRecord(spec.rules);
+  for (const group of ['preEntry', 'order', 'position', 'account']) {
+    const match = asArray(rules[group]).find((rule) => normalizeRiskRuleId(String(rule.ruleId ?? rule.type ?? '')) === normalized || rule.type === normalized);
+    if (match) {
+      return match;
+    }
+  }
+  return null;
+};
+
+const setRiskRuleEnabled = (spec: Record<string, unknown>, ruleId: string, enabled: boolean): Record<string, unknown> => {
+  const normalized = normalizeRiskRuleId(ruleId);
+  const group = riskRuleGroupFor(normalized);
+  const rules = asRecord(spec.rules);
+  const currentGroupRules = asArray(rules[group]);
+  const existing = currentGroupRules.find((rule) => normalizeRiskRuleId(String(rule.ruleId ?? rule.type ?? '')) === normalized || rule.type === normalized);
+  const nextGroupRules = existing
+    ? currentGroupRules.map((rule) =>
+        rule === existing ? { ...rule, enabled } : rule
+      )
+    : [
+        ...currentGroupRules,
+        {
+          ruleId: `${normalized}.default`,
+          type: normalized,
+          enabled,
+          params: defaultRiskRuleParams(normalized)
+        }
+      ];
+  return {
+    ...spec,
+    rules: {
+      ...rules,
+      [group]: nextGroupRules
+    }
+  };
 };
 
 const formatRuleValue = (value: unknown, suffix = ''): string => {
@@ -840,6 +996,7 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
   return [
     `Schema: ${summarizeValue(spec.schemaVersion)}`,
     `Mode: ${summarizeValue(spec.mode)}`,
+    `Template: ${summarizeValue(spec.riskSpecId)}`,
     `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity)}`,
     `Max open positions: ${formatRuleValue(openPositionParams.maxOpenPositions)}`,
     `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay)}`,
@@ -882,6 +1039,7 @@ const summarizeOrderSpec = (spec: Record<string, unknown>): string[] => {
   const riskGuards = asRecord(spec.riskGuards);
   return [
     `Spec id: ${summarizeValue(spec.id)}`,
+    `Template: ${summarizeValue(spec.id)}`,
     `Entry mode: ${summarizeValue(entry.mode)}`,
     `Exit mode: ${summarizeValue(exit.mode)}`,
     `Max slippage ticks: ${formatRuleValue(riskGuards.maxSlippageTicks)}`,
@@ -894,6 +1052,7 @@ const summarizeSimulationSpec = (spec: Record<string, unknown>, templateCount: n
   const firstProfile = asRecord(profiles[0]);
   return [
     `Enabled: ${summarizeValue(spec.enabled ?? false)}`,
+    `Template: ${summarizeValue(spec.templateId)}`,
     `Default profile: ${summarizeValue(spec.defaultProfileId)}`,
     `Profile name: ${summarizeValue(firstProfile.name)}`,
     `Simulation type: ${summarizeValue(firstProfile.simulationType)}`,
@@ -3024,7 +3183,7 @@ function StudioWorkbenchPage() {
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
-      await refreshBase();
+      await refreshBase(response.workflow.workflowId);
       return true;
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Failed to save workflow');
@@ -4206,16 +4365,21 @@ function StudioWorkbenchPage() {
                 </TemplateInfoWrap>
               </div>
               {riskTemplates.length ? (
-                <div className={styles.nodePillRow}>
+                <div className={styles.ruleToggleGrid}>
                   {riskTemplates.slice(0, 10).map((template) => (
                     <TemplateInfoWrap
                       key={String(template.ruleId)}
                       label={String(template.ruleId)}
                       detail={getRiskTemplateDetail(String(template.ruleId))}
                     >
-                      <span className={clsx(styles.badge, styles.templateInfoBadge)} tabIndex={0}>
-                        {String(template.ruleId)}
-                      </span>
+                      <label className={styles.ruleToggleCard}>
+                        <input
+                          type="checkbox"
+                          checked={findRiskRule(specEditorDraft, String(template.ruleId))?.enabled !== false && findRiskRule(specEditorDraft, String(template.ruleId)) !== null}
+                          onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, String(template.ruleId), event.target.checked))}
+                        />
+                        <span>{String(template.ruleId)}</span>
+                      </label>
                     </TemplateInfoWrap>
                   ))}
                 </div>
@@ -4380,12 +4544,63 @@ function StudioWorkbenchPage() {
                   <div key={layer} className={styles.summaryCard}>
                     <div className={styles.summaryCardHeader}>
                       <strong>{layer.toUpperCase()} Layer</strong>
-                      <span className={styles.badge}>{asArray(asRecord(asRecord(specEditorDraft.strategyEESpec).layers)[layer]).length}</span>
+                      <span className={styles.badge}>{asArray(asRecord(asRecord(specEditorDraft.strategyEESpec).layers)[layer]).filter((rule) => rule.enabled !== false).length}</span>
                     </div>
-                    <div className={styles.configBlockList}>
-                      {asArray(asRecord(asRecord(specEditorDraft.strategyEESpec).layers)[layer]).map((rule) => (
-                        <span key={String(rule.ruleId)}>{String(rule.ruleId)} / {rule.enabled === false ? 'disabled' : 'enabled'}</span>
-                      ))}
+                    <div className={styles.ruleEditorList}>
+                      {EE_RULE_CATALOG[layer].map((ruleConfig) => {
+                        const rule = findRuntimeRule(specEditorDraft, layer, ruleConfig.ruleId);
+                        const enabled = rule !== null && rule.enabled !== false;
+                        const params = { ...ruleConfig.defaultParams, ...asRecord(rule?.params) };
+                        return (
+                          <div key={ruleConfig.ruleId} className={styles.ruleEditorCard}>
+                            <TemplateInfoWrap label={ruleConfig.label} detail={getEeTemplateDetail(ruleConfig.ruleId)}>
+                              <label className={styles.ruleEditorToggle}>
+                                <input
+                                  type="checkbox"
+                                  checked={enabled}
+                                  onChange={(event) => setSpecEditorDraft((current) => setEeRuleEnabled(current, layer, ruleConfig, event.target.checked))}
+                                />
+                                <span>{ruleConfig.label}</span>
+                              </label>
+                            </TemplateInfoWrap>
+                            {enabled ? (
+                              <div className={styles.ruleParamGrid}>
+                                {Object.entries(params).map(([paramKey, paramValue]) => {
+                                  if (typeof paramValue === 'boolean') {
+                                    return (
+                                      <label key={paramKey} className={styles.ruleParamToggle}>
+                                        <input
+                                          type="checkbox"
+                                          checked={Boolean(paramValue)}
+                                          onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, { [paramKey]: event.target.checked }))}
+                                        />
+                                        <span>{humanizeTemplateKey(paramKey)}</span>
+                                      </label>
+                                    );
+                                  }
+                                  return (
+                                    <label key={paramKey} className={styles.ruleParamField}>
+                                      <span>{humanizeTemplateKey(paramKey)}</span>
+                                      <input
+                                        className={styles.formInput}
+                                        type={typeof paramValue === 'number' ? 'number' : 'text'}
+                                        value={String(paramValue ?? '')}
+                                        onChange={(event) =>
+                                          setSpecEditorDraft((current) =>
+                                            updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, {
+                                              [paramKey]: typeof paramValue === 'number' ? Number(event.target.value || 0) : event.target.value
+                                            })
+                                          )
+                                        }
+                                      />
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
@@ -4740,9 +4955,6 @@ function StudioWorkbenchPage() {
             />
             {specEditorRawError ? <div className={styles.errorBanner}>{specEditorRawError}</div> : null}
           </div>
-          <div className={styles.previewBlock}>
-            <pre>{formatJson(specEditorDraft)}</pre>
-          </div>
           <div className={styles.cardActions}>
             <button type="button" className={styles.secondaryButton} onClick={closeSpecEditor}>
               Cancel
@@ -5079,17 +5291,19 @@ function StudioWorkbenchPage() {
       <div className={styles.configStrip}>
         {runtimeConfigCards.map((item) => (
           <div key={item.kind} className={styles.configBlockCard}>
-            <div className={styles.sectionEyebrow}>{item.eyebrow}</div>
-            <h4 className={styles.configBlockTitle}>{item.title}</h4>
+            <div className={styles.configBlockHeader}>
+              <div>
+                <div className={styles.sectionEyebrow}>{item.eyebrow}</div>
+                <h4 className={styles.configBlockTitle}>{item.title}</h4>
+              </div>
+              <button type="button" className={styles.compactEditButton} onClick={() => openSpecEditor(item.kind)}>
+                Edit
+              </button>
+            </div>
             <div className={styles.configBlockList}>
               {item.summary.map((line) => (
                 <span key={line}>{line}</span>
               ))}
-            </div>
-            <div className={styles.cardActions}>
-              <button type="button" className={styles.secondaryButton} onClick={() => openSpecEditor(item.kind)}>
-                Edit
-              </button>
             </div>
           </div>
         ))}

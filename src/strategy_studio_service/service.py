@@ -186,9 +186,21 @@ def _coerce_int(value: Any, *, default: int) -> int:
 
 def _workflow_version_payload(workflow: StrategyStudioWorkflowDefinition) -> dict[str, Any]:
     return {
+        "executionProfile": workflow.execution_profile.model_dump(by_alias=True, mode="json"),
+        "outputContract": workflow.output_contract.model_dump(by_alias=True, mode="json"),
+        "workflowConfig": workflow.workflow_config.model_dump(by_alias=True, mode="json"),
+        "universeSpec": workflow.universe_spec.model_dump(by_alias=True, mode="json"),
+        "dataSubscriptionSpec": workflow.data_subscription_spec.model_dump(by_alias=True, mode="json"),
+        "runtimeSpecs": workflow.runtime_specs.model_dump(by_alias=True, mode="json"),
+        "simulationSpec": workflow.simulation_spec,
+        "metricsSpec": workflow.metrics_spec,
+        "tradePlan": workflow.trade_plan,
+        "runtimeBindings": workflow.runtime_bindings,
         "nodes": [node.model_dump(by_alias=True, mode="json") for node in workflow.nodes],
         "edges": [edge.model_dump(by_alias=True, mode="json") for edge in workflow.edges],
         "outputNodeId": workflow.output_node_id,
+        "layout": workflow.layout,
+        "uiLayout": workflow.ui_layout,
         "settings": workflow.settings,
     }
 

@@ -407,3 +407,63 @@ Backtest evaluation 输出约定：
 仍未完成：
 
 1. 当前环境 Playwright Chromium 二进制未安装，未执行浏览器截图级验证。
+
+## 10. 2026-06-04 Workbench Runtime/Config 布局与结构化编辑修复
+
+用户反馈四张配置卡片和 Edit 弹窗仍不够像成熟产品：卡片太松散、Edit 按钮过大、Source 重复、EE layer 纵向堆叠、规则 tag 不能直接设置。
+
+本次完成：
+
+1. 四张配置卡片改为紧凑布局：
+   - 配置摘要字段使用多列换行布局。
+   - Edit 按钮移动到卡片右上角，并缩小为标题栏匹配的小按钮。
+   - 摘要中补充 template/spec id 信息，便于确认当前是否来自模板。
+2. Edit 弹窗删除重复 source：
+   - 保留 Raw SPEC / Source Sync 编辑区。
+   - 删除底部只读 `formatJson(specEditorDraft)` 预览块，避免出现两个 source 区域。
+3. EE layer 面板改为三列横向排列：
+   - Risk / Profit / State 三个 layer 水平排列。
+   - 每个 layer 内显示可编辑规则卡，而不是只显示计数和只读文本。
+4. 规则 tag 改为结构化设置入口：
+   - Risk 后端 rule tag 改为可勾选规则开关。
+   - EE 规则改为每条规则一个 enable checkbox。
+   - EE 规则启用后自动展示该规则的参数输入框；数字、布尔、字符串参数分别使用合适控件。
+   - 规则参数更新通过结构化 state 写回，不需要用户直接编辑 source 文本。
+
+验证：
+
+1. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
+2. `docker restart algo-trader-frontend-studio`
+3. `GET http://127.0.0.1:5174` 返回前端 HTML。
+
+仍未完成：
+
+1. 由于当前环境 Playwright Chromium 二进制未安装，未执行浏览器截图级验证。
+2. Risk/Order/Simulation 已覆盖当前显式字段和规则开关；若后续 schema 增加更多深层嵌套参数，需要继续扩展结构化表单。
+
+## 11. 2026-06-04 Workflow Designer 保存后定位与版本记录修复
+
+用户反馈 Workflow Designer 修改配置后点击 `Save Workflow` 会刷新并跳到 workflow 列表第一个 workflow，且策略 `TrendTracker 2.1 Pro` 保存前后版本号仍为 V3，没有创建新版本。
+
+修复：
+
+1. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 中 `handleSaveWorkflow` 保存成功后调用 `refreshBase(response.workflow.workflowId)`，刷新列表时明确保留当前 workflow，不再回退到列表第一项。
+2. `src/strategy_studio_service/service.py` 中 `_workflow_version_payload` 扩展版本变更判定范围：
+   - 纳入 `executionProfile`、`workflowConfig`、`universeSpec`、`dataSubscriptionSpec`。
+   - 纳入 `runtimeSpecs`，覆盖 Risk / EE / Order 配置变更。
+   - 纳入 `simulationSpec`、`metricsSpec`、`tradePlan`、`runtimeBindings`、`layout`、`uiLayout`。
+   - 保留原有 nodes / edges / outputNodeId / settings 判定。
+3. `tests/common/test_strategy_studio_phase2.py` 新增 `test_workflow_runtime_config_change_records_new_version`，覆盖修改 `runtimeSpecs.riskSpec` 后服务层会传递 `record_version=True`，并返回递增后的 active version。
+
+验证：
+
+1. `npm run build`（`frontend-studio`）通过。
+2. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/common/test_strategy_studio_phase2.py::test_workflow_runtime_config_change_records_new_version` 通过。
+3. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/common/test_strategy_studio_phase2.py` 通过，7 个测试全部通过。
+4. 已重启 `algo-trader-strategy-studio` 与 `algo-trader-frontend-studio`。
+5. 真实 MariaDB 检查：`wf-179d25a865 / TrendTracker 2.1 Pro` 当前仍为 V3，版本表包含 V3/V2/V1；本次修复未擅自写入该策略配置，需用户下一次在页面保存实际变更后验证递增到 V4。
+
+仍未完成：
+
+1. 尚未执行浏览器点击级验证；当前环境缺少 Playwright Chromium 二进制。
+2. 需要在真实页面用 `TrendTracker 2.1 Pro` 再做一次保存确认版本从 V3 递增到 V4。
