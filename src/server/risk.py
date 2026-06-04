@@ -280,6 +280,9 @@ class OrderEvaluationRequest(BaseModel):
     quantity: float
     current_position: float | None = None
     account_equity: float | None = None
+    entry_price: float | None = Field(default=None, alias="entryPrice")
+    stop_price: float | None = Field(default=None, alias="stopPrice")
+    atr: float | None = None
     workflow_id: str | None = Field(default=None, alias="workflowId")
     strategy_id: str | None = Field(default=None, alias="strategyId")
     spec_hash: str | None = Field(default=None, alias="specHash")

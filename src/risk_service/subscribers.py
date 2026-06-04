@@ -37,6 +37,7 @@ class RiskDataMonitor:
         self._state = state_store
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown = asyncio.Event()
+        self._missing_live_price_warnings: dict[str, tuple[datetime, str | None]] = {}
 
     async def start(self) -> None:
         if self._tasks:
@@ -258,7 +259,9 @@ class RiskDataMonitor:
     async def _evaluate_position(
         self, position: PositionState, price: PriceState | None
     ) -> None:
-        if self._service.is_position_snapshot_stale(position):
+        market_price = self._resolve_market_price(price)
+        price_diagnostics = self._describe_price_diagnostics(price)
+        if self._service.is_position_snapshot_stale(position) and market_price is None:
             LOGGER.warning(
                 "Skipping risk evaluation for %s; position snapshot is stale",
                 position.symbol,
@@ -274,8 +277,6 @@ class RiskDataMonitor:
                 },
             )
             return
-        market_price = self._resolve_market_price(price)
-        price_diagnostics = self._describe_price_diagnostics(price)
         if market_price is None:
             market_open, next_open = self._market_open_for_position(position)
             if not market_open:
@@ -293,23 +294,25 @@ class RiskDataMonitor:
                     },
                 )
                 return
-            LOGGER.warning(
-                "Risk evaluation has no live market-data price | symbol=%s avg_cost=%s quantity=%s market_data_price=%s market_data_timestamp=%s market_data_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
-                position.symbol,
-                position.avg_cost,
-                position.quantity,
-                price_diagnostics["ticker_price"],
-                price_diagnostics["ticker_timestamp"],
-                price_diagnostics["ticker_is_fresh"],
-                price_diagnostics["account_price"],
-                price_diagnostics["account_timestamp"],
-                price_diagnostics["account_is_fresh"],
-                price_diagnostics["fallback_price"],
-                price.local_symbol if price is not None else None,
-                position.local_symbol,
-                price.contract_id if price is not None else None,
-                position.contract_id,
-            )
+            if self._should_log_missing_live_price(position, price):
+                LOGGER.warning(
+                    "Risk evaluation has no live market-data price | symbol=%s avg_cost=%s quantity=%s market_data_price=%s market_data_timestamp=%s market_data_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
+                    position.symbol,
+                    position.avg_cost,
+                    position.quantity,
+                    price_diagnostics["ticker_price"],
+                    price_diagnostics["ticker_timestamp"],
+                    price_diagnostics["ticker_is_fresh"],
+                    price_diagnostics["account_price"],
+                    price_diagnostics["account_timestamp"],
+                    price_diagnostics["account_is_fresh"],
+                    price_diagnostics["fallback_price"],
+                    price.local_symbol if price is not None else None,
+                    position.local_symbol,
+                    price.contract_id if price is not None else None,
+                    position.contract_id,
+                )
+            return
         elif LOGGER.isEnabledFor(logging.DEBUG):
             LOGGER.debug(
                 "Risk price diagnostics | symbol=%s market_price=%s ticker_price=%s ticker_timestamp=%s ticker_is_fresh=%s account_price=%s account_timestamp=%s account_is_fresh=%s fallback_price=%s price_local_symbol=%s position_local_symbol=%s price_contract_id=%s position_contract_id=%s",
@@ -489,6 +492,33 @@ class RiskDataMonitor:
             "account_is_fresh": account_is_fresh,
             "fallback_price": fallback_price,
         }
+
+    def _should_log_missing_live_price(
+        self,
+        position: PositionState,
+        price: PriceState | None,
+    ) -> bool:
+        now = datetime.now(timezone.utc)
+        price_timestamp = price.timestamp.isoformat() if price and price.timestamp else None
+        key = "|".join(
+            (
+                position.symbol,
+                position.local_symbol or "",
+                str(position.contract_id or ""),
+            )
+        )
+        last = self._missing_live_price_warnings.get(key)
+        if last is None:
+            self._missing_live_price_warnings[key] = (now, price_timestamp)
+            return True
+        last_logged_at, last_price_timestamp = last
+        should_log = (
+            price_timestamp != last_price_timestamp
+            or (now - last_logged_at).total_seconds() >= 60.0
+        )
+        if should_log:
+            self._missing_live_price_warnings[key] = (now, price_timestamp)
+        return should_log
 
     async def wait_stopped(self) -> None:
         await self._shutdown.wait()

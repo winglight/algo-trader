@@ -621,7 +621,85 @@ class AccountDataService:
         if symbol is None:
             return None
         text = str(symbol).strip()
-        return text or None
+        return text.upper() or None
+
+    @staticmethod
+    def _normalise_local_symbol(value: object) -> str | None:
+        if value is None:
+            return None
+        text = str(value).strip()
+        if not text:
+            return None
+        return "".join(text.split()).upper()
+
+    @staticmethod
+    def _coerce_contract_id(value: object) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    def _price_cache_key(
+        self,
+        symbol: str | None,
+        *,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
+    ) -> str | None:
+        if contract_id is not None:
+            return f"conid:{int(contract_id)}"
+        normalized_local = self._normalise_local_symbol(local_symbol)
+        if normalized_local:
+            return f"local:{normalized_local}"
+        symbol_key = self._normalise_symbol(symbol)
+        if symbol_key is None:
+            return None
+        return f"symbol:{symbol_key}"
+
+    def _price_cache_keys_for_snapshot(self, snapshot: PositionSnapshot) -> tuple[str, ...]:
+        keys: list[str] = []
+        exact_key = self._price_cache_key(
+            snapshot.symbol,
+            contract_id=snapshot.contract_id,
+            local_symbol=snapshot.local_symbol,
+        )
+        if exact_key is not None:
+            keys.append(exact_key)
+        if snapshot.contract_id is None and not snapshot.local_symbol:
+            symbol_key = self._price_cache_key(snapshot.symbol)
+            if symbol_key is not None and symbol_key not in keys:
+                keys.append(symbol_key)
+        return tuple(keys)
+
+    def _price_payload_matches_position(
+        self,
+        payload: Mapping[str, Any],
+        snapshot: PositionSnapshot,
+    ) -> bool:
+        payload_contract_id = self._coerce_contract_id(
+            payload.get("contract_id")
+            or payload.get("contractId")
+            or payload.get("con_id")
+            or payload.get("conId")
+        )
+        if payload_contract_id is not None and snapshot.contract_id is not None:
+            return int(payload_contract_id) == int(snapshot.contract_id)
+        payload_local_symbol = self._normalise_local_symbol(
+            payload.get("local_symbol")
+            or payload.get("localSymbol")
+            or payload.get("ib_local_symbol")
+            or payload.get("ibLocalSymbol")
+        )
+        snapshot_local_symbol = self._normalise_local_symbol(snapshot.local_symbol)
+        if payload_local_symbol and snapshot_local_symbol:
+            return payload_local_symbol == snapshot_local_symbol
+        if snapshot.contract_id is not None or snapshot_local_symbol:
+            return False
+        payload_symbol = self._normalise_symbol(_coerce_str(payload.get("symbol")) or None)
+        snapshot_symbol = self._normalise_symbol(snapshot.symbol)
+        return bool(payload_symbol and snapshot_symbol and payload_symbol == snapshot_symbol)
 
     @staticmethod
     def _position_snapshot_identity(
@@ -1027,15 +1105,15 @@ class AccountDataService:
         )
         async with self._price_state_lock:
             for snapshot in position_list:
-                symbol_key = self._normalise_symbol(snapshot.symbol)
-                if symbol_key is not None:
-                    price = self._latest_prices.get(symbol_key)
+                for price_key in self._price_cache_keys_for_snapshot(snapshot):
+                    price = self._latest_prices.get(price_key)
                     if price is not None:
                         snapshot.market_price = price
                         snapshot.mark_price = price
                         snapshot.market_price_updated_at = (
-                            self._latest_price_wallclock_updated_at.get(symbol_key)
+                            self._latest_price_wallclock_updated_at.get(price_key)
                         )
+                        break
                 self._update_position_metrics(snapshot, timestamp=update_timestamp)
         position_snapshots = tuple(position_list)
         await self._sync_price_state(position_snapshots)
@@ -2002,8 +2080,11 @@ class AccountDataService:
     async def _apply_price_update(
         self, symbol: str, payload: Mapping[str, Any]
     ) -> None:
+        symbol_key = self._normalise_symbol(symbol)
+        if symbol_key is None:
+            return
         async with self._price_state_lock:
-            snapshots = self._positions_by_symbol.get(symbol)
+            snapshots = self._positions_by_symbol.get(symbol_key)
             sec_type = None
             if snapshots:
                 sec_type = next(
@@ -2013,22 +2094,41 @@ class AccountDataService:
         price = self._extract_tick_price(symbol, sec_type, payload)
         if price is None:
             return
+        price_key = self._price_cache_key(
+            symbol_key,
+            contract_id=self._coerce_contract_id(
+                payload.get("contract_id")
+                or payload.get("contractId")
+                or payload.get("con_id")
+                or payload.get("conId")
+            ),
+            local_symbol=self._normalise_local_symbol(
+                payload.get("local_symbol")
+                or payload.get("localSymbol")
+                or payload.get("ib_local_symbol")
+                or payload.get("ibLocalSymbol")
+            ),
+        )
+        if price_key is None:
+            return
         async with self._price_state_lock:
-            self._latest_prices[symbol] = price
-            self._latest_price_updated_at[symbol] = time.monotonic()
+            self._latest_prices[price_key] = price
+            self._latest_price_updated_at[price_key] = time.monotonic()
             price_updated_at = (
                 _coerce_datetime(
-                    payload.get("timestamp")
-                    or payload.get("observed_at")
+                    payload.get("observed_at")
                     or payload.get("updated_at")
+                    or payload.get("timestamp")
                 )
                 or _now()
             )
-            self._latest_price_wallclock_updated_at[symbol] = price_updated_at
-            snapshots = self._positions_by_symbol.get(symbol)
+            self._latest_price_wallclock_updated_at[price_key] = price_updated_at
+            snapshots = self._positions_by_symbol.get(symbol_key)
             if not snapshots:
                 return
             for snapshot in snapshots:
+                if not self._price_payload_matches_position(payload, snapshot):
+                    continue
                 snapshot.market_price = price
                 snapshot.mark_price = price
                 snapshot.market_price_updated_at = price_updated_at

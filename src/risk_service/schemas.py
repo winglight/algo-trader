@@ -416,6 +416,9 @@ class OrderEvaluationPayload(BaseModel):
     quantity: float
     current_position: float | None = None
     account_equity: float | None = None
+    entry_price: float | None = Field(default=None, alias="entryPrice")
+    stop_price: float | None = Field(default=None, alias="stopPrice")
+    atr: float | None = None
     adx: float | None = None
     atr_ratio: float | None = None
     bullish_fractal_count: int | None = None

@@ -93,7 +93,7 @@ class RiskServiceSettings:
     exit_order_guard_seconds: float = 30.0
     exit_order_guard_stale_seconds: float = 300.0
     alert_dedup_seconds: float = 180.0
-    price_ticker_stale_seconds: float | None = 3.0
+    price_ticker_stale_seconds: float | None = 30.0
     price_account_stale_seconds: float | None = 15.0
     position_snapshot_stale_seconds: float | None = 120.0
     price_normalization_rules: Mapping[str, float] = field(

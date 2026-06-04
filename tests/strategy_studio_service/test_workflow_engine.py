@@ -1695,6 +1695,97 @@ def test_runtime_signal_extraction_does_not_fallback_to_historical_signals() -> 
     assert _extract_runtime_signal_rows(output) == []
 
 
+def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trendtracker-realtime",
+        name="TrendTracker Realtime",
+        executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
+    )
+    context = type(
+        "Context",
+        (),
+        {
+            "workflow": workflow,
+            "variables": {
+                "runtimeMode": "realtime",
+                "symbol": "MNQ",
+                "__runtimeSignalState__": {"signals": []},
+            },
+        },
+    )()
+    node = StrategyStudioWorkflowNode(
+        nodeId="decision",
+        type="decision.signal_rule_engine",
+        title="Decision",
+        config={
+            "strategyType": "trendtracker_2_pro",
+            "signalPolicy": {"minStars": 4, "reEntryEnabled": False},
+            "signalSpacing": {
+                "cooldownBars": 24,
+                "minBarsBetweenSignals": 8,
+                "maxSignalsPerDay": 3,
+            },
+        },
+    )
+
+    decision = engine._evaluate_trendtracker_rule(
+        node=node,
+        bars=_build_bars(300),
+        latest={},
+        context=context,  # type: ignore[arg-type]
+    )
+
+    assert decision["action"] == "BUY"
+    assert decision["reason"] == "trendtracker_buy_qualified"
+    assert decision["trace"]["runtimeSignalState"]["signalsToday"] == 0
+
+
+def test_trendtracker_backtest_keeps_historical_spacing_scan() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trendtracker-backtest",
+        name="TrendTracker Backtest",
+        executionProfile={"mode": "backtest", "symbol": "MNQ", "timeframe": "5m"},
+    )
+    context = type(
+        "Context",
+        (),
+        {
+            "workflow": workflow,
+            "variables": {
+                "runtimeMode": "backtest",
+                "symbol": "MNQ",
+                "__runtimeSignalState__": {"signals": []},
+            },
+        },
+    )()
+    node = StrategyStudioWorkflowNode(
+        nodeId="decision",
+        type="decision.signal_rule_engine",
+        title="Decision",
+        config={
+            "strategyType": "trendtracker_2_pro",
+            "signalPolicy": {"minStars": 4, "reEntryEnabled": False},
+            "signalSpacing": {
+                "cooldownBars": 24,
+                "minBarsBetweenSignals": 8,
+                "maxSignalsPerDay": 3,
+            },
+        },
+    )
+
+    decision = engine._evaluate_trendtracker_rule(
+        node=node,
+        bars=_build_bars(300),
+        latest={},
+        context=context,  # type: ignore[arg-type]
+    )
+
+    assert decision["action"] == "HOLD"
+    assert decision["trace"]["reasons"] == ["same_side_reentry_disabled"]
+
+
 @pytest.mark.asyncio
 async def test_second_phase_nodes_can_run_news_sentiment_workflow(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
