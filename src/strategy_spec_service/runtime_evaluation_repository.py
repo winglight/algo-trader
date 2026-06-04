@@ -299,6 +299,7 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
             "periodEnd": _ts(row.get("period_end")),
             "recommendation": row.get("recommendation"),
             "driftType": row.get("drift_type"),
+            "llmLogId": row.get("llm_log_id"),
             "report": _load(row.get("report_json"), {}),
             "createdAt": _ts(row.get("created_at")),
         }

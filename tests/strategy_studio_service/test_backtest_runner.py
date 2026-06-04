@@ -739,15 +739,31 @@ def _compare_summary(run_id: str, strategy_name: str) -> StudioBacktestReportSum
         workflow={"workflowId": f"wf_{run_id}", "name": strategy_name},
         window={"startTime": "2026-01-01T00:00:00Z", "endTime": "2026-01-02T00:00:00Z"},
         universe={"symbols": ["MNQ"], "timeframe": "5m"},
-        execution={"totalReturn": 0.12, "totalPnl": 1200.0, "maxDrawdown": -300.0},
+        execution={
+            "initialCash": 100000.0,
+            "endingEquity": 101200.0,
+            "totalReturn": 0.012,
+            "annualizedReturn": 0.12,
+            "calmarRatio": 2.4,
+            "sharpeRatio": 1.1,
+            "sortinoRatio": 1.5,
+            "totalPnl": 1200.0,
+            "commission": 75.0,
+            "commissionToPnlRatio": 0.0625,
+            "maxDrawdown": 5000.0,
+            "maxDrawdownPct": 0.05,
+        },
         orders={},
         trades={
             "winRate": 0.55,
             "profitFactor": 1.8,
+            "tradesPerYear": 8030.5,
+            "expectancyPerTrade": 54.5,
             "total": 22,
             "avgHoldingSeconds": 1800.0,
             "largestWin": 320.0,
             "largestLoss": -180.0,
+            "largestLossPct": -0.0018,
         },
         exitEngine={"variantId": "fixed", "triggerCounts": {"takeProfit": 12}},
         request={},
@@ -769,6 +785,10 @@ def test_compare_uses_report_summary_without_loading_full_report() -> None:
 
     assert [item.run_id for item in response.items] == ["sbt_compare_a", "sbt_compare_b"]
     assert response.best_run_id == "sbt_compare_a"
+    assert response.items[0].calmar_ratio == pytest.approx(2.4)
+    assert response.items[0].sharpe_ratio == pytest.approx(1.1)
+    assert response.items[0].sortino_ratio == pytest.approx(1.5)
+    assert response.items[0].commission_to_pnl_ratio == pytest.approx(0.0625)
 
 
 def test_compare_rejects_non_completed_runs() -> None:
@@ -781,3 +801,26 @@ def test_compare_rejects_non_completed_runs() -> None:
             runner,
             StudioBacktestCompareRequest(runIds=["sbt_completed", "sbt_running"]),
         )
+
+
+def test_risk_adjusted_metrics_from_daily_returns() -> None:
+    daily_returns = [0.01, -0.02, 0.015, 0.005, -0.01]
+
+    sharpe_ratio, sortino_ratio = StudioBacktestRunner._risk_adjusted_metrics_from_daily_returns(daily_returns)
+
+    assert sharpe_ratio == pytest.approx(0.0, abs=1e-4)
+    assert sortino_ratio == pytest.approx(0.0, abs=1e-4)
+
+
+def test_daily_returns_from_equity_curve_compacts_end_of_day_equity() -> None:
+    initial_cash = 100000.0
+    equity_curve = [
+        {"time": "2026-01-01T10:00:00+00:00", "value": 100500.0},
+        {"time": "2026-01-01T15:59:00+00:00", "value": 101000.0},
+        {"time": "2026-01-02T15:59:00+00:00", "value": 100000.0},
+        {"time": "2026-01-03T15:59:00+00:00", "value": 102000.0},
+    ]
+
+    daily_returns = StudioBacktestRunner._daily_returns_from_equity_curve(equity_curve, initial_cash=initial_cash)
+
+    assert daily_returns == pytest.approx([0.01, -0.0099009901, 0.02])

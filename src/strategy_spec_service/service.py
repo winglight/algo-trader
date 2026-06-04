@@ -3289,6 +3289,9 @@ class StrategySpecService:
             if request.runtime_override is not None
             else self._normalize_runtime_override(current.get("runtime_override"))
         )
+        if version_id != int(current["version_id"]) and "riskEeOverlay" in runtime_override:
+            runtime_override = dict(runtime_override)
+            runtime_override.pop("riskEeOverlay", None)
         bundle = await self._get_version_bundle_or_raise(version_id)
         subscription_bindings = self._build_subscription_bindings(
             bundle,

@@ -322,11 +322,10 @@ def _list_available_log_modules(logging_config) -> list[str]:
     return sorted({name for name in discovered.keys() if name and str(name).strip()})
 
 
-@router.get("/info", summary="Return application metadata")
-async def system_info(request: Request) -> dict:
-    settings = request.app.state.settings
-    discovery_snapshot = getattr(request.app.state, "service_discovery_snapshot", None)
-    started_at = getattr(request.app.state, "started_at", None)
+async def build_system_info_payload(app, request_id: str | None = None) -> dict[str, object]:
+    settings = app.state.settings
+    discovery_snapshot = getattr(app.state, "service_discovery_snapshot", None)
+    started_at = getattr(app.state, "started_at", None)
     if not isinstance(started_at, datetime):
         started_at = datetime.now(timezone.utc)
     display_version = settings.version
@@ -336,7 +335,6 @@ async def system_info(request: Request) -> dict:
         image_tag = await _fetch_container_image_tag()
         if image_tag:
             display_version = image_tag
-
     return {
         "name": settings.app_name,
         "version": settings.version,
@@ -345,10 +343,18 @@ async def system_info(request: Request) -> dict:
         "docs_url": settings.docs_url,
         "redoc_url": settings.redoc_url,
         "openapi_url": settings.openapi_url,
-        "request_id": getattr(request.state, "request_id", None),
+        "request_id": request_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service_discovery": discovery_snapshot,
     }
+
+
+@router.get("/info", summary="Return application metadata")
+async def system_info(request: Request) -> dict:
+    return await build_system_info_payload(
+        request.app,
+        request_id=getattr(request.state, "request_id", None),
+    )
 
 
 @router.get("/services", summary="List downstream services and their documentation status")

@@ -513,15 +513,20 @@ export interface StudioBacktestCompareEntry {
   symbols: string[];
   timeframe: string;
   eeVariantId?: string | null;
-  totalReturn: number;
+  annualizedReturn: number;
+  calmarRatio: number;
+  sharpeRatio: number;
+  sortinoRatio: number;
   totalPnl: number;
-  maxDrawdown: number;
+  commissionToPnlRatio: number;
+  maxDrawdownPct: number;
   winRate: number;
   profitFactor: number;
-  totalTrades: number;
+  tradesPerYear: number;
+  expectancyPerTrade: number;
   avgHoldingSeconds: number;
   largestWin: number;
-  largestLoss: number;
+  largestLossPct: number;
   eeTriggerCounts: Record<string, number>;
 }
 

@@ -105,6 +105,60 @@ class _SpecService:
         )
 
 
+class _PerformanceResult:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        return dict(self._payload)
+
+
+class _ExecutionDriftSpecService:
+    async def get_deployment_performance(self, deployment_id: int, **_: Any) -> _PerformanceResult:
+        assert deployment_id == 424243
+        return _PerformanceResult(
+            {
+                "scope": "deployment",
+                "packageId": 9001,
+                "versionId": 9002,
+                "deploymentId": deployment_id,
+                "packageKey": "phase5-integration-package",
+                "packageName": "Phase 5 Integration Package",
+                "versionLabel": "v1",
+                "deploymentStatus": "running",
+                "realizedPnl": -25,
+                "unrealizedPnl": 0,
+                "commission": 1.5,
+                "netPnl": -26.5,
+                "tradeCount": 45,
+                "filledOrderCount": 45,
+                "winRate": 0.55,
+                "profitFactor": 1.2,
+                "maxDrawdown": 22.0,
+                "openPositionGroupCount": 0,
+                "closedPositionGroupCount": 20,
+                "byDay": [],
+                "recentOrders": [],
+                "positionGroups": [],
+                "rangeStart": "2026-06-01T00:00:00Z",
+                "rangeEnd": "2026-06-08T00:00:00Z",
+                "ordersPage": 1,
+                "ordersPageSize": 50,
+                "ordersTotal": 45,
+                "updatedAt": "2026-06-08T00:00:00Z",
+                "metrics": {
+                    "averageSlippage": 4.5,
+                    "orderRejections": 2,
+                },
+            }
+        )
+
+
+class _FailingLlm:
+    async def run(self, **_: Any) -> Any:
+        return type("Result", (), {"ok": False, "log_id": "phase5-llm-log", "error": "LLM request failed", "json_payload": None})()
+
+
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_phase4_runtime_evaluation_uses_real_mariadb_and_redis() -> None:
@@ -165,7 +219,7 @@ async def test_phase4_runtime_evaluation_uses_real_mariadb_and_redis() -> None:
         )
         assert report.deployment_id == deployment_id
         assert report.period_type == "daily"
-        assert report.recommendation == "continue_observation"
+        assert report.recommendation == "keep"
         assert report.drift_type == "random_variation"
         assert report.report["llmStatus"] == "not_requested"
 
@@ -181,6 +235,97 @@ async def test_phase4_runtime_evaluation_uses_real_mariadb_and_redis() -> None:
         assert int(daily_row["trade_count"]) == 42
         assert float(daily_row["total_pnl"]) == 127.0
         assert float(daily_row["profit_factor"]) == 1.8
+    finally:
+        await redis_manager.close()
+        await engine.dispose()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_phase5_runtime_reports_drift_and_llm_status_use_real_mariadb_and_redis() -> None:
+    env = _env()
+    redis_manager = RedisClientManager(_redis_settings_from_url(env["REDIS_URL"]))
+    engine = create_async_engine(DatabaseSettings.from_env(env=env))
+    repository = StrategySpecRuntimeEvaluationRepository(engine.session_factory())
+    deployment_id = 424243
+    try:
+        redis_client = await redis_manager.init_pool()
+        registry = await redis_client.hget("services:registry", "strategy-spec")
+        assert registry is not None
+
+        await repository.ensure_schema()
+        await repository.execute("DELETE FROM spec_runtime_performance_reports WHERE deployment_id = ?", (deployment_id,))
+        await repository.execute("DELETE FROM spec_runtime_daily_performance WHERE deployment_id = ?", (deployment_id,))
+        await repository.execute("DELETE FROM spec_runtime_backtest_baselines WHERE deployment_id = ?", (deployment_id,))
+        await repository.execute("DELETE FROM spec_runtime_evaluation_settings WHERE settings_key = ?", ("default",))
+
+        service = StrategySpecRuntimeEvaluationService(
+            repository,
+            spec_service=_ExecutionDriftSpecService(),  # type: ignore[arg-type]
+            llm_service=_FailingLlm(),  # type: ignore[arg-type]
+        )
+        await service.save_settings(
+            StrategySpecRuntimeEvaluationSettings(minPaperTradesForJudgement=10),
+            updated_by="phase5-integration",
+        )
+        await service.save_baseline(
+            deployment_id,
+            StrategySpecRuntimeBaselineRequest(
+                packageId="9001",
+                versionId="9002",
+                workflowId="phase5-workflow",
+                backtestRunId="phase5-backtest-run",
+                baseline={
+                    "tradeCount": 44,
+                    "winRate": 0.56,
+                    "profitFactor": 1.3,
+                    "maxDrawdown": 20,
+                    "assumedSlippage": 0.5,
+                    "netPnl": 80,
+                },
+            ),
+        )
+
+        weekly = await service.generate_report(
+            StrategySpecRuntimeReportGenerateRequest(
+                deploymentId=deployment_id,
+                periodType="weekly",
+                includeLlm=True,
+                periodStart="2026-06-01T00:00:00Z",
+                periodEnd="2026-06-08T00:00:00Z",
+            )
+        )
+        assert weekly.period_type == "weekly"
+        assert weekly.drift_type == "execution_drift"
+        assert weekly.recommendation == "pause"
+        assert weekly.llm_log_id == "phase5-llm-log"
+        assert weekly.report["llmStatus"] == "llm_request_failed"
+        assert weekly.report["manualActionSuggestions"]
+
+        monthly = await service.generate_report(
+            StrategySpecRuntimeReportGenerateRequest(
+                deploymentId=deployment_id,
+                periodType="monthly",
+                includeLlm=False,
+                periodStart="2026-06-01T00:00:00Z",
+                periodEnd="2026-07-01T00:00:00Z",
+            )
+        )
+        assert monthly.period_type == "monthly"
+        assert monthly.drift_type == "execution_drift"
+
+        drift = await service.get_drift(deployment_id)
+        assert drift.drift_type == "execution_drift"
+        assert drift.details["orderRejections"] == 2
+
+        recommendation, summary, latest = await service.get_recommendation(deployment_id)
+        assert recommendation == "pause"
+        assert "recommendation=pause" in summary
+        assert latest is not None
+
+        reports, total = await service.list_reports(deployment_id=deployment_id)
+        assert total >= 2
+        assert {item.period_type for item in reports} >= {"weekly", "monthly"}
     finally:
         await redis_manager.close()
         await engine.dispose()

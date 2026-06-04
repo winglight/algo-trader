@@ -35,17 +35,34 @@ type CompareSortKey =
   | 'strategyName'
   | 'symbols'
   | 'eeVariantId'
-  | 'totalReturn'
+  | 'annualizedReturn'
+  | 'calmarRatio'
+  | 'sharpeRatio'
+  | 'sortinoRatio'
   | 'totalPnl'
-  | 'maxDrawdown'
+  | 'commissionToPnlRatio'
+  | 'maxDrawdownPct'
   | 'winRate'
   | 'profitFactor'
-  | 'totalTrades'
+  | 'tradesPerYear'
+  | 'expectancyPerTrade'
   | 'avgHoldingSeconds'
-  | 'largestLoss';
+  | 'largestLossPct';
 type CompareNumericKey = Extract<
   CompareSortKey,
-  'totalReturn' | 'totalPnl' | 'maxDrawdown' | 'winRate' | 'profitFactor' | 'totalTrades' | 'avgHoldingSeconds' | 'largestLoss'
+  | 'annualizedReturn'
+  | 'calmarRatio'
+  | 'sharpeRatio'
+  | 'sortinoRatio'
+  | 'totalPnl'
+  | 'commissionToPnlRatio'
+  | 'maxDrawdownPct'
+  | 'winRate'
+  | 'profitFactor'
+  | 'tradesPerYear'
+  | 'expectancyPerTrade'
+  | 'avgHoldingSeconds'
+  | 'largestLossPct'
 >;
 type CompareColumn = {
   key: CompareSortKey;
@@ -60,16 +77,36 @@ const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'strategyName', label: 'Workflow' },
   { key: 'symbols', label: 'Symbol' },
   { key: 'eeVariantId', label: 'EE' },
-  { key: 'totalReturn', label: 'Return', numeric: true },
+  { key: 'annualizedReturn', label: 'Annual Return', numeric: true },
+  { key: 'calmarRatio', label: 'Calmar', numeric: true },
+  { key: 'sharpeRatio', label: 'Sharpe', numeric: true },
+  { key: 'sortinoRatio', label: 'Sortino', numeric: true },
   { key: 'totalPnl', label: 'PnL', numeric: true },
-  { key: 'maxDrawdown', label: 'Max DD', numeric: true },
+  { key: 'commissionToPnlRatio', label: 'Commission / PnL', numeric: true },
+  { key: 'maxDrawdownPct', label: 'Max DD %', numeric: true },
   { key: 'winRate', label: 'Win Rate', numeric: true },
   { key: 'profitFactor', label: 'Profit Factor', numeric: true },
-  { key: 'totalTrades', label: 'Trades', numeric: true },
+  { key: 'tradesPerYear', label: 'Trades / Year', numeric: true },
+  { key: 'expectancyPerTrade', label: 'Expectancy', numeric: true },
   { key: 'avgHoldingSeconds', label: 'Avg Hold', numeric: true },
-  { key: 'largestLoss', label: 'Largest Loss', numeric: true }
+  { key: 'largestLossPct', label: 'Largest Loss %', numeric: true }
 ];
 const COMPARE_NUMERIC_KEYS = COMPARE_COLUMNS.filter((column): column is CompareColumn & { key: CompareNumericKey } => Boolean(column.numeric)).map((column) => column.key);
+const COMPARE_BETTER_DIRECTION: Partial<Record<CompareNumericKey, 'higher' | 'lower' | 'neutral'>> = {
+  annualizedReturn: 'higher',
+  calmarRatio: 'higher',
+  sharpeRatio: 'higher',
+  sortinoRatio: 'higher',
+  totalPnl: 'higher',
+  commissionToPnlRatio: 'lower',
+  maxDrawdownPct: 'lower',
+  winRate: 'higher',
+  profitFactor: 'higher',
+  tradesPerYear: 'neutral',
+  expectancyPerTrade: 'higher',
+  avgHoldingSeconds: 'neutral',
+  largestLossPct: 'higher'
+};
 
 type BacktestStreamPayload = {
   run?: StudioBacktestRunSummary;
@@ -197,6 +234,184 @@ const formatReportWindowRange = (
   const start = report.window.startTime ?? run?.startTime;
   const end = report.window.endTime ?? run?.endTime;
   return `${formatLocalDateTime(String(start ?? ''))} - ${formatLocalDateTime(String(end ?? ''))}`;
+};
+
+interface BacktestReportDerivedMetrics {
+  annualizedReturn: number;
+  calmarRatio: number;
+  sharpeRatio: number;
+  sortinoRatio: number;
+  commissionToPnlRatio: number;
+  maxDrawdownPct: number;
+  tradesPerYear: number;
+  expectancyPerTrade: number;
+  largestLossPct: number;
+}
+
+type CompareEntryLike = Partial<StudioBacktestCompareEntry> & Record<string, unknown>;
+
+const finiteOrNull = (value: unknown): number | null => {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+const reportDurationDays = (report: StudioBacktestReportSummary): number => {
+  const start = Date.parse(String(report.window.startTime ?? ''));
+  const end = Date.parse(String(report.window.endTime ?? ''));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+  return (end - start) / 86400000;
+};
+
+const annualizedReturnFromReport = (report: StudioBacktestReportSummary): number => {
+  const explicit = Number(report.execution.annualizedReturn);
+  if (Number.isFinite(explicit)) return explicit;
+  const initialCash = asNumber(report.execution.initialCash);
+  const endingEquity = asNumber(report.execution.endingEquity);
+  const totalReturn = asNumber(report.execution.totalReturn);
+  const durationDays = reportDurationDays(report);
+  if (initialCash <= 0 || endingEquity <= 0 || durationDays < 1) return totalReturn;
+  return (endingEquity / initialCash) ** (365.25 / durationDays) - 1;
+};
+
+const dailyReturnsFromCurves = (
+  curves: StudioBacktestReport['curves'] | null | undefined,
+  initialCash: number
+): number[] => {
+  if (!curves || initialCash <= 0) return [];
+  const rows = Array.isArray(curves.equity) ? curves.equity : [];
+  const dailyEquity = new Map<string, number>();
+  rows.forEach((row) => {
+    const time = String(row.time ?? row.timestamp ?? '');
+    const day = time.slice(0, 10);
+    const value = Number(row.value);
+    if (day && Number.isFinite(value)) dailyEquity.set(day, value);
+  });
+  let priorEquity = initialCash;
+  const returns: number[] = [];
+  Array.from(dailyEquity.keys()).sort().forEach((day) => {
+    const equity = dailyEquity.get(day);
+    if (equity == null || priorEquity <= 0) return;
+    returns.push((equity - priorEquity) / priorEquity);
+    priorEquity = equity;
+  });
+  return returns;
+};
+
+const riskAdjustedMetricsFromReturns = (dailyReturns: number[]): Pick<BacktestReportDerivedMetrics, 'sharpeRatio' | 'sortinoRatio'> => {
+  if (dailyReturns.length < 2) return { sharpeRatio: 0, sortinoRatio: 0 };
+  const mean = dailyReturns.reduce((sum, value) => sum + value, 0) / dailyReturns.length;
+  const variance = dailyReturns.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (dailyReturns.length - 1);
+  const stdDev = Math.sqrt(Math.max(variance, 0));
+  const sharpeRatio = stdDev > 1e-12 ? (mean / stdDev) * Math.sqrt(252) : 0;
+  const downside = dailyReturns.filter((value) => value < 0);
+  if (downside.length < 2) return { sharpeRatio, sortinoRatio: 0 };
+  const downsideMean = downside.reduce((sum, value) => sum + value, 0) / downside.length;
+  const downsideVariance = downside.reduce((sum, value) => sum + (value - downsideMean) ** 2, 0) / (downside.length - 1);
+  const downsideDev = Math.sqrt(Math.max(downsideVariance, 0));
+  return {
+    sharpeRatio,
+    sortinoRatio: downsideDev > 1e-12 ? (mean / downsideDev) * Math.sqrt(252) : 0
+  };
+};
+
+const deriveReportMetrics = (
+  report: StudioBacktestReportSummary,
+  curves?: StudioBacktestReport['curves'] | null
+): BacktestReportDerivedMetrics => {
+  const initialCash = asNumber(report.execution.initialCash);
+  const durationDays = reportDurationDays(report);
+  const totalTrades = asNumber(report.trades.total);
+  const annualizedReturn = annualizedReturnFromReport(report);
+  const maxDrawdownPct = Number.isFinite(Number(report.execution.maxDrawdownPct))
+    ? asNumber(report.execution.maxDrawdownPct)
+    : initialCash > 0
+      ? asNumber(report.execution.maxDrawdown) / initialCash
+      : 0;
+  const tradesPerYear = Number.isFinite(Number(report.trades.tradesPerYear))
+    ? asNumber(report.trades.tradesPerYear)
+    : durationDays > 0
+      ? totalTrades * 365.25 / durationDays
+      : 0;
+  const expectancyPerTrade = Number.isFinite(Number(report.trades.expectancyPerTrade))
+    ? asNumber(report.trades.expectancyPerTrade)
+    : totalTrades > 0
+      ? asNumber(report.execution.totalPnl) / totalTrades
+      : 0;
+  const commissionToPnlRatio = Number.isFinite(Number(report.execution.commissionToPnlRatio))
+    ? asNumber(report.execution.commissionToPnlRatio)
+    : Math.abs(asNumber(report.execution.totalPnl)) > 1e-9
+      ? asNumber(report.execution.commission) / Math.abs(asNumber(report.execution.totalPnl))
+      : 0;
+  const explicitSharpe = finiteOrNull(report.execution.sharpeRatio);
+  const explicitSortino = finiteOrNull(report.execution.sortinoRatio);
+  const dailyReturns = curves ? dailyReturnsFromCurves(curves, initialCash) : [];
+  const riskAdjusted = riskAdjustedMetricsFromReturns(dailyReturns);
+  const sharpeRatio = explicitSharpe ?? riskAdjusted.sharpeRatio;
+  const sortinoRatio = explicitSortino ?? riskAdjusted.sortinoRatio;
+  const calmarRatio = Number.isFinite(Number(report.execution.calmarRatio))
+    ? asNumber(report.execution.calmarRatio)
+    : maxDrawdownPct > 1e-9
+      ? annualizedReturn / maxDrawdownPct
+      : 0;
+  const largestLossPct = Number.isFinite(Number(report.trades.largestLossPct))
+    ? asNumber(report.trades.largestLossPct)
+    : initialCash > 0
+      ? asNumber(report.trades.largestLoss) / initialCash
+      : 0;
+  return {
+    annualizedReturn,
+    calmarRatio,
+    sharpeRatio,
+    sortinoRatio,
+    commissionToPnlRatio,
+    maxDrawdownPct,
+    tradesPerYear,
+    expectancyPerTrade,
+    largestLossPct
+  };
+};
+
+const normalizeCompareEntry = (
+  item: CompareEntryLike,
+  report?: StudioBacktestReportSummary | null,
+  curves?: StudioBacktestReport['curves'] | null
+): StudioBacktestCompareEntry => {
+  const workflow = asRecord(report?.workflow);
+  const universe = asRecord(report?.universe);
+  const execution = asRecord(report?.execution);
+  const trades = asRecord(report?.trades);
+  const exitEngine = asRecord(report?.exitEngine);
+  const derived = report ? deriveReportMetrics(report, curves) : null;
+  const triggerCounts = asRecord(item.eeTriggerCounts ?? exitEngine.triggerCounts);
+  return {
+    runId: String(item.runId ?? report?.runId ?? ''),
+    workflowId: String(item.workflowId ?? workflow.workflowId ?? ''),
+    strategyName: String(item.strategyName ?? workflow.name ?? ''),
+    symbols: Array.isArray(item.symbols)
+      ? item.symbols.map(String)
+      : Array.isArray(universe.symbols)
+        ? universe.symbols.map(String)
+        : [],
+    timeframe: String(item.timeframe ?? universe.timeframe ?? ''),
+    eeVariantId: item.eeVariantId == null ? String(exitEngine.variantId ?? '') || null : String(item.eeVariantId),
+    annualizedReturn: finiteOrNull(item.annualizedReturn) ?? derived?.annualizedReturn ?? 0,
+    calmarRatio: finiteOrNull(item.calmarRatio) ?? derived?.calmarRatio ?? 0,
+    sharpeRatio: finiteOrNull(item.sharpeRatio) ?? derived?.sharpeRatio ?? 0,
+    sortinoRatio: finiteOrNull(item.sortinoRatio) ?? derived?.sortinoRatio ?? 0,
+    totalPnl: finiteOrNull(item.totalPnl) ?? asNumber(execution.totalPnl),
+    commissionToPnlRatio: finiteOrNull(item.commissionToPnlRatio) ?? derived?.commissionToPnlRatio ?? 0,
+    maxDrawdownPct: finiteOrNull(item.maxDrawdownPct) ?? derived?.maxDrawdownPct ?? 0,
+    winRate: finiteOrNull(item.winRate) ?? asNumber(trades.winRate),
+    profitFactor: finiteOrNull(item.profitFactor) ?? asNumber(trades.profitFactor),
+    tradesPerYear: finiteOrNull(item.tradesPerYear) ?? derived?.tradesPerYear ?? 0,
+    expectancyPerTrade: finiteOrNull(item.expectancyPerTrade) ?? derived?.expectancyPerTrade ?? 0,
+    avgHoldingSeconds: finiteOrNull(item.avgHoldingSeconds) ?? asNumber(trades.avgHoldingSeconds),
+    largestWin: finiteOrNull(item.largestWin) ?? asNumber(trades.largestWin),
+    largestLossPct: finiteOrNull(item.largestLossPct) ?? derived?.largestLossPct ?? 0,
+    eeTriggerCounts: Object.fromEntries(
+      Object.entries(triggerCounts).map(([key, value]) => [key, asNumber(value)])
+    )
+  };
 };
 
 const zonedDateTimeToUtcIso = (dateText: string, timeText: string, timeZone: string): string => {
@@ -1312,6 +1527,10 @@ export default function StudioBacktestsPage({
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
+  const derivedReportMetrics = useMemo(
+    () => (report ? deriveReportMetrics(report, curves) : null),
+    [curves, report]
+  );
   const trades = detailTrades;
   const sortedTrades = useMemo(() => {
     const withIndex = trades.map((trade, index) => ({ trade, index }));
@@ -1378,9 +1597,16 @@ export default function StudioBacktestsPage({
   const compareValueClass = (item: StudioBacktestCompareEntry, key: CompareNumericKey) => {
     const extremes = compareExtremes.get(key);
     if (!extremes) return undefined;
+    const direction = COMPARE_BETTER_DIRECTION[key] ?? 'higher';
+    if (direction === 'neutral') return undefined;
     const value = compareNumericValue(item, key);
-    if (value === extremes.max) return styles.positive;
-    if (value === extremes.min) return styles.negative;
+    if (direction === 'higher') {
+      if (value === extremes.max) return styles.positive;
+      if (value === extremes.min) return styles.negative;
+      return undefined;
+    }
+    if (value === extremes.min) return styles.positive;
+    if (value === extremes.max) return styles.negative;
     return undefined;
   };
 
@@ -1502,8 +1728,22 @@ export default function StudioBacktestsPage({
     }
     const ids = selectedRuns.map((run) => run.runId);
     const response = await compareBacktests(ids);
+    const rawItems = response.items as CompareEntryLike[];
+    const compareInputs = await Promise.all(
+      ids.map(async (runId) => ({
+        runId,
+        report: await fetchBacktestReportSummary(runId).catch(() => null),
+        curves: await fetchBacktestCurves(runId).then((payload) => payload.curves).catch(() => null)
+      }))
+    );
+    const compareInputByRunId = new Map(compareInputs.map((item) => [item.runId, item]));
     setCompareSort(null);
-    setCompare(response.items);
+    setCompare(
+      rawItems.map((item) => {
+        const input = compareInputByRunId.get(String(item.runId ?? ''));
+        return normalizeCompareEntry(item, input?.report, input?.curves);
+      })
+    );
     setReport(null);
   };
 
@@ -1732,14 +1972,19 @@ export default function StudioBacktestsPage({
                         <td>{item.strategyName}</td>
                         <td>{item.symbols.join(',')} {runTimeframeLabel(item)}</td>
                         <td>{item.eeVariantId ?? '-'}</td>
-                        <td className={compareValueClass(item, 'totalReturn')}>{pctFmt.format(item.totalReturn)}</td>
+                        <td className={compareValueClass(item, 'annualizedReturn')}>{formatSignedPct(item.annualizedReturn)}</td>
+                        <td className={compareValueClass(item, 'calmarRatio')}>{numberFmt.format(item.calmarRatio)}</td>
+                        <td className={compareValueClass(item, 'sharpeRatio')}>{numberFmt.format(item.sharpeRatio)}</td>
+                        <td className={compareValueClass(item, 'sortinoRatio')}>{numberFmt.format(item.sortinoRatio)}</td>
                         <td className={compareValueClass(item, 'totalPnl')}>{formatMoney(item.totalPnl)}</td>
-                        <td className={compareValueClass(item, 'maxDrawdown')}>{formatMoney(item.maxDrawdown)}</td>
+                        <td className={compareValueClass(item, 'commissionToPnlRatio')}>{pctFmt.format(item.commissionToPnlRatio)}</td>
+                        <td className={compareValueClass(item, 'maxDrawdownPct')}>{pctFmt.format(item.maxDrawdownPct)}</td>
                         <td className={compareValueClass(item, 'winRate')}>{pctFmt.format(item.winRate)}</td>
                         <td className={compareValueClass(item, 'profitFactor')}>{numberFmt.format(item.profitFactor)}</td>
-                        <td className={compareValueClass(item, 'totalTrades')}>{item.totalTrades}</td>
+                        <td className={compareValueClass(item, 'tradesPerYear')}>{numberFmt.format(item.tradesPerYear)}</td>
+                        <td className={compareValueClass(item, 'expectancyPerTrade')}>{formatMoney(item.expectancyPerTrade)}</td>
                         <td className={compareValueClass(item, 'avgHoldingSeconds')}>{formatDuration(item.avgHoldingSeconds)}</td>
-                        <td className={compareValueClass(item, 'largestLoss')}>{formatMoney(item.largestLoss)}</td>
+                        <td className={compareValueClass(item, 'largestLossPct')}>{formatSignedPct(item.largestLossPct)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1788,18 +2033,24 @@ export default function StudioBacktestsPage({
             </div>
             <div className={styles.metricGrid}>
               <Metric label="Total PnL" value={formatMoney(report.execution.totalPnl)} tone={asNumber(report.execution.totalPnl) >= 0 ? 'positive' : 'negative'} />
-              <Metric label="Total Return" value={pctFmt.format(asNumber(report.execution.totalReturn))} tone={asNumber(report.execution.totalReturn) >= 0 ? 'positive' : 'negative'} />
+              <Metric label="Annual Return" value={formatSignedPct(derivedReportMetrics?.annualizedReturn ?? 0)} tone={(derivedReportMetrics?.annualizedReturn ?? 0) >= 0 ? 'positive' : 'negative'} />
+              <Metric label="Calmar" value={numberFmt.format(derivedReportMetrics?.calmarRatio ?? 0)} tone={(derivedReportMetrics?.calmarRatio ?? 0) >= 0 ? 'positive' : 'negative'} />
+              <Metric label="Sharpe" value={numberFmt.format(derivedReportMetrics?.sharpeRatio ?? 0)} tone={(derivedReportMetrics?.sharpeRatio ?? 0) >= 0 ? 'positive' : 'negative'} />
+              <Metric label="Sortino" value={numberFmt.format(derivedReportMetrics?.sortinoRatio ?? 0)} tone={(derivedReportMetrics?.sortinoRatio ?? 0) >= 0 ? 'positive' : 'negative'} />
               <Metric label="Ending Equity" value={formatMoney(report.execution.endingEquity)} />
-              <Metric label="Trades" value={String(report.trades.total ?? 0)} />
+              <Metric label="Commission / PnL" value={pctFmt.format(derivedReportMetrics?.commissionToPnlRatio ?? 0)} tone="negative" />
+              <Metric label="Trades / Year" value={numberFmt.format(derivedReportMetrics?.tradesPerYear ?? 0)} />
+              <Metric label="Expectancy" value={formatMoney(derivedReportMetrics?.expectancyPerTrade ?? 0)} tone={(derivedReportMetrics?.expectancyPerTrade ?? 0) >= 0 ? 'positive' : 'negative'} />
               <Metric label="Win Rate" value={pctFmt.format(asNumber(report.trades.winRate))} />
               <Metric label="Win/Loss" value={`${report.trades.winCount ?? 0}/${report.trades.lossCount ?? 0}`} />
               <Metric label="Avg Win" value={formatMoney(report.trades.avgWin)} tone="positive" />
               <Metric label="Avg Loss" value={formatMoney(report.trades.avgLoss)} tone="negative" />
+              <Metric label="Largest Loss %" value={formatSignedPct(derivedReportMetrics?.largestLossPct ?? 0)} tone="negative" />
               <Metric label="Avg Holding" value={formatDuration(asNumber(report.trades.avgHoldingSeconds))} />
               <Metric label="Avg MAE" value={numberFmt.format(asNumber(report.trades.avgMae))} />
               <Metric label="Avg MFE" value={numberFmt.format(asNumber(report.trades.avgMfe))} />
               <Metric label="Profit Factor" value={numberFmt.format(asNumber(report.trades.profitFactor))} />
-              <Metric label="Max Drawdown" value={formatMoney(report.execution.maxDrawdown)} tone="negative" />
+              <Metric label="Max DD %" value={pctFmt.format(derivedReportMetrics?.maxDrawdownPct ?? 0)} tone="negative" />
               <Metric label="Commission" value={formatMoney(report.execution.commission)} />
             </div>
             <div className={styles.card}>

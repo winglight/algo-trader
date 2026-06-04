@@ -268,15 +268,20 @@ class StudioBacktestCompareEntry(BaseModel):
     symbols: list[str]
     timeframe: str
     ee_variant_id: str | None = Field(default=None, alias="eeVariantId")
-    total_return: float = Field(alias="totalReturn")
+    annualized_return: float = Field(alias="annualizedReturn")
+    calmar_ratio: float = Field(alias="calmarRatio")
+    sharpe_ratio: float = Field(alias="sharpeRatio")
+    sortino_ratio: float = Field(alias="sortinoRatio")
     total_pnl: float = Field(alias="totalPnl")
-    max_drawdown: float = Field(alias="maxDrawdown")
+    commission_to_pnl_ratio: float = Field(alias="commissionToPnlRatio")
+    max_drawdown_pct: float = Field(alias="maxDrawdownPct")
     win_rate: float = Field(alias="winRate")
     profit_factor: float = Field(alias="profitFactor")
-    total_trades: int = Field(alias="totalTrades")
+    trades_per_year: float = Field(alias="tradesPerYear")
+    expectancy_per_trade: float = Field(alias="expectancyPerTrade")
     avg_holding_seconds: float = Field(alias="avgHoldingSeconds")
     largest_win: float = Field(alias="largestWin")
-    largest_loss: float = Field(alias="largestLoss")
+    largest_loss_pct: float = Field(alias="largestLossPct")
     ee_trigger_counts: dict[str, int] = Field(default_factory=dict, alias="eeTriggerCounts")
 
 

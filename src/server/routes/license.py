@@ -92,6 +92,14 @@ def _snapshot_payload(request: Request) -> dict[str, Any]:
     }
 
 
+async def publish_license_snapshot(request: Request) -> dict[str, Any]:
+    payload = _snapshot_payload(request)
+    hub = getattr(request.app.state, "websocket_hub", None)
+    if hub is not None:
+      await hub.broadcast("license.snapshot", payload)
+    return payload
+
+
 @router.get("/license/environment/current", summary="Return current local license state")
 async def current_license_environment(request: Request) -> dict[str, Any]:
     return _snapshot_payload(request)
@@ -203,11 +211,11 @@ async def complete_onboarding(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
-    state = manager.complete_onboarding(
+    manager.complete_onboarding(
         session_id=payload.activation_session_id,
         username=user.username,
     )
-    return state
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/license/onboarding/complete", summary="Complete onboarding and bind the current environment")
@@ -244,11 +252,12 @@ async def sync_cloud_license(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
-    return manager.sync_with_cloud(
+    manager.sync_with_cloud(
         username=user.username,
         base_url=payload.cloud_gateway_url,
         session_token=payload.cloud_session_token,
     )
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/license/cloud/sync", summary="Bind this environment to the cloud account and fetch runtime lease")
@@ -263,7 +272,8 @@ async def sync_cloud_license_compat(
 @router.post("/license/renew", summary="Renew the local runtime lease")
 async def renew_license(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)
-    return manager.renew_runtime_lease()
+    manager.renew_runtime_lease()
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/license/renew", summary="Renew the local runtime lease")
@@ -275,7 +285,8 @@ async def renew_license_compat(request: Request) -> dict[str, Any]:
 async def heartbeat_license(request: Request) -> dict[str, Any]:
     manager = get_license_manager(request)
     state = manager.heartbeat_runtime_lease()
-    return {"ok": True, "license": state}
+    payload = await publish_license_snapshot(request)
+    return {"ok": True, "license": state, "snapshot": payload}
 
 
 @compat_router.post("/license/heartbeat", summary="Record a local license heartbeat")
@@ -289,7 +300,8 @@ async def unbind_license(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     manager = get_license_manager(request)
-    return manager.revoke()
+    manager.revoke()
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/license/unbind", summary="Unbind the current local environment")
@@ -331,12 +343,13 @@ async def checkout_subscription(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="eula_acceptance_required",
         )
-    state = manager.apply_subscription(
+    manager.apply_subscription(
         session_id=payload.activation_session_id,
         plan_code=payload.plan_code,
         billing_interval=payload.billing_interval,
         use_trial=payload.use_trial,
     )
+    state = await publish_license_snapshot(request)
     return {
         "checkout_url": "/onboarding",
         "subscription": state.get("subscription"),
@@ -366,13 +379,13 @@ async def request_trial(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="eula_acceptance_required",
         )
-    state = manager.apply_subscription(
+    manager.apply_subscription(
         session_id=payload.activation_session_id,
         plan_code=payload.plan_code,
         billing_interval=payload.billing_interval,
         use_trial=True,
     )
-    return state
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/app/subscription/trial/request", summary="Start the default trial for the current plan")
@@ -394,12 +407,13 @@ async def change_billing_interval(
     snapshot = manager.snapshot()
     subscription = dict(snapshot.get("subscription") or {})
     plan_code = subscription.get("plan_code") or "pro"
-    return manager.apply_subscription(
+    manager.apply_subscription(
         session_id=snapshot.get("activation_session_id"),
         plan_code=str(plan_code),
         billing_interval=payload.billing_interval,
         use_trial=subscription.get("status") == "trialing",
     )
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/app/subscription/change-billing-interval", summary="Change the current billing interval")
@@ -435,11 +449,12 @@ async def admin_grant_current_license(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     _require_admin(user)
-    return get_license_manager(request).admin_grant_license(
+    get_license_manager(request).admin_grant_license(
         plan_code=payload.plan_code,
         billing_interval=payload.billing_interval,
         use_trial=payload.use_trial,
     )
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/admin/users/current/grant-license", summary="Grant or update the current environment license")
@@ -457,7 +472,8 @@ async def admin_revoke_current_license(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     _require_admin(user)
-    return get_license_manager(request).revoke()
+    get_license_manager(request).revoke()
+    return await publish_license_snapshot(request)
 
 
 @compat_router.post("/admin/users/current/revoke-license", summary="Revoke the current environment license")

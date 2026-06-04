@@ -18,6 +18,8 @@ from src.server.websocket import WebSocketHub
 from src.server.market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
 from src.server.market_stream import MarketSubscriptionStreamManager
 from src.server.market_data import MarketDataServiceError, MarketDataServiceResponseError
+from src.server.routes.license import publish_license_snapshot
+from src.server.routes.system import build_system_info_payload
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
@@ -240,6 +242,70 @@ async def websocket_events(websocket: WebSocket) -> None:
 
             LOGGER.info("Sending WebSocket response to %s: %s", client_id, response)
             await _send_json_safe(websocket, response)
+            if action == "subscribe" and response.get("type") == "ack":
+                topics = response.get("topics") or []
+                if "license.snapshot" in topics:
+                    request_state = type("RequestState", (), {"request_id": None})()
+                    request = type(
+                        "LightweightRequest",
+                        (),
+                        {"app": app, "state": request_state},
+                    )()
+                    payload = await publish_license_snapshot(request)
+                    await hub.send_direct(
+                        client_id,
+                        {
+                            "type": "event",
+                            "event": "license.snapshot",
+                            "payload": payload,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+                if "system.info" in topics:
+                    payload = await build_system_info_payload(app)
+                    await hub.send_direct(
+                        client_id,
+                        {
+                            "type": "event",
+                            "event": "system.info",
+                            "payload": payload,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
+                if "services.status" in topics:
+                    cache = getattr(app.state, "service_status_cache", None) or {}
+                    cache_updated_at = cache.get("updated_at")
+                    next_refresh_at = cache.get("next_refresh_at")
+                    refresh_interval = cache.get("refresh_interval")
+                    next_refresh_in = None
+                    if isinstance(next_refresh_at, datetime):
+                        next_refresh_in = max(
+                            0.0,
+                            (next_refresh_at - datetime.now(timezone.utc)).total_seconds(),
+                        )
+                    payload = {
+                        "services": list(cache.get("services") or []),
+                        "cache": {
+                            "status": cache.get("status") or "unknown",
+                            "last_updated": cache_updated_at.isoformat()
+                            if isinstance(cache_updated_at, datetime)
+                            else None,
+                            "next_refresh_in": next_refresh_in,
+                            "refresh_interval": float(refresh_interval)
+                            if isinstance(refresh_interval, (int, float))
+                            else None,
+                            "error": cache.get("error"),
+                        },
+                    }
+                    await hub.send_direct(
+                        client_id,
+                        {
+                            "type": "event",
+                            "event": "services.status",
+                            "payload": payload,
+                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                        },
+                    )
             if strategy_market_topics:
                 snapshot = getattr(app.state, "strategy_market_data_snapshot", None)
                 if isinstance(snapshot, Mapping):

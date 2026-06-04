@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import {
@@ -124,6 +124,12 @@ type ArtifactChartMarker = {
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
 type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow';
+type TemplateHoverDetail = {
+  summary: string;
+  goal: string;
+  usage: string;
+  strategyTypes: string;
+};
 
 const AGENT_COMMAND_HINTS = [
   { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze weaknesses, risk type, and exit rules.', modes: ['modify-workflow'] },
@@ -233,6 +239,346 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 
 const asArray = (value: unknown): Array<Record<string, unknown>> =>
   Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item))) : [];
+
+const asString = (value: unknown): string | null => {
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const normalized = value.trim();
+  return normalized || null;
+};
+
+const humanizeTemplateKey = (value: string): string =>
+  value
+    .replace(/^ee_template\./, '')
+    .replace(/^order_spec\./, '')
+    .replace(/^risk_preset\./, '')
+    .replace(/[._-]+/g, ' ')
+    .replace(/\brr\b/gi, 'RR')
+    .replace(/\bee\b/gi, 'EE')
+    .replace(/\b\w/g, (segment) => segment.toUpperCase());
+
+const buildRuleTemplateDetail = (ruleId: string): TemplateHoverDetail => {
+  const normalized = ruleId.replace(/\.(default|legacy)$/i, '');
+  switch (normalized) {
+    case 'time_window_gate':
+      return {
+        summary: 'Restricts entries to the intended trading session or allowed intraday windows.',
+        goal: 'Keep the workflow active only during hours with expected liquidity and controllable volatility.',
+        usage: 'Use when the strategy should skip lunch hours, overnight periods, or event-driven blackout windows.',
+        strategyTypes: 'Intraday scalping, session breakout, futures day trading.'
+      };
+    case 'daily_trade_limit':
+      return {
+        summary: 'Caps the number of trades per day to prevent overtrading.',
+        goal: 'Protect the strategy from churn, revenge trading behavior, and signal clustering.',
+        usage: 'Use when entries can fire frequently and you want a hard daily activity budget.',
+        strategyTypes: 'Scalping, mean reversion, high-frequency signal workflows.'
+      };
+    case 'loss_streak_gate':
+    case 'loss_streak_days':
+      return {
+        summary: 'Pauses or degrades trading after a sequence of losing outcomes.',
+        goal: 'Reduce exposure during degraded market regimes or model drift periods.',
+        usage: 'Use when the strategy needs a cooldown after repeated failed setups.',
+        strategyTypes: 'Momentum, breakout, discretionary-assisted systematic strategies.'
+      };
+    case 'market_data_freshness_gate':
+    case 'stale_quote_reject':
+      return {
+        summary: 'Blocks decisions when quotes or bars are too old for safe execution.',
+        goal: 'Avoid sending orders from stale data snapshots or delayed feeds.',
+        usage: 'Use for live and paper workflows that depend on tight timing and reliable market data.',
+        strategyTypes: 'Scalping, news trading, fast intraday execution strategies.'
+      };
+    case 'trend_alignment_gate':
+      return {
+        summary: 'Requires lower timeframe entries to align with a higher timeframe trend filter.',
+        goal: 'Reduce counter-trend trades and improve trade selection quality.',
+        usage: 'Use when entries are tactical but must stay consistent with the broader market structure.',
+        strategyTypes: 'Trend following, pullback continuation, breakout confirmation.'
+      };
+    case 'regime_filter_gate':
+      return {
+        summary: 'Only enables entries in market regimes the strategy is designed for.',
+        goal: 'Keep the workflow out of volatility, trend, or liquidity states it does not handle well.',
+        usage: 'Use when performance depends heavily on market state classification.',
+        strategyTypes: 'Regime-aware momentum, vol-sensitive mean reversion, adaptive systems.'
+      };
+    case 'entry_location_gate':
+      return {
+        summary: 'Checks whether the entry appears at a preferred price location or structure zone.',
+        goal: 'Improve entry quality by avoiding late or poorly positioned fills.',
+        usage: 'Use when the setup must occur near VWAP, support/resistance, or breakout retest zones.',
+        strategyTypes: 'Pullback entries, key-level retests, structured discretionary templates.'
+      };
+    case 'event_blackout_gate':
+      return {
+        summary: 'Blocks trading around scheduled high-impact events.',
+        goal: 'Reduce headline risk and liquidity shocks around macro releases or earnings-like catalysts.',
+        usage: 'Use when the workflow should stay flat before and after known events.',
+        strategyTypes: 'Index futures, news-sensitive equities, event-risk aware strategies.'
+      };
+    case 'max_order_quantity':
+      return {
+        summary: 'Places a hard ceiling on single-order size.',
+        goal: 'Prevent oversized tickets caused by config errors, leverage drift, or sudden sizing anomalies.',
+        usage: 'Use as a universal execution guardrail even when position sizing is computed elsewhere.',
+        strategyTypes: 'All live, paper, and simulated execution workflows.'
+      };
+    case 'max_notional':
+    case 'max_risk_per_trade':
+      return {
+        summary: 'Limits exposure per trade by notional value or defined risk budget.',
+        goal: 'Keep each trade inside the capital-at-risk policy for the workflow.',
+        usage: 'Use when sizing is volatility-aware or multiple strategies share the same account.',
+        strategyTypes: 'Portfolio-aware intraday, swing, and capital-constrained strategies.'
+      };
+    case 'slippage_guard':
+    case 'limit_price_band':
+    case 'duplicate_order_guard':
+    case 'cooldown_after_order':
+      return {
+        summary: 'Adds execution safety checks before an order can be sent.',
+        goal: 'Reduce avoidable execution mistakes, duplicate sends, and poor fills.',
+        usage: 'Use when order quality matters as much as signal quality, especially in live mode.',
+        strategyTypes: 'Live execution, fast intraday systems, automation with broker integration.'
+      };
+    case 'max_open_positions':
+    case 'max_symbol_position':
+    case 'max_strategy_exposure':
+      return {
+        summary: 'Constrains concurrent position count or exposure concentration.',
+        goal: 'Prevent the workflow from accumulating more open risk than intended.',
+        usage: 'Use when multiple signals can overlap or when symbol-level concentration must stay controlled.',
+        strategyTypes: 'Multi-entry intraday, basket trading, portfolio workflows.'
+      };
+    case 'max_unrealized_loss':
+    case 'max_position_age':
+    case 'daily_max_loss':
+    case 'max_drawdown':
+    case 'max_margin_usage':
+    case 'global_halt':
+      return {
+        summary: 'Applies an account, position, or session-level hard protection boundary.',
+        goal: 'Force the workflow into a safe state before losses, duration, or leverage drift becomes unacceptable.',
+        usage: 'Use as the last line of defense for runtime survival and operator trust.',
+        strategyTypes: 'All production strategies; especially leveraged, multi-position, or long-running systems.'
+      };
+    default:
+      return {
+        summary: `${humanizeTemplateKey(normalized)} template.`,
+        goal: 'Provide a reusable risk control building block for the workflow runtime.',
+        usage: 'Use when you need a quick, standardized guardrail without hand-building every rule.',
+        strategyTypes: 'General-purpose risk management across research, paper, and live strategies.'
+      };
+  }
+};
+
+const getRiskTemplateDetail = (templateId: string): TemplateHoverDetail => {
+  if (templateId === 'risk_preset.trend_guardrails') {
+    return {
+      summary: 'Combines freshness and multi-timeframe trend filters for cleaner entry selection.',
+      goal: 'Block low-quality trades when market structure or feed quality is not supportive.',
+      usage: 'Use as a starter policy for trend-following and momentum workflows that need better entry discipline.',
+      strategyTypes: 'Trend following, breakout continuation, directional intraday futures.'
+    };
+  }
+  if (templateId === 'risk_preset.position_loss_controls') {
+    return {
+      summary: 'Adds unrealized loss and holding-time controls around open positions.',
+      goal: 'Keep losing trades from expanding in size or lingering too long.',
+      usage: 'Use when exits must be reinforced with protective runtime rules beyond signal logic.',
+      strategyTypes: 'Mean reversion, pullback entries, discretionary-assisted systematic execution.'
+    };
+  }
+  return buildRuleTemplateDetail(templateId);
+};
+
+const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
+  switch (templateId) {
+    case 'ee_template.scalping_fixed_rr':
+      return {
+        summary: 'Fixed stop / target profile with a short holding window for quick trades.',
+        goal: 'Lock in disciplined risk-reward handling for fast intraday setups.',
+        usage: 'Use when the strategy exits quickly and values deterministic stop and take-profit behavior.',
+        strategyTypes: 'Scalping, fast momentum, short-duration futures strategies.'
+      };
+    case 'ee_template.intraday_trend_atr_trailing':
+      return {
+        summary: 'ATR-based stop logic with break-even and trailing management for runners.',
+        goal: 'Let strong intraday trends extend while progressively reducing downside.',
+        usage: 'Use when the strategy expects trend continuation and wants adaptive exit distance.',
+        strategyTypes: 'Intraday trend following, breakout continuation, pullback continuation.'
+      };
+    case 'ee_template.breakout_partial_profit':
+      return {
+        summary: 'Stages partial profit-taking before handing the remainder to a trailing stop.',
+        goal: 'Secure early gains without fully giving up larger breakout moves.',
+        usage: 'Use when breakouts can trend but still benefit from scaling out in steps.',
+        strategyTypes: 'Breakout, momentum ignition, opening range expansion.'
+      };
+    case 'ee_template.mean_reversion_time_stop':
+      return {
+        summary: 'Uses a compact reward target plus time-based decay control.',
+        goal: 'Exit quickly if price does not mean-revert within the expected window.',
+        usage: 'Use when edge comes from fast snapbacks rather than long trend persistence.',
+        strategyTypes: 'Mean reversion, fade setups, short-horizon pullback trades.'
+      };
+    case 'ee_template.news_event_emergency':
+      return {
+        summary: 'Adds emergency protection for disorderly data, execution, or news-driven conditions.',
+        goal: 'Force defensive exits when market behavior becomes abnormal or infrastructure becomes unreliable.',
+        usage: 'Use in volatile sessions or strategies exposed to headline shocks and execution risk.',
+        strategyTypes: 'News-sensitive strategies, fast futures trading, high-volatility event sessions.'
+      };
+    case 'ee_template.legacy_asset_compatibility':
+      return {
+        summary: 'Bridges the new strategy EE model with legacy asset-level exit behavior.',
+        goal: 'Preserve compatibility while a workflow transitions to full EE v2 strategy rules.',
+        usage: 'Use when older runtime paths still need to operate without a complete strategy EE spec.',
+        strategyTypes: 'Migration scenarios, mixed runtime deployments, backward-compatible strategies.'
+      };
+    case 'ee_template.default_layered':
+      return {
+        summary: 'A balanced layered EE starting point with explicit risk, profit, and state sections.',
+        goal: 'Provide a clear baseline structure before specializing exit behavior.',
+        usage: 'Use when you want a neutral template that is easy to inspect and customize.',
+        strategyTypes: 'General-purpose research, paper, and live strategy design.'
+      };
+    default:
+      return {
+        summary: `${humanizeTemplateKey(templateId)} exit template.`,
+        goal: 'Package a reusable combination of risk and profit rules into one EE preset.',
+        usage: 'Use when you want to apply a tested exit structure instead of assembling rules manually.',
+        strategyTypes: 'Reusable across most systematic strategy families.'
+      };
+  }
+};
+
+const getOrderTemplateDetail = (templateId: string): TemplateHoverDetail => {
+  switch (templateId) {
+    case 'order_spec.direct_limit':
+      return {
+        summary: 'Places direct limit orders with straightforward price logic and strict fallback behavior.',
+        goal: 'Keep execution precise and transparent when you know the acceptable limit price behavior.',
+        usage: 'Use when price control is more important than fill urgency.',
+        strategyTypes: 'Swing entries, patient intraday execution, liquid instruments.'
+      };
+    case 'order_spec.marketable_limit':
+      return {
+        summary: 'Leans toward faster fills while still staying inside a bounded limit price.',
+        goal: 'Improve fill probability without switching to fully unbounded market orders.',
+        usage: 'Use when execution speed matters but slippage still needs a hard cap.',
+        strategyTypes: 'Momentum, breakout, reactive intraday strategies.'
+      };
+    case 'order_spec.passive_maker':
+      return {
+        summary: 'Starts passively to seek better price improvement and lower fill aggressiveness.',
+        goal: 'Reduce taker-style slippage and enter with more patience.',
+        usage: 'Use when the workflow can tolerate missed fills in exchange for better average entry price.',
+        strategyTypes: 'Mean reversion, liquidity-sensitive entries, maker-style execution.'
+      };
+    default:
+      return {
+        summary: `${humanizeTemplateKey(templateId)} order template.`,
+        goal: 'Provide a reusable order routing and guard configuration.',
+        usage: 'Use when you want consistent entry and exit execution behavior across workflows.',
+        strategyTypes: 'General-purpose live, paper, and replay execution.'
+      };
+  }
+};
+
+const simulationTypeStrategyTypes = (simulationType: string | null): string => {
+  switch (simulationType) {
+    case 'HISTORICAL_REPLAY':
+      return 'Research validation, deterministic backtest-like replay, parameter calibration.';
+    case 'DRY_RUN_SHADOW':
+      return 'Paper trading, live shadow validation, broker-safe production rehearsal.';
+    case 'COUNTERFACTUAL_BATCH':
+      return 'Scenario comparison, what-if analysis, strategy sensitivity studies.';
+    default:
+      return 'Reusable across research, paper, and simulation-oriented strategy workflows.';
+  }
+};
+
+const getSimulationTemplateDetail = (
+  templateId: string,
+  label: string,
+  config?: Record<string, unknown>
+): TemplateHoverDetail => {
+  const profiles = asArray(config?.profiles);
+  const firstProfile = profiles[0] ?? {};
+  const simulationType = asString(firstProfile.simulationType) ?? asString(config?.simulationType);
+  if (templateId === 'simulation_preset.historical_replay') {
+    return {
+      summary: 'Builds a historical replay profile tied to the workflow subscriptions.',
+      goal: 'Validate the workflow on past market data with consistent execution assumptions.',
+      usage: 'Use when you want a fast baseline replay profile without manually wiring data and execution models.',
+      strategyTypes: simulationTypeStrategyTypes('HISTORICAL_REPLAY')
+    };
+  }
+  if (templateId === 'simulation_preset.shadow_live') {
+    return {
+      summary: 'Creates a dry-run shadow profile that listens to live feeds without sending real orders.',
+      goal: 'Measure live behavior and decision quality safely before enabling production trading.',
+      usage: 'Use when promoting a strategy from paper validation toward live readiness.',
+      strategyTypes: simulationTypeStrategyTypes('DRY_RUN_SHADOW')
+    };
+  }
+  if (templateId === 'simulation_preset.counterfactual') {
+    return {
+      summary: 'Creates a counterfactual batch profile for parameter and outcome comparisons.',
+      goal: 'Evaluate alternative assumptions and sensitivity across historical scenarios.',
+      usage: 'Use when exploring slippage, exit template, or execution-model what-if outcomes.',
+      strategyTypes: simulationTypeStrategyTypes('COUNTERFACTUAL_BATCH')
+    };
+  }
+  const description =
+    asString(config?.description) ??
+    asString(config?.summary) ??
+    `${label} backend template managed by the simulation service.`;
+  return {
+    summary: description,
+    goal: 'Apply a reusable simulation setup maintained by the backend template library.',
+    usage: simulationType
+      ? `Use when you want to bootstrap a ${simulationType} profile and then fine-tune its parameters in the editor.`
+      : 'Use when you want to start from a backend-provided simulation profile instead of configuring everything manually.',
+    strategyTypes: simulationTypeStrategyTypes(simulationType)
+  };
+};
+
+function TemplateInfoWrap({
+  label,
+  detail,
+  children
+}: {
+  label: string;
+  detail: TemplateHoverDetail;
+  children: ReactNode;
+}) {
+  return (
+    <span className={styles.templateInfoAnchor}>
+      {children}
+      <span className={styles.templateInfoCard} role="tooltip" aria-label={`${label} template description`}>
+        <strong className={styles.templateInfoTitle}>{label}</strong>
+        <span className={styles.templateInfoSummary}>{detail.summary}</span>
+        <span className={styles.templateInfoSection}>
+          <span className={styles.templateInfoLabel}>Goal</span>
+          <span>{detail.goal}</span>
+        </span>
+        <span className={styles.templateInfoSection}>
+          <span className={styles.templateInfoLabel}>Use</span>
+          <span>{detail.usage}</span>
+        </span>
+        <span className={styles.templateInfoSection}>
+          <span className={styles.templateInfoLabel}>Best For</span>
+          <span>{detail.strategyTypes}</span>
+        </span>
+      </span>
+    </span>
+  );
+}
 
 const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> | null => {
   const strategySpec = asRecord(spec.strategyEESpec);
@@ -352,7 +698,17 @@ const buildEeSpecFromTemplate = (
   }
   const params = asRecord(template.params);
   const timeframe = String(params.timeframe ?? workflow?.executionProfile.timeframe ?? '5m');
-  const rules = asArray(template.rules).length ? [] : (Array.isArray(template.rules) ? template.rules.map(String) : []);
+  const rules = Array.isArray(template.rules)
+    ? template.rules
+        .map((rule) => {
+          if (typeof rule === 'string') {
+            return rule;
+          }
+          const ruleRecord = asRecord(rule);
+          return String(ruleRecord.ruleId ?? ruleRecord.id ?? '');
+        })
+        .filter(Boolean)
+    : [];
   const hasRule = (ruleId: string) => rules.includes(ruleId);
   const nextSpec = cloneJson(currentSpec);
   const strategySpec = asRecord(nextSpec.strategyEESpec);
@@ -1640,7 +1996,8 @@ function StudioWorkbenchPage() {
   useEffect(() => {
     let cancelled = false;
     const loadSupportSpecs = async () => {
-      if (activeView !== 'spec-market') {
+      const editorNeedsTemplates = specEditorKind === 'risk' || specEditorKind === 'ee';
+      if (activeView !== 'spec-market' && !editorNeedsTemplates) {
         return;
       }
       if (!workflowDraft) {
@@ -1650,34 +2007,25 @@ function StudioWorkbenchPage() {
         setEeTemplates([]);
         return;
       }
-      try {
-        const [riskResponse, simulationResponse, riskTemplateResponse, eeTemplateResponse] = await Promise.all([
-          fetchStudioRiskSpecSummary({ symbol: workflowDraft.executionProfile.symbol ?? null }),
-          fetchStudioSimulationTemplates(),
-          fetchSpecTemplates('risk'),
-          fetchSpecTemplates('ee')
-        ]);
-        if (cancelled) {
-          return;
-        }
-        setRiskSpecSummary(riskResponse);
-        setSimulationTemplates(Array.isArray(simulationResponse) ? simulationResponse : []);
-        setRiskTemplates(riskTemplateResponse.items ?? []);
-        setEeTemplates(eeTemplateResponse.items ?? []);
-      } catch {
-        if (!cancelled) {
-          setRiskSpecSummary(null);
-          setSimulationTemplates([]);
-          setRiskTemplates([]);
-          setEeTemplates([]);
-        }
+      const [riskResult, simulationResult, riskTemplateResult, eeTemplateResult] = await Promise.allSettled([
+        fetchStudioRiskSpecSummary({ symbol: workflowDraft.executionProfile.symbol ?? null }),
+        fetchStudioSimulationTemplates(),
+        fetchSpecTemplates('risk'),
+        fetchSpecTemplates('ee')
+      ]);
+      if (cancelled) {
+        return;
       }
+      setRiskSpecSummary(riskResult.status === 'fulfilled' ? riskResult.value : null);
+      setSimulationTemplates(simulationResult.status === 'fulfilled' && Array.isArray(simulationResult.value) ? simulationResult.value : []);
+      setRiskTemplates(riskTemplateResult.status === 'fulfilled' ? riskTemplateResult.value.items ?? [] : []);
+      setEeTemplates(eeTemplateResult.status === 'fulfilled' ? eeTemplateResult.value.items ?? [] : []);
     };
     void loadSupportSpecs();
     return () => {
       cancelled = true;
     };
-  }, [activeView, workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
+  }, [activeView, specEditorKind, workflowDraft?.workflowId, workflowDraft?.executionProfile.symbol]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3576,55 +3924,67 @@ function StudioWorkbenchPage() {
                 >
                   Minimal Guardrails
                 </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        ...DEFAULT_RISK_SPEC,
-                        riskSpecId: 'risk.trend_guardrails',
-                        rules: {
-                          ...DEFAULT_RISK_SPEC.rules,
-                          preEntry: [
-                            ...DEFAULT_RISK_SPEC.rules.preEntry,
-                            { ruleId: 'market_data_freshness_gate.default', type: 'market_data_freshness_gate', enabled: true, params: { maxAgeSeconds: 10 } },
-                            { ruleId: 'trend_alignment_gate.default', type: 'trend_alignment_gate', enabled: true, params: { requiredTimeframes: ['5m', '1h'] } }
-                          ]
-                        }
-                      })
-                    )
-                  }
-                >
-                  Trend Guardrails
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        ...DEFAULT_RISK_SPEC,
-                        riskSpecId: 'risk.position_loss_controls',
-                        rules: {
-                          ...DEFAULT_RISK_SPEC.rules,
-                          position: [
-                            ...DEFAULT_RISK_SPEC.rules.position,
-                            { ruleId: 'max_unrealized_loss.default', type: 'max_unrealized_loss', enabled: true, params: { maxUnrealizedLoss: 300, unit: 'currency' } },
-                            { ruleId: 'max_position_age.default', type: 'max_position_age', enabled: true, params: { maxHoldingMinutes: 240 } }
-                          ]
-                        }
-                      })
-                    )
-                  }
-                >
-                  Position Loss Controls
-                </button>
+                <TemplateInfoWrap label="Trend Guardrails" detail={getRiskTemplateDetail('risk_preset.trend_guardrails')}>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          ...DEFAULT_RISK_SPEC,
+                          riskSpecId: 'risk.trend_guardrails',
+                          rules: {
+                            ...DEFAULT_RISK_SPEC.rules,
+                            preEntry: [
+                              ...DEFAULT_RISK_SPEC.rules.preEntry,
+                              { ruleId: 'market_data_freshness_gate.default', type: 'market_data_freshness_gate', enabled: true, params: { maxAgeSeconds: 10 } },
+                              { ruleId: 'trend_alignment_gate.default', type: 'trend_alignment_gate', enabled: true, params: { requiredTimeframes: ['5m', '1h'] } }
+                            ]
+                          }
+                        })
+                      )
+                    }
+                  >
+                    Trend Guardrails
+                  </button>
+                </TemplateInfoWrap>
+                <TemplateInfoWrap label="Position Loss Controls" detail={getRiskTemplateDetail('risk_preset.position_loss_controls')}>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          ...DEFAULT_RISK_SPEC,
+                          riskSpecId: 'risk.position_loss_controls',
+                          rules: {
+                            ...DEFAULT_RISK_SPEC.rules,
+                            position: [
+                              ...DEFAULT_RISK_SPEC.rules.position,
+                              { ruleId: 'max_unrealized_loss.default', type: 'max_unrealized_loss', enabled: true, params: { maxUnrealizedLoss: 300, unit: 'currency' } },
+                              { ruleId: 'max_position_age.default', type: 'max_position_age', enabled: true, params: { maxHoldingMinutes: 240 } }
+                            ]
+                          }
+                        })
+                      )
+                    }
+                  >
+                    Position Loss Controls
+                  </button>
+                </TemplateInfoWrap>
               </div>
               {riskTemplates.length ? (
                 <div className={styles.nodePillRow}>
                   {riskTemplates.slice(0, 10).map((template) => (
-                    <span key={String(template.ruleId)} className={styles.badge}>{String(template.ruleId)}</span>
+                    <TemplateInfoWrap
+                      key={String(template.ruleId)}
+                      label={String(template.ruleId)}
+                      detail={getRiskTemplateDetail(String(template.ruleId))}
+                    >
+                      <span className={clsx(styles.badge, styles.templateInfoBadge)} tabIndex={0}>
+                        {String(template.ruleId)}
+                      </span>
+                    </TemplateInfoWrap>
                   ))}
                 </div>
               ) : null}
@@ -3678,22 +4038,29 @@ function StudioWorkbenchPage() {
             <>
               <div className={styles.cardActions}>
                 {eeTemplates.map((template) => (
-                  <button
+                  <TemplateInfoWrap
                     key={String(template.templateId)}
+                    label={String(template.templateId).replace('ee_template.', '')}
+                    detail={getEeTemplateDetail(String(template.templateId))}
+                  >
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={() => setSpecEditorDraft(buildEeSpecFromTemplate(template, specEditorDraft, workflowDraft))}
+                    >
+                      {String(template.templateId).replace('ee_template.', '')}
+                    </button>
+                  </TemplateInfoWrap>
+                ))}
+                <TemplateInfoWrap label="Default Layered" detail={getEeTemplateDetail('ee_template.default_layered')}>
+                  <button
                     type="button"
                     className={styles.secondaryButton}
-                    onClick={() => setSpecEditorDraft(buildEeSpecFromTemplate(template, specEditorDraft, workflowDraft))}
+                    onClick={() => setSpecEditorDraft(cloneJson(DEFAULT_EE_SPEC))}
                   >
-                    {String(template.templateId).replace('ee_template.', '')}
+                    Default Layered
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() => setSpecEditorDraft(cloneJson(DEFAULT_EE_SPEC))}
-                >
-                  Default Layered
-                </button>
+                </TemplateInfoWrap>
               </div>
               <div className={styles.formGrid}>
                 <input
@@ -3772,57 +4139,63 @@ function StudioWorkbenchPage() {
           {specEditorKind === 'order' ? (
             <>
               <div className={styles.cardActions}>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'order_spec.direct_limit',
-                        type: 'NON_OPTION_ORDER_SPEC',
-                        entry: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
-                        exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
-                        riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 10 }
-                      })
-                    )
-                  }
-                >
-                  Direct Limit
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'order_spec.marketable_limit',
-                        type: 'NON_OPTION_ORDER_SPEC',
-                        entry: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
-                        exit: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
-                        riskGuards: { maxSlippageTicks: 2, rejectIfStaleQuoteSeconds: 5 }
-                      })
-                    )
-                  }
-                >
-                  Marketable Limit
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        id: 'order_spec.passive_maker',
-                        type: 'NON_OPTION_ORDER_SPEC',
-                        entry: { mode: 'PASSIVE_LIMIT', limitFormula: 'best_bid_or_offer', fallback: 'REJECT_IF_NO_FILL' },
-                        exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REPRICE_ONCE' },
-                        riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 8 }
-                      })
-                    )
-                  }
-                >
-                  Passive Maker
-                </button>
+                <TemplateInfoWrap label="Direct Limit" detail={getOrderTemplateDetail('order_spec.direct_limit')}>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          id: 'order_spec.direct_limit',
+                          type: 'NON_OPTION_ORDER_SPEC',
+                          entry: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
+                          exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
+                          riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 10 }
+                        })
+                      )
+                    }
+                  >
+                    Direct Limit
+                  </button>
+                </TemplateInfoWrap>
+                <TemplateInfoWrap label="Marketable Limit" detail={getOrderTemplateDetail('order_spec.marketable_limit')}>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          id: 'order_spec.marketable_limit',
+                          type: 'NON_OPTION_ORDER_SPEC',
+                          entry: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
+                          exit: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
+                          riskGuards: { maxSlippageTicks: 2, rejectIfStaleQuoteSeconds: 5 }
+                        })
+                      )
+                    }
+                  >
+                    Marketable Limit
+                  </button>
+                </TemplateInfoWrap>
+                <TemplateInfoWrap label="Passive Maker" detail={getOrderTemplateDetail('order_spec.passive_maker')}>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          id: 'order_spec.passive_maker',
+                          type: 'NON_OPTION_ORDER_SPEC',
+                          entry: { mode: 'PASSIVE_LIMIT', limitFormula: 'best_bid_or_offer', fallback: 'REJECT_IF_NO_FILL' },
+                          exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REPRICE_ONCE' },
+                          riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 8 }
+                        })
+                      )
+                    }
+                  >
+                    Passive Maker
+                  </button>
+                </TemplateInfoWrap>
               </div>
               <div className={styles.formGrid}>
                 <input
@@ -3902,100 +4275,120 @@ function StudioWorkbenchPage() {
             <>
               <div className={styles.cardActions}>
                 {simulationTemplates.slice(0, 3).map((template) => (
-                  <button
+                  <TemplateInfoWrap
                     key={template.template_id}
+                    label={template.name}
+                    detail={getSimulationTemplateDetail(template.template_id, template.name, template.config)}
+                  >
+                    <button
+                      type="button"
+                      className={styles.secondaryButton}
+                      onClick={() =>
+                        setSpecEditorDraft(
+                          cloneJson({
+                            enabled: template.enabled,
+                            templateId: template.template_id,
+                            name: template.name,
+                            ...template.config
+                          })
+                        )
+                      }
+                    >
+                      {template.name}
+                    </button>
+                  </TemplateInfoWrap>
+                ))}
+                <TemplateInfoWrap
+                  label="Historical Replay"
+                  detail={getSimulationTemplateDetail('simulation_preset.historical_replay', 'Historical Replay')}
+                >
+                  <button
                     type="button"
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
                         cloneJson({
-                          enabled: template.enabled,
-                          templateId: template.template_id,
-                          name: template.name,
-                          ...template.config
+                          enabled: true,
+                          defaultProfileId: 'default_historical_replay',
+                          profiles: [
+                            {
+                              profileId: 'default_historical_replay',
+                              name: 'Default Historical Replay',
+                              simulationType: 'HISTORICAL_REPLAY',
+                              dataSource: { type: 'HISTORICAL_BARS', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId), lookbackDays: 60 },
+                              executionModel: { fillModel: 'NEXT_BAR_OPEN', slippageModel: 'FIXED_TICKS', fixedSlippageTicks: 1, commissionModel: 'IBKR_DEFAULT' },
+                              riskModel: { useRiskSpec: true },
+                              exitModel: { useEESpec: true },
+                              orderModel: { useOrderSpec: true }
+                            }
+                          ]
                         })
                       )
                     }
                   >
-                    {template.name}
+                    Historical Replay
                   </button>
-                ))}
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        enabled: true,
-                        defaultProfileId: 'default_historical_replay',
-                        profiles: [
-                          {
-                            profileId: 'default_historical_replay',
-                            name: 'Default Historical Replay',
-                            simulationType: 'HISTORICAL_REPLAY',
-                            dataSource: { type: 'HISTORICAL_BARS', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId), lookbackDays: 60 },
-                            executionModel: { fillModel: 'NEXT_BAR_OPEN', slippageModel: 'FIXED_TICKS', fixedSlippageTicks: 1, commissionModel: 'IBKR_DEFAULT' },
-                            riskModel: { useRiskSpec: true },
-                            exitModel: { useEESpec: true },
-                            orderModel: { useOrderSpec: true }
-                          }
-                        ]
-                      })
-                    )
-                  }
+                </TemplateInfoWrap>
+                <TemplateInfoWrap
+                  label="Shadow / Dry Run"
+                  detail={getSimulationTemplateDetail('simulation_preset.shadow_live', 'Shadow / Dry Run')}
                 >
-                  Historical Replay
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        enabled: true,
-                        defaultProfileId: 'shadow_live',
-                        profiles: [
-                          {
-                            profileId: 'shadow_live',
-                            name: 'Shadow Live',
-                            simulationType: 'DRY_RUN_SHADOW',
-                            dataSource: { type: 'LIVE_FEED', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId) },
-                            executionModel: { fillModel: 'LIVE_BOOK_ESTIMATE', slippageModel: 'BOOK_DEPTH' },
-                            riskModel: { useRiskSpec: true },
-                            exitModel: { useEESpec: true },
-                            orderModel: { useOrderSpec: true }
-                          }
-                        ]
-                      })
-                    )
-                  }
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          enabled: true,
+                          defaultProfileId: 'shadow_live',
+                          profiles: [
+                            {
+                              profileId: 'shadow_live',
+                              name: 'Shadow Live',
+                              simulationType: 'DRY_RUN_SHADOW',
+                              dataSource: { type: 'LIVE_FEED', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId) },
+                              executionModel: { fillModel: 'LIVE_BOOK_ESTIMATE', slippageModel: 'BOOK_DEPTH' },
+                              riskModel: { useRiskSpec: true },
+                              exitModel: { useEESpec: true },
+                              orderModel: { useOrderSpec: true }
+                            }
+                          ]
+                        })
+                      )
+                    }
+                  >
+                    Shadow / Dry Run
+                  </button>
+                </TemplateInfoWrap>
+                <TemplateInfoWrap
+                  label="Counterfactual"
+                  detail={getSimulationTemplateDetail('simulation_preset.counterfactual', 'Counterfactual')}
                 >
-                  Shadow / Dry Run
-                </button>
-                <button
-                  type="button"
-                  className={styles.secondaryButton}
-                  onClick={() =>
-                    setSpecEditorDraft(
-                      cloneJson({
-                        enabled: true,
-                        defaultProfileId: 'counterfactual_batch',
-                        profiles: [
-                          {
-                            profileId: 'counterfactual_batch',
-                            name: 'Counterfactual Batch',
-                            simulationType: 'COUNTERFACTUAL_BATCH',
-                            dataSource: { type: 'HISTORICAL_BARS', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId), lookbackDays: 90 },
-                            executionModel: { fillModel: 'NEXT_BAR_OPEN', slippageModel: 'FIXED_TICKS', fixedSlippageTicks: 2 },
-                            parameterSweep: { enabled: true, dimensions: ['slippage', 'exit_template'] }
-                          }
-                        ]
-                      })
-                    )
-                  }
-                >
-                  Counterfactual
-                </button>
+                  <button
+                    type="button"
+                    className={styles.secondaryButton}
+                    onClick={() =>
+                      setSpecEditorDraft(
+                        cloneJson({
+                          enabled: true,
+                          defaultProfileId: 'counterfactual_batch',
+                          profiles: [
+                            {
+                              profileId: 'counterfactual_batch',
+                              name: 'Counterfactual Batch',
+                              simulationType: 'COUNTERFACTUAL_BATCH',
+                              dataSource: { type: 'HISTORICAL_BARS', subscriptionRefs: derivedSubscriptions.map((item) => item.subscriptionId), lookbackDays: 90 },
+                              executionModel: { fillModel: 'NEXT_BAR_OPEN', slippageModel: 'FIXED_TICKS', fixedSlippageTicks: 2 },
+                              parameterSweep: { enabled: true, dimensions: ['slippage', 'exit_template'] }
+                            }
+                          ]
+                        })
+                      )
+                    }
+                  >
+                    Counterfactual
+                  </button>
+                </TemplateInfoWrap>
               </div>
               <div className={styles.formGrid}>
                 <select

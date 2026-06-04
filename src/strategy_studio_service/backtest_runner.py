@@ -7,6 +7,7 @@ import copy
 import contextlib
 import hashlib
 import json
+import math
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -411,6 +412,88 @@ class StudioBacktestRunner:
             "streamVersion": state.stream_version,
         }
 
+    @staticmethod
+    def _report_duration_days(report: StudioBacktestReportSummaryResponse) -> float:
+        start_raw = str(report.window.get("startTime") or "").strip()
+        end_raw = str(report.window.get("endTime") or "").strip()
+        if not start_raw or not end_raw:
+            return 0.0
+        try:
+            start_at = datetime.fromisoformat(start_raw.replace("Z", "+00:00"))
+            end_at = datetime.fromisoformat(end_raw.replace("Z", "+00:00"))
+        except ValueError:
+            return 0.0
+        return max((end_at - start_at).total_seconds(), 0.0) / 86400.0
+
+    @staticmethod
+    def _annualized_return(
+        *,
+        initial_cash: float,
+        ending_equity: float,
+        total_return: float,
+        duration_days: float,
+    ) -> float:
+        if initial_cash <= 0 or ending_equity <= 0 or duration_days < 1.0:
+            return total_return
+        return (ending_equity / initial_cash) ** (365.25 / duration_days) - 1.0
+
+    @staticmethod
+    def _commission_to_pnl_ratio(total_commission: float, total_pnl: float) -> float:
+        denominator = abs(total_pnl)
+        if denominator <= 1e-9:
+            return 0.0
+        return total_commission / denominator
+
+    @staticmethod
+    def _calmar_ratio(annualized_return: float, max_drawdown_pct: float) -> float:
+        if max_drawdown_pct <= 1e-9:
+            return 0.0
+        return annualized_return / max_drawdown_pct
+
+    @staticmethod
+    def _daily_returns_from_equity_curve(
+        equity_curve: list[dict[str, Any]],
+        *,
+        initial_cash: float,
+    ) -> list[float]:
+        if initial_cash <= 0:
+            return []
+        daily_equity: dict[str, float] = {}
+        for point in equity_curve:
+            raw_time = point.get("time") or point.get("timestamp")
+            day = str(raw_time or "")[:10]
+            equity_value = float(point.get("value") or 0.0)
+            if day:
+                daily_equity[day] = equity_value
+        if not daily_equity:
+            return []
+        returns: list[float] = []
+        prior_equity = initial_cash
+        for day in sorted(daily_equity):
+            equity_value = daily_equity[day]
+            if prior_equity > 0:
+                returns.append((equity_value - prior_equity) / prior_equity)
+            prior_equity = equity_value
+        return returns
+
+    @staticmethod
+    def _risk_adjusted_metrics_from_daily_returns(daily_returns: list[float]) -> tuple[float, float]:
+        if len(daily_returns) < 2:
+            return 0.0, 0.0
+        mean_return = sum(daily_returns) / len(daily_returns)
+        variance = sum((value - mean_return) ** 2 for value in daily_returns) / (len(daily_returns) - 1)
+        std_dev = math.sqrt(max(variance, 0.0))
+        sharpe_ratio = (mean_return / std_dev) * math.sqrt(252.0) if std_dev > 1e-12 else 0.0
+        downside = [value for value in daily_returns if value < 0]
+        if len(downside) >= 2:
+            downside_mean = sum(downside) / len(downside)
+            downside_variance = sum((value - downside_mean) ** 2 for value in downside) / (len(downside) - 1)
+            downside_dev = math.sqrt(max(downside_variance, 0.0))
+        else:
+            downside_dev = 0.0
+        sortino_ratio = (mean_return / downside_dev) * math.sqrt(252.0) if downside_dev > 1e-12 else 0.0
+        return sharpe_ratio, sortino_ratio
+
     async def wait_for_update(self, run_id: str, last_version: int, timeout: float = 15.0) -> dict[str, Any]:
         state = self._state(run_id)
         async with state.condition:
@@ -428,6 +511,50 @@ class StudioBacktestRunner:
             report = self.get_report_summary(run_id)
             execution = report.execution
             trades = report.trades
+            initial_cash = float(execution.get("initialCash") or 0.0)
+            ending_equity = float(execution.get("endingEquity") or 0.0)
+            total_return = float(execution.get("totalReturn") or 0.0)
+            duration_days = max(self._report_duration_days(report), 0.0)
+            annualized_return = execution.get("annualizedReturn")
+            if annualized_return is None:
+                annualized_return = self._annualized_return(
+                    initial_cash=initial_cash,
+                    ending_equity=ending_equity,
+                    total_return=total_return,
+                    duration_days=duration_days,
+                )
+            max_drawdown_pct = execution.get("maxDrawdownPct")
+            if max_drawdown_pct is None:
+                max_drawdown_pct = (
+                    float(execution.get("maxDrawdown") or 0.0) / initial_cash
+                    if initial_cash > 0
+                    else 0.0
+                )
+            calmar_ratio = execution.get("calmarRatio")
+            if calmar_ratio is None:
+                calmar_ratio = self._calmar_ratio(float(annualized_return or 0.0), float(max_drawdown_pct or 0.0))
+            sharpe_ratio = float(execution.get("sharpeRatio") or 0.0)
+            sortino_ratio = float(execution.get("sortinoRatio") or 0.0)
+            commission_to_pnl_ratio = execution.get("commissionToPnlRatio")
+            if commission_to_pnl_ratio is None:
+                commission_to_pnl_ratio = self._commission_to_pnl_ratio(
+                    float(execution.get("commission") or 0.0),
+                    float(execution.get("totalPnl") or 0.0),
+                )
+            trades_per_year = trades.get("tradesPerYear")
+            if trades_per_year is None:
+                trades_per_year = int(trades.get("total") or 0) * 365.25 / duration_days if duration_days > 0 else 0.0
+            expectancy_per_trade = trades.get("expectancyPerTrade")
+            if expectancy_per_trade is None:
+                total_trades = int(trades.get("total") or 0)
+                expectancy_per_trade = float(execution.get("totalPnl") or 0.0) / total_trades if total_trades > 0 else 0.0
+            largest_loss_pct = trades.get("largestLossPct")
+            if largest_loss_pct is None:
+                largest_loss_pct = (
+                    float(trades.get("largestLoss") or 0.0) / initial_cash
+                    if initial_cash > 0
+                    else 0.0
+                )
             entries.append(
                 StudioBacktestCompareEntry(
                     runId=run_id,
@@ -436,19 +563,24 @@ class StudioBacktestRunner:
                     symbols=list(report.universe.get("symbols") or []),
                     timeframe=str(report.universe.get("timeframe") or ""),
                     eeVariantId=report.exit_engine.get("variantId"),
-                    totalReturn=float(execution.get("totalReturn") or 0),
+                    annualizedReturn=float(annualized_return or 0.0),
+                    calmarRatio=float(calmar_ratio or 0.0),
+                    sharpeRatio=sharpe_ratio,
+                    sortinoRatio=sortino_ratio,
                     totalPnl=float(execution.get("totalPnl") or 0),
-                    maxDrawdown=float(execution.get("maxDrawdown") or 0),
+                    commissionToPnlRatio=float(commission_to_pnl_ratio or 0.0),
+                    maxDrawdownPct=float(max_drawdown_pct or 0.0),
                     winRate=float(trades.get("winRate") or 0),
                     profitFactor=float(trades.get("profitFactor") or 0),
-                    totalTrades=int(trades.get("total") or 0),
+                    tradesPerYear=float(trades_per_year or 0.0),
+                    expectancyPerTrade=float(expectancy_per_trade or 0.0),
                     avgHoldingSeconds=float(trades.get("avgHoldingSeconds") or 0),
                     largestWin=float(trades.get("largestWin") or 0),
-                    largestLoss=float(trades.get("largestLoss") or 0),
+                    largestLossPct=float(largest_loss_pct or 0.0),
                     eeTriggerCounts=dict(report.exit_engine.get("triggerCounts") or {}),
                 )
             )
-        best = max(entries, key=lambda item: item.total_return, default=None)
+        best = max(entries, key=lambda item: item.annualized_return, default=None)
         return StudioBacktestCompareResponse(items=entries, bestRunId=best.run_id if best else None)
 
     def preview_batch(self, request: StudioBacktestBatchPreviewRequest) -> StudioBacktestBatchPreviewResponse:
@@ -1232,8 +1364,43 @@ class StudioBacktestRunner:
         total_commission = sum(float(getattr(trade, "commission", 0.0) or 0.0) for trade in state.trades)
         ending_equity = request.execution.initial_cash + total_pnl
         max_drawdown = max((item["value"] for item in state.drawdown_curve), default=0.0)
+        running_peak = request.execution.initial_cash
+        max_drawdown_pct = 0.0
+        for point in state.equity_curve:
+            equity_value = float(point.get("value") or 0.0)
+            running_peak = max(running_peak, equity_value)
+            if running_peak > 0:
+                max_drawdown_pct = max(max_drawdown_pct, (running_peak - equity_value) / running_peak)
         gross_profit = sum(wins)
         gross_loss = abs(sum(losses))
+        total_return = (
+            total_pnl / request.execution.initial_cash
+            if request.execution.initial_cash
+            else 0.0
+        )
+        duration_seconds = max((request.end_time - request.start_time).total_seconds(), 0.0)
+        duration_days = duration_seconds / 86400.0 if duration_seconds > 0 else 0.0
+        annualized_return = self._annualized_return(
+            initial_cash=request.execution.initial_cash,
+            ending_equity=ending_equity,
+            total_return=total_return,
+            duration_days=duration_days,
+        )
+        daily_returns = self._daily_returns_from_equity_curve(
+            state.equity_curve,
+            initial_cash=request.execution.initial_cash,
+        )
+        sharpe_ratio, sortino_ratio = self._risk_adjusted_metrics_from_daily_returns(daily_returns)
+        calmar_ratio = self._calmar_ratio(annualized_return, max_drawdown_pct)
+        commission_to_pnl_ratio = self._commission_to_pnl_ratio(total_commission, total_pnl)
+        trades_per_year = len(state.trades) * 365.25 / duration_days if duration_days > 0 else 0.0
+        expectancy_per_trade = total_pnl / len(state.trades) if state.trades else 0.0
+        largest_loss = min(losses, default=0.0)
+        largest_loss_pct = (
+            largest_loss / request.execution.initial_cash
+            if request.execution.initial_cash
+            else 0.0
+        )
         avg_holding = (
             sum(trade.holding_seconds for trade in state.trades) / len(state.trades)
             if state.trades
@@ -1270,13 +1437,15 @@ class StudioBacktestRunner:
             execution={
                 "initialCash": request.execution.initial_cash,
                 "endingEquity": ending_equity,
-                "totalReturn": (
-                    total_pnl / request.execution.initial_cash
-                    if request.execution.initial_cash
-                    else 0.0
-                ),
+                "totalReturn": total_return,
+                "annualizedReturn": annualized_return,
+                "calmarRatio": calmar_ratio,
+                "sharpeRatio": sharpe_ratio,
+                "sortinoRatio": sortino_ratio,
                 "totalPnl": total_pnl,
+                "commissionToPnlRatio": commission_to_pnl_ratio,
                 "maxDrawdown": max_drawdown,
+                "maxDrawdownPct": max_drawdown_pct,
                 "commission": total_commission,
                 "commissionModel": request.execution.commission_model,
                 "slippage": request.execution.slippage_model.ticks,
@@ -1284,6 +1453,8 @@ class StudioBacktestRunner:
             orders={"total": len(state.trades) * 2, "filled": len(state.trades) * 2, "rejected": 0},
             trades={
                 "total": len(state.trades),
+                "tradesPerYear": trades_per_year,
+                "expectancyPerTrade": expectancy_per_trade,
                 "winRate": len(wins) / len(state.trades) if state.trades else 0.0,
                 "winCount": len(wins),
                 "lossCount": len(losses),
@@ -1291,7 +1462,8 @@ class StudioBacktestRunner:
                 "avgLoss": sum(losses) / len(losses) if losses else 0.0,
                 "avgHoldingSeconds": avg_holding,
                 "largestWin": max(wins, default=0.0),
-                "largestLoss": min(losses, default=0.0),
+                "largestLoss": largest_loss,
+                "largestLossPct": largest_loss_pct,
                 "profitFactor": gross_profit / gross_loss if gross_loss else (gross_profit if gross_profit else 0.0),
                 "avgMae": sum((trade.mae or 0.0) for trade in state.trades) / len(state.trades) if state.trades else 0.0,
                 "avgMfe": sum((trade.mfe or 0.0) for trade in state.trades) / len(state.trades) if state.trades else 0.0,

@@ -302,3 +302,63 @@ Backtest evaluation 输出约定：
 1. 在可用浏览器环境中补做 UI 点击验证：Research Inbox 手工录入、筛选、Note、Duplicate、Generate Preset。
 2. 开始 Phase 5：周报/月报、Drift、LLM 建议。
 3. 将 Research Settings 从页面内面板升级为云端 Studio 独立 Settings 页面，或确认当前嵌入式 Settings 即为目标形态。
+
+## 6. 2026-06-04 缺陷修复记录
+
+本次按用户反馈完成以下修复：
+
+1. 云端 Studio Workflow Designer 的 EE Edit 弹窗恢复多模板选择。
+   - 原因：模板只在 `spec-market` 视图加载，Workflow Designer 内打开 EE 编辑器时可能没有加载模板数据；同时模板应用函数对 `rules` 的解析存在反向判断，导致模板规则无法稳定生成。
+   - 修复：EE/Risk 编辑器打开时也加载模板；EE 模板规则统一支持字符串和对象形态。
+2. 本地 `/spec-runtime` 执行 Check Update 后再点击 `Update Deployment`，新版本 deployment 不再被旧的 `riskEeOverlay` 覆盖。
+   - 原因：前端更新 deployment 时会携带当前 `runtimeOverride`，后端原样保存；如果旧 deployment 上有 `riskEeOverlay`，切换到新 `versionId` 后仍会覆盖新版本包里的 Risk/EE 配置。
+   - 修复：`strategy-spec-service` 在 `versionId` 发生变化时移除旧 `runtimeOverride.riskEeOverlay`；同版本 Apply Overlay 仍保持原行为。
+3. `/spec-runtime` 和主程序策略详情弹窗的 Risk/EE 摘要改为展示具体规则参数，不再展示分类规则数量。
+   - 原先 `1 pre / 1 order / 1 position / 0 account` 表示各规则分组下的规则条数，不是仓位数量；因此修改 `maxOpenPositions` 不会改变该数字。
+   - 修复后 Risk 摘要展示 `max order qty`、`max open positions`、`max trades/day`、`max risk/trade`、`daily max loss`。
+   - 修复后 EE 摘要展示 `template`、`hard stop`、`take profit RR`、`break even RR`、`trailing ATR`、`time stop bars`。
+
+本次验证：
+
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_spec_service src/strategy_studio_service src/common`
+2. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/common/test_strategy_studio_phase2.py::test_phase2_spec_template_api_service_methods tests/common/test_risk_ee_spec_phase1.py::test_ee_template_registry_rules_are_supported_by_validator`
+3. `docker exec -w /app/frontend algo-trader-frontend npm run build`
+4. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
+5. `docker restart algo-trader-strategy-spec algo-trader-strategy-studio algo-trader-frontend algo-trader-frontend-studio`
+6. `GET http://127.0.0.1:8114/healthz` 返回 `{"status":"ok"}`
+7. `GET http://127.0.0.1:8112/healthz` 返回 `{"status":"ok"}`
+8. `GET http://127.0.0.1:8112/strategy-studio/spec-templates/ee` 返回 6 个 EE template。
+9. `GET http://127.0.0.1:8000/spec/runtime/evaluation/settings` 未带 token 返回 401，不是 404，说明正式 `/spec/*` 路由存在并进入认证层。
+10. `GET http://127.0.0.1:5173/spec-runtime` 与 `GET http://127.0.0.1:5174` 均返回前端 HTML。
+
+未完成验证：
+
+1. 当前会话未暴露可用 in-app Browser 控制工具，因此没有做浏览器点击级 UI 验证。
+
+## 7. 2026-06-04 EE 模板列表二次修复
+
+用户复测发现云端 Studio Template Editor 的 EE 规则模板仍只显示 `Default Layered`。本次复查确认第一次修复只覆盖了模板接口和模板按钮渲染，但页面实际加载模板时还存在组合请求失败问题：
+
+1. `GET /risk/spec-summary` 和 `GET /sim/templates` 通过 Strategy Studio proxy 返回时触发 `NameError: name 'Response' is not defined`。
+2. `StudioWorkbenchPage` 使用同一个 `Promise.all` 同时加载 risk summary、simulation templates、risk templates、EE templates。
+3. 任意辅助接口失败都会进入 `catch`，并执行 `setEeTemplates([])`，即使 `GET /strategy-studio/spec-templates/ee` 本身已经返回 6 个模板。
+4. 因此弹窗只剩前端硬编码的 `Default Layered`。
+
+修复：
+
+1. `src/strategy_studio_service/api.py` 补充导入 `fastapi.Response`，修复 Strategy Studio proxy 返回 Response 时的运行时错误。
+2. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 将支持数据加载改为 `Promise.allSettled`，EE templates、risk templates、risk summary、simulation templates 分项成功/失败处理；EE 模板接口成功时不会再被其他辅助接口失败清空。
+
+验证：
+
+1. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_studio_service`
+2. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
+3. `docker restart algo-trader-strategy-studio algo-trader-frontend-studio`
+4. `GET http://127.0.0.1:8112/healthz` 返回 `{"status":"ok"}`
+5. `GET http://127.0.0.1:5174/strategy-studio/spec-templates/ee` 返回 6 个 EE template。
+6. `GET http://127.0.0.1:5174/risk/spec-summary?symbol=MNQ` 返回 200。
+7. `GET http://127.0.0.1:5174/sim/templates` 返回 200。
+
+仍未完成：
+
+1. Playwright 包存在但本机未安装 Chromium 二进制，无法执行浏览器点击自动化验证；未下载浏览器二进制。
