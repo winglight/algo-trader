@@ -127,6 +127,56 @@ class _WorkflowVersionUpdatedAtStore:
         )
 
 
+class _RecordingWorkflowVersionStore:
+    def __init__(self, workflow: StrategyStudioWorkflowDefinition, source_workspace_id: str) -> None:
+        self._workflow = workflow.model_copy(deep=True)
+        self._source_workspace_id = source_workspace_id
+        self._version = 3
+        self.recorded_versions: list[bool] = []
+
+    @property
+    def updated_at(self) -> str:
+        return "2026-06-03T08:22:50+00:00"
+
+    def get_workflow(self, workflow_id: str | None = None) -> tuple[StrategyStudioWorkflowDefinition, str]:
+        if workflow_id not in (None, self._workflow.workflow_id):
+            raise KeyError(workflow_id)
+        return self._workflow.model_copy(deep=True), self._source_workspace_id
+
+    async def save_workflow(
+        self,
+        workflow: StrategyStudioWorkflowDefinition,
+        *,
+        source_workspace_id: str,
+        record_version: bool = True,
+    ) -> str:
+        self._workflow = workflow.model_copy(deep=True)
+        self._source_workspace_id = source_workspace_id
+        self.recorded_versions.append(record_version)
+        if record_version:
+            self._version += 1
+        return self.updated_at
+
+    async def get_current_version_state(self, workflow_id: str) -> tuple[int | None, str | None, bool, str | None]:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return self._version, self.updated_at, False, None
+
+    async def get_latest_workflow_version_number(self, workflow_id: str) -> int:
+        if workflow_id != self._workflow.workflow_id:
+            raise KeyError(workflow_id)
+        return self._version
+
+    async def get_workflow_version(
+        self,
+        workflow_id: str,
+        version: int,
+    ) -> tuple[StrategyStudioWorkflowDefinition, str | None, bool, str | None]:
+        if workflow_id != self._workflow.workflow_id or version != self._version:
+            raise KeyError(workflow_id)
+        return self._workflow.model_copy(deep=True), self.updated_at, False, None
+
+
 def test_phase2_spec_template_api_service_methods(tmp_path) -> None:
     service = _service(tmp_path)
 
@@ -240,3 +290,40 @@ async def test_workflow_detail_uses_active_version_updated_at(tmp_path) -> None:
     assert detail.updated_at == "2026-06-01T07:18:11+00:00"
     assert versions.items[0].updated_at == detail.updated_at
     assert activated.updated_at == detail.updated_at
+
+
+@pytest.mark.asyncio
+async def test_workflow_runtime_config_change_records_new_version(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow = _legacy_workflow()
+    workflow = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )._migrate_workflow_runtime_specs(workflow)[0]
+    workspace = store.get_workspace().model_copy(deep=True)
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    store._workspaces = {workspace.workspace_id: workspace}
+    store._selected_workspace_id = workspace.workspace_id
+
+    async def _persist_workspace_for_test() -> str:
+        return "2026-06-03T08:22:50+00:00"
+
+    store._persist = _persist_workspace_for_test  # type: ignore[method-assign]
+    version_store = _RecordingWorkflowVersionStore(workflow, workspace.workspace_id)
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=version_store,  # type: ignore[arg-type]
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+
+    updated_workflow = workflow.model_copy(deep=True)
+    updated_workflow.runtime_specs.risk_spec["rules"]["position"][0]["params"]["maxOpenPositions"] = 4
+    saved = await service.save_workflow(updated_workflow, source_workspace_id=workspace.workspace_id)
+
+    assert version_store.recorded_versions == [True]
+    assert saved.active_version_number == 4
