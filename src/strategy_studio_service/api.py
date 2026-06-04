@@ -451,8 +451,17 @@ async def get_strategy_spec_document(
     request: Request,
     workspace_id: str | None = None,
     workflow_id: str | None = None,
+    version: int | None = None,
 ) -> StrategySpecDocument:
     try:
+        if version is not None:
+            if not workflow_id:
+                raise ValueError("workflow_id is required when version is provided")
+            return await _get_service(request).get_strategy_spec_document_for_version(
+                workspace_id=workspace_id,
+                workflow_id=workflow_id,
+                version=version,
+            )
         return _get_service(request).get_strategy_spec_document(
             workspace_id=workspace_id,
             workflow_id=workflow_id,
@@ -471,14 +480,25 @@ async def get_strategy_spec_summary(
     request: Request,
     workspace_id: str | None = None,
     workflow_id: str | None = None,
+    version: int | None = None,
 ) -> StrategyStudioSpecSummaryResponse:
     try:
+        if version is not None:
+            if not workflow_id:
+                raise ValueError("workflow_id is required when version is provided")
+            return await _get_service(request).get_strategy_spec_summary_for_version(
+                workspace_id=workspace_id,
+                workflow_id=workflow_id,
+                version=version,
+            )
         return _get_service(request).get_strategy_spec_summary(
             workspace_id=workspace_id,
             workflow_id=workflow_id,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.post(

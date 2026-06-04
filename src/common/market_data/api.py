@@ -479,6 +479,7 @@ class MarketDataHistoryCacheTarget(BaseModel):
 class MarketDataHistoryCacheSyncRequest(BaseModel):
     owner_id: str = Field("strategy-service", min_length=1)
     remove_missing: bool = Field(True)
+    wait_for_warm: bool = Field(True)
     targets: list[MarketDataHistoryCacheTarget] = Field(default_factory=list)
 
     def to_payload(self) -> dict[str, Any]:

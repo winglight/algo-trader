@@ -4,22 +4,21 @@
 
 ## 1. 当前结论
 
-当前已按阶段完成 Phase 1、Phase 2 和 Phase 3：
+当前已按阶段完成 Phase 1、Phase 2、Phase 3 和 Phase 4：
 
 1. Phase 1：Research Inbox MVP。
 2. Phase 2：Research 到 Preset 衔接。
 3. Phase 3：Backtest LLM Evaluation。
-
-此外，前一轮已完成的 SPEC Runtime Evaluation MVP 代码仍保留。
+4. Phase 4：本地 SPEC Runtime Baseline、设置与日报。
 
 当前实现遵循以下边界：
 
 1. Strategy Ideas 先支持 `manual` 手工录入。
 2. 本地运行侧接入新的 `strategy_spec_service`，不接入旧 `strategy` 服务。
 3. 云端 Studio 的新参数设置已放入 Research 页面内的 Settings 面板。
-4. 本地 SPEC Runtime 的新参数设置已放入 `/spec-runtime` 的 deployment detail 区域。
+4. 本地 SPEC Runtime 的新参数设置已放入 `/spec-runtime` 的 Settings tab，deployment detail 负责 baseline 和报告操作。
 5. LLM 不可用或未启用时不伪造评估结果，返回明确状态。
-6. Phase 1/2/3 已使用真实 MariaDB、真实 Redis registry、真实 Strategy Studio API 做 smoke test。
+6. Phase 1/2/3/4 已使用真实 MariaDB、真实 Redis registry、真实 API 做 smoke test。
 7. `/spec-runtime` 的 Runtime Evaluation 调用已统一改为正式 `GET /spec/runtime/evaluation/settings`；主程序 API 网关新增 `/spec/*` 代理入口，转发到新的 `strategy_spec_service` 下游 `/spec/*`，认证后接口返回 200。
 
 ## 2. 已完成开发项
@@ -219,10 +218,13 @@ Backtest evaluation 输出约定：
 
 已实现 UI：
 
-1. `/spec-runtime` deployment detail 中新增 Runtime Evaluation 面板。
-2. 支持读取和保存 SPEC Runtime Evaluation 设置。
-3. 支持手动生成 daily report。
-4. 展示最近报告摘要、recommendation、drift reason、LLM status。
+1. `/spec-runtime` 新增页面级 `Runtime / Settings` tab。
+2. `Settings` tab 支持读取和保存 SPEC Runtime Evaluation 设置。
+3. `Settings` tab 支持配置 enabled、LLM enabled、baseline requirements、daily/weekly/monthly report 时间参数、min paper trades、drift thresholds。
+4. deployment detail 的 Runtime Evaluation 面板支持读取 baseline。
+5. deployment detail 支持手工录入并保存 baseline JSON。
+6. deployment detail 支持手动生成 deterministic daily report。
+7. deployment detail 展示最近 daily report 摘要、recommendation、drift reason、LLM status。
 
 ## 3. 未完成项
 
@@ -233,8 +235,7 @@ Backtest evaluation 输出约定：
 3. SPEC Runtime report 的 LLM 文本解释未实现，当前 report 中 `llmStatus` 为 `not_requested` 或 `not_implemented`。
 4. SPEC Runtime drift analysis 仍是 MVP 状态，尚未实现严格的 backtest vs paper 统计归因。
 5. Cloud Studio Settings 当前实现为 Research 页面内 Settings 面板，不是独立全局设置页面。
-6. `/spec-runtime` Settings 当前嵌入 deployment detail，不是独立设置页。
-7. 浏览器 UI 点击验证已尝试，但 Browser 插件启动 Chrome 失败，未形成有效页面点击结果。
+6. 浏览器 UI 点击验证已尝试，但 Browser 插件启动 Chrome 失败，未形成有效页面点击结果。
 
 ## 4. 验证结果
 
@@ -247,6 +248,9 @@ Backtest evaluation 输出约定：
 5. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/strategy_studio_service/test_backtest_ai_evaluation_phase3_integration.py`
 6. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/server/routes/strategy_spec.py src/strategy_spec_service/api.py`
 7. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/test_server_license_route_guards.py tests/strategy_studio_service/test_research_phase1_phase2_integration.py tests/strategy_studio_service/test_backtest_ai_evaluation_phase3_integration.py`
+8. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m compileall -q src/strategy_spec_service src/server/routes/strategy_spec.py`
+9. `/Users/chenyu/opt/miniconda3/envs/py311/bin/python -m pytest tests/strategy_spec_service/test_runtime_evaluation_phase4_integration.py tests/test_server_license_route_guards.py`
+10. `npm --prefix frontend run build`
 
 真实服务 smoke test：
 
@@ -272,6 +276,13 @@ Backtest evaluation 输出约定：
 14. `GET http://127.0.0.1:8114/spec/runtime/evaluation/settings` 已真实返回 200。
 15. `GET http://127.0.0.1:8000/spec/runtime/evaluation/settings` 未带 token 时返回 401，说明网关正式 `/spec/*` 路径已存在。
 16. 使用真实登录 token 调用 `GET http://127.0.0.1:8000/spec/runtime/evaluation/settings` 已真实返回 200，响应包含 `settings.enabled`、`dailyReportTime`、`driftThresholds`、`baseline`。
+17. Phase 4 集成测试使用真实 MariaDB 写入并查询 `spec_runtime_evaluation_settings`、`spec_runtime_backtest_baselines`、`spec_runtime_daily_performance`、`spec_runtime_performance_reports`。
+18. Phase 4 集成测试使用真实 Redis `services:registry` 确认 `strategy-spec` 注册在线。
+19. 使用真实登录 token 调用 `PUT http://127.0.0.1:8000/spec/runtime/evaluation/settings` 已真实返回 200。
+20. 使用真实登录 token 调用 `PUT http://127.0.0.1:8000/spec/deployments/{deployment_id}/evaluation/baseline` 已真实返回 200。
+21. 使用真实登录 token 调用 `POST http://127.0.0.1:8000/spec/runtime/evaluation/reports/generate` 已真实返回 201，生成 report：`report_3bf1a041908545fd`。
+22. 使用真实登录 token 调用 `GET http://127.0.0.1:8000/spec/runtime/evaluation/reports?deployment_id=5&period_type=daily` 已真实返回 200，`total=1`。
+23. 主程序前端容器 `algo-trader-frontend` 已重启，`/spec-runtime` 可加载最新 Phase 4 前端代码。
 
 部分通过 / 有阻塞：
 
@@ -289,5 +300,5 @@ Backtest evaluation 输出约定：
 建议下一轮按以下顺序推进：
 
 1. 在可用浏览器环境中补做 UI 点击验证：Research Inbox 手工录入、筛选、Note、Duplicate、Generate Preset。
-2. 开始 Phase 4：本地 SPEC Runtime Baseline、设置与日报。
+2. 开始 Phase 5：周报/月报、Drift、LLM 建议。
 3. 将 Research Settings 从页面内面板升级为云端 Studio 独立 Settings 页面，或确认当前嵌入式 Settings 即为目标形态。

@@ -2862,6 +2862,47 @@ class StrategyStudioService:
             raise ValueError("strategy spec unavailable")
         return workspace.strategy_spec
 
+    async def _prepare_workspace_for_strategy_spec_version(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str,
+        version: int,
+    ) -> StrategyStudioWorkspace:
+        version_detail = await self.get_workflow_version_detail(workflow_id, version)
+        resolved_workspace_id = workspace_id or version_detail.source_workspace_id
+        workspace = self._workspace_store.get_workspace(resolved_workspace_id)
+        versioned_workspace = workspace.model_copy(deep=True)
+        replaced = False
+        for index, item in enumerate(versioned_workspace.workflow_definitions):
+            if item.workflow_id == workflow_id:
+                versioned_workspace.workflow_definitions[index] = version_detail.workflow
+                replaced = True
+                break
+        if not replaced:
+            versioned_workspace.workflow_definitions.append(version_detail.workflow)
+        versioned_workspace.selected_workflow_id = workflow_id
+        return self._prepare_workspace_for_strategy_spec(
+            workspace=versioned_workspace,
+            workflow_id=workflow_id,
+        )
+
+    async def get_strategy_spec_document_for_version(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str,
+        version: int,
+    ) -> StrategySpecDocument:
+        workspace = await self._prepare_workspace_for_strategy_spec_version(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            version=version,
+        )
+        if workspace.strategy_spec is None:
+            raise ValueError("strategy spec unavailable")
+        return workspace.strategy_spec
+
     def get_strategy_spec_summary(
         self,
         *,
@@ -2871,6 +2912,20 @@ class StrategyStudioService:
         workspace = self._prepare_workspace_for_strategy_spec(
             workspace=self._workspace_store.get_workspace(workspace_id),
             workflow_id=workflow_id,
+        )
+        return self._build_spec_summary(workspace)
+
+    async def get_strategy_spec_summary_for_version(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str,
+        version: int,
+    ) -> StrategyStudioSpecSummaryResponse:
+        workspace = await self._prepare_workspace_for_strategy_spec_version(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+            version=version,
         )
         return self._build_spec_summary(workspace)
 

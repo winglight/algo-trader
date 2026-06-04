@@ -73,7 +73,6 @@ from .schemas import (
     StrategySpecDeploymentPerformanceSummary,
     StrategySpecDeploymentSummary,
     StrategySpecDeploymentUpdateRequest,
-    StrategySpecCloudReleaseMetadata,
     StrategySpecDeploymentDetailResponse,
     StrategySpecImportIssue,
     StrategySpecImportRequest,
@@ -256,6 +255,64 @@ class StrategySpecService:
             if subscriber is None:
                 return False
         return True
+
+    def _missing_market_data_subscription_bindings(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        subscription_bindings: list[dict[str, Any]],
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return []
+        owner_id = self._deployment_owner_id(deployment_id)
+        missing: list[dict[str, Any]] = []
+        for binding in subscription_bindings:
+            if not isinstance(binding, Mapping):
+                continue
+            stream = str(binding.get("stream") or "").strip().lower()
+            subscription_id = self._canonical_market_data_subscription_id(binding)
+            if not stream or not subscription_id:
+                continue
+            snapshot = snapshots.get(subscription_id)
+            if not isinstance(snapshot, Mapping):
+                missing.append(dict(binding))
+                continue
+            subscriber = self._extract_market_data_subscriber(
+                snapshot,
+                stream=stream,
+                owner_id=owner_id,
+            )
+            if subscriber is None:
+                missing.append(dict(binding))
+        return missing
+
+    async def _mark_market_data_subscriptions_ensured(
+        self,
+        deployment: dict[str, Any],
+        *,
+        subscription_bindings: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return deployment
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        runtime_state["subscriptionsEnsuredAt"] = datetime.now(timezone.utc).isoformat()
+        runtime_state["subscriptionOwnerId"] = self._deployment_owner_id(deployment_id)
+        runtime_state["subscriptionSource"] = _MARKET_DATA_SUBSCRIPTION_SOURCE
+        updated_deployment = {
+            **deployment,
+            "runtime_state": runtime_state,
+            "subscription_bindings": subscription_bindings,
+        }
+        return (
+            await self.repository.update_deployment_runtime(
+                deployment_id,
+                runtime_state=runtime_state,
+                subscription_bindings=subscription_bindings,
+            )
+        ) or updated_deployment
 
     async def synchronize_running_market_data_subscriptions(self) -> bool:
         if self._market_data_client is None:
@@ -476,6 +533,7 @@ class StrategySpecService:
         request = MarketDataHistoryCacheSyncRequest(
             owner_id=self._deployment_owner_id(deployment_id),
             remove_missing=True,
+            wait_for_warm=False,
             targets=targets,
         )
         try:
@@ -1303,6 +1361,7 @@ class StrategySpecService:
         *,
         deployment: dict[str, Any],
         subscription_bindings: list[dict[str, Any]],
+        bindings_to_start: list[dict[str, Any]] | None = None,
         raise_on_failure: bool = False,
         collect_history_snapshot: bool = True,
     ) -> dict[str, Any]:
@@ -1316,9 +1375,10 @@ class StrategySpecService:
         started_any = False
         event_occurred_at = datetime.now(timezone.utc).isoformat()
         normalized_bindings = [dict(item) for item in subscription_bindings]
+        start_bindings = [dict(item) for item in (bindings_to_start or subscription_bindings)]
         updated_ids: dict[str, str] = {}
         failures: list[str] = []
-        for binding in normalized_bindings:
+        for binding in start_bindings:
             stream = str(binding.get("stream") or "").strip().lower()
             symbol = str(binding.get("symbol") or "").strip().upper()
             requested_subscription_id = str(binding.get("subscriptionId") or "").strip()
@@ -1380,6 +1440,14 @@ class StrategySpecService:
                     binding["requestedSubscriptionId"] = requested_subscription_id
                     binding["subscriptionId"] = resolved_subscription_id
                     updated_ids[requested_subscription_id] = resolved_subscription_id
+                    for normalized in normalized_bindings:
+                        if (
+                            str(normalized.get("subscriptionId") or "").strip()
+                            == requested_subscription_id
+                        ):
+                            normalized["requestedSubscriptionId"] = requested_subscription_id
+                            normalized["subscriptionId"] = resolved_subscription_id
+                response_status = str(response.status or "").strip().lower()
                 await self.repository.record_event(
                     package_id=package_id,
                     version_id=version_id,
@@ -1387,7 +1455,11 @@ class StrategySpecService:
                     run_id=run_id,
                     event_scope="runtime",
                     event_type="subscription",
-                    event_name="subscription.started",
+                    event_name=(
+                        "subscription.active"
+                        if response_status == "attached"
+                        else "subscription.started"
+                    ),
                     trace_type="subscription_start",
                     trace_id=f"{deployment_id}:{resolved_subscription_id}:{run_id or 'runtime'}",
                     severity="info",
@@ -1526,10 +1598,28 @@ class StrategySpecService:
             ).total_seconds() < _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS
         ):
             return deployment
+        snapshots = await self._load_market_data_subscription_snapshots()
+        if snapshots is None:
+            if raise_on_failure:
+                raise MarketDataServiceUnavailable(
+                    "Unable to verify Strategy Spec market-data subscriptions"
+                )
+            return deployment
+        missing_bindings = self._missing_market_data_subscription_bindings(
+            deployment,
+            subscription_bindings=subscription_bindings,
+            snapshots=snapshots,
+        )
+        if not missing_bindings:
+            return await self._mark_market_data_subscriptions_ensured(
+                deployment,
+                subscription_bindings=subscription_bindings,
+            )
         await self._sync_history_cache_targets(deployment, bundle)
         return await self._start_market_data_subscriptions(
             deployment=deployment,
             subscription_bindings=subscription_bindings,
+            bindings_to_start=missing_bindings,
             raise_on_failure=raise_on_failure,
             collect_history_snapshot=collect_history_snapshot,
         )
@@ -1969,8 +2059,28 @@ class StrategySpecService:
             if isinstance(workflow_run.output.get("summary"), Mapping)
             else None
         )
+        workflow_trace = (
+            dict(workflow_run.output.get("trace"))
+            if isinstance(workflow_run.output.get("trace"), Mapping)
+            else None
+        )
         signals = self._extract_runtime_signal_list(workflow_run.output)
         if not signals:
+            not_generated_payload: dict[str, Any] = {
+                "deploymentId": int(deployment["deployment_id"]),
+                "workflowId": workflow.workflow_id,
+                "summary": workflow_summary,
+            }
+            if workflow_trace is not None:
+                not_generated_payload["trace"] = workflow_trace
+            if isinstance(workflow_summary, Mapping) and isinstance(
+                workflow_summary.get("ruleTrace"), Mapping
+            ):
+                not_generated_payload["ruleTrace"] = dict(workflow_summary["ruleTrace"])
+            if isinstance(workflow_summary, Mapping) and isinstance(
+                workflow_summary.get("preEntryRisk"), Mapping
+            ):
+                not_generated_payload["preEntryRisk"] = dict(workflow_summary["preEntryRisk"])
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
                 version_id=int(deployment["version_id"]),
@@ -1982,11 +2092,7 @@ class StrategySpecService:
                 trace_type="signal",
                 trace_id=f"signal:none:{deployment['deployment_id']}:{uuid.uuid4().hex[:12]}",
                 severity="info",
-                payload={
-                    "deploymentId": int(deployment["deployment_id"]),
-                    "workflowId": workflow.workflow_id,
-                    "summary": workflow_summary,
-                },
+                payload=not_generated_payload,
             )
             return deployment
 
@@ -2103,6 +2209,8 @@ class StrategySpecService:
                 metadata={"packageId": int(deployment["package_id"])},
             ).model_dump(by_alias=True, mode="json")
             signal_payload["summary"] = workflow_summary
+            if workflow_trace is not None:
+                signal_payload["workflowTrace"] = workflow_trace
             signal_payload["rawSignal"] = dict(signal)
             await self.repository.record_event(
                 package_id=int(deployment["package_id"]),
@@ -2874,18 +2982,28 @@ class StrategySpecService:
                 latest_version_id = package.get("latest_version_id")
                 if latest_version_id is not None:
                     latest_version = await self.repository.get_version(int(latest_version_id))
-                remote_package_key = str(
-                    (latest_version or {}).get("remote_package_key") or package_key
+                workflow_identity = await self._resolve_remote_workflow_identity(
+                    package=package,
+                    latest_version=latest_version,
                 )
-                local_version_label = package.get("latest_version_label")
-                remote = await self._fetch_remote_release_metadata(
-                    client=client,
-                    cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                    package_key=remote_package_key,
-                    target_version_label=None,
-                    channel=request.channel,
+                if isinstance(workflow_identity, str):
+                    remote_error = workflow_identity
+                    workflow_id = None
+                else:
+                    workflow_id, _, _remote_package_key = workflow_identity
+                    remote_error = None
+                local_version_label = (
+                    str((latest_version or {}).get("remote_version_label") or package.get("latest_version_label") or "").strip()
+                    or None
                 )
-                if isinstance(remote, str):
+                if workflow_id is not None:
+                    remote_versions = await self._fetch_remote_workflow_versions(
+                        client=client,
+                        cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                        workflow_id=workflow_id,
+                    )
+                    remote_error = remote_versions if isinstance(remote_versions, str) else None
+                if remote_error is not None:
                     items.append(
                         StrategySpecUpdateCheckItem(
                             packageId=package_id,
@@ -2897,25 +3015,56 @@ class StrategySpecService:
                             hasUpdate=False,
                             downloadUrl=None,
                             releaseNotes=None,
-                            error=remote,
+                            error=remote_error,
                         )
                     )
                     continue
-                download_url = remote.bundle_download_url or remote.download_url
+                assert not isinstance(remote_versions, str)
+                latest_remote = next(
+                    (item for item in remote_versions if item.get("is_latest_version")),
+                    remote_versions[0] if remote_versions else None,
+                )
+                if latest_remote is None:
+                    items.append(
+                        StrategySpecUpdateCheckItem(
+                            packageId=package_id,
+                            packageKey=package_key,
+                            localVersionLabel=local_version_label,
+                            remoteVersionLabel=None,
+                            remoteSpecHash=None,
+                            remotePublishedAt=None,
+                            hasUpdate=False,
+                            downloadUrl=None,
+                            releaseNotes=None,
+                            error=None,
+                        )
+                    )
+                    continue
+                remote_version_number = self._coerce_int(latest_remote.get("version"))
+                remote_version_label = (
+                    self._workflow_version_label(remote_version_number)
+                    if remote_version_number is not None
+                    else None
+                )
+                local_version_number = self._parse_workflow_version_label(local_version_label)
                 has_update = bool(
-                    remote.version_label and remote.version_label != local_version_label
+                    remote_version_number is not None
+                    and (
+                        local_version_number is None
+                        or remote_version_number > local_version_number
+                    )
                 )
                 items.append(
                     StrategySpecUpdateCheckItem(
                         packageId=package_id,
                         packageKey=package_key,
                         localVersionLabel=local_version_label,
-                        remoteVersionLabel=remote.version_label,
-                        remoteSpecHash=remote.spec_hash,
-                        remotePublishedAt=remote.published_at,
+                        remoteVersionLabel=remote_version_label,
+                        remoteSpecHash=None,
+                        remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                         hasUpdate=has_update,
-                        downloadUrl=download_url,
-                        releaseNotes=remote.release_notes,
+                        downloadUrl=None,
+                        releaseNotes=None,
                         error=None,
                     )
                 )
@@ -2930,27 +3079,62 @@ class StrategySpecService:
         if package is None:
             raise KeyError("package not found")
         package_key = str(package["package_key"])
-        remote_package_key = package_key
         latest_version_id = package.get("latest_version_id")
+        latest_version = None
         if latest_version_id is not None:
             latest_version = await self.repository.get_version(int(latest_version_id))
-            if latest_version is not None:
-                remote_package_key = str(latest_version.get("remote_package_key") or package_key)
+        workflow_identity = await self._resolve_remote_workflow_identity(
+            package=package,
+            latest_version=latest_version,
+        )
+        if isinstance(workflow_identity, str):
+            raise ValueError(workflow_identity)
+        workflow_id, source_workspace_id, remote_package_key = workflow_identity
         async with httpx.AsyncClient(timeout=self._request_timeout) as client:
-            remote = await self._fetch_remote_release_metadata(
+            remote_versions = await self._fetch_remote_workflow_versions(
                 client=client,
                 cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
-                package_key=remote_package_key,
-                target_version_label=request.target_version_label,
-                channel=request.channel,
+                workflow_id=workflow_id,
             )
-            if isinstance(remote, str):
-                raise ValueError(remote)
-            download_url = remote.bundle_download_url or remote.download_url
-            if not download_url:
-                raise ValueError("remote release metadata does not include download url")
-            bundle = await self._download_bundle(client, download_url)
+            if isinstance(remote_versions, str):
+                raise ValueError(remote_versions)
+            target_version_number = self._parse_workflow_version_label(request.target_version_label)
+            if target_version_number is None:
+                latest_remote = next(
+                    (item for item in remote_versions if item.get("is_latest_version")),
+                    remote_versions[0] if remote_versions else None,
+                )
+                if latest_remote is None:
+                    raise ValueError("remote workflow has no available versions")
+                target_version_number = self._coerce_int(latest_remote.get("version"))
+            if target_version_number is None or target_version_number < 1:
+                raise ValueError("target workflow version is invalid")
+            remote_version_label = self._workflow_version_label(target_version_number)
+            remote_workflow, normalized_spec = await self._fetch_remote_workflow_version_spec(
+                client=client,
+                cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                workflow_id=workflow_id,
+                source_workspace_id=source_workspace_id,
+                version=target_version_number,
+            )
+            if isinstance(remote_workflow, str):
+                raise ValueError(remote_workflow)
+        create_request = StrategySpecCreateFromSpecRequest(
+            packageKey=package_key,
+            versionLabel=remote_version_label,
+            name=remote_workflow.name or normalized_spec.metadata.name,
+            description=remote_workflow.description,
+            tags=remote_workflow.tags,
+            releaseNotes=None,
+            normalizedSpec=normalized_spec,
+            overwriteExisting=request.overwrite_existing,
+        )
+        bundle = self._build_bundle_from_spec(create_request)
         bundle = self._retarget_bundle_package_key(bundle, package_key)
+        remote_spec_uri = (
+            f"{self._resolve_cloud_base_url(request.cloud_base_url)}/strategy-studio/spec?"
+            f"{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id, 'version': target_version_number})}"
+        )
         import_request = StrategySpecImportRequest(
             bundle=bundle,
             source="cloud_release",
@@ -2958,18 +3142,18 @@ class StrategySpecService:
         )
         import_result = await self.import_bundle(
             import_request,
-            installed_from_release_uri=download_url,
+            installed_from_release_uri=remote_spec_uri,
             update_channel=request.channel,
             remote_package_key=remote_package_key,
-            remote_version_label=remote.version_label,
+            remote_version_label=remote_version_label,
         )
         if not import_result.accepted:
-            raise ValueError("remote bundle import failed validation")
+            raise ValueError("remote workflow version import failed validation")
         package_detail = await self.get_package(package_id)
         if package_detail is None:
             raise RuntimeError("package disappeared after update install")
         version = next(
-            (item for item in package_detail.versions if item.version_label == remote.version_label),
+            (item for item in package_detail.versions if item.version_label == remote_version_label),
             None,
         )
         if version is None:
@@ -4185,6 +4369,25 @@ class StrategySpecService:
                 return
             if str(deployment.get("status") or "").strip().lower() != "running":
                 return
+            snapshots = await self._load_market_data_subscription_snapshots()
+            if snapshots is None:
+                LOGGER.warning(
+                    "Skipping Strategy Spec market-data subscription recovery because snapshots are unavailable",
+                    extra={"deployment_id": deployment_id},
+                )
+                return
+            subscription_bindings = list(deployment.get("subscription_bindings") or [])
+            if self._deployment_market_data_subscriptions_present(
+                deployment,
+                snapshots=snapshots,
+            ):
+                await self._mark_market_data_subscriptions_ensured(
+                    deployment,
+                    subscription_bindings=[
+                        dict(item) for item in subscription_bindings if isinstance(item, Mapping)
+                    ],
+                )
+                return
             await self._ensure_market_data_subscriptions(
                 deployment,
                 raise_on_failure=True,
@@ -5113,50 +5316,151 @@ class StrategySpecService:
         normalized = re.sub(r"[^a-zA-Z0-9._-]+", "-", candidate).strip("-_.").lower()
         return normalized or "spec-package"
 
-    async def _fetch_remote_release_metadata(
+    @staticmethod
+    def _workflow_version_label(version: int | None) -> str | None:
+        if version is None or version < 1:
+            return None
+        return f"v{version}"
+
+    @staticmethod
+    def _parse_workflow_version_label(version_label: str | None) -> int | None:
+        text = str(version_label or "").strip()
+        if not text:
+            return None
+        match = re.fullmatch(r"[vV](\d+)", text)
+        if match:
+            return int(match.group(1))
+        try:
+            parsed = int(text)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed >= 1 else None
+
+    @staticmethod
+    def _infer_source_workspace_id(
+        remote_package_key: str | None,
+        workflow_id: str,
+    ) -> str | None:
+        package_key = str(remote_package_key or "").strip()
+        suffix = f"__{workflow_id}"
+        if package_key.endswith(suffix):
+            source_workspace_id = package_key[: -len(suffix)].strip()
+            return source_workspace_id or None
+        return None
+
+    async def _resolve_remote_workflow_identity(
+        self,
+        *,
+        package: Mapping[str, Any],
+        latest_version: Mapping[str, Any] | None,
+    ) -> tuple[str, str, str] | str:
+        latest_version_id = self._coerce_int(package.get("latest_version_id"))
+        if latest_version_id is None:
+            return "local package has no installed version"
+        bundle = await self.repository.get_version_bundle(latest_version_id)
+        if bundle is None:
+            return "local package version bundle is missing"
+        workflow_id = str(bundle.normalized_spec.metadata.workflow_id or "").strip()
+        if not workflow_id:
+            return "local package workflow metadata is missing workflowId"
+        remote_package_key = str(
+            (latest_version or {}).get("remote_package_key")
+            or package.get("package_key")
+            or f"{bundle.normalized_spec.metadata.source_workspace_id or ''}__{workflow_id}"
+        ).strip()
+        source_workspace_id = str(bundle.normalized_spec.metadata.source_workspace_id or "").strip()
+        if not source_workspace_id:
+            source_workspace_id = self._infer_source_workspace_id(remote_package_key, workflow_id) or ""
+        if not source_workspace_id:
+            return "local package workflow metadata is missing sourceWorkspaceId"
+        remote_tracking_key = remote_package_key or f"{source_workspace_id}__{workflow_id}"
+        return workflow_id, source_workspace_id, remote_tracking_key
+
+    async def _fetch_remote_workflow_versions(
         self,
         *,
         client: httpx.AsyncClient,
         cloud_base_url: str,
-        package_key: str,
-        target_version_label: str | None,
-        channel: str | None,
-    ) -> StrategySpecCloudReleaseMetadata | str:
+        workflow_id: str,
+    ) -> list[dict[str, Any]] | str:
         base = cloud_base_url.rstrip("/")
-        if target_version_label:
-            path = f"/studio/releases/packages/{package_key}/versions/{target_version_label}"
-        else:
-            path = f"/studio/releases/packages/{package_key}/versions/latest"
-        query = f"?{urlencode({'channel': channel})}" if channel else ""
         try:
-            response = await client.get(f"{base}{path}{query}")
+            response = await client.get(
+                f"{base}/strategy-studio/workflows/{workflow_id}/versions?{urlencode({'page': 1, 'page_size': 100, 'exclude_synced': 'false'})}"
+            )
             response.raise_for_status()
         except httpx.HTTPError as exc:
             return str(exc)
         try:
             payload = response.json()
         except ValueError as exc:
-            return f"invalid remote release payload: {exc}"
-        if isinstance(payload, dict) and "item" in payload and isinstance(payload["item"], dict):
-            payload = payload["item"]
+            return f"invalid remote workflow versions payload: {exc}"
         if not isinstance(payload, dict):
-            return "remote release payload must be a JSON object"
-        try:
-            return StrategySpecCloudReleaseMetadata.model_validate(payload)
-        except Exception as exc:
-            return f"remote release payload validation failed: {exc}"
+            return "remote workflow versions payload must be a JSON object"
+        raw_items = payload.get("items")
+        if not isinstance(raw_items, list):
+            return "remote workflow versions payload is missing items"
+        items: list[dict[str, Any]] = []
+        for raw_item in raw_items:
+            if not isinstance(raw_item, dict):
+                continue
+            version = self._coerce_int(raw_item.get("version"))
+            if version is None:
+                continue
+            items.append(
+                {
+                    "version": version,
+                    "updatedAt": self._string_or_none(raw_item.get("updatedAt")),
+                    "isLatestVersion": bool(raw_item.get("isLatestVersion")),
+                }
+            )
+        items.sort(key=lambda item: int(item["version"]), reverse=True)
+        return items
 
-    async def _download_bundle(
+    async def _fetch_remote_workflow_version_spec(
         self,
+        *,
         client: httpx.AsyncClient,
-        download_url: str,
-    ) -> StrategyPackageBundle:
-        response = await client.get(download_url)
-        response.raise_for_status()
-        payload = response.json()
-        if isinstance(payload, dict) and "bundle" in payload and isinstance(payload["bundle"], dict):
-            payload = payload["bundle"]
-        return StrategyPackageBundle.model_validate(payload)
+        cloud_base_url: str,
+        workflow_id: str,
+        source_workspace_id: str,
+        version: int,
+    ) -> tuple[StrategySpecCloudWorkflowSummary, StrategySpecDocument] | str:
+        base = cloud_base_url.rstrip("/")
+        try:
+            detail_payload = await self._fetch_json(
+                client,
+                f"{base}/strategy-studio/workflows/{workflow_id}/versions/{version}",
+                error_prefix="cloud workflow version detail request failed",
+            )
+            spec_payload = await self._fetch_json(
+                client,
+                f"{base}/strategy-studio/spec?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id, 'version': version})}",
+                error_prefix="cloud workflow version spec request failed",
+            )
+        except RuntimeError as exc:
+            return str(exc)
+        workflow_payload = detail_payload.get("workflow")
+        if not isinstance(workflow_payload, dict):
+            return "cloud workflow version detail payload is invalid"
+        resolved_source_workspace_id = (
+            self._string_or_none(detail_payload.get("sourceWorkspaceId"))
+            or source_workspace_id
+        )
+        if not resolved_source_workspace_id:
+            return "cloud workflow version source workspace is missing"
+        try:
+            remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
+                {
+                    **workflow_payload,
+                    "workflowId": workflow_id,
+                    "sourceWorkspaceId": resolved_source_workspace_id,
+                }
+            )
+            normalized_spec = StrategySpecDocument.model_validate(spec_payload)
+        except ValidationError as exc:
+            return f"cloud workflow version payload validation failed: {exc}"
+        return remote_workflow, normalized_spec
 
     def _require_cloud_base_url(self) -> str:
         if not self._cloud_base_url:

@@ -1902,6 +1902,19 @@ class StrategyStudioWorkflowEngine:
         action = "HOLD"
         confidence = 0.4
         reason = "signal_rule_engine"
+        trace: dict[str, Any] = {
+            "rule": signal_type or "generic_signal_rule_engine",
+            "checks": [],
+            "reasons": [],
+            "inputs": {
+                "close": close,
+                "hma": hma,
+                "rsi": rsi,
+                "adx": adx,
+                "atr": atr,
+                "direction": direction,
+            },
+        }
 
         if signal_type == "trendtracker_2_pro":
             decision = self._evaluate_trendtracker_rule(node=node, bars=bars, latest=latest)
@@ -1909,13 +1922,40 @@ class StrategyStudioWorkflowEngine:
             confidence = decision["confidence"]
             reason = decision["reason"]
             latest = {**latest, **decision["latest"]}
+            trace = dict(decision.get("trace") or trace)
         elif signal_type == "mnq_5m_buy_the_dip_mean_reversion":
+            atr_threshold = (atr or 0.0) * 0.15
+            trigger = (
+                close is not None
+                and hma is not None
+                and rsi is not None
+                and rsi <= 35.0
+                and close <= (hma - atr_threshold)
+            )
+            trace["checks"] = [
+                {"name": "close_present", "passed": close is not None, "value": close},
+                {"name": "hma_present", "passed": hma is not None, "value": hma},
+                {"name": "rsi_present", "passed": rsi is not None, "value": rsi},
+                {"name": "rsi_oversold", "passed": rsi is not None and rsi <= 35.0, "value": rsi, "threshold": 35.0},
+                {
+                    "name": "close_below_hma_minus_atr_buffer",
+                    "passed": close is not None and hma is not None and close <= (hma - atr_threshold),
+                    "value": close,
+                    "threshold": hma - atr_threshold if hma is not None else None,
+                    "atrThreshold": atr_threshold,
+                },
+            ]
             if close is not None and hma is not None and rsi is not None:
-                atr_threshold = (atr or 0.0) * 0.15
                 if rsi <= 35.0 and close <= (hma - atr_threshold):
                     action = "BUY"
                     confidence = 0.72
                     reason = "buy_the_dip_mean_reversion_setup"
+            if not trigger:
+                trace["reasons"] = [
+                    str(item["name"])
+                    for item in trace["checks"]
+                    if not bool(item.get("passed"))
+                ]
         elif signal_type == "combined_rsi_pivot_reversal":
             decision = self._evaluate_combined_rsi_pivot_reversal_rule(
                 node=node,
@@ -1926,13 +1966,43 @@ class StrategyStudioWorkflowEngine:
             confidence = decision["confidence"]
             reason = decision["reason"]
             latest = {**latest, **decision["latest"]}
+            trace = dict(decision.get("trace") or trace)
         elif signal_type == "stock_swing_trend_breakout_research":
+            trigger = (
+                close is not None
+                and hma is not None
+                and rsi is not None
+                and close > hma
+                and rsi >= 55.0
+                and (adx is None or adx >= 18.0)
+            )
+            trace["checks"] = [
+                {"name": "close_present", "passed": close is not None, "value": close},
+                {"name": "hma_present", "passed": hma is not None, "value": hma},
+                {"name": "rsi_present", "passed": rsi is not None, "value": rsi},
+                {"name": "close_above_hma", "passed": close is not None and hma is not None and close > hma, "value": close, "threshold": hma},
+                {"name": "rsi_breakout", "passed": rsi is not None and rsi >= 55.0, "value": rsi, "threshold": 55.0},
+                {"name": "adx_strength", "passed": adx is None or adx >= 18.0, "value": adx, "threshold": 18.0},
+            ]
             if close is not None and hma is not None and rsi is not None:
                 if close > hma and rsi >= 55.0 and (adx is None or adx >= 18.0):
                     action = "BUY"
                     confidence = 0.69
                     reason = "stock_swing_breakout_setup"
+            if not trigger:
+                trace["reasons"] = [
+                    str(item["name"])
+                    for item in trace["checks"]
+                    if not bool(item.get("passed"))
+                ]
         else:
+            trace["checks"] = [
+                {"name": "close_present", "passed": close is not None, "value": close},
+                {"name": "hma_present", "passed": hma is not None, "value": hma},
+                {"name": "rsi_present", "passed": rsi is not None, "value": rsi},
+                {"name": "long_condition", "passed": close is not None and hma is not None and rsi is not None and close >= hma and rsi >= 50.0, "close": close, "hma": hma, "rsi": rsi},
+                {"name": "short_condition", "passed": close is not None and hma is not None and rsi is not None and close < hma and rsi < 50.0, "close": close, "hma": hma, "rsi": rsi},
+            ]
             if close is not None and hma is not None and rsi is not None:
                 if close >= hma and rsi >= 50.0:
                     action = "BUY"
@@ -1940,16 +2010,32 @@ class StrategyStudioWorkflowEngine:
                 elif close < hma and rsi < 50.0:
                     action = "SELL"
                     confidence = 0.68
+            if action == "HOLD":
+                trace["reasons"] = [
+                    str(item["name"])
+                    for item in trace["checks"]
+                    if not bool(item.get("passed"))
+                ]
 
         if direction == "long_only" and action == "SELL":
             action = "HOLD"
             reason = "direction_filter_blocked_short"
             confidence = 0.25
+            trace.setdefault("reasons", []).append("direction_filter_blocked_short")
+            trace["directionFilter"] = {"direction": direction, "blockedAction": "SELL"}
         elif direction == "short_only" and action == "BUY":
             action = "HOLD"
             reason = "direction_filter_blocked_long"
             confidence = 0.25
-        return self._decision_result(action=action, confidence=confidence, latest=latest, reason=reason)
+            trace.setdefault("reasons", []).append("direction_filter_blocked_long")
+            trace["directionFilter"] = {"direction": direction, "blockedAction": "BUY"}
+        return self._decision_result(
+            action=action,
+            confidence=confidence,
+            latest=latest,
+            reason=reason,
+            trace=trace,
+        )
 
     def _evaluate_combined_rsi_pivot_reversal_rule(
         self,
@@ -1964,6 +2050,12 @@ class StrategyStudioWorkflowEngine:
                 "confidence": 0.25,
                 "reason": "rsi_pivot_reversal_insufficient_bars",
                 "latest": dict(latest),
+                "trace": {
+                    "rule": "combined_rsi_pivot_reversal",
+                    "reasons": ["insufficient_bars"],
+                    "bars": len(bars),
+                    "requiredBars": 8,
+                },
             }
 
         closes = [_coerce_float(bar.get("close")) for bar in bars]
@@ -1980,6 +2072,14 @@ class StrategyStudioWorkflowEngine:
                 "confidence": 0.25,
                 "reason": "rsi_pivot_reversal_waiting_for_confirmation",
                 "latest": dict(latest),
+                "trace": {
+                    "rule": "combined_rsi_pivot_reversal",
+                    "reasons": ["waiting_for_confirmation"],
+                    "bars": len(bars),
+                    "pivotIndex": pivot_index,
+                    "leftBars": left_bars,
+                    "rightBars": right_bars,
+                },
             }
 
         pivot_high = highs[pivot_index]
@@ -1993,6 +2093,14 @@ class StrategyStudioWorkflowEngine:
                 "confidence": 0.25,
                 "reason": "rsi_pivot_reversal_missing_values",
                 "latest": dict(latest),
+                "trace": {
+                    "rule": "combined_rsi_pivot_reversal",
+                    "reasons": ["missing_values"],
+                    "pivotHigh": pivot_high,
+                    "pivotLow": pivot_low,
+                    "pivotRsi": pivot_rsi,
+                    "latestClose": latest_close,
+                },
             }
 
         low_window = [lows[i] for i in range(pivot_index - left_bars, pivot_index + right_bars + 1)]
@@ -2026,6 +2134,16 @@ class StrategyStudioWorkflowEngine:
                 "confidence": 0.82,
                 "reason": "rsi_pivot_reversal_long_confirmed",
                 "latest": merged_latest,
+                "trace": {
+                    "rule": "combined_rsi_pivot_reversal",
+                    "reasons": [],
+                    "checks": [
+                        {"name": "confirmed_pivot_low", "passed": has_confirmed_pivot_low},
+                        {"name": "pivot_rsi_oversold", "passed": float(pivot_rsi) <= 30.0, "value": pivot_rsi, "threshold": 30.0},
+                        {"name": "breakout_above_pivot_high", "passed": float(latest_close) > float(pivot_high), "value": latest_close, "threshold": pivot_high},
+                        {"name": "previous_close_not_already_above_pivot_high", "passed": previous_close is None or float(previous_close) <= float(pivot_high), "value": previous_close, "threshold": pivot_high},
+                    ],
+                },
             }
         if short_trigger:
             return {
@@ -2033,12 +2151,63 @@ class StrategyStudioWorkflowEngine:
                 "confidence": 0.82,
                 "reason": "rsi_pivot_reversal_short_confirmed",
                 "latest": merged_latest,
+                "trace": {
+                    "rule": "combined_rsi_pivot_reversal",
+                    "reasons": [],
+                    "checks": [
+                        {"name": "confirmed_pivot_high", "passed": has_confirmed_pivot_high},
+                        {"name": "pivot_rsi_overbought", "passed": float(pivot_rsi) >= 70.0, "value": pivot_rsi, "threshold": 70.0},
+                        {"name": "breakdown_below_pivot_low", "passed": float(latest_close) < float(pivot_low), "value": latest_close, "threshold": pivot_low},
+                        {"name": "previous_close_not_already_below_pivot_low", "passed": previous_close is None or float(previous_close) >= float(pivot_low), "value": previous_close, "threshold": pivot_low},
+                    ],
+                },
             }
+        long_checks = [
+            {"name": "confirmed_pivot_low", "passed": has_confirmed_pivot_low},
+            {"name": "pivot_rsi_oversold", "passed": float(pivot_rsi) <= 30.0, "value": pivot_rsi, "threshold": 30.0},
+            {"name": "breakout_above_pivot_high", "passed": float(latest_close) > float(pivot_high), "value": latest_close, "threshold": pivot_high},
+            {"name": "previous_close_not_already_above_pivot_high", "passed": previous_close is None or float(previous_close) <= float(pivot_high), "value": previous_close, "threshold": pivot_high},
+        ]
+        short_checks = [
+            {"name": "confirmed_pivot_high", "passed": has_confirmed_pivot_high},
+            {"name": "pivot_rsi_overbought", "passed": float(pivot_rsi) >= 70.0, "value": pivot_rsi, "threshold": 70.0},
+            {"name": "breakdown_below_pivot_low", "passed": float(latest_close) < float(pivot_low), "value": latest_close, "threshold": pivot_low},
+            {"name": "previous_close_not_already_below_pivot_low", "passed": previous_close is None or float(previous_close) >= float(pivot_low), "value": previous_close, "threshold": pivot_low},
+        ]
         return {
             "action": "HOLD",
             "confidence": 0.3,
             "reason": "rsi_pivot_reversal_no_confirmed_breakout",
             "latest": merged_latest,
+            "trace": {
+                "rule": "combined_rsi_pivot_reversal",
+                "reasons": [
+                    "long:" + str(item["name"])
+                    for item in long_checks
+                    if not bool(item.get("passed"))
+                ]
+                + [
+                    "short:" + str(item["name"])
+                    for item in short_checks
+                    if not bool(item.get("passed"))
+                ],
+                "pivot": {
+                    "index": pivot_index,
+                    "high": pivot_high,
+                    "low": pivot_low,
+                    "rsi": pivot_rsi,
+                    "confirmedLow": has_confirmed_pivot_low,
+                    "confirmedHigh": has_confirmed_pivot_high,
+                },
+                "latest": {
+                    "close": latest_close,
+                    "previousClose": previous_close,
+                },
+                "checks": {
+                    "long": long_checks,
+                    "short": short_checks,
+                },
+            },
         }
 
     def _evaluate_trendtracker_rule(
@@ -2054,6 +2223,12 @@ class StrategyStudioWorkflowEngine:
                 "confidence": 0.25,
                 "reason": "trendtracker_insufficient_bars",
                 "latest": dict(latest),
+                "trace": {
+                    "rule": "trendtracker_2_pro",
+                    "reasons": ["insufficient_bars"],
+                    "bars": len(bars),
+                    "requiredBars": 80,
+                },
             }
 
         closes = [_coerce_float(bar.get("close")) for bar in bars]
@@ -2098,6 +2273,7 @@ class StrategyStudioWorkflowEngine:
 
         accepted_signals: list[tuple[int, str]] = []
         signals_by_day: dict[str, int] = {}
+        latest_diagnostics: dict[str, Any] = {}
 
         for index in range(len(bars)):
             close = closes[index]
@@ -2151,6 +2327,24 @@ class StrategyStudioWorkflowEngine:
                 long_stars += 1
                 short_stars += 1
 
+            if index == len(bars) - 1:
+                latest_diagnostics = {
+                    "close": close,
+                    "hma": hma_value,
+                    "rsi": rsi_value,
+                    "adx": adx_value,
+                    "atr": atr_value,
+                    "hmaSlopePct": hma_slope_pct,
+                    "slopeThreshold": slope_threshold,
+                    "longStars": long_stars,
+                    "shortStars": short_stars,
+                    "minStars": min_stars,
+                    "cooldownBars": cooldown_bars,
+                    "minBarsBetweenSignals": min_bars_between,
+                    "maxSignalsPerDay": max_signals_per_day,
+                    "reEntryEnabled": reentry_enabled,
+                }
+
             candidate_side: str | None = None
             if long_stars >= min_stars and long_stars >= short_stars + 1:
                 candidate_side = "BUY"
@@ -2169,11 +2363,20 @@ class StrategyStudioWorkflowEngine:
                 continue
             if accepted_signals:
                 last_index, last_side = accepted_signals[-1]
+                if index == len(bars) - 1:
+                    latest_diagnostics["barsSinceLastSignal"] = index - last_index
+                    latest_diagnostics["lastSignalSide"] = last_side
                 if index - last_index < cooldown_bars:
+                    if index == len(bars) - 1:
+                        latest_diagnostics["spacingBlock"] = "cooldown_bars"
                     continue
                 if index - last_index < min_bars_between:
+                    if index == len(bars) - 1:
+                        latest_diagnostics["spacingBlock"] = "min_bars_between"
                     continue
                 if not reentry_enabled and last_side == candidate_side:
+                    if index == len(bars) - 1:
+                        latest_diagnostics["spacingBlock"] = "same_side_reentry_disabled"
                     continue
 
             accepted_signals.append((index, candidate_side))
@@ -2189,11 +2392,30 @@ class StrategyStudioWorkflowEngine:
             or merged_latest.get("timestamp")
         )
         if not accepted_signals or accepted_signals[-1][0] != len(bars) - 1:
+            reasons: list[str] = []
+            if latest_diagnostics:
+                if int(latest_diagnostics.get("longStars") or 0) < min_stars and int(latest_diagnostics.get("shortStars") or 0) < min_stars:
+                    reasons.append("stars_below_minimum")
+                if latest_diagnostics.get("spacingBlock"):
+                    reasons.append(str(latest_diagnostics["spacingBlock"]))
+                if not reasons:
+                    reasons.append("latest_bar_not_accepted")
+            else:
+                reasons.append("latest_bar_missing_indicators")
             return {
                 "action": "HOLD",
                 "confidence": 0.32,
                 "reason": "trendtracker_spacing_or_threshold_blocked",
                 "latest": merged_latest,
+                "trace": {
+                    "rule": "trendtracker_2_pro",
+                    "reasons": reasons,
+                    "latest": latest_diagnostics,
+                    "acceptedSignals": [
+                        {"index": index, "side": side}
+                        for index, side in accepted_signals[-5:]
+                    ],
+                },
             }
 
         side = accepted_signals[-1][1]
@@ -2202,6 +2424,15 @@ class StrategyStudioWorkflowEngine:
             "confidence": 0.79,
             "reason": f"trendtracker_{side.lower()}_qualified",
             "latest": merged_latest,
+            "trace": {
+                "rule": "trendtracker_2_pro",
+                "reasons": [],
+                "latest": latest_diagnostics,
+                "acceptedSignals": [
+                    {"index": index, "side": accepted_side}
+                    for index, accepted_side in accepted_signals[-5:]
+                ],
+            },
         }
 
     async def _execute_coded_signal(
@@ -2359,6 +2590,11 @@ class StrategyStudioWorkflowEngine:
         if not isinstance(decision_data, Mapping):
             raise RuntimeError("Trend guardrails requires decision_result input.")
         signal_data = dict(decision_data)
+        input_trace = (
+            dict(decision.get("trace"))
+            if isinstance(decision, Mapping) and isinstance(decision.get("trace"), Mapping)
+            else {}
+        )
         result = evaluate_pre_entry_trend_risk(
             decision={
                 "type": "decision_result",
@@ -2402,7 +2638,11 @@ class StrategyStudioWorkflowEngine:
             "type": "decision_result",
             "data": data,
             "meta": {"guardrailsApplied": True, "preEntryDecision": result.decision},
-            "trace": {"reasons": result.reasons},
+            "trace": {
+                "reasons": result.reasons,
+                "guardrailReasons": result.reasons,
+                "inputRuleTrace": input_trace,
+            },
             "artifacts": {},
             "stats": {
                 "score": result.score,
@@ -2426,6 +2666,16 @@ class StrategyStudioWorkflowEngine:
             raise RuntimeError("Trade signal batch requires decision_result.data.")
         action = str(data.get("action") or "HOLD").upper()
         timestamp = _timestamp_to_iso(data.get("timestamp")) or datetime.now(UTC).isoformat()
+        decision_trace = (
+            dict(decision.get("trace"))
+            if isinstance(decision, Mapping) and isinstance(decision.get("trace"), Mapping)
+            else {}
+        )
+        decision_meta = (
+            dict(decision.get("meta"))
+            if isinstance(decision, Mapping) and isinstance(decision.get("meta"), Mapping)
+            else {}
+        )
         signal = {
             "symbol": data.get("symbol"),
             "action": action,
@@ -2462,11 +2712,17 @@ class StrategyStudioWorkflowEngine:
             "timestamp": timestamp,
             "signals": len(signals),
         }
+        if decision_trace:
+            summary["ruleTrace"] = decision_trace
+        if decision_meta:
+            summary["decisionMeta"] = decision_meta
+        if isinstance(data.get("preEntryRisk"), Mapping):
+            summary["preEntryRisk"] = dict(data["preEntryRisk"])
         return {
             "type": "trade_signal_batch",
             "data": {"signals": signals, "runtimeSignals": runtime_signals, "latestSignal": latest_signal},
             "meta": {"count": len(signals)},
-            "trace": {},
+            "trace": decision_trace,
             "artifacts": {},
             "stats": {"signals": len(signals)},
             "signals": signals,
@@ -2545,6 +2801,7 @@ class StrategyStudioWorkflowEngine:
         latest: Mapping[str, Any],
         reason: str,
         timestamp: Any | None = None,
+        trace: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         resolved_timestamp = (
             _timestamp_to_iso(timestamp)
@@ -2565,7 +2822,7 @@ class StrategyStudioWorkflowEngine:
                 "reason": reason,
             },
             "meta": {"engine": "rules"},
-            "trace": {},
+            "trace": dict(trace or {}),
             "artifacts": {},
             "stats": {"signals": 0 if action == "HOLD" else 1},
         }

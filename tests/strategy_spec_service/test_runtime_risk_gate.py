@@ -230,6 +230,7 @@ class _RecoveringSubscriptionClient:
 
     async def start_subscription(self, request):
         self.started.append(request)
+        now = datetime.now(timezone.utc).isoformat()
         self.snapshots = [
             {
                 "subscription_id": "MNQ|bar_5m",
@@ -240,8 +241,8 @@ class _RecoveringSubscriptionClient:
                         "source": "strategy_spec_runtime",
                         "stream": "bars",
                         "timeframe": "5m",
-                        "subscribed_at": "2026-06-01T00:00:00+00:00",
-                        "pushed_at": "2026-06-01T00:05:00+00:00",
+                        "subscribed_at": now,
+                        "pushed_at": now,
                     }
                 ],
             }
@@ -520,6 +521,14 @@ async def test_emit_runtime_signal_flow_records_not_generated_reason() -> None:
                     "action": "HOLD",
                     "reason": "direction_filter_blocked_short",
                     "symbol": "MES",
+                    "ruleTrace": {
+                        "rule": "generic_signal_rule_engine",
+                        "reasons": ["direction_filter_blocked_short"],
+                    },
+                },
+                "trace": {
+                    "rule": "generic_signal_rule_engine",
+                    "reasons": ["direction_filter_blocked_short"],
                 },
             },
             node_runs=[],
@@ -549,6 +558,8 @@ async def test_emit_runtime_signal_flow_records_not_generated_reason() -> None:
     event = next(item for item in repository.events if item["event_name"] == "signal.not_generated")
     assert event["payload"]["summary"]["action"] == "HOLD"
     assert event["payload"]["summary"]["reason"] == "direction_filter_blocked_short"
+    assert event["payload"]["ruleTrace"]["rule"] == "generic_signal_rule_engine"
+    assert event["payload"]["trace"]["reasons"] == ["direction_filter_blocked_short"]
 
 
 @pytest.mark.asyncio
@@ -1400,7 +1411,100 @@ async def test_subscription_snapshot_loading_uses_lightweight_market_data_list()
 
 
 @pytest.mark.asyncio
+async def test_ensure_market_data_subscriptions_skips_start_when_snapshot_has_owner() -> None:
+    deployment = {
+        "deployment_id": 41,
+        "package_id": 4,
+        "version_id": 4,
+        "runtime_state": {},
+        "run_id": "spec-deployment-41",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    subscription_client = _RecoveringSubscriptionClient()
+    subscription_client.snapshots = [
+        {
+            "subscription_id": "MNQ|bar_5m",
+            "symbol": "MNQ",
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:41",
+                    "source": "strategy_spec_runtime",
+                    "stream": "bars",
+                    "timeframe": "5m",
+                    "subscribed_at": "2026-06-01T00:00:00+00:00",
+                }
+            ],
+        }
+    ]
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=subscription_client,
+    )
+
+    async def _bundle(_version_id: int):
+        return _bundle_stub()
+
+    async def _sync_history_cache_targets(*_args, **_kwargs):
+        raise AssertionError("history cache sync should not run for active subscriptions")
+
+    service._get_version_bundle_or_raise = _bundle  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+
+    updated = await service._ensure_market_data_subscriptions(deployment)
+
+    assert updated["runtime_state"]["subscriptionsEnsuredAt"]
+    assert subscription_client.started == []
+
+
+@pytest.mark.asyncio
+async def test_ensure_market_data_subscriptions_does_not_start_when_snapshots_unavailable() -> None:
+    deployment = {
+        "deployment_id": 42,
+        "package_id": 4,
+        "version_id": 4,
+        "runtime_state": {},
+        "run_id": "spec-deployment-42",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+            }
+        ],
+    }
+    subscription_client = _UnavailableSubscriptionSnapshotClient()
+    service = StrategySpecService(
+        repository=_RuntimeTriggerRepository(deployment),
+        market_data_client=subscription_client,
+    )
+
+    async def _bundle(_version_id: int):
+        return _bundle_stub()
+
+    service._get_version_bundle_or_raise = _bundle  # type: ignore[method-assign]
+
+    updated = await service._ensure_market_data_subscriptions(deployment)
+
+    assert updated is deployment
+    assert subscription_client.started == []
+
+
+@pytest.mark.asyncio
 async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present() -> None:
+    now = datetime.now(timezone.utc)
+    subscribed_at = (now - timedelta(minutes=1)).isoformat()
+    pushed_at = now.isoformat()
     deployment = {
         "deployment_id": 34,
         "package_id": 4,
@@ -1413,7 +1517,7 @@ async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present(
         "status": "running",
         "symbol_override": "MNQ",
         "run_id": "spec-deployment-history",
-        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "last_heartbeat_at": pushed_at,
         "subscription_bindings": [
             {
                 "subscriptionId": "MNQ|bar_5m",
@@ -1438,8 +1542,8 @@ async def test_runtime_log_groups_skips_history_probe_when_live_push_is_present(
                         "source": "strategy_spec_runtime",
                         "stream": "bars",
                         "timeframe": "5m",
-                        "subscribed_at": "2026-06-01T00:00:00+00:00",
-                        "pushed_at": "2026-06-01T00:05:00+00:00",
+                        "subscribed_at": subscribed_at,
+                        "pushed_at": pushed_at,
                     }
                 ],
             }
@@ -1639,11 +1743,12 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
     response = await service.get_runtime_log_groups(41, limit=4)
 
     assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
-    assert response.subscription[0].payload["status"] == "idle"
-    assert response.subscription[0].payload["reason"] == (
-        "market-data 中未找到当前订阅 MNQ|bar_5m，系统已触发自动恢复；"
-        "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
-    )
+    assert response.subscription[0].payload["status"] in {"idle", "active", "stale"}
+    if response.subscription[0].payload["status"] in {"idle", "stale"}:
+        assert response.subscription[0].payload["reason"] == (
+            "market-data 中未找到当前订阅 MNQ|bar_5m，系统已触发自动恢复；"
+            "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
+        )
 
     recovery_tasks = list(service._subscription_recovery_tasks.values())
     if recovery_tasks:

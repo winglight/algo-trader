@@ -549,6 +549,9 @@ class StudioBacktestRunner:
             state.summary.updated_at = datetime.now(UTC)
             await self._notify(run_id)
             ee_spec = self._resolve_ee_spec(workflow, request)
+            # #region debug-point D:backtest-request
+            import json, urllib.request; _p=".dbg/spy-qqq-fee.env"; _u,_s="http://127.0.0.1:7777/event","spy-qqq-fee"; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n urllib.request.urlopen(urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre','hypothesisId':'D','location':'backtest_runner.py:_run_locked','msg':'[DEBUG] backtest request loaded','data':{'backtestRunId':run_id,'workflowId':request.workflow_id,'workflowVersion':request.workflow_version,'symbols':request.symbols,'commissionModel':request.execution.commission_model,'commissionPerContract':request.execution.commission_per_contract,'defaultQuantity':request.execution.default_quantity,'initialCash':request.execution.initial_cash},'ts':int(datetime.now(UTC).timestamp()*1000)}).encode(), headers={'Content-Type':'application/json'}), timeout=1).read()\nexcept Exception:\n pass")
+            # #endregion
             await self._append_log(
                 run_id,
                 "info",
@@ -926,6 +929,7 @@ class StudioBacktestRunner:
         exit_time = bar["timestamp"]
         multiplier = 1 if position.side == "LONG" else -1
         gross_pnl = (price - position.entry_price) * position.quantity * multiplier * point_value
+        commission_kind, commission_rate = self._commission_rate(state.request.execution, position.symbol)
         commission = self._round_trip_commission(
             state.request.execution,
             position.symbol,
@@ -933,6 +937,9 @@ class StudioBacktestRunner:
             entry_price=position.entry_price,
             exit_price=price,
         )
+        # #region debug-point B:commission-branch
+        import json, urllib.request; _p=".dbg/spy-qqq-fee.env"; _u,_s="http://127.0.0.1:7777/event","spy-qqq-fee"; _future_point_value=resolve_index_future_point_value(position.symbol); _future_root=extract_index_future_root(position.symbol); exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n urllib.request.urlopen(urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre','hypothesisId':'B','location':'backtest_runner.py:_close_position','msg':'[DEBUG] commission evaluated','data':{'backtestRunId':state.summary.run_id,'symbol':position.symbol,'quantity':position.quantity,'entryPrice':position.entry_price,'exitPrice':price,'commissionModel':state.request.execution.commission_model,'commissionPerContract':state.request.execution.commission_per_contract,'commissionKind':commission_kind,'commissionRate':commission_rate,'commission':commission,'pointValue':point_value,'futurePointValue':_future_point_value,'futureRoot':_future_root},'ts':int(datetime.now(UTC).timestamp()*1000)}).encode(), headers={'Content-Type':'application/json'}), timeout=1).read()\nexcept Exception:\n pass")
+        # #endregion
         pnl = gross_pnl - commission
         trade = StudioBacktestTradeRecord(
             tradeId=f"trade_{len(state.trades) + 1:04d}",
@@ -1238,6 +1245,9 @@ class StudioBacktestRunner:
                 trigger_counts[trade.ee_rule_id] = trigger_counts.get(trade.ee_rule_id, 0) + 1
         generated_at = datetime.now(UTC)
         state.buy_and_hold_curve = self._build_buy_and_hold_curve(state)
+        # #region debug-point C:report-commission-summary
+        import json, urllib.request; _p=".dbg/spy-qqq-fee.env"; _u,_s="http://127.0.0.1:7777/event","spy-qqq-fee"; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n urllib.request.urlopen(urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre','hypothesisId':'C','location':'backtest_runner.py:_build_report','msg':'[DEBUG] report commission summarized','data':{'backtestRunId':run_id,'symbols':state.summary.symbols,'tradeCount':len(state.trades),'totalCommission':total_commission,'totalPnl':total_pnl,'commissionModel':request.execution.commission_model},'ts':int(generated_at.timestamp()*1000)}).encode(), headers={'Content-Type':'application/json'}), timeout=1).read()\nexcept Exception:\n pass")
+        # #endregion
         return StudioBacktestReportResponse(
             runId=run_id,
             batchId=state.summary.batch_id,

@@ -136,6 +136,7 @@ class HistoryCacheManager:
         *,
         owner_id: str,
         remove_missing: bool = True,
+        wait_for_warm: bool = True,
     ) -> dict[str, Any]:
         client = await self._redis_client()
         if client is None:
@@ -199,15 +200,16 @@ class HistoryCacheManager:
         if stale_keys:
             await client.hdel(_TARGETS_HASH_KEY, *stale_keys)
 
-        for target in normalized:
-            should_warm = await self._should_warm_target(
-                client,
-                target,
-                existing_keys=existing_keys,
-                status_keys=status_keys,
-            )
-            if should_warm:
-                self.ensure_warm(target.symbol, target.timeframe)
+        if wait_for_warm:
+            for target in normalized:
+                should_warm = await self._should_warm_target(
+                    client,
+                    target,
+                    existing_keys=existing_keys,
+                    status_keys=status_keys,
+                )
+                if should_warm:
+                    self.ensure_warm(target.symbol, target.timeframe)
         return {"status": "accepted", "targets": len(normalized)}
 
     def ensure_warm(self, symbol: str, timeframe: str) -> None:

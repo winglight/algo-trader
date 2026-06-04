@@ -133,4 +133,27 @@ async def test_history_cache_sync_warms_existing_target_without_status_once() ->
     await asyncio.gather(*list(manager._tasks))
 
     assert calls == [("MNQ", "bar_5m")]
+
+
+@pytest.mark.asyncio
+async def test_history_cache_sync_can_skip_warm_probe() -> None:
+    redis = _FakeRedis()
+    manager = HistoryCacheManager(
+        redis_manager=_FakeRedisManager(redis),
+        provider=_FakeProvider(),
+        fetcher=None,
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def _warm(symbol: str, timeframe: str) -> None:
+        calls.append((symbol, timeframe))
+
+    manager._warm_target = _warm  # type: ignore[method-assign]
+
+    target = HistoryCacheTarget(symbol="MNQ", timeframe="bar_5m", owner_id="spec:1")
+    result = await manager.sync_targets([target], owner_id="spec:1", wait_for_warm=False)
+
+    assert result == {"status": "accepted", "targets": 1}
+    assert calls == []
+    assert manager._tasks == set()
     assert redis_bar_key("MNQ", "bar_5m") not in redis.lists
