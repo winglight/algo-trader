@@ -27,6 +27,7 @@ import {
   type StudioAgentSessionListResponse,
   type StudioAgentSession
 } from '@services/agentsApi';
+import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
 import {
   activateWorkflowVersion,
   createWorkflow,
@@ -143,10 +144,7 @@ const AGENT_COMMAND_HINTS = [
 ];
 
 const WORKFLOW_AGENT_SCOPE_HINTS = [
-  'Risk Policy: risk schema, mode, rule groups, fallback policy, risk templates.',
-  'Exit Engine: strategy EE, risk/profit/state layers, hard stop, take profit, fallback policy.',
-  'Order Spec: entry/exit order modes, slippage ticks, review and live-order guards.',
-  'Simulation: enablement, profile selection, configured profiles, backend templates.'
+  'The agent can evaluate and revise Risk Policy, Exit Engine, Order Spec, and Simulation settings for the selected workflow.'
 ];
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
@@ -178,11 +176,7 @@ const DEFAULT_WORKSPACE_ID = 'guest-default-workspace';
 const DEFAULT_USER_LABEL = 'guest';
 
 const formatTime = (value?: string | null): string => {
-  if (!value) {
-    return '—';
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return formatBrowserDateTime(value, '—');
 };
 
 const compactHash = (value?: string | null): string => {
@@ -1328,6 +1322,7 @@ const buildEeSpecFromTemplate = (
   const hasRule = (ruleId: string) => rules.includes(ruleId);
   const nextSpec = cloneJson(currentSpec);
   const strategySpec = asRecord(nextSpec.strategyEESpec);
+  const templateHasTakeProfitRule = hasRule('take_profit.rr');
   const riskRules: Array<Record<string, unknown>> = [
     {
       ruleId: hasRule('hard_stop.atr_multiple') ? 'hard_stop.atr_multiple' : 'hard_stop.fixed_points',
@@ -1371,7 +1366,12 @@ const buildEeSpecFromTemplate = (
           layer: 'profit',
           type: 'takeProfit',
           enabled: true,
-          params: { mode: 'risk_reward', rr: Number(params.takeProfitRR ?? 2), action: 'exit_position', orderType: 'limit' }
+          params: {
+            mode: 'risk_reward',
+            rr: Number(params.takeProfitRR ?? 2),
+            action: 'exit_position',
+            orderType: templateHasTakeProfitRule ? 'limit' : 'market'
+          }
         }
   ];
   if (hasRule('break_even.after_rr')) {
@@ -1508,14 +1508,7 @@ const parseChartNumber = (value: unknown): number | null => {
 };
 
 const formatCompactTimestamp = (value: string | number | null | undefined): string => {
-  if (value == null) {
-    return '—';
-  }
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return String(value);
-  }
-  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  return formatBrowserCompactTime(value, '—');
 };
 
 const inferStageId = (node?: StudioWorkflowNodeDefinition | null): StageId | null => {
@@ -4003,6 +3996,7 @@ function StudioWorkbenchPage() {
         mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
         agentDialogContext
       );
+      setAgentPrompt('');
       const updated = await appendAgentSessionMessage(session.sessionId, prompt);
       setAgentSession(updated);
     } catch (agentError) {
@@ -6477,7 +6471,7 @@ function StudioWorkbenchPage() {
           </button>
           <button
             type="button"
-            className={styles.secondaryButton}
+            className={clsx(styles.secondaryButton, styles.deleteWorkflowButton)}
             onClick={() => void handleDeleteWorkflow()}
             disabled={!workflowDraft || deletingWorkflowId === selectedWorkflowId}
           >

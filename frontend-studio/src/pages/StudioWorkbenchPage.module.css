@@ -246,7 +246,8 @@
   justify-content: space-between;
 }
 
-.deletePresetButton {
+.deletePresetButton,
+.deleteWorkflowButton {
   margin-left: auto;
 }
 
@@ -1621,7 +1622,8 @@
     flex-direction: column;
   }
 
-  .deletePresetButton {
+  .deletePresetButton,
+  .deleteWorkflowButton {
     margin-left: 0;
   }
 

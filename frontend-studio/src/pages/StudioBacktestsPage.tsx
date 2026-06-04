@@ -26,6 +26,13 @@ import {
   type StudioBacktestTradeRecord,
   type StudioWorkflowSummary
 } from '@services/studioApi';
+import {
+  formatBrowserCompactDate,
+  formatBrowserCompactTime,
+  formatBrowserDateTime,
+  formatBrowserLocalDateTime,
+  parseUtcTimestamp
+} from '../utils/time';
 import styles from './StudioBacktestsPage.module.css';
 
 type SortField =
@@ -176,22 +183,11 @@ const formatCompactNumber = (value: unknown): string => {
 };
 
 const formatTime = (value?: string | null): string => {
-  if (!value) return '-';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return formatBrowserDateTime(value, '-');
 };
 
 const formatLocalDateTime = (value?: string | number | null): string => {
-  if (value == null || value === '') return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return date.toLocaleString(undefined, {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
+  return formatBrowserLocalDateTime(value, '-');
 };
 
 const formatDuration = (seconds: number): string => {
@@ -219,23 +215,17 @@ const compact = (value?: string | null): string => {
 };
 
 const formatAxisTime = (value?: string | number | null): string => {
-  if (value == null) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  return formatBrowserCompactTime(value, '-');
 };
 
 const formatAxisDate = (value?: string | number | null): string => {
-  if (value == null) return '-';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value);
-  return `${date.getMonth() + 1}/${date.getDate()}`;
+  return formatBrowserCompactDate(value, '-');
 };
 
 const dayKey = (value?: string | number | null): string => {
   if (value == null) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
+  const date = parseUtcTimestamp(value);
+  if (!date) return String(value).slice(0, 10);
   return date.toISOString().slice(0, 10);
 };
 
@@ -487,8 +477,8 @@ const asRecord = (value: unknown): Record<string, unknown> => (
 
 const dateInputInZone = (value: unknown, timeZone = BACKTEST_MARKET_TIMEZONE): string => {
   if (!value) return '';
-  const date = new Date(String(value));
-  if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
+  const date = parseUtcTimestamp(typeof value === 'number' ? value : String(value));
+  if (!date) return String(value).slice(0, 10);
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', {
       timeZone,
@@ -594,13 +584,11 @@ const formatRunProgressText = (run: StudioBacktestRunSummary): string => {
   return message.includes(barsText) ? message : `${message} ${barsText}`;
 };
 
-const toDateInput = (date: Date): string => date.toISOString().slice(0, 10);
-
 const defaultDateRange = () => {
   const end = new Date();
   const start = new Date(end);
   start.setFullYear(start.getFullYear() - 1);
-  return { start: toDateInput(start), end: toDateInput(end) };
+  return { start: dateInputInZone(start), end: dateInputInZone(end) };
 };
 
 const workflowTimeframe = (workflow?: StudioWorkflowSummary | null): string => {

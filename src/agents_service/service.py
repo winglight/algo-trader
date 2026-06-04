@@ -47,6 +47,7 @@ _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_PRESET_MODULE = "agents_strategy_studio_v2_preset"
 _STRATEGY_STUDIO_V2_PRESET_REVISION_MODULE = "agents_strategy_studio_v2_preset_revision"
 _STRATEGY_STUDIO_V2_WORKFLOW_REVISION_MODULE = "agents_strategy_studio_v2_workflow_revision"
+_STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE = "agents_strategy_studio_v2_workflow_evaluation"
 
 
 def _now() -> str:
@@ -1064,13 +1065,26 @@ class AgentsService:
         await self._update_run_state(
             self._run_store.get_run(run.run_id),
             status="running",
-            progress=55,
+            progress=45,
             step_index=min(1, len(run.steps) - 1),
             step_status="running",
-            event_kind="agent.workflow.evaluate",
-            event_message="Evaluating workflow risk and exit design",
+            event_kind="llm.requested",
+            event_message="Evaluating workflow risk and exit design with LLM",
         )
-        evaluation = self._build_workflow_evaluation(session, current_workflow)
+        llm_variables = self._build_workflow_evaluation_llm_variables(
+            session,
+            current_workflow=current_workflow,
+            workflow_id=workflow_id,
+        )
+        prompt_result = await self._llm_service.run(
+            module=_STRATEGY_STUDIO_V2_WORKFLOW_EVALUATION_MODULE,
+            variables=llm_variables,
+            request_id=f"{run.run_id}-workflow-evaluation",
+            max_attempts=1,
+        )
+        if not prompt_result.ok:
+            raise RuntimeError(prompt_result.error or "workflow evaluation generation failed")
+        evaluation = self._normalize_workflow_evaluation_payload(prompt_result.json_payload)
         revised_workflow = self._with_workflow_description_note(
             current_workflow,
             str(evaluation.get("descriptionNote") or ""),
@@ -1094,7 +1108,7 @@ class AgentsService:
                 type="workflow_evaluation",
                 title="Workflow Evaluation",
                 content=evaluation,
-                metadata={"runId": run.run_id, "workflowId": workflow_id, "contentType": "json"},
+                metadata={"runId": run.run_id, "workflowId": workflow_id, "contentType": "json", "model": prompt_result.model or ""},
                 createdAt=_now(),
             ),
             state="workflow_evaluation_ready",
@@ -1695,6 +1709,38 @@ class AgentsService:
             ),
         }
 
+    def _build_workflow_evaluation_llm_variables(
+        self,
+        session: AgentChatSession,
+        *,
+        current_workflow: Mapping[str, Any],
+        workflow_id: str,
+    ) -> dict[str, Any]:
+        variables = self._build_llm_variables(session)
+        files = list(variables.get("files") or [])
+        files.append(
+            {
+                "name": "current_workflow.json",
+                "content": json.dumps(current_workflow, ensure_ascii=False, indent=2),
+                "mime_type": "application/json",
+            }
+        )
+        if self._risk_ee_operation_guide.strip():
+            files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
+        if self._upgrade3_doc.strip():
+            files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
+        return {
+            **variables,
+            "target_workflow_id": workflow_id,
+            "files": files,
+            "evaluation_generation_hint": (
+                "只评估当前 SPEC V2 workflow，不要修改节点、边、runtimeSpecs、simulationSpec 或其他业务配置。"
+                " 必须基于附件 current_workflow.json 输出结构化评估结论，覆盖策略劣势、推荐风控类型、建议退出规则和人工复核点。"
+                " descriptionNote 必须是一段可追加到 workflow.description 的中文结论，包含上述四类信息。"
+                " 不得声称已应用配置修改；只有后续 apply_workflow_revision 才能写回。"
+            ),
+        }
+
     @staticmethod
     def _select_workflow_action(content: str) -> str:
         normalized = (content or "").strip().lower()
@@ -1765,67 +1811,27 @@ class AgentsService:
             "The revision should be reviewed for strategy weaknesses, risk policy fit, exit-rule coverage, order safety, and simulation assumptions before live deployment or preset sync."
         )
 
-    def _build_workflow_evaluation(
-        self,
-        session: AgentChatSession,
-        workflow: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        runtime_specs = workflow.get("runtimeSpecs")
-        runtime_specs = runtime_specs if isinstance(runtime_specs, Mapping) else {}
-        risk_spec = runtime_specs.get("riskSpec")
-        risk_spec = risk_spec if isinstance(risk_spec, Mapping) else {}
-        ee_spec = runtime_specs.get("eeSpec")
-        ee_spec = ee_spec if isinstance(ee_spec, Mapping) else {}
-        order_spec = runtime_specs.get("orderSpec")
-        order_spec = order_spec if isinstance(order_spec, Mapping) else {}
-        simulation_spec = workflow.get("simulationSpec")
-        simulation_spec = simulation_spec if isinstance(simulation_spec, Mapping) else {}
-
-        symbols = self._workflow_symbols(workflow)
-        asset_family = self._string_value(
-            workflow.get("workflowConfig", {}).get("assetFamily")
-            if isinstance(workflow.get("workflowConfig"), Mapping)
-            else None,
-            fallback="unspecified asset family",
-        )
-        risk_mode = self._string_value(risk_spec.get("mode"), fallback="unspecified")
-        ee_mode = self._string_value(ee_spec.get("mode"), fallback="unspecified")
-        order_entry = order_spec.get("entry")
-        order_exit = order_spec.get("exit")
-        order_entry_mode = self._string_value(order_entry.get("mode") if isinstance(order_entry, Mapping) else None, fallback="unspecified")
-        order_exit_mode = self._string_value(order_exit.get("mode") if isinstance(order_exit, Mapping) else None, fallback="unspecified")
-        simulation_enabled = bool(simulation_spec.get("enabled", False))
-        risk_recommendation = self._recommend_risk_type(risk_spec, workflow)
-        exit_recommendation = self._recommend_exit_rule(ee_spec, workflow)
-        weaknesses = self._workflow_weaknesses(risk_spec, ee_spec, order_spec, simulation_spec)
-        user_request = self._latest_user_request(session).strip()
-        if len(user_request) > 220:
-            user_request = user_request[:219].rstrip() + "…"
-        description_note = (
-            f"Agent evaluation ({_now()}): request={user_request or 'Evaluate current workflow'}. "
-            f"Symbols={', '.join(symbols) if symbols else 'unspecified'}, assetFamily={asset_family}. "
-            f"Recommended risk type: {risk_recommendation}. "
-            f"Suggested exit rule: {exit_recommendation}. "
-            f"Current setup: riskMode={risk_mode}, eeMode={ee_mode}, orderEntry={order_entry_mode}, orderExit={order_exit_mode}, simulationEnabled={simulation_enabled}. "
-            f"Key weaknesses: {'; '.join(weaknesses)}. "
-            "Review these recommendations before applying to live trading or syncing to preset."
-        )
-        return {
-            "request": user_request,
-            "symbols": symbols,
-            "assetFamily": asset_family,
-            "recommendedRiskType": risk_recommendation,
-            "suggestedExitRule": exit_recommendation,
-            "weaknesses": weaknesses,
-            "currentRuntime": {
-                "riskMode": risk_mode,
-                "eeMode": ee_mode,
-                "orderEntryMode": order_entry_mode,
-                "orderExitMode": order_exit_mode,
-                "simulationEnabled": simulation_enabled,
-            },
-            "descriptionNote": description_note,
-        }
+    def _normalize_workflow_evaluation_payload(self, payload: Any) -> dict[str, Any]:
+        if not isinstance(payload, Mapping):
+            raise RuntimeError("workflow evaluation response did not return JSON object")
+        required_string_fields = ("summary", "recommendedRiskType", "suggestedExitRule", "descriptionNote")
+        result: dict[str, Any] = dict(payload)
+        for field in required_string_fields:
+            value = result.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise RuntimeError(f"workflow evaluation response missing `{field}`")
+            result[field] = value.strip()
+        for field in ("weaknesses", "reviewRisks", "recommendedRiskRules", "recommendedExitRules"):
+            value = result.get(field)
+            if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+                raise RuntimeError(f"workflow evaluation response missing `{field}`")
+            result[field] = [item.strip() for item in value]
+        current_runtime = result.get("currentRuntime")
+        if current_runtime is not None and not isinstance(current_runtime, Mapping):
+            raise RuntimeError("workflow evaluation response `currentRuntime` must be an object")
+        if len(result["descriptionNote"]) < 80:
+            raise RuntimeError("workflow evaluation `descriptionNote` is too short")
+        return result
 
     @staticmethod
     def _workflow_symbols(workflow: Mapping[str, Any]) -> list[str]:
@@ -2893,6 +2899,11 @@ class AgentsService:
                 f"`{action_id}` 执行失败：{normalized_error}\n"
                 "你可以继续描述修改需求，系统会重新生成 `Workflow` 修订稿；"
                 "也可以直接发送完整 SPEC V2 Workflow JSON，系统会识别、校验并作为修订稿处理。"
+            )
+        if action_id == "evaluate_workflow":
+            return (
+                f"`{action_id}` 执行失败：{normalized_error}\n"
+                "请确认 LLM 服务已配置并返回符合 Workflow Evaluation schema 的 JSON。"
             )
         return f"`{action_id}` 执行失败：{normalized_error}"
 
