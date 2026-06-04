@@ -1047,7 +1047,7 @@ async def stop_subscription(
 @router.get("/subscription", response_model=list[SubscriptionStatus])
 async def list_subscriptions(
     include_historical: bool = Query(
-        True,
+        False,
         description="Include cached historical bars for bar subscriptions.",
     ),
     service: MarketDataService = Depends(_get_service),

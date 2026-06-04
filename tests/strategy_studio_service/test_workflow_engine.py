@@ -759,6 +759,93 @@ async def test_signal_rule_engine_uses_bar_timestamp_in_decision_output(tmp_path
 
 
 @pytest.mark.asyncio
+async def test_signal_rule_engine_hold_exposes_rule_trace(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    debug_run = await service.debug_run_node(
+        "decision.signal_rule_engine",
+        StrategyStudioNodeDebugRunRequest(
+            config={"strategyType": "stock_swing_trend_breakout_research", "direction": "long_only"},
+            resolvedInputs={
+                "features": {
+                    "data": {
+                        "latest": {
+                            "symbol": "SPY",
+                            "close": 99.0,
+                            "hma": 100.0,
+                            "rsi": 49.0,
+                            "adx": 12.0,
+                            "timestamp": "2026-03-11T14:40:00+00:00",
+                        }
+                    }
+                }
+            },
+        ),
+    )
+
+    assert debug_run.status == "completed"
+    assert debug_run.output["data"]["action"] == "HOLD"
+    assert debug_run.output["data"]["reason"] == "signal_rule_engine"
+    assert debug_run.output["trace"]["rule"] == "stock_swing_trend_breakout_research"
+    assert "close_above_hma" in debug_run.output["trace"]["reasons"]
+    assert "rsi_breakout" in debug_run.output["trace"]["reasons"]
+    assert "adx_strength" in debug_run.output["trace"]["reasons"]
+
+
+@pytest.mark.asyncio
+async def test_trade_signal_batch_carries_hold_rule_trace_in_summary(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    rule_trace = {
+        "rule": "trendtracker_2_pro",
+        "reasons": ["stars_below_minimum"],
+        "latest": {"longStars": 2, "shortStars": 1, "minStars": 4},
+    }
+
+    debug_run = await service.debug_run_node(
+        "execution.trade_signal_batch",
+        StrategyStudioNodeDebugRunRequest(
+            config={},
+            resolvedInputs={
+                "decision": {
+                    "type": "decision_result",
+                    "data": {
+                        "symbol": "MNQ",
+                        "action": "HOLD",
+                        "confidence": 0.32,
+                        "price": 19000.0,
+                        "entryPrice": 19000.0,
+                        "timestamp": "2026-03-11T14:40:00+00:00",
+                        "reason": "trendtracker_spacing_or_threshold_blocked",
+                    },
+                    "trace": rule_trace,
+                    "meta": {"engine": "rules"},
+                }
+            },
+        ),
+    )
+
+    assert debug_run.status == "completed"
+    assert debug_run.output["summary"]["signals"] == 0
+    assert debug_run.output["summary"]["reason"] == "trendtracker_spacing_or_threshold_blocked"
+    assert debug_run.output["summary"]["ruleTrace"] == rule_trace
+    assert debug_run.output["trace"] == rule_trace
+
+
+@pytest.mark.asyncio
 async def test_workflow_first_crud_uses_workflow_endpoints(tmp_path) -> None:
     store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
     workflow_store = StrategyStudioWorkflowDefinitionStore(

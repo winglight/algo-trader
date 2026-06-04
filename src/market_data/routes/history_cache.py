@@ -28,6 +28,7 @@ class HistoryCacheTargetPayload(BaseModel):
 class HistoryCacheSyncRequest(BaseModel):
     owner_id: str = Field("strategy-service", min_length=1)
     remove_missing: bool = True
+    wait_for_warm: bool = True
     targets: list[HistoryCacheTargetPayload] = Field(default_factory=list)
 
 
@@ -69,6 +70,7 @@ async def sync_history_cache_targets(
         targets,
         owner_id=payload.owner_id,
         remove_missing=payload.remove_missing,
+        wait_for_warm=payload.wait_for_warm,
     )
 
 
