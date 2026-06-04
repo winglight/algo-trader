@@ -12,6 +12,7 @@ import {
 } from '@services/studioApi';
 import { useAppDispatch } from '@store/hooks';
 import { setActiveView } from '@store/studioShellSlice';
+import { addToast } from '@store/toastSlice';
 import styles from './StudioResearchInboxPage.module.css';
 
 const defaultSettings: StudioResearchSettings = {
@@ -103,6 +104,20 @@ function StudioResearchInboxPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!feedback) {
+      return;
+    }
+    dispatch(addToast({ message: feedback, variant: 'success', duration: 3000 }));
+  }, [dispatch, feedback]);
+
+  useEffect(() => {
+    if (!error) {
+      return;
+    }
+    dispatch(addToast({ message: error, variant: 'error', duration: 3000 }));
+  }, [dispatch, error]);
 
   const submitManualIdea = async () => {
     if (!draft.description.trim()) {
@@ -219,8 +234,6 @@ function StudioResearchInboxPage() {
           <button type="button" className={mode === 'settings' ? styles.active : ''} onClick={() => setMode('settings')}>Settings</button>
         </div>
       </div>
-      {feedback ? <div className={styles.success}>{feedback}</div> : null}
-      {error ? <div className={styles.error}>{error}</div> : null}
       {mode === 'settings' ? (
         <div className={styles.settingsGrid}>
           <label>

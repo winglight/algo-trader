@@ -1,9 +1,11 @@
 import { configureStore } from '@reduxjs/toolkit';
 import { studioShellReducer } from './studioShellSlice';
+import { toastReducer } from './toastSlice';
 
 export const store = configureStore({
   reducer: {
-    studioShell: studioShellReducer
+    studioShell: studioShellReducer,
+    toast: toastReducer
   }
 });
 

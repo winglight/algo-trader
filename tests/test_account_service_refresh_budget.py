@@ -243,7 +243,7 @@ def test_ticker_update_publishes_latest_account_and_positions_immediately() -> N
             service._positions_by_symbol = {"MES": (position,)}
 
         before = account.updated_at
-        await service._apply_price_update("MES", {"last": 5005.0})
+        await service._apply_price_update("MES", {"last": 5005.0, "contract_id": 1})
 
         assert published
         published_account, published_positions = published[-1]
@@ -531,8 +531,8 @@ def test_ib_position_push_updates_cached_positions_and_publishes_snapshot() -> N
         await service._cache.update(account, tuple())
         price_updated_at = datetime.now(timezone.utc) - timedelta(minutes=7)
         async with service._price_state_lock:
-            service._latest_prices["MES"] = 5005.0
-            service._latest_price_wallclock_updated_at["MES"] = price_updated_at
+            service._latest_prices["conid:1"] = 5005.0
+            service._latest_price_wallclock_updated_at["conid:1"] = price_updated_at
 
         published: list[tuple[AccountSnapshot, tuple[PositionSnapshot, ...]]] = []
 
@@ -611,6 +611,70 @@ def test_publish_positions_includes_market_price_timestamp() -> None:
         assert len(pubsub.messages) == 2
         _, positions_payload = pubsub.messages[-1]
         assert positions_payload["positions"][0]["market_price_updated_at"] == price_updated_at.isoformat()
+
+    asyncio.run(_run())
+
+
+def test_price_update_uses_observed_at_and_matches_contract_identity() -> None:
+    async def _run() -> None:
+        service = AccountDataService(
+            AccountServiceSettings(market_data_ticker_throttle_seconds=0.0),
+            ib_client_factory=None,
+        )
+        account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={},
+            metrics={"UnrealizedPnL": 0.0},
+            updated_at=AccountSnapshot.from_summary([]).updated_at,
+        )
+        stock_position = PositionSnapshot(
+            account="DU123456",
+            contract_id=756733,
+            symbol="SPY",
+            sec_type="STK",
+            exchange="SMART",
+            currency="USD",
+            position=50.0,
+            avg_cost=750.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            local_symbol="SPY",
+        )
+        option_position = PositionSnapshot(
+            account="DU123456",
+            contract_id=998877,
+            symbol="SPY",
+            sec_type="OPT",
+            exchange="SMART",
+            currency="USD",
+            position=1.0,
+            avg_cost=10.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            local_symbol="SPY   260424C00520000",
+        )
+        await service._cache.update(account, (stock_position, option_position))
+        async with service._price_state_lock:
+            service._positions_by_symbol = {"SPY": (stock_position, option_position)}
+
+        source_timestamp = datetime(2026, 6, 4, 14, 30, tzinfo=timezone.utc)
+        observed_at = source_timestamp + timedelta(seconds=12)
+        await service._apply_price_update(
+            "SPY",
+            {
+                "symbol": "SPY",
+                "last": 753.83,
+                "contract_id": 756733,
+                "local_symbol": "SPY",
+                "timestamp": source_timestamp.isoformat(),
+                "observed_at": observed_at.isoformat(),
+            },
+        )
+
+        assert stock_position.mark_price == 753.83
+        assert stock_position.market_price_updated_at == observed_at
+        assert option_position.mark_price is None
 
     asyncio.run(_run())
 
@@ -780,7 +844,7 @@ def test_ticker_update_ignores_non_positive_mark_and_uses_last_price() -> None:
         async with service._price_state_lock:
             service._positions_by_symbol = {"MES": (position,)}
 
-        await service._apply_price_update("MES", {"mark": 0, "last": 5003.0})
+        await service._apply_price_update("MES", {"mark": 0, "last": 5003.0, "contract_id": 1})
 
         cached_account, cached_positions = await service._cache.get()
         assert cached_account is not None

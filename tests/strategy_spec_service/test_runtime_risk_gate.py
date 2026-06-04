@@ -40,6 +40,9 @@ class _FakeRepository:
     async def list_deployments(self):
         return []
 
+    async def list_runtime_events(self, **_kwargs):
+        return []
+
 
 class _FakeRiskClient:
     def __init__(self, permitted: bool, reason: str | None = None) -> None:
@@ -862,7 +865,15 @@ async def test_runtime_loop_uses_cached_bar_when_processed_timestamp_is_stale() 
 
     await service._run_deployment_once(35)
 
-    assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m", "eventTimestamp": cached_at.isoformat()}]
+    assert workflow_runs == [
+        {
+            "symbol": "MNQ",
+            "runtimeMode": "realtime",
+            "__runtimeSignalState__": {"signals": []},
+            "timeframe": "5m",
+            "eventTimestamp": cached_at.isoformat(),
+        }
+    ]
     assert repository.deployment["runtime_state"]["lastProcessedBarTimestamps"] == {
         "MNQ|bar_5m": cached_at.isoformat()
     }
@@ -1027,6 +1038,8 @@ async def test_runtime_loop_executes_when_market_bar_cache_is_not_preloaded() ->
     assert workflow_runs == [
         {
             "symbol": "MNQ",
+            "runtimeMode": "realtime",
+            "__runtimeSignalState__": {"signals": []},
             "timeframe": "5m",
             "eventTimestamp": "2026-05-19T01:05:00+00:00",
         }
@@ -1102,7 +1115,14 @@ async def test_runtime_loop_skips_startup_when_latest_bar_is_not_available() -> 
     service._market_data_client.fetch_latest_bar = _fetch_latest_bar  # type: ignore[attr-defined]
 
     await service._run_deployment_once(8)
-    assert workflow_runs == [{"symbol": "MNQ", "timeframe": "5m"}]
+    assert workflow_runs == [
+        {
+            "symbol": "MNQ",
+            "runtimeMode": "realtime",
+            "__runtimeSignalState__": {"signals": []},
+            "timeframe": "5m",
+        }
+    ]
     assert repository.deployment["runtime_state"].get("lastProcessedBarTimestamps") is None
 
 
@@ -1222,6 +1242,7 @@ async def test_resume_running_deployments_skips_market_data_start_when_snapshot_
         ],
     }
     repository = _ResumeRepository([deployment])
+    fresh_at = datetime.now(timezone.utc).isoformat()
     subscription_client = _SubscriptionSnapshotClient(
         [
             {
@@ -1229,7 +1250,8 @@ async def test_resume_running_deployments_skips_market_data_start_when_snapshot_
                 "bar_subscribers": [
                     {
                         "owner_id": "spec-deployment:31",
-                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                        "subscribed_at": fresh_at,
+                        "pushed_at": fresh_at,
                     }
                 ],
             }
@@ -1347,6 +1369,7 @@ async def test_synchronize_running_market_data_subscriptions_accepts_owner_snaps
         ],
     }
     repository = _ResumeRepository([deployment])
+    fresh_at = datetime.now(timezone.utc).isoformat()
     subscription_client = _SubscriptionSnapshotClient(
         [
             {
@@ -1354,7 +1377,8 @@ async def test_synchronize_running_market_data_subscriptions_accepts_owner_snaps
                 "bar_subscribers": [
                     {
                         "owner_id": "spec-deployment:32",
-                        "subscribed_at": "2026-06-01T00:00:00+00:00",
+                        "subscribed_at": fresh_at,
+                        "pushed_at": fresh_at,
                     }
                 ],
             }

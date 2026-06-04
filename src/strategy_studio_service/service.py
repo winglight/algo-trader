@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import sqrt
@@ -1984,6 +1985,13 @@ class StrategyStudioService:
         workspace: StrategyStudioWorkspace,
     ) -> StrategyStudioWorkflowDefinition:
         selected_id = _coerce_non_empty_str(workspace.selected_workflow_id)
+        for workflow in workspace.workflow_definitions:
+            if (
+                selected_id
+                and workflow.workflow_id == selected_id
+                and workflow.metadata.get("_preferInlineForSpecExport") is True
+            ):
+                return workflow
         if self._workflow_store is not None:
             if selected_id:
                 try:
@@ -2060,7 +2068,19 @@ class StrategyStudioService:
             return True
         if not spec.data_subscription_spec.subscriptions:
             return True
+        expected_spec = self._build_strategy_spec(workspace)
+        if self._canonical_strategy_spec_refresh_payload(spec) != self._canonical_strategy_spec_refresh_payload(expected_spec):
+            return True
         return False
+
+    @staticmethod
+    def _canonical_strategy_spec_refresh_payload(spec: StrategySpecDocument) -> str:
+        payload = spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+        payload.pop("specHash", None)
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict):
+            metadata.pop("generatedAt", None)
+        return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
     @staticmethod
     def _explicit_subscription_node_types() -> set[str]:
@@ -2886,14 +2906,22 @@ class StrategyStudioService:
         workspace = self._workspace_store.get_workspace(resolved_workspace_id)
         versioned_workspace = workspace.model_copy(deep=True)
         replaced = False
+        versioned_workflow = version_detail.workflow.model_copy(deep=True)
+        versioned_workflow.metadata = {
+            **versioned_workflow.metadata,
+            "_preferInlineForSpecExport": True,
+        }
         for index, item in enumerate(versioned_workspace.workflow_definitions):
             if item.workflow_id == workflow_id:
-                versioned_workspace.workflow_definitions[index] = version_detail.workflow
+                versioned_workspace.workflow_definitions[index] = versioned_workflow
                 replaced = True
                 break
         if not replaced:
-            versioned_workspace.workflow_definitions.append(version_detail.workflow)
+            versioned_workspace.workflow_definitions.append(versioned_workflow)
         versioned_workspace.selected_workflow_id = workflow_id
+        versioned_workspace.strategy_spec = None
+        versioned_workspace.strategy_spec_hash = None
+        versioned_workspace.strategy_spec_updated_at = None
         return self._prepare_workspace_for_strategy_spec(
             workspace=versioned_workspace,
             workflow_id=workflow_id,

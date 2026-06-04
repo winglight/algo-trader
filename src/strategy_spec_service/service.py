@@ -1040,6 +1040,31 @@ class StrategySpecService:
                 return parsed
         return None
 
+    @staticmethod
+    def _resolve_signal_atr(
+        signal: Mapping[str, Any] | None,
+        workflow_summary: Mapping[str, Any] | None,
+    ) -> float | None:
+        candidates: list[Any] = []
+        signal_payload = dict(signal or {})
+        candidates.extend([signal_payload.get("atr"), signal_payload.get("ATR")])
+        summary_payload = dict(workflow_summary or {})
+        rule_trace = summary_payload.get("ruleTrace")
+        if isinstance(rule_trace, Mapping):
+            input_trace = rule_trace.get("inputRuleTrace")
+            if isinstance(input_trace, Mapping):
+                latest = input_trace.get("latest")
+                if isinstance(latest, Mapping):
+                    candidates.extend([latest.get("atr"), latest.get("ATR")])
+        for value in candidates:
+            try:
+                parsed = float(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed > 0:
+                return parsed
+        return None
+
     async def _resolve_pending_bar_triggers(
         self,
         *,
@@ -1160,6 +1185,59 @@ class StrategySpecService:
             runtime_state=runtime_state,
         )
         return updated or {**deployment, "runtime_state": runtime_state}
+
+    async def _build_runtime_signal_state(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return {"signals": []}
+        rows = await self.repository.list_runtime_events(
+            deployment_id=deployment_id,
+            event_type="signal",
+            limit=limit,
+        )
+        signals: list[dict[str, Any]] = []
+        for row in reversed(rows):
+            if str(row.get("event_name") or "").strip() != "signal.generated":
+                continue
+            payload = dict(row.get("payload") or {})
+            raw_signal = (
+                dict(payload.get("rawSignal"))
+                if isinstance(payload.get("rawSignal"), Mapping)
+                else {}
+            )
+            side = self._normalize_signal_action(
+                raw_signal.get("action") or payload.get("action")
+            )
+            timestamp = str(
+                raw_signal.get("timestamp")
+                or raw_signal.get("ts")
+                or payload.get("ts")
+                or payload.get("timestamp")
+                or row.get("occurred_at")
+                or ""
+            ).strip()
+            symbol = str(
+                raw_signal.get("symbol")
+                or payload.get("symbol")
+                or ""
+            ).strip().upper()
+            if not side or not timestamp:
+                continue
+            signals.append(
+                {
+                    "side": side,
+                    "timestamp": timestamp,
+                    "symbol": symbol,
+                    "eventId": row.get("id"),
+                    "traceId": row.get("trace_id"),
+                }
+            )
+        return {"signals": signals}
 
     @staticmethod
     def _deployment_owner_id(deployment_id: int) -> str:
@@ -2049,6 +2127,10 @@ class StrategySpecService:
         variables: dict[str, Any] = {}
         if workflow.execution_profile.symbol:
             variables["symbol"] = workflow.execution_profile.symbol
+        variables["runtimeMode"] = "realtime"
+        variables["__runtimeSignalState__"] = await self._build_runtime_signal_state(
+            deployment
+        )
         trigger_timeframe = str(trigger.get("timeframe") or "").strip() if trigger is not None else ""
         if trigger_timeframe:
             variables["timeframe"] = trigger_timeframe
@@ -2358,6 +2440,9 @@ class StrategySpecService:
                         symbol=symbol,
                         side=side.upper(),
                         quantity=quantity,
+                        entryPrice=limit_price,
+                        stopPrice=self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
+                        atr=self._resolve_signal_atr(signal, workflow_summary),
                         workflowId=workflow_id,
                         strategyId=str(deployment["package_key"]),
                         specHash=spec_hash,
@@ -3024,6 +3109,11 @@ class StrategySpecService:
                 latest_version_id = package.get("latest_version_id")
                 if latest_version_id is not None:
                     latest_version = await self.repository.get_version(int(latest_version_id))
+                latest_bundle = (
+                    await self.repository.get_version_bundle(int(latest_version_id))
+                    if latest_version_id is not None
+                    else None
+                )
                 workflow_identity = await self._resolve_remote_workflow_identity(
                     package=package,
                     latest_version=latest_version,
@@ -3031,8 +3121,9 @@ class StrategySpecService:
                 if isinstance(workflow_identity, str):
                     remote_error = workflow_identity
                     workflow_id = None
+                    source_workspace_id = None
                 else:
-                    workflow_id, _, _remote_package_key = workflow_identity
+                    workflow_id, source_workspace_id, _remote_package_key = workflow_identity
                     remote_error = None
                 local_version_label = (
                     str((latest_version or {}).get("remote_version_label") or package.get("latest_version_label") or "").strip()
@@ -3088,12 +3179,53 @@ class StrategySpecService:
                     if remote_version_number is not None
                     else None
                 )
+                remote_spec_hash = None
+                if (
+                    workflow_id is not None
+                    and source_workspace_id is not None
+                    and remote_version_number is not None
+                ):
+                    remote_version_spec = await self._fetch_remote_workflow_version_spec(
+                        client=client,
+                        cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                        workflow_id=workflow_id,
+                        source_workspace_id=source_workspace_id,
+                        version=remote_version_number,
+                    )
+                    if isinstance(remote_version_spec, str):
+                        items.append(
+                            StrategySpecUpdateCheckItem(
+                                packageId=package_id,
+                                packageKey=package_key,
+                                localVersionLabel=local_version_label,
+                                remoteVersionLabel=remote_version_label,
+                                remoteSpecHash=None,
+                                remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
+                                hasUpdate=False,
+                                downloadUrl=None,
+                                releaseNotes=None,
+                                error=remote_version_spec,
+                            )
+                        )
+                        continue
+                    _, remote_spec = remote_version_spec
+                    remote_spec_hash = self._stable_strategy_spec_hash(remote_spec)
                 local_version_number = self._parse_workflow_version_label(local_version_label)
+                local_spec_hash = (
+                    self._stable_strategy_spec_hash(latest_bundle.normalized_spec)
+                    if latest_bundle is not None
+                    else self._string_or_none((latest_version or {}).get("spec_hash"))
+                )
                 has_update = bool(
                     remote_version_number is not None
                     and (
                         local_version_number is None
                         or remote_version_number > local_version_number
+                        or (
+                            remote_version_number == local_version_number
+                            and remote_spec_hash is not None
+                            and local_spec_hash != remote_spec_hash
+                        )
                     )
                 )
                 items.append(
@@ -3102,7 +3234,7 @@ class StrategySpecService:
                         packageKey=package_key,
                         localVersionLabel=local_version_label,
                         remoteVersionLabel=remote_version_label,
-                        remoteSpecHash=None,
+                        remoteSpecHash=remote_spec_hash,
                         remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                         hasUpdate=has_update,
                         downloadUrl=None,
@@ -5150,6 +5282,18 @@ class StrategySpecService:
             return None
         text = str(value).strip()
         return text or None
+
+    @staticmethod
+    def _stable_strategy_spec_hash(spec: StrategySpecDocument) -> str:
+        payload = spec.model_dump(by_alias=True, exclude_none=True, mode="json")
+        payload.pop("specHash", None)
+        metadata = payload.get("metadata")
+        if isinstance(metadata, dict):
+            metadata.pop("generatedAt", None)
+            metadata.pop("name", None)
+            metadata.pop("tags", None)
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     async def list_cloud_workflows(self) -> StrategySpecCloudWorkflowListResponse:
         base_url = self._require_cloud_base_url()

@@ -1917,7 +1917,12 @@ class StrategyStudioWorkflowEngine:
         }
 
         if signal_type == "trendtracker_2_pro":
-            decision = self._evaluate_trendtracker_rule(node=node, bars=bars, latest=latest)
+            decision = self._evaluate_trendtracker_rule(
+                node=node,
+                bars=bars,
+                latest=latest,
+                context=context,
+            )
             action = decision["action"]
             confidence = decision["confidence"]
             reason = decision["reason"]
@@ -2216,6 +2221,7 @@ class StrategyStudioWorkflowEngine:
         node: StrategyStudioWorkflowNode,
         bars: Sequence[Mapping[str, Any]],
         latest: Mapping[str, Any],
+        context: WorkflowExecutionContext | None = None,
     ) -> dict[str, Any]:
         if len(bars) < 80:
             return {
@@ -2274,6 +2280,7 @@ class StrategyStudioWorkflowEngine:
         accepted_signals: list[tuple[int, str]] = []
         signals_by_day: dict[str, int] = {}
         latest_diagnostics: dict[str, Any] = {}
+        latest_candidate_side: str | None = None
 
         for index in range(len(bars)):
             close = closes[index]
@@ -2352,6 +2359,8 @@ class StrategyStudioWorkflowEngine:
                 candidate_side = "SELL"
             if candidate_side is None:
                 continue
+            if index == len(bars) - 1:
+                latest_candidate_side = candidate_side
 
             timestamp = (
                 _timestamp_to_iso(bars[index].get("time"))
@@ -2360,6 +2369,8 @@ class StrategyStudioWorkflowEngine:
             )
             day_key = timestamp.split("T", 1)[0] if "T" in timestamp else timestamp[:10]
             if day_key and signals_by_day.get(day_key, 0) >= max_signals_per_day:
+                if index == len(bars) - 1:
+                    latest_diagnostics["spacingBlock"] = "max_signals_per_day"
                 continue
             if accepted_signals:
                 last_index, last_side = accepted_signals[-1]
@@ -2391,6 +2402,36 @@ class StrategyStudioWorkflowEngine:
             or _timestamp_to_iso(last_bar.get("timestamp"))
             or merged_latest.get("timestamp")
         )
+        realtime_decision = self._evaluate_realtime_trendtracker_candidate(
+            context=context,
+            latest_candidate_side=latest_candidate_side,
+            latest_timestamp=merged_latest.get("timestamp"),
+            latest_diagnostics=latest_diagnostics,
+            bars=bars,
+            max_signals_per_day=max_signals_per_day,
+            min_bars_between=min_bars_between,
+            cooldown_bars=cooldown_bars,
+            reentry_enabled=reentry_enabled,
+        )
+        if realtime_decision is not None:
+            if realtime_decision["allowed"]:
+                return {
+                    "action": latest_candidate_side,
+                    "confidence": 0.79,
+                    "reason": f"trendtracker_{str(latest_candidate_side).lower()}_qualified",
+                    "latest": merged_latest,
+                    "trace": {
+                        "rule": "trendtracker_2_pro",
+                        "reasons": [],
+                        "latest": latest_diagnostics,
+                        "acceptedSignals": [
+                            {"index": index, "side": accepted_side}
+                            for index, accepted_side in accepted_signals[-5:]
+                        ],
+                        "runtimeSignalState": realtime_decision.get("state"),
+                    },
+                }
+            latest_diagnostics["spacingBlock"] = realtime_decision["reason"]
         if not accepted_signals or accepted_signals[-1][0] != len(bars) - 1:
             reasons: list[str] = []
             if latest_diagnostics:
@@ -2434,6 +2475,104 @@ class StrategyStudioWorkflowEngine:
                 ],
             },
         }
+
+    def _evaluate_realtime_trendtracker_candidate(
+        self,
+        *,
+        context: WorkflowExecutionContext | None,
+        latest_candidate_side: str | None,
+        latest_timestamp: Any,
+        latest_diagnostics: dict[str, Any],
+        bars: Sequence[Mapping[str, Any]],
+        max_signals_per_day: int,
+        min_bars_between: int,
+        cooldown_bars: int,
+        reentry_enabled: bool,
+    ) -> dict[str, Any] | None:
+        if context is None:
+            return None
+        runtime_mode = str(
+            context.variables.get("runtimeMode")
+            or context.workflow.execution_profile.mode
+            or ""
+        ).strip().lower()
+        if runtime_mode == "backtest":
+            return None
+        state_payload = context.variables.get("__runtimeSignalState__")
+        if not isinstance(state_payload, Mapping):
+            return None
+        if latest_candidate_side is None:
+            return None
+
+        latest_dt = _parse_timestamp(latest_timestamp)
+        latest_day = latest_dt.astimezone(_US_EASTERN).date().isoformat() if latest_dt is not None else ""
+        latest_symbol = _normalize_symbol(
+            latest_diagnostics.get("symbol")
+            or context.variables.get("symbol")
+            or context.workflow.execution_profile.symbol
+        )
+        runtime_signals: list[dict[str, Any]] = []
+        raw_signals = state_payload.get("signals")
+        if isinstance(raw_signals, Sequence) and not isinstance(raw_signals, (str, bytes)):
+            for raw_signal in raw_signals:
+                if not isinstance(raw_signal, Mapping):
+                    continue
+                side = str(raw_signal.get("side") or raw_signal.get("action") or "").strip().upper()
+                timestamp = _parse_timestamp(raw_signal.get("timestamp") or raw_signal.get("ts"))
+                symbol = _normalize_symbol(raw_signal.get("symbol"))
+                if side not in {"BUY", "SELL"} or timestamp is None:
+                    continue
+                if latest_symbol and symbol and symbol != latest_symbol:
+                    continue
+                runtime_signals.append(
+                    {
+                        "side": side,
+                        "timestamp": timestamp,
+                        "symbol": symbol,
+                    }
+                )
+        runtime_signals.sort(key=lambda item: item["timestamp"])
+        signals_today = [
+            item
+            for item in runtime_signals
+            if latest_day and item["timestamp"].astimezone(_US_EASTERN).date().isoformat() == latest_day
+        ]
+        runtime_state: dict[str, Any] = {
+            "signalsToday": len(signals_today),
+            "maxSignalsPerDay": max_signals_per_day,
+        }
+        if len(signals_today) >= max_signals_per_day:
+            return {"allowed": False, "reason": "max_signals_per_day", "state": runtime_state}
+        if runtime_signals:
+            last_signal = runtime_signals[-1]
+            runtime_state["lastSignalSide"] = last_signal["side"]
+            runtime_state["lastSignalTimestamp"] = last_signal["timestamp"].isoformat()
+            bars_since_last = self._bars_since_timestamp(bars, last_signal["timestamp"])
+            if bars_since_last is not None:
+                runtime_state["barsSinceLastSignal"] = bars_since_last
+                latest_diagnostics["barsSinceLastSignal"] = bars_since_last
+                latest_diagnostics["lastSignalSide"] = last_signal["side"]
+                if bars_since_last < cooldown_bars:
+                    return {"allowed": False, "reason": "cooldown_bars", "state": runtime_state}
+                if bars_since_last < min_bars_between:
+                    return {"allowed": False, "reason": "min_bars_between", "state": runtime_state}
+            if not reentry_enabled and last_signal["side"] == latest_candidate_side:
+                return {"allowed": False, "reason": "same_side_reentry_disabled", "state": runtime_state}
+        return {"allowed": True, "reason": "runtime_signal_state_allowed", "state": runtime_state}
+
+    @staticmethod
+    def _bars_since_timestamp(
+        bars: Sequence[Mapping[str, Any]],
+        timestamp: datetime,
+    ) -> int | None:
+        target = timestamp.astimezone(UTC)
+        for index in range(len(bars) - 1, -1, -1):
+            bar_time = _parse_timestamp(bars[index].get("time") or bars[index].get("timestamp"))
+            if bar_time is None:
+                continue
+            if bar_time.astimezone(UTC) <= target:
+                return len(bars) - 1 - index
+        return None
 
     async def _execute_coded_signal(
         self,

@@ -56,6 +56,25 @@ def test_risk_monitor_uses_fresh_ticker_only_for_market_price():
     assert monitor._resolve_market_price(price) is None
 
 
+def test_risk_monitor_default_freshness_matches_latest_price_cadence():
+    settings = RiskServiceSettings()
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    now = datetime.now(timezone.utc)
+
+    price = PriceState(
+        symbol="SPY",
+        last=752.42,
+        timestamp=now - timedelta(seconds=15),
+        local_symbol="SPY",
+        contract_id=756733,
+    )
+
+    assert settings.price_ticker_stale_seconds == 30.0
+    assert monitor._resolve_market_price(price) == 752.42
+
+
 @pytest.mark.asyncio
 async def test_risk_monitor_skips_closed_market_position_without_live_price() -> None:
     settings = RiskServiceSettings()
@@ -83,6 +102,91 @@ async def test_risk_monitor_skips_closed_market_position_without_live_price() ->
     await monitor._evaluate_position(position, None)
 
     assert evaluated == []
+
+
+@pytest.mark.asyncio
+async def test_stale_market_price_skips_evaluation_and_throttles_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    settings = RiskServiceSettings(
+        price_ticker_stale_seconds=3.0,
+        price_account_stale_seconds=15.0,
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    monitor._market_open_for_position = lambda _position: (True, None)  # type: ignore[method-assign]
+    evaluated: list[str] = []
+
+    async def _capture_evaluate(context):
+        evaluated.append(context.symbol)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    stale_timestamp = datetime.now(timezone.utc) - timedelta(seconds=8)
+    position = PositionState(
+        symbol="SPY",
+        quantity=50.0,
+        avg_cost=756.030004,
+        sec_type="STK",
+        exchange="SMART",
+        local_symbol="SPY",
+        contract_id=756733,
+        updated_at=datetime.now(timezone.utc),
+    )
+    price = PriceState(
+        symbol="SPY",
+        last=752.42,
+        timestamp=stale_timestamp,
+        local_symbol="SPY",
+        contract_id=756733,
+    )
+
+    with caplog.at_level(logging.WARNING, logger="src.risk_service.subscribers"):
+        await monitor._evaluate_position(position, price)
+        await monitor._evaluate_position(position, price)
+
+    assert evaluated == []
+    assert caplog.text.count("Risk evaluation has no live market-data price") == 1
+
+
+@pytest.mark.asyncio
+async def test_fresh_market_price_evaluates_stale_position_snapshot() -> None:
+    settings = RiskServiceSettings(
+        price_ticker_stale_seconds=30.0,
+        position_snapshot_stale_seconds=15.0,
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    evaluated: list[str] = []
+
+    async def _capture_evaluate(context):
+        evaluated.append(context.symbol)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    position = PositionState(
+        symbol="SPY",
+        quantity=50.0,
+        avg_cost=756.030004,
+        sec_type="STK",
+        exchange="SMART",
+        local_symbol="SPY",
+        contract_id=756733,
+        updated_at=datetime.now(timezone.utc) - timedelta(seconds=45),
+    )
+    price = PriceState(
+        symbol="SPY",
+        last=753.91,
+        timestamp=datetime.now(timezone.utc),
+        local_symbol="SPY",
+        contract_id=756733,
+    )
+
+    await monitor._evaluate_position(position, price)
+
+    assert evaluated == ["SPY"]
 
 
 @pytest.mark.asyncio

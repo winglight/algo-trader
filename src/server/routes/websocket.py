@@ -324,6 +324,9 @@ async def websocket_events(websocket: WebSocket) -> None:
     except WebSocketDisconnect:
         LOGGER.info("WebSocket client %s disconnected", client_id)
         pass
+    except Exception:
+        LOGGER.exception("WebSocket client %s handler failed", client_id)
+        raise
     finally:
         LOGGER.info("Cleaning up WebSocket client %s", client_id)
         await hub.unregister_client(client_id)

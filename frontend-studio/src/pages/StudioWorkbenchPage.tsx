@@ -96,6 +96,7 @@ import {
 } from '@services/studioApi';
 import { useAppDispatch, useAppSelector } from '@store/hooks';
 import { setActiveView, type StudioView } from '@store/studioShellSlice';
+import { addToast } from '@store/toastSlice';
 import styles from './StudioWorkbenchPage.module.css';
 import StudioBacktestsPage from './StudioBacktestsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
@@ -2199,6 +2200,20 @@ function StudioWorkbenchPage() {
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
   const agentPromptRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (!status) {
+      return;
+    }
+    dispatch(addToast({ message: status, variant: 'success', duration: 3000 }));
+  }, [dispatch, status]);
+
+  useEffect(() => {
+    if (!error) {
+      return;
+    }
+    dispatch(addToast({ message: error, variant: 'error', duration: 3000 }));
+  }, [dispatch, error]);
 
   useEffect(() => {
     if (!isDesignerFullscreen) {
@@ -4687,15 +4702,6 @@ function StudioWorkbenchPage() {
                     <option value="legacy_first">legacy_first</option>
                   </select>
                 </FieldInfoWrap>
-                <FieldInfoWrap label="Max daily loss" detail={getSpecFieldDetail('risk.dailyMaxLoss')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(findRiskRuleParams(specEditorDraft, 'account', 'daily_max_loss').maxDailyLoss ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'account', 'daily_max_loss', { maxDailyLoss: Number(event.target.value || 0) }))}
-                    placeholder="Max daily loss"
-                  />
-                </FieldInfoWrap>
                 <FieldInfoWrap label="Max open positions" detail={getSpecFieldDetail('risk.maxOpenPositions')}>
                   <input
                     className={styles.formInput}
@@ -4712,15 +4718,6 @@ function StudioWorkbenchPage() {
                     value={String(findRiskRuleParams(specEditorDraft, 'order', 'max_risk_per_trade').maxRiskPerTrade ?? '')}
                     onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'order', 'max_risk_per_trade', { maxRiskPerTrade: Number(event.target.value || 0) }))}
                     placeholder="Max risk per trade"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Max trades per day" detail={getSpecFieldDetail('risk.maxTradesPerDay')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(findRiskRuleParams(specEditorDraft, 'preEntry', 'daily_trade_limit').maxTradesPerDay ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'preEntry', 'daily_trade_limit', { maxTradesPerDay: Number(event.target.value || 0) }))}
-                    placeholder="Max trades per day"
                   />
                 </FieldInfoWrap>
               </div>
@@ -7085,8 +7082,6 @@ function StudioWorkbenchPage() {
           </div>
         </header>
 
-        {status ? <div className={styles.successBanner}>{status}</div> : null}
-        {error ? <div className={styles.errorBanner}>{error}</div> : null}
         {loading ? <div className={styles.loadingState}>Loading studio workspace...</div> : null}
         {!loading && activeView === 'workspace' ? workspaceView : null}
         {!loading && activeView === 'research' ? <StudioResearchInboxPage /> : null}

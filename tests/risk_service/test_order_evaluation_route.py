@@ -169,6 +169,74 @@ async def test_evaluate_order_uses_strategy_spec_v2_without_handling_legacy_even
 
 
 @pytest.mark.asyncio
+async def test_evaluate_order_v2_blocks_on_strategy_spec_max_risk_per_trade() -> None:
+    risk_service = _RiskServiceV2Stub()
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        quantity=1.0,
+        entryPrice=30261.75,
+        atr=56.1129,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-risk",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "fallbackPolicy": {"whenRuleUnsupported": "reject_spec"},
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "max_risk_per_trade.default",
+                        "type": "max_risk_per_trade",
+                        "enabled": True,
+                        "params": {"maxRiskPerTrade": 100},
+                    }
+                ],
+            },
+        },
+        exitEngineSpec={
+            "schemaVersion": "ee.v2",
+            "enabled": True,
+            "strategyEESpec": {
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 2},
+                        }
+                    ]
+                }
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is False
+    assert "estimated order risk" in str(response.reason)
+    assert response.events[0].id == "max_risk_per_trade.default"
+    assert response.events[0].metrics["estimatedRisk"] == pytest.approx(224.4516, rel=1e-4)
+    assert response.events[0].metrics["maxRiskPerTrade"] == 100
+    assert risk_service.preview_calls == 1
+    assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_evaluate_order_v2_blocks_when_legacy_asset_position_limit_fires() -> None:
     legacy_event = RiskEvent(
         rule_id="asset.spy.position",

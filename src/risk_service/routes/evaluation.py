@@ -295,6 +295,9 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
             side=payload.side,
             quantity=payload.quantity,
             decision_trace_id=payload.decision_trace_id,
+            entry_price=payload.entry_price,
+            stop_price=payload.stop_price,
+            atr=payload.atr,
             legacy_events=legacy_events,
         )
     else:
