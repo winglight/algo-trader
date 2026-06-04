@@ -28,7 +28,19 @@ import {
 } from '@services/studioApi';
 import styles from './StudioBacktestsPage.module.css';
 
-type SortField = 'index' | 'position' | 'holding' | 'pnl';
+type SortField =
+  | 'index'
+  | 'side'
+  | 'position'
+  | 'entry_time'
+  | 'entry_price'
+  | 'exit_time'
+  | 'exit_price'
+  | 'holding'
+  | 'pnl'
+  | 'mae'
+  | 'mfe'
+  | 'reason';
 type SortDirection = 'asc' | 'desc';
 type CompareSortKey =
   | 'runId'
@@ -106,6 +118,11 @@ const COMPARE_BETTER_DIRECTION: Partial<Record<CompareNumericKey, 'higher' | 'lo
   expectancyPerTrade: 'higher',
   avgHoldingSeconds: 'neutral',
   largestLossPct: 'higher'
+};
+
+const tradeSequenceNumber = (trade: StudioBacktestTradeRecord, fallback: number): number => {
+  const match = String(trade.tradeId ?? '').match(/(\d+)$/);
+  return match ? Number(match[1]) : fallback;
 };
 
 type BacktestStreamPayload = {
@@ -1224,7 +1241,7 @@ export default function StudioBacktestsPage({
   const [chart, setChart] = useState<StudioBacktestReport['chart'] | null>(null);
   const [detailTrades, setDetailTrades] = useState<StudioBacktestTradeRecord[]>([]);
   const [tradeTotal, setTradeTotal] = useState(0);
-  const [loadedTradePage, setLoadedTradePage] = useState<number | null>(null);
+  const [loadedTradePage, setLoadedTradePage] = useState<string | null>(null);
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
   const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
@@ -1267,6 +1284,7 @@ export default function StudioBacktestsPage({
   const [chartSectionRef, chartVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
   const [tradesSectionRef, tradesVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
   const [logsSectionRef, logsVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
+  const tradeLoadKey = `${tradePage}:${sortField}:${sortDir}`;
 
   const loadRuns = useCallback(async () => {
     const response = await fetchBacktestRuns();
@@ -1475,20 +1493,20 @@ export default function StudioBacktestsPage({
   }, [chart, chartLoading, chartVisible, selectedRunId]);
 
   useEffect(() => {
-    if (!selectedRunId || !tradesVisible || tradesLoading || loadedTradePage === tradePage) return;
+    if (!selectedRunId || !tradesVisible || tradesLoading || loadedTradePage === tradeLoadKey) return;
     setTradesLoading(true);
-    fetchBacktestTrades(selectedRunId, { offset: (tradePage - 1) * 12, limit: 12 })
+    fetchBacktestTrades(selectedRunId, { offset: (tradePage - 1) * 12, limit: 12, sortBy: sortField, sortOrder: sortDir })
       .then((response) => {
         setDetailTrades(response.items);
         setTradeTotal(response.total);
-        setLoadedTradePage(tradePage);
+        setLoadedTradePage(tradeLoadKey);
       })
       .catch(() => {
         setDetailTrades([]);
         setTradeTotal(0);
       })
       .finally(() => setTradesLoading(false));
-  }, [loadedTradePage, selectedRunId, tradePage, tradesLoading, tradesVisible]);
+  }, [loadedTradePage, selectedRunId, sortDir, sortField, tradeLoadKey, tradePage, tradesLoading, tradesVisible]);
 
   useEffect(() => {
     if (!selectedRunId || !logsVisible || selectedLogs.length || logsLoading) return;
@@ -1532,19 +1550,11 @@ export default function StudioBacktestsPage({
     [curves, report]
   );
   const trades = detailTrades;
-  const sortedTrades = useMemo(() => {
-    const withIndex = trades.map((trade, index) => ({ trade, index }));
-    const dir = sortDir === 'asc' ? 1 : -1;
-    withIndex.sort((a, b) => {
-      if (sortField === 'index') return (a.index - b.index) * dir;
-      if (sortField === 'position') return (a.trade.quantity - b.trade.quantity) * dir;
-      if (sortField === 'holding') return (a.trade.holdingSeconds - b.trade.holdingSeconds) * dir;
-      return (a.trade.pnl - b.trade.pnl) * dir;
-    });
-    return withIndex;
-  }, [sortDir, sortField, trades]);
-  const pageTrades = sortedTrades;
-  const pageCount = Math.max(1, Math.ceil((tradeTotal || sortedTrades.length) / 12));
+  const pageTrades = useMemo(
+    () => trades.map((trade, index) => ({ trade, index })),
+    [trades]
+  );
+  const pageCount = Math.max(1, Math.ceil((tradeTotal || pageTrades.length) / 12));
   const sortedCompare = useMemo(() => {
     if (!compareSort || !compare) return compare;
     const direction = compareSort.direction === 'asc' ? 1 : -1;
@@ -1578,6 +1588,8 @@ export default function StudioBacktestsPage({
   }, [compare]);
 
   const toggleSort = (field: SortField) => {
+    setTradePage(1);
+    setLoadedTradePage(null);
     if (sortField === field) {
       setSortDir((current) => (current === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -1585,6 +1597,8 @@ export default function StudioBacktestsPage({
       setSortDir('asc');
     }
   };
+
+  const tradeSortLabel = (field: SortField) => (sortField === field ? (sortDir === 'asc' ? ' ↑' : ' ↓') : '');
 
   const toggleCompareSort = (key: CompareSortKey) => {
     setCompareSort((current) => {
@@ -1613,6 +1627,7 @@ export default function StudioBacktestsPage({
   const selectRun = (runId: string) => {
     setSelectedRunId(runId);
     setTradePage(1);
+    setLoadedTradePage(null);
     setFocusedTradeTime(null);
   };
 
@@ -1771,15 +1786,15 @@ export default function StudioBacktestsPage({
   const exportTrades = async () => {
     let exportRows = trades;
     if (selectedRunId && (tradeTotal === 0 || trades.length < tradeTotal)) {
-      const first = await fetchBacktestTrades(selectedRunId, { offset: 0, limit: 1000 });
+      const first = await fetchBacktestTrades(selectedRunId, { offset: 0, limit: 1000, sortBy: sortField, sortOrder: sortDir });
       exportRows = first.items;
       for (let offset = first.items.length; offset < first.total; offset += 1000) {
-        const next = await fetchBacktestTrades(selectedRunId, { offset, limit: 1000 });
+        const next = await fetchBacktestTrades(selectedRunId, { offset, limit: 1000, sortBy: sortField, sortOrder: sortDir });
         exportRows = [...exportRows, ...next.items];
       }
       setDetailTrades(first.items.slice(0, 12));
       setTradeTotal(first.total);
-      setLoadedTradePage(1);
+      setLoadedTradePage(`1:${sortField}:${sortDir}`);
     }
     const rows = [
       ['Index', 'Side', 'Position', 'Entry Time', 'Entry Price', 'Exit Time', 'Exit Price', 'Holding Time', 'PnL', 'MAE', 'MFE', 'Reason'],
@@ -2124,24 +2139,24 @@ export default function StudioBacktestsPage({
                 <table className={styles.table}>
                   <thead>
                     <tr>
-                      <th onClick={() => toggleSort('index')}>#</th>
-                      <th>Side</th>
-                      <th onClick={() => toggleSort('position')}>Position</th>
-                      <th>Entry Time</th>
-                      <th>Entry Price</th>
-                      <th>Exit Time</th>
-                      <th>Exit Price</th>
-                      <th onClick={() => toggleSort('holding')}>Holding</th>
-                      <th onClick={() => toggleSort('pnl')}>PnL</th>
-                      <th>MAE</th>
-                      <th>MFE</th>
-                      <th>Reason</th>
+                      <th onClick={() => toggleSort('index')}>#{tradeSortLabel('index')}</th>
+                      <th onClick={() => toggleSort('side')}>Side{tradeSortLabel('side')}</th>
+                      <th onClick={() => toggleSort('position')}>Position{tradeSortLabel('position')}</th>
+                      <th onClick={() => toggleSort('entry_time')}>Entry Time{tradeSortLabel('entry_time')}</th>
+                      <th onClick={() => toggleSort('entry_price')}>Entry Price{tradeSortLabel('entry_price')}</th>
+                      <th onClick={() => toggleSort('exit_time')}>Exit Time{tradeSortLabel('exit_time')}</th>
+                      <th onClick={() => toggleSort('exit_price')}>Exit Price{tradeSortLabel('exit_price')}</th>
+                      <th onClick={() => toggleSort('holding')}>Holding{tradeSortLabel('holding')}</th>
+                      <th onClick={() => toggleSort('pnl')}>PnL{tradeSortLabel('pnl')}</th>
+                      <th onClick={() => toggleSort('mae')}>MAE{tradeSortLabel('mae')}</th>
+                      <th onClick={() => toggleSort('mfe')}>MFE{tradeSortLabel('mfe')}</th>
+                      <th onClick={() => toggleSort('reason')}>Reason{tradeSortLabel('reason')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {pageTrades.map(({ trade, index }) => (
                       <tr key={trade.tradeId} onClick={() => focusTrade(trade)}>
-                        <td>{index + 1}</td>
+                        <td>{tradeSequenceNumber(trade, (tradePage - 1) * 12 + index + 1)}</td>
                         <td><span className={styles.tag}>{trade.side}</span></td>
                         <td>{numberFmt.format(trade.quantity)}</td>
                         <td>{formatTime(trade.entryTime)}</td>

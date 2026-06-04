@@ -504,3 +504,30 @@ Backtest evaluation 输出约定：
 
 1. 尚未执行浏览器截图/点击级验证；当前环境缺少 Playwright Chromium 二进制。
 2. 宿主机侧 `curl http://127.0.0.1:5174` 在本次检查中仍出现连接拒绝，但 Docker 显示端口映射存在，容器内服务访问正常。
+
+## 13. 2026-06-04 Risk/EE 参数控件联动与枚举字段修复
+
+用户反馈 EE 规则参数中多个字段实际是类型或模式，不应使用自由文本框；Risk 规则模板 checkbox 选中后应显示对应参数输入，取消则隐藏。
+
+本次完成：
+
+1. EE 规则参数控件优化：
+   - `mode`、`unit`、`orderType`、`action`、`policy` 等枚举类字段改为下拉框。
+   - 数字字段仍使用 number input，布尔字段仍使用 checkbox。
+   - 未知字符串字段保留文本输入，避免阻断现有扩展字段。
+2. Risk 模板规则联动优化：
+   - Risk 模板 checkbox 选中后展开该规则的参数编辑区。
+   - checkbox 取消后参数区收起。
+   - 参数字段按类型自动使用 number/input/checkbox/select。
+3. Order 模板默认值修正：
+   - Direct Limit、Marketable Limit、Passive Maker 模板应用时都写入 `defaults.orderType = market`。
+   - `timeInForce` 默认 `DAY`，`allowLiveOrders` 默认 `false`，`requiresHumanReview` 默认 `true`。
+4. Simulation 中 `commissionModel` 改为下拉框。
+
+验证：
+
+1. `npm run build`（`frontend-studio`）通过。
+
+仍未完成：
+
+1. 尚未执行浏览器截图/点击级验证；当前环境缺少 Playwright Chromium 二进制。

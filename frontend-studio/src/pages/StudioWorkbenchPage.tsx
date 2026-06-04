@@ -1233,6 +1233,35 @@ const parseCsvRefs = (value: string): string[] =>
     .map((item) => item.trim())
     .filter(Boolean);
 
+const parameterOptionsFor = (paramKey: string): string[] | null => {
+  switch (paramKey) {
+    case 'mode':
+      return ['fixed_points', 'atr_multiple', 'risk_reward'];
+    case 'unit':
+      return ['points', 'ticks', 'atr', 'currency', 'percent'];
+    case 'orderType':
+      return ['market', 'limit', 'stop_market'];
+    case 'action':
+      return ['exit_position', 'freeze_or_exit', 'reduce_position', 'reject_order'];
+    case 'policy':
+      return ['reduce_then_close', 'close_immediately', 'ignore'];
+    case 'fillModel':
+      return ['NEXT_BAR_OPEN', 'LIVE_BOOK_ESTIMATE'];
+    case 'slippageModel':
+      return ['FIXED_TICKS', 'BOOK_DEPTH'];
+    case 'commissionModel':
+      return ['IBKR_DEFAULT', 'NONE'];
+    case 'type':
+      return ['HISTORICAL_BARS', 'LIVE_FEED'];
+    case 'fallback':
+      return ['REJECT_IF_NO_PRICE', 'REPRICE_ONCE', 'REJECT_IF_NO_FILL'];
+    case 'limitFormula':
+      return ['last', 'bid_ask_mid', 'best_bid_or_offer'];
+    default:
+      return null;
+  }
+};
+
 const updateRiskRuleParams = (
   spec: Record<string, unknown>,
   group: string,
@@ -2164,6 +2193,7 @@ function StudioWorkbenchPage() {
   const [validatingPreset, setValidatingPreset] = useState(false);
   const [savingPreset, setSavingPreset] = useState(false);
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
+  const [presetDeleteConfirm, setPresetDeleteConfirm] = useState<{ presetId: string; name: string } | null>(null);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
   const [syncingPreset, setSyncingPreset] = useState(false);
@@ -3871,19 +3901,36 @@ function StudioWorkbenchPage() {
     }
   };
 
-  const handleDeletePreset = async () => {
-    if (!selectedPresetId) {
+  const openPresetDeleteConfirm = useCallback(() => {
+    if (!selectedPreset) {
       return;
     }
-    setDeletingPresetId(selectedPresetId);
+    setPresetDeleteConfirm({ presetId: selectedPreset.presetId, name: selectedPreset.name || selectedPreset.presetId });
+  }, [selectedPreset]);
+
+  const closePresetDeleteConfirm = useCallback(() => {
+    if (deletingPresetId) {
+      return;
+    }
+    setPresetDeleteConfirm(null);
+  }, [deletingPresetId]);
+
+  const handleDeletePreset = async () => {
+    if (!presetDeleteConfirm) {
+      return;
+    }
+    const { presetId, name } = presetDeleteConfirm;
+    setDeletingPresetId(presetId);
     setError(null);
     try {
-      await deletePreset(selectedPresetId);
+      await deletePreset(presetId);
       await refreshBase();
-      setSelectedPresetId((previous) => (previous === selectedPresetId ? null : previous));
+      setSelectedPresetId((previous) => (previous === presetId ? null : previous));
       setPresetDetail(null);
       setPresetYamlText('');
       setPresetValidation(null);
+      setPresetDeleteConfirm(null);
+      setStatus(`Preset "${name}" deleted.`);
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete preset');
     } finally {
@@ -4124,6 +4171,49 @@ function StudioWorkbenchPage() {
   const simulationRiskModelDraft = asRecord(simulationProfileDraft.riskModel);
   const simulationExitModelDraft = asRecord(simulationProfileDraft.exitModel);
   const simulationOrderModelDraft = asRecord(simulationProfileDraft.orderModel);
+
+  const renderRuleParamField = (
+    paramKey: string,
+    paramValue: unknown,
+    onChange: (value: unknown) => void
+  ): ReactNode => {
+    if (typeof paramValue === 'boolean') {
+      return (
+        <label key={paramKey} className={styles.ruleParamToggle}>
+          <input type="checkbox" checked={Boolean(paramValue)} onChange={(event) => onChange(event.target.checked)} />
+          <span>{humanizeTemplateKey(paramKey)}</span>
+        </label>
+      );
+    }
+    const options = parameterOptionsFor(paramKey);
+    if (options) {
+      const currentValue = String(paramValue ?? options[0] ?? '');
+      const normalizedOptions = options.includes(currentValue) || !currentValue ? options : [currentValue, ...options];
+      return (
+        <label key={paramKey} className={styles.ruleParamField}>
+          <span>{humanizeTemplateKey(paramKey)}</span>
+          <select className={styles.formInput} value={currentValue} onChange={(event) => onChange(event.target.value)}>
+            {normalizedOptions.map((option) => (
+              <option key={option} value={option}>
+                {humanizeTemplateKey(option)}
+              </option>
+            ))}
+          </select>
+        </label>
+      );
+    }
+    return (
+      <label key={paramKey} className={styles.ruleParamField}>
+        <span>{humanizeTemplateKey(paramKey)}</span>
+        <input
+          className={styles.formInput}
+          type={typeof paramValue === 'number' ? 'number' : 'text'}
+          value={String(paramValue ?? '')}
+          onChange={(event) => onChange(typeof paramValue === 'number' ? Number(event.target.value || 0) : event.target.value)}
+        />
+      </label>
+    );
+  };
 
   const agentDialogModal =
     agentDialogMode === null ? null : (
@@ -4551,22 +4641,37 @@ function StudioWorkbenchPage() {
               </div>
               {riskTemplates.length ? (
                 <div className={styles.ruleToggleGrid}>
-                  {riskTemplates.slice(0, 10).map((template) => (
-                    <TemplateInfoWrap
-                      key={String(template.ruleId)}
-                      label={String(template.ruleId)}
-                      detail={getRiskTemplateDetail(String(template.ruleId))}
-                    >
-                      <label className={styles.ruleToggleCard}>
-                        <input
-                          type="checkbox"
-                          checked={findRiskRule(specEditorDraft, String(template.ruleId))?.enabled !== false && findRiskRule(specEditorDraft, String(template.ruleId)) !== null}
-                          onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, String(template.ruleId), event.target.checked))}
-                        />
-                        <span>{String(template.ruleId)}</span>
-                      </label>
-                    </TemplateInfoWrap>
-                  ))}
+                  {riskTemplates.slice(0, 10).map((template) => {
+                    const ruleId = String(template.ruleId);
+                    const rule = findRiskRule(specEditorDraft, ruleId);
+                    const enabled = rule !== null && rule.enabled !== false;
+                    const params = { ...defaultRiskRuleParams(ruleId), ...asRecord(rule?.params) };
+                    const group = riskRuleGroupFor(ruleId);
+                    const normalized = normalizeRiskRuleId(ruleId);
+                    return (
+                      <div key={ruleId} className={styles.ruleEditorCard}>
+                        <TemplateInfoWrap label={ruleId} detail={getRiskTemplateDetail(ruleId)}>
+                          <label className={styles.ruleEditorToggle}>
+                            <input
+                              type="checkbox"
+                              checked={enabled}
+                              onChange={(event) => setSpecEditorDraft((current) => setRiskRuleEnabled(current, ruleId, event.target.checked))}
+                            />
+                            <span>{ruleId}</span>
+                          </label>
+                        </TemplateInfoWrap>
+                        {enabled && Object.keys(params).length ? (
+                          <div className={styles.ruleParamGrid}>
+                            {Object.entries(params).map(([paramKey, paramValue]) =>
+                              renderRuleParamField(paramKey, paramValue, (value) =>
+                                setSpecEditorDraft((current) => updateRiskRuleParams(current, group, normalized, { [paramKey]: value }))
+                              )
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
                 </div>
               ) : null}
               <div className={styles.formGrid}>
@@ -4750,37 +4855,11 @@ function StudioWorkbenchPage() {
                             </TemplateInfoWrap>
                             {enabled ? (
                               <div className={styles.ruleParamGrid}>
-                                {Object.entries(params).map(([paramKey, paramValue]) => {
-                                  if (typeof paramValue === 'boolean') {
-                                    return (
-                                      <label key={paramKey} className={styles.ruleParamToggle}>
-                                        <input
-                                          type="checkbox"
-                                          checked={Boolean(paramValue)}
-                                          onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, { [paramKey]: event.target.checked }))}
-                                        />
-                                        <span>{humanizeTemplateKey(paramKey)}</span>
-                                      </label>
-                                    );
-                                  }
-                                  return (
-                                    <label key={paramKey} className={styles.ruleParamField}>
-                                      <span>{humanizeTemplateKey(paramKey)}</span>
-                                      <input
-                                        className={styles.formInput}
-                                        type={typeof paramValue === 'number' ? 'number' : 'text'}
-                                        value={String(paramValue ?? '')}
-                                        onChange={(event) =>
-                                          setSpecEditorDraft((current) =>
-                                            updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, {
-                                              [paramKey]: typeof paramValue === 'number' ? Number(event.target.value || 0) : event.target.value
-                                            })
-                                          )
-                                        }
-                                      />
-                                    </label>
-                                  );
-                                })}
+                                {Object.entries(params).map(([paramKey, paramValue]) =>
+                                  renderRuleParamField(paramKey, paramValue, (value) =>
+                                    setSpecEditorDraft((current) => updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, { [paramKey]: value }))
+                                  )
+                                )}
                               </div>
                             ) : null}
                           </div>
@@ -4804,6 +4883,7 @@ function StudioWorkbenchPage() {
                         cloneJson({
                           id: 'order_spec.direct_limit',
                           type: 'NON_OPTION_ORDER_SPEC',
+                          defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
                           entry: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
                           exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
                           riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 10 }
@@ -4823,6 +4903,7 @@ function StudioWorkbenchPage() {
                         cloneJson({
                           id: 'order_spec.marketable_limit',
                           type: 'NON_OPTION_ORDER_SPEC',
+                          defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
                           entry: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
                           exit: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
                           riskGuards: { maxSlippageTicks: 2, rejectIfStaleQuoteSeconds: 5 }
@@ -4842,6 +4923,7 @@ function StudioWorkbenchPage() {
                         cloneJson({
                           id: 'order_spec.passive_maker',
                           type: 'NON_OPTION_ORDER_SPEC',
+                          defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
                           entry: { mode: 'PASSIVE_LIMIT', limitFormula: 'best_bid_or_offer', fallback: 'REJECT_IF_NO_FILL' },
                           exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REPRICE_ONCE' },
                           riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 8 }
@@ -5268,12 +5350,15 @@ function StudioWorkbenchPage() {
                       />
                     </FieldInfoWrap>
                     <FieldInfoWrap label="Commission model" detail={getSpecFieldDetail('simulation.commissionModel')}>
-                      <input
+                      <select
                         className={styles.formInput}
                         value={String(simulationExecutionDraft.commissionModel ?? '')}
                         onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'executionModel', 'commissionModel', event.target.value))}
-                        placeholder="IBKR_DEFAULT"
-                      />
+                      >
+                        <option value="">Not configured</option>
+                        <option value="IBKR_DEFAULT">IBKR default</option>
+                        <option value="NONE">None</option>
+                      </select>
                     </FieldInfoWrap>
                   </div>
                 </div>
@@ -5639,6 +5724,43 @@ function StudioWorkbenchPage() {
         </div>
       </div>
     );
+
+  const presetDeleteConfirmModal = !presetDeleteConfirm ? null : (
+    <div className={styles.modalOverlay} role="presentation" onClick={closePresetDeleteConfirm}>
+      <div
+        className={clsx(styles.modalCard, styles.confirmModalCard)}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="preset-delete-confirm-title"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className={styles.sectionHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Delete Preset</div>
+            <h3 id="preset-delete-confirm-title" className={styles.sectionTitle}>
+              Confirm preset deletion
+            </h3>
+          </div>
+        </div>
+        <p className={styles.confirmText}>
+          Delete preset <strong>{presetDeleteConfirm.name}</strong>? This action cannot be undone.
+        </p>
+        <div className={styles.cardActions}>
+          <button type="button" className={styles.secondaryButton} onClick={closePresetDeleteConfirm} disabled={deletingPresetId === presetDeleteConfirm.presetId}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.primaryButton, styles.dangerButton)}
+            onClick={() => void handleDeletePreset()}
+            disabled={deletingPresetId === presetDeleteConfirm.presetId}
+          >
+            {deletingPresetId === presetDeleteConfirm.presetId ? 'Deleting...' : 'Delete Preset'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 
   const designerCanvas = workflowDraft ? (
     <div className={styles.canvasCard}>
@@ -6779,7 +6901,7 @@ function StudioWorkbenchPage() {
                 <button
                   type="button"
                   className={clsx(styles.secondaryButton, styles.deletePresetButton)}
-                  onClick={() => void handleDeletePreset()}
+                  onClick={openPresetDeleteConfirm}
                   disabled={deletingPresetId === selectedPreset.presetId}
                 >
                   {deletingPresetId === selectedPreset.presetId ? 'Deleting...' : 'Delete Preset'}
@@ -6989,6 +7111,7 @@ function StudioWorkbenchPage() {
       {workflowSourceModal}
       {workflowVersionsModal}
       {presetVersionsModal}
+      {presetDeleteConfirmModal}
       {agentDialogModal}
       {workflowMetadataModal}
     </div>

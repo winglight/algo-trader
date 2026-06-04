@@ -412,6 +412,11 @@
   font-weight: 700;
 }
 
+.dangerButton {
+  background: linear-gradient(135deg, #dc2626, #ef4444);
+  color: #ffffff;
+}
+
 .saveWorkflowDirtyButton {
   border-color: rgba(5, 150, 105, 0.74);
   background: linear-gradient(135deg, #059669, #14b8a6);
@@ -1529,6 +1534,20 @@
 
 .workflowVersionsModalCard {
   width: min(720px, 100%);
+}
+
+.confirmModalCard {
+  width: min(520px, 100%);
+}
+
+.confirmText {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.confirmText strong {
+  color: var(--text-primary);
 }
 
 .versionStatus {

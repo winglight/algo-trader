@@ -1218,10 +1218,12 @@ export function fetchBacktestChart(runId: string, params: { offset?: number; lim
   );
 }
 
-export function fetchBacktestTrades(runId: string, params: { offset?: number; limit?: number } = {}) {
+export function fetchBacktestTrades(runId: string, params: { offset?: number; limit?: number; sortBy?: string; sortOrder?: 'asc' | 'desc' } = {}) {
   const queryParams: Record<string, string | undefined> = {
     offset: params.offset == null ? undefined : String(params.offset),
-    limit: params.limit == null ? undefined : String(params.limit)
+    limit: params.limit == null ? undefined : String(params.limit),
+    sort_by: params.sortBy,
+    sort_order: params.sortOrder
   };
   return requestJson<{ runId: string; items: StudioBacktestTradeRecord[]; total: number }>(
     `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/trades${buildQuery(queryParams)}`

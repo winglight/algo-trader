@@ -37,6 +37,32 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_force_refresh_latest_bar_uses_subscription_timeframe(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_bars=True,
+        bar_timeframe="5m",
+    )
+    subscription_id = config.subscription_id
+    service._subscriptions[subscription_id] = SimpleNamespace(config=config)
+    captured: dict[str, object] = {}
+
+    async def _fetch_bar_snapshot(**kwargs):
+        captured.update(kwargs)
+        return {"subscription_id": subscription_id, "timeframe": kwargs.get("timeframe")}
+
+    monkeypatch.setattr(service, "_fetch_bar_snapshot", _fetch_bar_snapshot)
+
+    payload = await service.get_latest_bar(subscription_id, force_refresh=True)
+
+    assert payload == {"subscription_id": subscription_id, "timeframe": "bar_5m"}
+    assert captured["timeframe"] == "bar_5m"
+
+
+@pytest.mark.asyncio
 async def test_restart_stream_does_not_mark_push_without_new_data(monkeypatch) -> None:
     service = MarketDataService(MarketDataServiceSettings())
     config = MarketDataSubscription(

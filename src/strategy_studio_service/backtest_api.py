@@ -183,11 +183,21 @@ async def get_backtest_trades(
     request: Request,
     offset: int = 0,
     limit: int = 200,
+    sort_by: str = "index",
+    sort_order: str = "asc",
 ) -> StudioBacktestTradesResponse:
     try:
-        items, total = _runner(request).get_trades_page(run_id, offset=offset, limit=limit)
+        items, total = _runner(request).get_trades_page(
+            run_id,
+            offset=offset,
+            limit=limit,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return StudioBacktestTradesResponse(runId=run_id, items=items, total=total)
 
 

@@ -3432,6 +3432,7 @@ class MarketDataService:
             config=config,
             is_active=is_active,
             symbol=config.symbol,
+            timeframe=config.bar_timeframe,
             sec_type=config.sec_type,
             exchange=config.exchange,
             currency=config.currency,

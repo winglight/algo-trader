@@ -55,6 +55,38 @@ IBKR_DEFAULT_US_STOCK_MIN_PER_ORDER = 1.0
 IBKR_DEFAULT_US_STOCK_MAX_ORDER_PCT = 0.01
 MICRO_FUTURES_ROOTS = {"MES", "MNQ", "MYM", "M2K"}
 
+_TRADE_SORT_ACCESSORS = {
+    "index": lambda trade: _trade_sequence_number(trade),
+    "trade_id": lambda trade: trade.trade_id,
+    "side": lambda trade: trade.side,
+    "position": lambda trade: trade.quantity,
+    "quantity": lambda trade: trade.quantity,
+    "entry_time": lambda trade: trade.entry_time,
+    "entry_price": lambda trade: trade.entry_price,
+    "exit_time": lambda trade: trade.exit_time,
+    "exit_price": lambda trade: trade.exit_price,
+    "holding": lambda trade: trade.holding_seconds,
+    "holding_seconds": lambda trade: trade.holding_seconds,
+    "pnl": lambda trade: trade.pnl,
+    "mae": lambda trade: trade.mae,
+    "mfe": lambda trade: trade.mfe,
+    "reason": lambda trade: trade.exit_reason,
+    "exit_reason": lambda trade: trade.exit_reason,
+}
+
+
+def _trade_sequence_number(trade: "StudioBacktestTradeRecord") -> int:
+    match = re.search(r"(\d+)$", str(trade.trade_id or ""))
+    return int(match.group(1)) if match else 0
+
+
+def _trade_sort_value(value: Any) -> tuple[int, Any]:
+    if value is None:
+        return (1, "")
+    if isinstance(value, str):
+        return (0, value.lower())
+    return (0, value)
+
 
 @dataclass
 class _OpenPosition:
@@ -161,8 +193,17 @@ class StudioBacktestRunner:
         *,
         offset: int = 0,
         limit: int = 200,
+        sort_by: str = "index",
+        sort_order: str = "asc",
     ) -> tuple[list[StudioBacktestTradeRecord], int]:
         items = self.get_trades(run_id)
+        normalized_sort = str(sort_by or "index").strip().lower()
+        accessor = _TRADE_SORT_ACCESSORS.get(normalized_sort)
+        if accessor is None:
+            raise ValueError("unsupported_trade_sort")
+        reverse = str(sort_order or "asc").strip().lower() == "desc"
+        items.sort(key=_trade_sequence_number)
+        items.sort(key=lambda trade: _trade_sort_value(accessor(trade)), reverse=reverse)
         total = len(items)
         start = max(int(offset or 0), 0)
         size = min(max(int(limit or 200), 1), 1000)
