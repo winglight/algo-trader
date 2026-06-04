@@ -5,7 +5,34 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from src.common.market_data.api import MarketDataSubscriptionResponse
 from src.strategy_spec_service.service import StrategySpecService
+
+
+class _RecoveryRepository:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+        self.runtime_state: dict | None = None
+
+    async def record_event(self, **payload):
+        self.events.append(payload)
+
+    async def update_deployment_runtime(self, _deployment_id: int, *, runtime_state=None, **_kwargs):
+        self.runtime_state = runtime_state
+        return None
+
+
+class _RecoveryMarketDataClient:
+    def __init__(self) -> None:
+        self.requests = []
+
+    async def start_subscription(self, request):
+        self.requests.append(request)
+        return MarketDataSubscriptionResponse(
+            subscription_id=request.subscription_id,
+            symbol=request.symbol,
+            status="attached",
+        )
 
 
 def test_subscription_recovery_interval_uses_shortest_bar_timeframe() -> None:
@@ -104,3 +131,60 @@ def test_present_but_stale_subscription_is_not_current() -> None:
         )
         is False
     )
+
+
+@pytest.mark.asyncio
+async def test_force_recovery_restarts_present_but_stale_subscription() -> None:
+    pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
+    deployment = {
+        "deployment_id": 8,
+        "package_id": 7,
+        "version_id": 14,
+        "run_id": "spec-deployment-test",
+        "runtime_state": {},
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+            }
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_5m": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "subscribed_at": (pushed_at - timedelta(minutes=10)).isoformat(),
+                    "pushed_at": pushed_at.isoformat(),
+                }
+            ]
+        }
+    }
+    client = _RecoveryMarketDataClient()
+    service = StrategySpecService(
+        repository=_RecoveryRepository(),  # type: ignore[arg-type]
+        market_data_client=client,  # type: ignore[arg-type]
+    )
+    service._load_market_data_subscription_snapshots = (  # type: ignore[method-assign]
+        lambda: asyncio.sleep(0, result=snapshots)
+    )
+    service._get_version_bundle_or_raise = (  # type: ignore[method-assign]
+        lambda _version_id: asyncio.sleep(0, result={})
+    )
+    service._sync_history_cache_targets = (  # type: ignore[method-assign]
+        lambda *_args, **_kwargs: asyncio.sleep(0, result=None)
+    )
+
+    await service._ensure_market_data_subscriptions(
+        deployment,
+        raise_on_failure=True,
+        collect_history_snapshot=False,
+        force=True,
+    )
+
+    assert len(client.requests) == 1
+    assert client.requests[0].subscription_id == "MNQ|bar_5m"
+    assert client.requests[0].force_restart is True

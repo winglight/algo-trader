@@ -2962,17 +2962,17 @@ class MarketDataService:
                     )
                     existing_handle.config = config
                     self._subscription_owners[subscription_id] = baseline_owners
-                    if not upgrade_features and not metadata_changed:
-                        if force_restart:
-                            plan_action = "restart"
-                        else:
-                            self._ensure_handle_streams(existing_handle)
-                            self._ensure_stream_watchdog()
-                            return SubscriptionUpsertResult(
-                                subscription_id=subscription_id,
-                                created_new_stream=False,
-                            )
-                    plan_action = "upgrade"
+                    if force_restart:
+                        plan_action = "restart"
+                    elif not upgrade_features and not metadata_changed:
+                        self._ensure_handle_streams(existing_handle)
+                        self._ensure_stream_watchdog()
+                        return SubscriptionUpsertResult(
+                            subscription_id=subscription_id,
+                            created_new_stream=False,
+                        )
+                    else:
+                        plan_action = "upgrade"
                 else:
                     owners_to_assign = _clone_owner_state_map(baseline_owners)
                     self._subscription_owners.pop(subscription_id, None)
