@@ -570,6 +570,8 @@
   gap: 16px;
   margin-top: 16px;
   min-width: 0;
+  height: clamp(560px, calc(100vh - 220px), 820px);
+  min-height: 0;
 }
 
 .canvasLayoutRegistryCollapsed {
@@ -615,6 +617,18 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  min-height: 0;
+  max-height: 100%;
+}
+
+.registryRail {
+  overflow: hidden;
+}
+
+.nodeDetailPanel {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
 }
 
 .canvasLayoutFullscreen .registryRail,
@@ -634,6 +648,13 @@
 .canvasLayoutFullscreen .registryList {
   min-height: 0;
   overflow: auto;
+}
+
+.canvasLayout .registryList {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
 }
 
 .sidePanelCollapsed {
@@ -687,7 +708,8 @@
 
 .workflowCanvas {
   position: relative;
-  min-height: 620px;
+  min-height: 0;
+  height: 100%;
   border-radius: 20px;
   border: 1px solid rgba(214, 225, 237, 0.96);
   background:
@@ -1185,6 +1207,17 @@
   display: inline-flex;
 }
 
+.fieldInfoAnchor {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+
+.fieldInfoAnchor .templateInfoCard {
+  left: 0;
+  width: min(360px, 82vw);
+}
+
 .templateInfoBadge {
   cursor: help;
 }
@@ -1225,7 +1258,9 @@
 }
 
 .templateInfoAnchor:hover .templateInfoCard,
-.templateInfoAnchor:focus-within .templateInfoCard {
+.templateInfoAnchor:focus-within .templateInfoCard,
+.fieldInfoAnchor:hover .templateInfoCard,
+.fieldInfoAnchor:focus-within .templateInfoCard {
   opacity: 1;
   transform: translateY(0);
 }

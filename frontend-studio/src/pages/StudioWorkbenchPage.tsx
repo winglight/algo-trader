@@ -580,6 +580,181 @@ function TemplateInfoWrap({
   );
 }
 
+function FieldInfoWrap({
+  label,
+  detail,
+  children
+}: {
+  label: string;
+  detail: TemplateHoverDetail;
+  children: ReactNode;
+}) {
+  return (
+    <label className={styles.fieldInfoAnchor}>
+      {children}
+      <span className={styles.templateInfoCard} role="tooltip" aria-label={`${label} field description`}>
+        <strong className={styles.templateInfoTitle}>{label}</strong>
+        <span className={styles.templateInfoSummary}>{detail.summary}</span>
+        <span className={styles.templateInfoSection}>
+          <span className={styles.templateInfoLabel}>Meaning</span>
+          <span>{detail.goal}</span>
+        </span>
+        <span className={styles.templateInfoSection}>
+          <span className={styles.templateInfoLabel}>Use</span>
+          <span>{detail.usage}</span>
+        </span>
+        <span className={styles.templateInfoSection}>
+          <span className={styles.templateInfoLabel}>Suggested</span>
+          <span>{detail.strategyTypes}</span>
+        </span>
+      </span>
+    </label>
+  );
+}
+
+const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
+  const details: Record<string, TemplateHoverDetail> = {
+    'risk.id': {
+      summary: 'Stable identifier for this risk policy block.',
+      goal: 'Helps distinguish different risk configurations when publishing, importing, or reviewing versions.',
+      usage: 'Use a short namespace-like value that describes the policy intent.',
+      strategyTypes: 'Example: risk.minimal_guardrails, risk.trend_guardrails, risk.position_loss_controls.'
+    },
+    'risk.mode': {
+      summary: 'Controls how strategy-level and legacy or asset-level risk rules are arbitrated.',
+      goal: 'Defines which rule source should be evaluated first when multiple rule layers exist.',
+      usage: 'Keep strategy_first for SPEC strategies so workflow-specific rules stay authoritative.',
+      strategyTypes: 'Recommended: strategy_first for new SPEC workflows; legacy_first only for migration.'
+    },
+    'risk.dailyMaxLoss': {
+      summary: 'Maximum realized or account-level daily loss allowed before trading should stop.',
+      goal: 'Protects the account from continuing to trade after the daily loss budget is consumed.',
+      usage: 'Set from account risk budget, instrument volatility, and expected daily trade count.',
+      strategyTypes: 'Suggested: paper small accounts 200-500; larger accounts 0.5%-1.0% of daily risk capital.'
+    },
+    'risk.maxOpenPositions': {
+      summary: 'Maximum number of concurrent open strategy positions.',
+      goal: 'Prevents overlapping signals from accumulating unintended exposure.',
+      usage: 'Set to 1 for single-position intraday workflows; increase only for basket or scale-in designs.',
+      strategyTypes: 'Suggested: 1 for most futures strategies; 2-4 for controlled multi-entry workflows.'
+    },
+    'risk.maxRiskPerTrade': {
+      summary: 'Maximum allowed risk budget for one trade.',
+      goal: 'Caps the loss exposure of each individual entry before the order is accepted.',
+      usage: 'Use when sizing comes from stop distance or account risk controls.',
+      strategyTypes: 'Suggested: 0.25%-1.0% of account risk capital, or a fixed paper-trading amount.'
+    },
+    'risk.maxTradesPerDay': {
+      summary: 'Maximum number of entries allowed during one trading day.',
+      goal: 'Prevents overtrading when signals cluster or market conditions deteriorate.',
+      usage: 'Set lower for high-conviction strategies and higher only for tested scalping systems.',
+      strategyTypes: 'Suggested: 3-8 for discretionary-style intraday workflows; 10+ only after backtest support.'
+    },
+    'ee.id': {
+      summary: 'Stable identifier for this Exit Engine configuration.',
+      goal: 'Makes exit policy changes traceable across workflow versions and deployments.',
+      usage: 'Use a short name that describes the exit pattern.',
+      strategyTypes: 'Example: ee.scalping_fixed_rr, ee.atr_trailing, ee.breakout_partial.'
+    },
+    'ee.scope': {
+      summary: 'Position scope used by the Exit Engine when evaluating exits.',
+      goal: 'Determines whether rules apply to one strategy position, the whole strategy, or asset-level fallback.',
+      usage: 'Use strategy_position for SPEC strategy runtime unless you intentionally manage broader exposure.',
+      strategyTypes: 'Recommended: strategy_position for most workflows.'
+    },
+    'ee.timeframe': {
+      summary: 'Bar timeframe used for Exit Engine evaluation.',
+      goal: 'Controls how often stop, profit, and state rules update.',
+      usage: 'Match the primary execution timeframe or the timeframe used by trailing logic.',
+      strategyTypes: 'Suggested: 1m for scalping, 5m for intraday trend, 15m+ for slower systems.'
+    },
+    'ee.hardStop': {
+      summary: 'Distance or multiple used by the hard stop rule.',
+      goal: 'Defines the maximum adverse move tolerated before forcing an exit.',
+      usage: 'For fixed points, use instrument tick/volatility knowledge; for ATR, use volatility-adjusted distance.',
+      strategyTypes: 'Suggested: 8-20 points for MNQ-style fixed stops, or 1.5-2.5 ATR for adaptive stops.'
+    },
+    'ee.takeProfitRR': {
+      summary: 'Reward-to-risk target for full take-profit exits.',
+      goal: 'Defines where profit exits should trigger relative to initial risk.',
+      usage: 'Set above 1.0 when the strategy relies on asymmetric payoff.',
+      strategyTypes: 'Suggested: 1.2-2.0 for mean reversion; 1.5-3.0 for trend or breakout systems.'
+    },
+    'ee.breakEvenRR': {
+      summary: 'Reward-to-risk threshold that moves stop logic to break-even.',
+      goal: 'Reduces downside after the trade has moved far enough in favor.',
+      usage: 'Avoid values too low, or normal noise may stop trades prematurely.',
+      strategyTypes: 'Suggested: 1.0-1.5 RR for most intraday strategies.'
+    },
+    'order.id': {
+      summary: 'Stable identifier for this order execution spec.',
+      goal: 'Keeps entry, exit, and risk guard behavior traceable across versions.',
+      usage: 'Use a descriptive namespace-like value for execution style.',
+      strategyTypes: 'Example: order_spec.direct_limit, order_spec.marketable_limit.'
+    },
+    'order.type': {
+      summary: 'Order spec family used by the runtime.',
+      goal: 'Selects the schema and execution model for order generation.',
+      usage: 'Keep NON_OPTION_ORDER_SPEC for futures/equity-style non-option orders.',
+      strategyTypes: 'Recommended: NON_OPTION_ORDER_SPEC unless options-specific execution is added.'
+    },
+    'order.entryMode': {
+      summary: 'Execution style for entry orders.',
+      goal: 'Balances fill probability against price control when entering a trade.',
+      usage: 'Use marketable limit for urgency, passive limit for patience, direct limit for strict control.',
+      strategyTypes: 'Suggested: MARKETABLE_LIMIT for breakouts; DIRECT_LIMIT/PASSIVE_LIMIT for patient entries.'
+    },
+    'order.exitMode': {
+      summary: 'Execution style for exit orders.',
+      goal: 'Controls how the runtime sends protective and profit-taking orders.',
+      usage: 'Use stricter exits when price control matters and marketable exits when risk reduction is urgent.',
+      strategyTypes: 'Suggested: DIRECT_LIMIT for normal exits; MARKETABLE_LIMIT for urgent risk exits.'
+    },
+    'order.maxSlippageTicks': {
+      summary: 'Maximum tolerated slippage in ticks before rejecting or repricing.',
+      goal: 'Prevents fills that are too far from the intended execution price.',
+      usage: 'Increase only for volatile instruments or urgent exits.',
+      strategyTypes: 'Suggested: 1-2 ticks for liquid futures; 3+ only for volatile or thin markets.'
+    },
+    'order.rejectStaleQuoteSeconds': {
+      summary: 'Maximum quote age allowed before rejecting an order.',
+      goal: 'Avoids sending orders using stale market data.',
+      usage: 'Set tighter values for fast strategies and looser values for slow historical replay.',
+      strategyTypes: 'Suggested: 3-10 seconds for live/paper intraday execution.'
+    },
+    'simulation.enabled': {
+      summary: 'Enables or disables simulation behavior for this workflow.',
+      goal: 'Controls whether the runtime should use simulation profiles for replay, shadow, or counterfactual evaluation.',
+      usage: 'Enable for research, paper validation, and dry-run analysis; disable for plain config-only workflows.',
+      strategyTypes: 'Suggested: enabled during research and paper validation.'
+    },
+    'simulation.defaultProfileId': {
+      summary: 'Profile id selected by default when running simulations.',
+      goal: 'Determines which simulation profile is used when no explicit profile is chosen.',
+      usage: 'Point this to the profile that best matches the current validation workflow.',
+      strategyTypes: 'Example: default_historical_replay, shadow_live, counterfactual_batch.'
+    },
+    'simulation.profileName': {
+      summary: 'Human-readable name for the first simulation profile.',
+      goal: 'Makes simulation runs easier to identify in reports and review screens.',
+      usage: 'Use a concise name that describes the run mode or scenario.',
+      strategyTypes: 'Example: Default Historical Replay, Shadow Live, Counterfactual Batch.'
+    },
+    'simulation.type': {
+      summary: 'Simulation engine mode for the selected profile.',
+      goal: 'Controls whether the profile replays history, shadows live data, or runs counterfactual sweeps.',
+      usage: 'Choose the mode that matches the validation question being answered.',
+      strategyTypes: 'Suggested: HISTORICAL_REPLAY for backtest-like review, DRY_RUN_SHADOW for paper/live observation.'
+    }
+  };
+  return details[fieldId] ?? {
+    summary: 'Configurable SPEC field.',
+    goal: 'Controls one part of the workflow runtime configuration.',
+    usage: 'Change only when the intended runtime behavior is clear.',
+    strategyTypes: 'Use the template defaults unless a backtest or paper result supports a different value.'
+  };
+};
+
 const findRuntimeRule = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> | null => {
   const strategySpec = asRecord(spec.strategyEESpec);
   const layers = asRecord(strategySpec.layers);
@@ -644,6 +819,86 @@ const countRuntimeRules = (spec: Record<string, unknown>, group: string): number
 const findRiskRuleParams = (spec: Record<string, unknown>, group: string, type: string): Record<string, unknown> => {
   const rule = asArray(asRecord(spec.rules)[group]).find((item) => item.type === type || String(item.ruleId ?? '').startsWith(type));
   return asRecord(rule?.params);
+};
+
+const formatRuleValue = (value: unknown, suffix = ''): string => {
+  if (value == null || value === '') {
+    return '—';
+  }
+  return `${String(value)}${suffix}`;
+};
+
+const findEeRuleParams = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> =>
+  asRecord(findRuntimeRule(spec, layer, ruleId)?.params);
+
+const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: number): string[] => {
+  const dailyTradeParams = findRiskRuleParams(spec, 'preEntry', 'daily_trade_limit');
+  const orderQuantityParams = findRiskRuleParams(spec, 'order', 'max_order_quantity');
+  const openPositionParams = findRiskRuleParams(spec, 'position', 'max_open_positions');
+  const riskPerTradeParams = findRiskRuleParams(spec, 'order', 'max_risk_per_trade');
+  const dailyLossParams = findRiskRuleParams(spec, 'account', 'daily_max_loss');
+  return [
+    `Schema: ${summarizeValue(spec.schemaVersion)}`,
+    `Mode: ${summarizeValue(spec.mode)}`,
+    `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity)}`,
+    `Max open positions: ${formatRuleValue(openPositionParams.maxOpenPositions)}`,
+    `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay)}`,
+    `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade)}`,
+    `Daily max loss: ${formatRuleValue(dailyLossParams.maxDailyLoss)}`,
+    `Available templates: ${templateCount}`
+  ];
+};
+
+const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: number): string[] => {
+  const strategy = asRecord(spec.strategyEESpec);
+  const fixedStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.fixed_points');
+  const atrStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.atr_multiple');
+  const timeStopParams = findEeRuleParams(spec, 'risk', 'time_stop.not_profitable');
+  const takeProfitParams = findEeRuleParams(spec, 'profit', 'take_profit.rr');
+  const breakEvenParams = findEeRuleParams(spec, 'profit', 'break_even.after_rr');
+  const trailingParams = findEeRuleParams(spec, 'profit', 'trailing_stop.atr');
+  const hardStopValue =
+    fixedStopParams.value != null
+      ? `${formatRuleValue(fixedStopParams.value)} ${String(fixedStopParams.unit ?? 'points')}`
+      : atrStopParams.value != null
+        ? `${formatRuleValue(atrStopParams.value)} ATR`
+        : '—';
+  return [
+    `Schema: ${summarizeValue(spec.schemaVersion)}`,
+    `Mode: ${summarizeValue(spec.mode)}`,
+    `Template: ${summarizeValue(strategy.templateId)}`,
+    `Hard stop: ${hardStopValue}`,
+    `Take profit RR: ${formatRuleValue(takeProfitParams.rr)}`,
+    `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR)}`,
+    `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple)}`,
+    `Time stop bars: ${formatRuleValue(timeStopParams.maxHoldingBars)}`,
+    `Available templates: ${templateCount}`
+  ];
+};
+
+const summarizeOrderSpec = (spec: Record<string, unknown>): string[] => {
+  const entry = asRecord(spec.entry);
+  const exit = asRecord(spec.exit);
+  const riskGuards = asRecord(spec.riskGuards);
+  return [
+    `Spec id: ${summarizeValue(spec.id)}`,
+    `Entry mode: ${summarizeValue(entry.mode)}`,
+    `Exit mode: ${summarizeValue(exit.mode)}`,
+    `Max slippage ticks: ${formatRuleValue(riskGuards.maxSlippageTicks)}`,
+    `Reject stale quote: ${formatRuleValue(riskGuards.rejectIfStaleQuoteSeconds, 's')}`
+  ];
+};
+
+const summarizeSimulationSpec = (spec: Record<string, unknown>, templateCount: number): string[] => {
+  const profiles = Array.isArray(spec.profiles) ? spec.profiles.filter((item) => item && typeof item === 'object') : [];
+  const firstProfile = asRecord(profiles[0]);
+  return [
+    `Enabled: ${summarizeValue(spec.enabled ?? false)}`,
+    `Default profile: ${summarizeValue(spec.defaultProfileId)}`,
+    `Profile name: ${summarizeValue(firstProfile.name)}`,
+    `Simulation type: ${summarizeValue(firstProfile.simulationType)}`,
+    `Backend templates: ${templateCount}`
+  ];
 };
 
 const updateRiskRuleParams = (
@@ -3504,48 +3759,25 @@ function StudioWorkbenchPage() {
       kind: 'risk',
       title: 'Risk Policy',
       eyebrow: 'Runtime Rules',
-      summary: [
-        `Schema: ${summarizeValue(currentRiskSpec.schemaVersion)}`,
-        `Mode: ${summarizeValue(currentRiskSpec.mode)}`,
-        `Rules: ${countRuntimeRules(currentRiskSpec, 'preEntry')} pre / ${countRuntimeRules(currentRiskSpec, 'order')} order / ${countRuntimeRules(currentRiskSpec, 'position')} position / ${countRuntimeRules(currentRiskSpec, 'account')} account`,
-        `Max risk: ${summarizeValue(findRiskRuleParams(currentRiskSpec, 'order', 'max_risk_per_trade').maxRiskPerTrade)}`,
-        `Templates: ${riskTemplates.length}`
-      ]
+      summary: summarizeRiskPolicy(currentRiskSpec, riskTemplates.length)
     },
     {
       kind: 'ee',
       title: 'Exit Engine',
       eyebrow: 'Runtime Rules',
-      summary: [
-        `Schema: ${summarizeValue(currentEeSpec.schemaVersion)}`,
-        `Mode: ${summarizeValue(currentEeSpec.mode)}`,
-        `EE source: ${eeRuntimeModeLabel(currentEeSpec)}`,
-        `Layers: ${runtimeLayerCount(currentEeSpec, 'risk')} risk / ${runtimeLayerCount(currentEeSpec, 'profit')} profit / ${runtimeLayerCount(currentEeSpec, 'state')} state`,
-        `Legacy fallback: ${hasLegacyEeSpec(currentEeSpec) ? 'enabled' : 'disabled'}`,
-        `Template: ${summarizeValue(asRecord(currentEeSpec.strategyEESpec).templateId)}`,
-        `Templates: ${eeTemplates.length}`
-      ]
+      summary: summarizeExitEngine(currentEeSpec, eeTemplates.length)
     },
     {
       kind: 'order',
       title: 'Order Spec',
       eyebrow: 'Config Block',
-      summary: [
-        `Entry: ${summarizeValue((currentOrderSpec.entry as Record<string, unknown> | undefined)?.mode)}`,
-        `Exit: ${summarizeValue((currentOrderSpec.exit as Record<string, unknown> | undefined)?.mode)}`,
-        `Slippage ticks: ${summarizeValue((currentOrderSpec.riskGuards as Record<string, unknown> | undefined)?.maxSlippageTicks)}`
-      ]
+      summary: summarizeOrderSpec(currentOrderSpec)
     },
     {
       kind: 'simulation',
       title: 'Simulation',
       eyebrow: 'Config Block',
-      summary: [
-        `Enabled: ${summarizeValue(currentSimulationSpec.enabled ?? false)}`,
-        `Profile: ${summarizeValue(currentSimulationSpec.defaultProfileId)}`,
-        `Profiles: ${Array.isArray(currentSimulationSpec.profiles) ? `${currentSimulationSpec.profiles.length} configured` : '0 configured'}`,
-        `Backend templates: ${simulationTemplates.length}`
-      ]
+      summary: summarizeSimulationSpec(currentSimulationSpec, simulationTemplates.length)
     }
   ];
 
@@ -3989,48 +4221,60 @@ function StudioWorkbenchPage() {
                 </div>
               ) : null}
               <div className={styles.formGrid}>
-                <input
-                  className={styles.formInput}
-                  value={String(specEditorDraft.riskSpecId ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, riskSpecId: event.target.value }))}
-                  placeholder="Risk spec id"
-                />
-                <select
-                  className={styles.formInput}
-                  value={String(specEditorDraft.mode ?? 'strategy_first')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, mode: event.target.value }))}
-                >
-                  <option value="strategy_first">strategy_first</option>
-                  <option value="legacy_first">legacy_first</option>
-                </select>
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(findRiskRuleParams(specEditorDraft, 'account', 'daily_max_loss').maxDailyLoss ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'account', 'daily_max_loss', { maxDailyLoss: Number(event.target.value || 0) }))}
-                  placeholder="Max daily loss"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_open_positions').maxOpenPositions ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_open_positions', { maxOpenPositions: Number(event.target.value || 0) }))}
-                  placeholder="Max open positions"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(findRiskRuleParams(specEditorDraft, 'order', 'max_risk_per_trade').maxRiskPerTrade ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'order', 'max_risk_per_trade', { maxRiskPerTrade: Number(event.target.value || 0) }))}
-                  placeholder="Max risk per trade"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(findRiskRuleParams(specEditorDraft, 'preEntry', 'daily_trade_limit').maxTradesPerDay ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'preEntry', 'daily_trade_limit', { maxTradesPerDay: Number(event.target.value || 0) }))}
-                  placeholder="Max trades per day"
-                />
+                <FieldInfoWrap label="Risk spec id" detail={getSpecFieldDetail('risk.id')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(specEditorDraft.riskSpecId ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, riskSpecId: event.target.value }))}
+                    placeholder="Risk spec id"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Risk mode" detail={getSpecFieldDetail('risk.mode')}>
+                  <select
+                    className={styles.formInput}
+                    value={String(specEditorDraft.mode ?? 'strategy_first')}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, mode: event.target.value }))}
+                  >
+                    <option value="strategy_first">strategy_first</option>
+                    <option value="legacy_first">legacy_first</option>
+                  </select>
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Max daily loss" detail={getSpecFieldDetail('risk.dailyMaxLoss')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(findRiskRuleParams(specEditorDraft, 'account', 'daily_max_loss').maxDailyLoss ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'account', 'daily_max_loss', { maxDailyLoss: Number(event.target.value || 0) }))}
+                    placeholder="Max daily loss"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Max open positions" detail={getSpecFieldDetail('risk.maxOpenPositions')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(findRiskRuleParams(specEditorDraft, 'position', 'max_open_positions').maxOpenPositions ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'position', 'max_open_positions', { maxOpenPositions: Number(event.target.value || 0) }))}
+                    placeholder="Max open positions"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Max risk per trade" detail={getSpecFieldDetail('risk.maxRiskPerTrade')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(findRiskRuleParams(specEditorDraft, 'order', 'max_risk_per_trade').maxRiskPerTrade ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'order', 'max_risk_per_trade', { maxRiskPerTrade: Number(event.target.value || 0) }))}
+                    placeholder="Max risk per trade"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Max trades per day" detail={getSpecFieldDetail('risk.maxTradesPerDay')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(findRiskRuleParams(specEditorDraft, 'preEntry', 'daily_trade_limit').maxTradesPerDay ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRiskRuleParams(current, 'preEntry', 'daily_trade_limit', { maxTradesPerDay: Number(event.target.value || 0) }))}
+                    placeholder="Max trades per day"
+                  />
+                </FieldInfoWrap>
               </div>
             </>
           ) : null}
@@ -4063,61 +4307,73 @@ function StudioWorkbenchPage() {
                 </TemplateInfoWrap>
               </div>
               <div className={styles.formGrid}>
-                <input
-                  className={styles.formInput}
-                  value={String(specEditorDraft.eeSpecId ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, eeSpecId: event.target.value }))}
-                  placeholder="EE spec id"
-                />
-                <select
-                  className={styles.formInput}
-                  value={String(asRecord(specEditorDraft.strategyEESpec).scope ?? 'strategy_position')}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      strategyEESpec: { ...asRecord(current.strategyEESpec), scope: event.target.value }
-                    }))
-                  }
-                >
-                  <option value="strategy_position">Strategy position</option>
-                  <option value="strategy">Strategy</option>
-                  <option value="asset">Asset</option>
-                </select>
-                <input
-                  className={styles.formInput}
-                  value={String(asRecord(asRecord(specEditorDraft.strategyEESpec).runtime).timeframe ?? '')}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => {
-                      const strategySpec = asRecord(current.strategyEESpec);
-                      return { ...current, strategyEESpec: { ...strategySpec, runtime: { ...asRecord(strategySpec.runtime), timeframe: event.target.value } } };
-                    })
-                  }
-                  placeholder="Runtime timeframe"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points')?.params).value ?? asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.atr_multiple')?.params).value ?? '')}
-                  onChange={(event) => {
-                    const ruleId = findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points') ? 'hard_stop.fixed_points' : 'hard_stop.atr_multiple';
-                    setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'risk', ruleId, { value: Number(event.target.value || 0) }));
-                  }}
-                  placeholder="Hard stop value"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'take_profit.rr')?.params).rr ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'take_profit.rr', { rr: Number(event.target.value || 0) }))}
-                  placeholder="Take profit RR"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'break_even.after_rr')?.params).activateAtRR ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'break_even.after_rr', { activateAtRR: Number(event.target.value || 0) }))}
-                  placeholder="Break-even trigger RR"
-                />
+                <FieldInfoWrap label="EE spec id" detail={getSpecFieldDetail('ee.id')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(specEditorDraft.eeSpecId ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, eeSpecId: event.target.value }))}
+                    placeholder="EE spec id"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="EE scope" detail={getSpecFieldDetail('ee.scope')}>
+                  <select
+                    className={styles.formInput}
+                    value={String(asRecord(specEditorDraft.strategyEESpec).scope ?? 'strategy_position')}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        strategyEESpec: { ...asRecord(current.strategyEESpec), scope: event.target.value }
+                      }))
+                    }
+                  >
+                    <option value="strategy_position">Strategy position</option>
+                    <option value="strategy">Strategy</option>
+                    <option value="asset">Asset</option>
+                  </select>
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Runtime timeframe" detail={getSpecFieldDetail('ee.timeframe')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(asRecord(asRecord(specEditorDraft.strategyEESpec).runtime).timeframe ?? '')}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => {
+                        const strategySpec = asRecord(current.strategyEESpec);
+                        return { ...current, strategyEESpec: { ...strategySpec, runtime: { ...asRecord(strategySpec.runtime), timeframe: event.target.value } } };
+                      })
+                    }
+                    placeholder="Runtime timeframe"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Hard stop value" detail={getSpecFieldDetail('ee.hardStop')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points')?.params).value ?? asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.atr_multiple')?.params).value ?? '')}
+                    onChange={(event) => {
+                      const ruleId = findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points') ? 'hard_stop.fixed_points' : 'hard_stop.atr_multiple';
+                      setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'risk', ruleId, { value: Number(event.target.value || 0) }));
+                    }}
+                    placeholder="Hard stop value"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Take profit RR" detail={getSpecFieldDetail('ee.takeProfitRR')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'take_profit.rr')?.params).rr ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'take_profit.rr', { rr: Number(event.target.value || 0) }))}
+                    placeholder="Take profit RR"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Break-even trigger RR" detail={getSpecFieldDetail('ee.breakEvenRR')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'break_even.after_rr')?.params).activateAtRR ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'break_even.after_rr', { activateAtRR: Number(event.target.value || 0) }))}
+                    placeholder="Break-even trigger RR"
+                  />
+                </FieldInfoWrap>
               </div>
               <div className={styles.summaryCardGrid}>
                 {(['risk', 'profit', 'state'] as const).map((layer) => (
@@ -4198,76 +4454,88 @@ function StudioWorkbenchPage() {
                 </TemplateInfoWrap>
               </div>
               <div className={styles.formGrid}>
-                <input
-                  className={styles.formInput}
-                  value={String(specEditorDraft.id ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, id: event.target.value }))}
-                  placeholder="Spec id"
-                />
-                <input
-                  className={styles.formInput}
-                  value={String(specEditorDraft.type ?? 'NON_OPTION_ORDER_SPEC')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, type: event.target.value }))}
-                  placeholder="Spec type"
-                />
-                <select
-                  className={styles.formInput}
-                  value={String((specEditorDraft.entry as Record<string, unknown> | undefined)?.mode ?? 'DIRECT_LIMIT')}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      entry: { ...((current.entry as Record<string, unknown> | undefined) ?? {}), mode: event.target.value }
-                    }))
-                  }
-                >
-                  <option value="DIRECT_LIMIT">Direct limit</option>
-                  <option value="MARKETABLE_LIMIT">Marketable limit</option>
-                  <option value="PASSIVE_LIMIT">Passive limit</option>
-                </select>
-                <select
-                  className={styles.formInput}
-                  value={String((specEditorDraft.exit as Record<string, unknown> | undefined)?.mode ?? 'DIRECT_LIMIT')}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      exit: { ...((current.exit as Record<string, unknown> | undefined) ?? {}), mode: event.target.value }
-                    }))
-                  }
-                >
-                  <option value="DIRECT_LIMIT">Direct limit</option>
-                  <option value="MARKETABLE_LIMIT">Marketable limit</option>
-                  <option value="PASSIVE_LIMIT">Passive limit</option>
-                </select>
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String((specEditorDraft.riskGuards as Record<string, unknown> | undefined)?.maxSlippageTicks ?? '')}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      riskGuards: {
-                        ...((current.riskGuards as Record<string, unknown> | undefined) ?? {}),
-                        maxSlippageTicks: Number(event.target.value || 0)
-                      }
-                    }))
-                  }
-                  placeholder="Max slippage ticks"
-                />
-                <input
-                  className={styles.formInput}
-                  type="number"
-                  value={String((specEditorDraft.riskGuards as Record<string, unknown> | undefined)?.rejectIfStaleQuoteSeconds ?? '')}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      riskGuards: {
-                        ...((current.riskGuards as Record<string, unknown> | undefined) ?? {}),
-                        rejectIfStaleQuoteSeconds: Number(event.target.value || 0)
-                      }
-                    }))
-                  }
-                  placeholder="Reject stale quote seconds"
-                />
+                <FieldInfoWrap label="Order spec id" detail={getSpecFieldDetail('order.id')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(specEditorDraft.id ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, id: event.target.value }))}
+                    placeholder="Spec id"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Order spec type" detail={getSpecFieldDetail('order.type')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(specEditorDraft.type ?? 'NON_OPTION_ORDER_SPEC')}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, type: event.target.value }))}
+                    placeholder="Spec type"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Entry mode" detail={getSpecFieldDetail('order.entryMode')}>
+                  <select
+                    className={styles.formInput}
+                    value={String((specEditorDraft.entry as Record<string, unknown> | undefined)?.mode ?? 'DIRECT_LIMIT')}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        entry: { ...((current.entry as Record<string, unknown> | undefined) ?? {}), mode: event.target.value }
+                      }))
+                    }
+                  >
+                    <option value="DIRECT_LIMIT">Direct limit</option>
+                    <option value="MARKETABLE_LIMIT">Marketable limit</option>
+                    <option value="PASSIVE_LIMIT">Passive limit</option>
+                  </select>
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Exit mode" detail={getSpecFieldDetail('order.exitMode')}>
+                  <select
+                    className={styles.formInput}
+                    value={String((specEditorDraft.exit as Record<string, unknown> | undefined)?.mode ?? 'DIRECT_LIMIT')}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        exit: { ...((current.exit as Record<string, unknown> | undefined) ?? {}), mode: event.target.value }
+                      }))
+                    }
+                  >
+                    <option value="DIRECT_LIMIT">Direct limit</option>
+                    <option value="MARKETABLE_LIMIT">Marketable limit</option>
+                    <option value="PASSIVE_LIMIT">Passive limit</option>
+                  </select>
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Max slippage ticks" detail={getSpecFieldDetail('order.maxSlippageTicks')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String((specEditorDraft.riskGuards as Record<string, unknown> | undefined)?.maxSlippageTicks ?? '')}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        riskGuards: {
+                          ...((current.riskGuards as Record<string, unknown> | undefined) ?? {}),
+                          maxSlippageTicks: Number(event.target.value || 0)
+                        }
+                      }))
+                    }
+                    placeholder="Max slippage ticks"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Reject stale quote seconds" detail={getSpecFieldDetail('order.rejectStaleQuoteSeconds')}>
+                  <input
+                    className={styles.formInput}
+                    type="number"
+                    value={String((specEditorDraft.riskGuards as Record<string, unknown> | undefined)?.rejectIfStaleQuoteSeconds ?? '')}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        riskGuards: {
+                          ...((current.riskGuards as Record<string, unknown> | undefined) ?? {}),
+                          rejectIfStaleQuoteSeconds: Number(event.target.value || 0)
+                        }
+                      }))
+                    }
+                    placeholder="Reject stale quote seconds"
+                  />
+                </FieldInfoWrap>
               </div>
             </>
           ) : null}
@@ -4391,42 +4659,50 @@ function StudioWorkbenchPage() {
                 </TemplateInfoWrap>
               </div>
               <div className={styles.formGrid}>
-                <select
-                  className={styles.formInput}
-                  value={String(specEditorDraft.enabled ?? true)}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, enabled: event.target.value === 'true' }))}
-                >
-                  <option value="true">Simulation enabled</option>
-                  <option value="false">Simulation disabled</option>
-                </select>
-                <input
-                  className={styles.formInput}
-                  value={String(specEditorDraft.defaultProfileId ?? '')}
-                  onChange={(event) => setSpecEditorDraft((current) => ({ ...current, defaultProfileId: event.target.value }))}
-                  placeholder="Default profile id"
-                />
-                <input
-                  className={styles.formInput}
-                  value={String(((specEditorDraft.profiles as Array<Record<string, unknown>> | undefined)?.[0]?.name ?? ''))}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      profiles: [{ ...(((current.profiles as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), name: event.target.value }]
-                    }))
-                  }
-                  placeholder="Profile name"
-                />
-                <input
-                  className={styles.formInput}
-                  value={String(((specEditorDraft.profiles as Array<Record<string, unknown>> | undefined)?.[0]?.simulationType ?? ''))}
-                  onChange={(event) =>
-                    setSpecEditorDraft((current) => ({
-                      ...current,
-                      profiles: [{ ...(((current.profiles as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), simulationType: event.target.value }]
-                    }))
-                  }
-                  placeholder="Simulation type"
-                />
+                <FieldInfoWrap label="Simulation enabled" detail={getSpecFieldDetail('simulation.enabled')}>
+                  <select
+                    className={styles.formInput}
+                    value={String(specEditorDraft.enabled ?? true)}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, enabled: event.target.value === 'true' }))}
+                  >
+                    <option value="true">Simulation enabled</option>
+                    <option value="false">Simulation disabled</option>
+                  </select>
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Default profile id" detail={getSpecFieldDetail('simulation.defaultProfileId')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(specEditorDraft.defaultProfileId ?? '')}
+                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, defaultProfileId: event.target.value }))}
+                    placeholder="Default profile id"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Profile name" detail={getSpecFieldDetail('simulation.profileName')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(((specEditorDraft.profiles as Array<Record<string, unknown>> | undefined)?.[0]?.name ?? ''))}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        profiles: [{ ...(((current.profiles as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), name: event.target.value }]
+                      }))
+                    }
+                    placeholder="Profile name"
+                  />
+                </FieldInfoWrap>
+                <FieldInfoWrap label="Simulation type" detail={getSpecFieldDetail('simulation.type')}>
+                  <input
+                    className={styles.formInput}
+                    value={String(((specEditorDraft.profiles as Array<Record<string, unknown>> | undefined)?.[0]?.simulationType ?? ''))}
+                    onChange={(event) =>
+                      setSpecEditorDraft((current) => ({
+                        ...current,
+                        profiles: [{ ...(((current.profiles as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), simulationType: event.target.value }]
+                      }))
+                    }
+                    placeholder="Simulation type"
+                  />
+                </FieldInfoWrap>
               </div>
               <div className={styles.previewBlock}>
                 <pre>{derivedSubscriptions.map(subscriptionDisplayLabel).join('\n') || 'No compatible subscription nodes detected.'}</pre>

@@ -362,3 +362,48 @@ Backtest evaluation 输出约定：
 仍未完成：
 
 1. Playwright 包存在但本机未安装 Chromium 二进制，无法执行浏览器点击自动化验证；未下载浏览器二进制。
+
+## 8. 2026-06-04 Workflow Designer 侧栏滚动修复
+
+用户反馈 Workflow Designer 画布两侧列表会把页面撑高，需要限制为页面可显示范围高度并支持垂直滚动。
+
+修复：
+
+1. `frontend-studio/src/pages/StudioWorkbenchPage.module.css` 为普通 `.canvasLayout` 增加视口约束高度：`height: clamp(560px, calc(100vh - 220px), 820px)`。
+2. 左侧 `.registryRail` 固定在画布高度内，内部 `.registryList` 独立 `overflow-y: auto`。
+3. 右侧 `.nodeDetailPanel` 固定在画布高度内，面板自身 `overflow-y: auto`。
+4. 中间 `.workflowCanvas` 改为跟随布局高度 `height: 100%`，不再用 `min-height: 620px` 撑开页面。
+
+验证：
+
+1. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
+2. `docker restart algo-trader-frontend-studio`
+3. `GET http://127.0.0.1:5174` 返回前端 HTML。
+
+仍未完成：
+
+1. 当前环境 Playwright Chromium 二进制未安装，未执行浏览器截图级验证。
+
+## 9. 2026-06-04 Runtime/Config 卡片摘要与字段说明修复
+
+用户反馈 Workflow Designer 中 Risk Policy、Exit Engine、Order Spec、Simulation 四张配置卡片仍展示规则数量、模板数量等不够有意义的信息，并要求 Edit 弹窗中的每个字段像模板 tag 一样提供浮动说明。
+
+修复：
+
+1. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 将 Runtime/Config 卡片摘要改为展示具体参数：
+   - Risk Policy：`max order qty`、`max open positions`、`max trades/day`、`max risk/trade`、`daily max loss`。
+   - Exit Engine：`template`、`hard stop`、`take profit RR`、`break-even RR`、`trailing ATR`、`time stop bars`。
+   - Order Spec：`entry mode`、`exit mode`、`max slippage ticks`、`reject stale quote`。
+   - Simulation：`enabled`、`default profile`、`profile name`、`simulation type`、`backend templates`。
+2. `frontend-studio/src/pages/StudioWorkbenchPage.tsx` 新增 `FieldInfoWrap` 和字段说明字典，覆盖 Risk、EE、Order、Simulation Edit 弹窗中的每个表单字段。
+3. `frontend-studio/src/pages/StudioWorkbenchPage.module.css` 新增 `.fieldInfoAnchor`，复用模板浮窗样式，在 hover/focus 时展示字段的含义、用途、建议值。
+
+验证：
+
+1. `docker exec -w /app/frontend-studio algo-trader-frontend-studio npm run build`
+2. `docker restart algo-trader-frontend-studio`
+3. `GET http://127.0.0.1:5174` 返回前端 HTML。
+
+仍未完成：
+
+1. 当前环境 Playwright Chromium 二进制未安装，未执行浏览器截图级验证。
