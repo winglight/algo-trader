@@ -745,6 +745,64 @@ async def test_upsert_subscription_attaches_same_symbol_timeframe_to_existing_st
     await service.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_upsert_subscription_force_restart_wins_over_metadata_change(monkeypatch) -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    start_calls: list[str] = []
+    stop_calls: list[str] = []
+
+    async def _fake_resolve_contract(_config):
+        return SimpleNamespace(conId=1)
+
+    async def _fake_start(self, *, start_bars: bool = True) -> None:
+        _ = start_bars
+        start_calls.append(self.config.subscription_id)
+        self.started_at = monotonic()
+
+    async def _fake_stop(self, *, reason: str | None = None) -> bool:
+        stop_calls.append(reason or "")
+        return True
+
+    monkeypatch.setattr(service, "_resolve_contract", _fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_bootstrap_task", Mock())
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.start", _fake_start)
+    monkeypatch.setattr("src.market_data.service._SubscriptionHandle.stop", _fake_stop)
+
+    await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="1h",
+            metadata={"deploymentId": 8, "versionId": 11},
+        ),
+        owner_id="spec-deployment:8",
+    )
+    result = await service.upsert_subscription(
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_bars=True,
+            enable_dom=False,
+            enable_ticker=False,
+            bar_timeframe="bar_1h",
+            metadata={"deploymentId": 8, "versionId": 14},
+        ),
+        owner_id="spec-deployment:8",
+        force_restart=True,
+    )
+
+    assert result.subscription_id == "MNQ|bar_1h"
+    assert result.created_new_stream is False
+    assert stop_calls == ["restart_request"]
+    assert start_calls == ["MNQ|bar_1h", "MNQ|bar_1h"]
+    await service.shutdown()
+
+
 def test_ensure_handle_streams_starts_price_stream_for_latest_price_only() -> None:
     service = MarketDataService(MarketDataServiceSettings())
     handle = SimpleNamespace(

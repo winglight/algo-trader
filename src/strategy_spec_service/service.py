@@ -330,6 +330,50 @@ class StrategySpecService:
                 missing.append(dict(binding))
         return missing
 
+    def _recoverable_market_data_subscription_bindings(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        subscription_bindings: list[dict[str, Any]],
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return []
+        owner_id = self._deployment_owner_id(deployment_id)
+        now = datetime.now(timezone.utc)
+        recoverable: list[dict[str, Any]] = []
+        for binding in subscription_bindings:
+            if not isinstance(binding, Mapping):
+                continue
+            stream = str(binding.get("stream") or "").strip().lower()
+            subscription_id = self._canonical_market_data_subscription_id(binding)
+            if not stream or not subscription_id:
+                continue
+            snapshot = snapshots.get(subscription_id)
+            if not isinstance(snapshot, Mapping):
+                recoverable.append(dict(binding))
+                continue
+            subscriber = self._extract_market_data_subscriber(
+                snapshot,
+                stream=stream,
+                owner_id=owner_id,
+            )
+            if not isinstance(subscriber, Mapping):
+                recoverable.append(dict(binding))
+                continue
+            if stream != "bars":
+                continue
+            pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
+            subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
+            if self._bar_binding_update_due(
+                binding,
+                reference_at=pushed_at or subscribed_at,
+                now=now,
+            ):
+                recoverable.append(dict(binding))
+        return recoverable
+
     async def _mark_market_data_subscriptions_ensured(
         self,
         deployment: dict[str, Any],
@@ -1484,6 +1528,7 @@ class StrategySpecService:
         bindings_to_start: list[dict[str, Any]] | None = None,
         raise_on_failure: bool = False,
         collect_history_snapshot: bool = True,
+        force_restart: bool = False,
     ) -> dict[str, Any]:
         if self._market_data_client is None:
             return deployment
@@ -1550,6 +1595,7 @@ class StrategySpecService:
                         "stream": canonical_stream,
                         "timeframe": binding.get("timeframe"),
                     },
+                    force_restart=force_restart,
                 )
                 response = await self._market_data_client.start_subscription(request)
                 started_any = True
@@ -1725,12 +1771,20 @@ class StrategySpecService:
                     "Unable to verify Strategy Spec market-data subscriptions"
                 )
             return deployment
-        missing_bindings = self._missing_market_data_subscription_bindings(
-            deployment,
-            subscription_bindings=subscription_bindings,
-            snapshots=snapshots,
+        bindings_to_start = (
+            self._recoverable_market_data_subscription_bindings(
+                deployment,
+                subscription_bindings=subscription_bindings,
+                snapshots=snapshots,
+            )
+            if force
+            else self._missing_market_data_subscription_bindings(
+                deployment,
+                subscription_bindings=subscription_bindings,
+                snapshots=snapshots,
+            )
         )
-        if not missing_bindings:
+        if not bindings_to_start:
             return await self._mark_market_data_subscriptions_ensured(
                 deployment,
                 subscription_bindings=subscription_bindings,
@@ -1739,9 +1793,10 @@ class StrategySpecService:
         return await self._start_market_data_subscriptions(
             deployment=deployment,
             subscription_bindings=subscription_bindings,
-            bindings_to_start=missing_bindings,
+            bindings_to_start=bindings_to_start,
             raise_on_failure=raise_on_failure,
             collect_history_snapshot=collect_history_snapshot,
+            force_restart=force,
         )
 
     async def _stop_market_data_subscriptions(
