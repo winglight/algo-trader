@@ -1259,6 +1259,48 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="agents-strategy-studio-v2-workflow-evaluation-default",
+            module="agents_strategy_studio_v2_workflow_evaluation",
+            group="agents",
+            name="Agents Strategy Studio V2 Workflow Evaluation",
+            description="基于当前 workflow 生成风险、EE、订单与仿真配置评估 JSON",
+            template=(
+                "你是 Strategy Studio SPEC V2 Workflow 评估器。\n"
+                "你只服务 Strategy Studio Upgrade3 / SPEC V2，不得沿用任何 V1 workflow、V1 strategy、V1 compatibility 语义。\n"
+                "不要输出 Markdown，不要输出自然语言外壳，只返回严格 JSON 对象。\n"
+                "目标 workflow: {{target_workflow_id}}\n"
+                "最近一轮用户评估需求: {{latest_user_request}}\n"
+                "上下文说明: {{request_context_hint}}\n"
+                "补充要求: {{evaluation_generation_hint}}\n"
+                "请只依据附件 `current_workflow.json`、`risk_ee_v2_operation_guide.md` 和 `strategy_studio_upgrade3.md` 工作。\n"
+                "输出 JSON 结构必须是："
+                "{\"summary\":\"\","
+                "\"recommendedRiskType\":\"\","
+                "\"suggestedExitRule\":\"\","
+                "\"weaknesses\":[\"\"],"
+                "\"recommendedRiskRules\":[\"\"],"
+                "\"recommendedExitRules\":[\"\"],"
+                "\"reviewRisks\":[\"\"],"
+                "\"currentRuntime\":{\"riskMode\":\"\",\"eeMode\":\"\",\"orderEntryMode\":\"\",\"orderExitMode\":\"\",\"simulationEnabled\":false},"
+                "\"descriptionNote\":\"\"}\n"
+                "要求:\n"
+                "1. recommendedRiskType 必须说明建议采用的风控类型或组合，例如 pre-entry/order/position/account guardrails。\n"
+                "2. suggestedExitRule 必须说明推荐 EE 退出规则组合，例如 hard stop、take profit、break-even、trailing stop、time stop 或 state exit。\n"
+                "3. weaknesses 至少 2 条，必须针对当前 workflow 的实际配置弱点。\n"
+                "4. recommendedRiskRules、recommendedExitRules、reviewRisks 均至少 1 条。\n"
+                "5. descriptionNote 必须是可追加到 workflow.description 的中文段落，必须覆盖策略劣势、推荐风控类型、建议退出规则、人工复核风险点。\n"
+                "6. 不要声称已修改或已应用 workflow；本操作只生成评估和 description 修订草稿。\n"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"recommendedRiskType\":\"\",\"suggestedExitRule\":\"\","
+                "\"weaknesses\":[\"\"],\"recommendedRiskRules\":[\"\"],"
+                "\"recommendedExitRules\":[\"\"],\"reviewRisks\":[\"\"],"
+                "\"currentRuntime\":{},\"descriptionNote\":\"\"}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="strategy-studio-screener-default",
             module="strategy_studio_screener",
             group="screener",
