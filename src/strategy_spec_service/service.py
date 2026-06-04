@@ -205,7 +205,7 @@ class StrategySpecService:
                 deployment = await self._ensure_runtime_projection(deployment)
                 if (
                     subscription_snapshots is not None
-                    and self._deployment_market_data_subscriptions_present(
+                    and self._deployment_market_data_subscriptions_current(
                         deployment,
                         snapshots=subscription_snapshots,
                     )
@@ -253,6 +253,48 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if subscriber is None:
+                return False
+        return True
+
+    def _deployment_market_data_subscriptions_current(
+        self,
+        deployment: Mapping[str, Any],
+        *,
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> bool:
+        if not self._deployment_market_data_subscriptions_present(
+            deployment,
+            snapshots=snapshots,
+        ):
+            return False
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return True
+        owner_id = self._deployment_owner_id(deployment_id)
+        now = datetime.now(timezone.utc)
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if not isinstance(binding, Mapping):
+                continue
+            if str(binding.get("stream") or "").strip().lower() != "bars":
+                continue
+            subscription_id = self._canonical_market_data_subscription_id(binding)
+            if not subscription_id:
+                continue
+            snapshot = snapshots.get(subscription_id)
+            subscriber = self._extract_market_data_subscriber(
+                snapshot,
+                stream="bars",
+                owner_id=owner_id,
+            )
+            if not isinstance(subscriber, Mapping):
+                return False
+            pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
+            subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
+            if self._bar_binding_update_due(
+                binding,
+                reference_at=pushed_at or subscribed_at,
+                now=now,
+            ):
                 return False
         return True
 
@@ -332,7 +374,7 @@ class StrategySpecService:
                     dict(deployment),
                     project_events=False,
                 )
-                if snapshots_available and self._deployment_market_data_subscriptions_present(
+                if snapshots_available and self._deployment_market_data_subscriptions_current(
                     projected,
                     snapshots=snapshots,
                 ):
@@ -4380,7 +4422,7 @@ class StrategySpecService:
                 )
                 return
             subscription_bindings = list(deployment.get("subscription_bindings") or [])
-            if self._deployment_market_data_subscriptions_present(
+            if self._deployment_market_data_subscriptions_current(
                 deployment,
                 snapshots=snapshots,
             ):

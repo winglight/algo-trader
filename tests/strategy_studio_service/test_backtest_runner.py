@@ -12,6 +12,7 @@ from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestCompareRequest,
     StudioBacktestReportSummaryResponse,
     StudioBacktestRunCreateRequest,
+    StudioBacktestTradeRecord,
 )
 
 
@@ -23,6 +24,50 @@ def _request(start: datetime) -> StudioBacktestRunCreateRequest:
         startTime=start,
         endTime=start + timedelta(days=1),
     )
+
+
+def _trade(sequence: int, pnl: float, *, holding_seconds: float | None = None) -> StudioBacktestTradeRecord:
+    timestamp = datetime(2024, 8, 26, 13, sequence, tzinfo=UTC)
+    return StudioBacktestTradeRecord(
+        tradeId=f"trade_{sequence:04d}",
+        symbol="MNQ",
+        side="LONG",
+        quantity=1,
+        entryTime=timestamp,
+        entryPrice=19_500 + sequence,
+        exitTime=timestamp + timedelta(minutes=5),
+        exitPrice=19_510 + sequence,
+        pnl=pnl,
+        exitReason="stop_loss",
+        holdingSeconds=holding_seconds if holding_seconds is not None else float(sequence * 60),
+        mae=float(sequence),
+        mfe=float(sequence * 2),
+    )
+
+
+def test_get_trades_page_sorts_full_result_before_pagination() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_trades = lambda _run_id: [_trade(1, 10), _trade(2, -5), _trade(3, 30)]  # type: ignore[method-assign]
+
+    items, total = StudioBacktestRunner.get_trades_page(
+        runner,
+        "run_1",
+        offset=0,
+        limit=2,
+        sort_by="pnl",
+        sort_order="desc",
+    )
+
+    assert total == 3
+    assert [item.trade_id for item in items] == ["trade_0003", "trade_0001"]
+
+
+def test_get_trades_page_rejects_unsupported_sort_field() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_trades = lambda _run_id: [_trade(1, 10)]  # type: ignore[method-assign]
+
+    with pytest.raises(ValueError, match="unsupported_trade_sort"):
+        StudioBacktestRunner.get_trades_page(runner, "run_1", sort_by="raw")
 
 
 def _buy_the_dip_workflow(direction: str = "long_only") -> SimpleNamespace:

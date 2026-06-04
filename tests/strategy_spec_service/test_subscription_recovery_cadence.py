@@ -68,3 +68,39 @@ def test_bar_update_is_due_after_own_timeframe() -> None:
         )
         is True
     )
+
+
+def test_present_but_stale_subscription_is_not_current() -> None:
+    service = StrategySpecService(market_data_client=object())
+    pushed_at = datetime.now(timezone.utc) - timedelta(minutes=7)
+    deployment = {
+        "deployment_id": 8,
+        "subscription_bindings": [
+            {"subscriptionId": "MNQ|bar_5m", "stream": "bars", "timeframe": "5m"}
+        ],
+    }
+    snapshots = {
+        "MNQ|bar_5m": {
+            "bar_subscribers": [
+                {
+                    "owner_id": "spec-deployment:8",
+                    "pushed_at": pushed_at.isoformat(),
+                }
+            ]
+        }
+    }
+
+    assert (
+        service._deployment_market_data_subscriptions_present(
+            deployment,
+            snapshots=snapshots,
+        )
+        is True
+    )
+    assert (
+        service._deployment_market_data_subscriptions_current(
+            deployment,
+            snapshots=snapshots,
+        )
+        is False
+    )
