@@ -92,6 +92,7 @@ class StrategySpecRuntimeReportSummary(BaseModel):
     period_end: str = Field(alias="periodEnd")
     recommendation: str
     drift_type: str | None = Field(default=None, alias="driftType")
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
     report: dict[str, Any]
     created_at: str | None = Field(default=None, alias="createdAt")
 

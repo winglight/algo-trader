@@ -1458,6 +1458,8 @@ def create_app(
             if mapping.target:
                 allowed_topics.add(mapping.target)
         allowed_topics.add("notifications")
+        allowed_topics.add("license.snapshot")
+        allowed_topics.add("system.info")
         hub.set_allowed_topics(allowed_topics or None)
 
     def _configure_auth_state() -> None:

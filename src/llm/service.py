@@ -1103,6 +1103,95 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="strategy-spec-runtime-daily-report-default",
+            module="strategy_spec_runtime_daily_report",
+            group="strategy-spec",
+            name="Strategy Spec Runtime Daily Report",
+            description="Explain one Strategy Spec paper-runtime daily report and return structured JSON.",
+            template=(
+                "You are a senior quant strategy reviewer. Return strict JSON only.\n"
+                "Explain this local SPEC Runtime paper daily report. The user will make the final action manually.\n"
+                "Period type: {{periodType}}\n"
+                "Performance JSON: {{performance}}\n"
+                "Deterministic drift JSON: {{drift}}\n"
+                "Deterministic recommendation: {{recommendation}}\n"
+                "Evaluation settings JSON: {{settings}}\n"
+                "Required JSON shape: {"
+                "\"summary\":\"\","
+                "\"driftExplanation\":\"\","
+                "\"riskWarnings\":[\"\"],"
+                "\"manualActionSuggestions\":[\"\"],"
+                "\"recommendation\":\"keep|pause|optimize|retire|observe\","
+                "\"confidenceScore\":0"
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"driftExplanation\":\"\",\"riskWarnings\":[\"\"],"
+                "\"manualActionSuggestions\":[\"\"],\"recommendation\":\"observe\",\"confidenceScore\":0}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-spec-runtime-periodic-report-default",
+            module="strategy_spec_runtime_periodic_report",
+            group="strategy-spec",
+            name="Strategy Spec Runtime Weekly Monthly Report",
+            description="Explain one Strategy Spec paper-runtime weekly or monthly report and return structured JSON.",
+            template=(
+                "You are a senior quant strategy reviewer. Return strict JSON only.\n"
+                "Explain this local SPEC Runtime paper periodic report. The user will make the final action manually.\n"
+                "Period type: {{periodType}}\n"
+                "Performance JSON: {{performance}}\n"
+                "Deterministic drift JSON: {{drift}}\n"
+                "Deterministic recommendation: {{recommendation}}\n"
+                "Evaluation settings JSON: {{settings}}\n"
+                "Required JSON shape: {"
+                "\"summary\":\"\","
+                "\"periodicPattern\":\"\","
+                "\"driftExplanation\":\"\","
+                "\"riskWarnings\":[\"\"],"
+                "\"manualActionSuggestions\":[\"\"],"
+                "\"recommendation\":\"keep|pause|optimize|retire|observe\","
+                "\"confidenceScore\":0"
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"periodicPattern\":\"\",\"driftExplanation\":\"\","
+                "\"riskWarnings\":[\"\"],\"manualActionSuggestions\":[\"\"],"
+                "\"recommendation\":\"observe\",\"confidenceScore\":0}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-spec-runtime-drift-analysis-default",
+            module="strategy_spec_runtime_drift_analysis",
+            group="strategy-spec",
+            name="Strategy Spec Runtime Drift Analysis",
+            description="Explain deterministic Backtest vs Paper drift analysis and return structured JSON.",
+            template=(
+                "You are a quant runtime diagnostics expert. Return strict JSON only.\n"
+                "Explain this deterministic Backtest vs Paper drift analysis.\n"
+                "Performance JSON: {{performance}}\n"
+                "Drift JSON: {{drift}}\n"
+                "Recommendation: {{recommendation}}\n"
+                "Required JSON shape: {"
+                "\"primaryDriftType\":\"\","
+                "\"evidence\":[\"\"],"
+                "\"likelyCauses\":[\"\"],"
+                "\"manualChecks\":[\"\"],"
+                "\"recommendation\":\"keep|pause|optimize|retire|observe\""
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"primaryDriftType\":\"random_variation\",\"evidence\":[\"\"],"
+                "\"likelyCauses\":[\"\"],\"manualChecks\":[\"\"],\"recommendation\":\"observe\"}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="agents-strategy-studio-v2-preset-revision-default",
             module="agents_strategy_studio_v2_preset_revision",
             group="agents",
