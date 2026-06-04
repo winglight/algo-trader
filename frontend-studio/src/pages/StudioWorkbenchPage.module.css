@@ -525,6 +525,54 @@
   outline: none;
 }
 
+.editorSectionGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.editorSectionCard {
+  min-width: 0;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: rgba(248, 251, 255, 0.82);
+  display: grid;
+  gap: 10px;
+}
+
+.editorSectionTitle {
+  color: #0f172a;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.compactFormGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.formToggle {
+  min-height: 42px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  background: #ffffff;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.formToggle span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .canvasToolbar {
   margin-top: 14px;
 }
@@ -572,6 +620,11 @@
   min-width: 0;
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.configBlockList .configTemplateLine {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 
 .compactEditButton {
@@ -1516,7 +1569,9 @@
   .agentDialogLayout,
   .agentLlmPayloadGrid,
   .canvasLayout,
-  .configStrip {
+  .configStrip,
+  .editorSectionGrid,
+  .compactFormGrid {
     grid-template-columns: 1fr;
   }
 }

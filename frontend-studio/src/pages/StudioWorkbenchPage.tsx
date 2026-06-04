@@ -722,6 +722,42 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       usage: 'Set tighter values for fast strategies and looser values for slow historical replay.',
       strategyTypes: 'Suggested: 3-10 seconds for live/paper intraday execution.'
     },
+    'order.limitFormula': {
+      summary: 'Price reference used when generating limit prices.',
+      goal: 'Controls whether orders reference last price, bid/ask midpoint, or best bid/offer.',
+      usage: 'Use mid-price for marketable limits and best bid/offer for passive maker behavior.',
+      strategyTypes: 'Suggested: bid_ask_mid for urgent entries; best_bid_or_offer for passive execution.'
+    },
+    'order.fallback': {
+      summary: 'Fallback behavior when the preferred order cannot be priced or filled.',
+      goal: 'Defines whether the runtime rejects, reprices once, or stops trying.',
+      usage: 'Use reject for strict price control and reprice once when fill probability matters.',
+      strategyTypes: 'Suggested: REJECT_IF_NO_PRICE for research; REPRICE_ONCE for controlled live/paper execution.'
+    },
+    'order.orderType': {
+      summary: 'Default order type for generated orders.',
+      goal: 'Controls the base execution instruction sent by the runtime.',
+      usage: 'Keep market only for simulation/paper-safe flows unless live order behavior is explicitly reviewed.',
+      strategyTypes: 'Suggested: limit for price-sensitive flows; market for replay-only assumptions.'
+    },
+    'order.timeInForce': {
+      summary: 'Default time-in-force applied to generated orders.',
+      goal: 'Limits how long submitted orders remain active.',
+      usage: 'DAY is suitable for most intraday workflows; shorter policies require broker/runtime support.',
+      strategyTypes: 'Recommended: DAY for current futures and equity research workflows.'
+    },
+    'order.allowLiveOrders': {
+      summary: 'Allows this order spec to be used for live order submission.',
+      goal: 'Prevents research or paper-only specs from accidentally being used for live trading.',
+      usage: 'Leave disabled until the full workflow has completed paper validation and review.',
+      strategyTypes: 'Recommended: disabled for Strategy Studio draft workflows.'
+    },
+    'order.requiresHumanReview': {
+      summary: 'Requires manual approval before runtime order submission.',
+      goal: 'Adds a safety gate for workflows that are not fully automated.',
+      usage: 'Enable while researching or when changing risk, exit, or sizing behavior.',
+      strategyTypes: 'Recommended: enabled for new or recently modified workflows.'
+    },
     'simulation.enabled': {
       summary: 'Enables or disables simulation behavior for this workflow.',
       goal: 'Controls whether the runtime should use simulation profiles for replay, shadow, or counterfactual evaluation.',
@@ -745,6 +781,78 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       goal: 'Controls whether the profile replays history, shadows live data, or runs counterfactual sweeps.',
       usage: 'Choose the mode that matches the validation question being answered.',
       strategyTypes: 'Suggested: HISTORICAL_REPLAY for backtest-like review, DRY_RUN_SHADOW for paper/live observation.'
+    },
+    'simulation.templateId': {
+      summary: 'Template identifier used to seed or track this simulation configuration.',
+      goal: 'Makes it clear which reusable simulation profile family produced the current settings.',
+      usage: 'Keep it aligned with the template button used, or set a descriptive custom id.',
+      strategyTypes: 'Example: simulation_preset.historical_replay, simulation_preset.shadow_live.'
+    },
+    'simulation.profileId': {
+      summary: 'Stable id for the editable simulation profile.',
+      goal: 'Allows runtime requests and reports to reference the exact profile.',
+      usage: 'Use a short id and set Default profile id to this value when it is the primary profile.',
+      strategyTypes: 'Example: default_historical_replay, shadow_live.'
+    },
+    'simulation.dataSourceType': {
+      summary: 'Market data source used by the simulation profile.',
+      goal: 'Determines whether the simulation reads historical bars, live feed snapshots, or another source.',
+      usage: 'Use historical bars for replay and live feed for shadow/dry-run behavior.',
+      strategyTypes: 'Suggested: HISTORICAL_BARS for research; LIVE_FEED for dry-run shadowing.'
+    },
+    'simulation.subscriptionRefs': {
+      summary: 'Comma-separated subscription ids used by the profile.',
+      goal: 'Binds the simulation profile to concrete data subscriptions from the workflow.',
+      usage: 'Use the subscription ids produced by the workflow source nodes.',
+      strategyTypes: 'Example: mnq_5m_bars, mnq_1h_bars.'
+    },
+    'simulation.lookbackDays': {
+      summary: 'Historical lookback window used by replay profiles.',
+      goal: 'Controls how much market history is loaded for simulation.',
+      usage: 'Use enough history to cover the expected market regime without making runs unnecessarily slow.',
+      strategyTypes: 'Suggested: 30-90 days for intraday research.'
+    },
+    'simulation.fillModel': {
+      summary: 'Fill assumption used by the simulator.',
+      goal: 'Defines how generated orders are considered filled during replay or shadow runs.',
+      usage: 'Use conservative fill models when validating live-like behavior.',
+      strategyTypes: 'Suggested: NEXT_BAR_OPEN for replay; LIVE_BOOK_ESTIMATE for shadow live.'
+    },
+    'simulation.slippageModel': {
+      summary: 'Slippage assumption used by simulated fills.',
+      goal: 'Applies expected execution friction to simulation results.',
+      usage: 'Use fixed ticks for deterministic replay and book depth for live shadow estimates.',
+      strategyTypes: 'Suggested: FIXED_TICKS for historical replay.'
+    },
+    'simulation.fixedSlippageTicks': {
+      summary: 'Fixed slippage in ticks applied by the execution model.',
+      goal: 'Makes replay fills more realistic than frictionless execution.',
+      usage: 'Increase for volatile or less liquid instruments.',
+      strategyTypes: 'Suggested: 1-2 ticks for liquid futures research.'
+    },
+    'simulation.commissionModel': {
+      summary: 'Commission model used in simulated PnL.',
+      goal: 'Keeps replay economics closer to broker costs.',
+      usage: 'Use the broker-like default unless a strategy-specific fee model is available.',
+      strategyTypes: 'Suggested: IBKR_DEFAULT for current IBKR-oriented workflows.'
+    },
+    'simulation.useRiskSpec': {
+      summary: 'Whether simulation should apply the workflow Risk Policy.',
+      goal: 'Ensures simulation results reflect the same guardrails as runtime deployment.',
+      usage: 'Disable only when intentionally isolating signal behavior.',
+      strategyTypes: 'Recommended: enabled for deployment readiness checks.'
+    },
+    'simulation.useEESpec': {
+      summary: 'Whether simulation should apply the workflow Exit Engine.',
+      goal: 'Ensures stops, take profits, and state exits are reflected in simulation.',
+      usage: 'Disable only for entry-signal-only diagnostics.',
+      strategyTypes: 'Recommended: enabled for end-to-end strategy validation.'
+    },
+    'simulation.useOrderSpec': {
+      summary: 'Whether simulation should apply the workflow Order Spec.',
+      goal: 'Includes execution and slippage assumptions in simulation output.',
+      usage: 'Disable only when testing theoretical signal quality without execution constraints.',
+      strategyTypes: 'Recommended: enabled for deployment readiness checks.'
     }
   };
   return details[fieldId] ?? {
@@ -996,13 +1104,13 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
   return [
     `Schema: ${summarizeValue(spec.schemaVersion)}`,
     `Mode: ${summarizeValue(spec.mode)}`,
-    `Template: ${summarizeValue(spec.riskSpecId)}`,
     `Max order qty: ${formatRuleValue(orderQuantityParams.maxQuantity)}`,
     `Max open positions: ${formatRuleValue(openPositionParams.maxOpenPositions)}`,
     `Max trades/day: ${formatRuleValue(dailyTradeParams.maxTradesPerDay)}`,
     `Max risk/trade: ${formatRuleValue(riskPerTradeParams.maxRiskPerTrade)}`,
     `Daily max loss: ${formatRuleValue(dailyLossParams.maxDailyLoss)}`,
-    `Available templates: ${templateCount}`
+    `Available templates: ${templateCount}`,
+    `Template: ${summarizeValue(spec.riskSpecId)}`
   ];
 };
 
@@ -1023,13 +1131,13 @@ const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: numbe
   return [
     `Schema: ${summarizeValue(spec.schemaVersion)}`,
     `Mode: ${summarizeValue(spec.mode)}`,
-    `Template: ${summarizeValue(strategy.templateId)}`,
     `Hard stop: ${hardStopValue}`,
     `Take profit RR: ${formatRuleValue(takeProfitParams.rr)}`,
     `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR)}`,
     `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple)}`,
     `Time stop bars: ${formatRuleValue(timeStopParams.maxHoldingBars)}`,
-    `Available templates: ${templateCount}`
+    `Available templates: ${templateCount}`,
+    `Template: ${summarizeValue(strategy.templateId)}`
   ];
 };
 
@@ -1039,11 +1147,11 @@ const summarizeOrderSpec = (spec: Record<string, unknown>): string[] => {
   const riskGuards = asRecord(spec.riskGuards);
   return [
     `Spec id: ${summarizeValue(spec.id)}`,
-    `Template: ${summarizeValue(spec.id)}`,
     `Entry mode: ${summarizeValue(entry.mode)}`,
     `Exit mode: ${summarizeValue(exit.mode)}`,
     `Max slippage ticks: ${formatRuleValue(riskGuards.maxSlippageTicks)}`,
-    `Reject stale quote: ${formatRuleValue(riskGuards.rejectIfStaleQuoteSeconds, 's')}`
+    `Reject stale quote: ${formatRuleValue(riskGuards.rejectIfStaleQuoteSeconds, 's')}`,
+    `Template: ${summarizeValue(spec.id)}`
   ];
 };
 
@@ -1052,13 +1160,78 @@ const summarizeSimulationSpec = (spec: Record<string, unknown>, templateCount: n
   const firstProfile = asRecord(profiles[0]);
   return [
     `Enabled: ${summarizeValue(spec.enabled ?? false)}`,
-    `Template: ${summarizeValue(spec.templateId)}`,
     `Default profile: ${summarizeValue(spec.defaultProfileId)}`,
     `Profile name: ${summarizeValue(firstProfile.name)}`,
     `Simulation type: ${summarizeValue(firstProfile.simulationType)}`,
-    `Backend templates: ${templateCount}`
+    `Backend templates: ${templateCount}`,
+    `Template: ${summarizeValue(spec.templateId)}`
   ];
 };
+
+const updateOrderSectionField = (
+  spec: Record<string, unknown>,
+  section: 'entry' | 'exit',
+  key: string,
+  value: unknown
+): Record<string, unknown> => ({
+  ...spec,
+  [section]: {
+    ...asRecord(spec[section]),
+    [key]: value
+  }
+});
+
+const updateOrderNestedField = (
+  spec: Record<string, unknown>,
+  section: 'defaults' | 'riskGuards',
+  key: string,
+  value: unknown
+): Record<string, unknown> => ({
+  ...spec,
+  [section]: {
+    ...asRecord(spec[section]),
+    [key]: value
+  }
+});
+
+const updateSimulationProfile = (
+  spec: Record<string, unknown>,
+  updater: (profile: Record<string, unknown>) => Record<string, unknown>
+): Record<string, unknown> => {
+  const profiles = Array.isArray(spec.profiles) ? (spec.profiles as Array<Record<string, unknown>>) : [];
+  const currentProfile = asRecord(profiles[0]);
+  const nextProfile = updater(currentProfile);
+  return {
+    ...spec,
+    profiles: [nextProfile, ...profiles.slice(1)]
+  };
+};
+
+const updateSimulationProfileField = (
+  spec: Record<string, unknown>,
+  key: string,
+  value: unknown
+): Record<string, unknown> => updateSimulationProfile(spec, (profile) => ({ ...profile, [key]: value }));
+
+const updateSimulationProfileSectionField = (
+  spec: Record<string, unknown>,
+  section: 'dataSource' | 'executionModel' | 'riskModel' | 'exitModel' | 'orderModel',
+  key: string,
+  value: unknown
+): Record<string, unknown> =>
+  updateSimulationProfile(spec, (profile) => ({
+    ...profile,
+    [section]: {
+      ...asRecord(profile[section]),
+      [key]: value
+    }
+  }));
+
+const parseCsvRefs = (value: string): string[] =>
+  value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
 
 const updateRiskRuleParams = (
   spec: Record<string, unknown>,
@@ -3940,6 +4113,18 @@ function StudioWorkbenchPage() {
     }
   ];
 
+  const orderEntryDraft = asRecord(specEditorDraft.entry);
+  const orderExitDraft = asRecord(specEditorDraft.exit);
+  const orderDefaultsDraft = asRecord(specEditorDraft.defaults);
+  const orderRiskGuardsDraft = asRecord(specEditorDraft.riskGuards);
+  const simulationProfilesDraft = Array.isArray(specEditorDraft.profiles) ? (specEditorDraft.profiles as Array<Record<string, unknown>>) : [];
+  const simulationProfileDraft = asRecord(simulationProfilesDraft[0]);
+  const simulationDataSourceDraft = asRecord(simulationProfileDraft.dataSource);
+  const simulationExecutionDraft = asRecord(simulationProfileDraft.executionModel);
+  const simulationRiskModelDraft = asRecord(simulationProfileDraft.riskModel);
+  const simulationExitModelDraft = asRecord(simulationProfileDraft.exitModel);
+  const simulationOrderModelDraft = asRecord(simulationProfileDraft.orderModel);
+
   const agentDialogModal =
     agentDialogMode === null ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={closeAgentDialog}>
@@ -4668,89 +4853,170 @@ function StudioWorkbenchPage() {
                   </button>
                 </TemplateInfoWrap>
               </div>
-              <div className={styles.formGrid}>
-                <FieldInfoWrap label="Order spec id" detail={getSpecFieldDetail('order.id')}>
-                  <input
-                    className={styles.formInput}
-                    value={String(specEditorDraft.id ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, id: event.target.value }))}
-                    placeholder="Spec id"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Order spec type" detail={getSpecFieldDetail('order.type')}>
-                  <input
-                    className={styles.formInput}
-                    value={String(specEditorDraft.type ?? 'NON_OPTION_ORDER_SPEC')}
-                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, type: event.target.value }))}
-                    placeholder="Spec type"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Entry mode" detail={getSpecFieldDetail('order.entryMode')}>
-                  <select
-                    className={styles.formInput}
-                    value={String((specEditorDraft.entry as Record<string, unknown> | undefined)?.mode ?? 'DIRECT_LIMIT')}
-                    onChange={(event) =>
-                      setSpecEditorDraft((current) => ({
-                        ...current,
-                        entry: { ...((current.entry as Record<string, unknown> | undefined) ?? {}), mode: event.target.value }
-                      }))
-                    }
-                  >
-                    <option value="DIRECT_LIMIT">Direct limit</option>
-                    <option value="MARKETABLE_LIMIT">Marketable limit</option>
-                    <option value="PASSIVE_LIMIT">Passive limit</option>
-                  </select>
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Exit mode" detail={getSpecFieldDetail('order.exitMode')}>
-                  <select
-                    className={styles.formInput}
-                    value={String((specEditorDraft.exit as Record<string, unknown> | undefined)?.mode ?? 'DIRECT_LIMIT')}
-                    onChange={(event) =>
-                      setSpecEditorDraft((current) => ({
-                        ...current,
-                        exit: { ...((current.exit as Record<string, unknown> | undefined) ?? {}), mode: event.target.value }
-                      }))
-                    }
-                  >
-                    <option value="DIRECT_LIMIT">Direct limit</option>
-                    <option value="MARKETABLE_LIMIT">Marketable limit</option>
-                    <option value="PASSIVE_LIMIT">Passive limit</option>
-                  </select>
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Max slippage ticks" detail={getSpecFieldDetail('order.maxSlippageTicks')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String((specEditorDraft.riskGuards as Record<string, unknown> | undefined)?.maxSlippageTicks ?? '')}
-                    onChange={(event) =>
-                      setSpecEditorDraft((current) => ({
-                        ...current,
-                        riskGuards: {
-                          ...((current.riskGuards as Record<string, unknown> | undefined) ?? {}),
-                          maxSlippageTicks: Number(event.target.value || 0)
-                        }
-                      }))
-                    }
-                    placeholder="Max slippage ticks"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Reject stale quote seconds" detail={getSpecFieldDetail('order.rejectStaleQuoteSeconds')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String((specEditorDraft.riskGuards as Record<string, unknown> | undefined)?.rejectIfStaleQuoteSeconds ?? '')}
-                    onChange={(event) =>
-                      setSpecEditorDraft((current) => ({
-                        ...current,
-                        riskGuards: {
-                          ...((current.riskGuards as Record<string, unknown> | undefined) ?? {}),
-                          rejectIfStaleQuoteSeconds: Number(event.target.value || 0)
-                        }
-                      }))
-                    }
-                    placeholder="Reject stale quote seconds"
-                  />
-                </FieldInfoWrap>
+              <div className={styles.editorSectionGrid}>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Identity</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Order spec id" detail={getSpecFieldDetail('order.id')}>
+                      <input
+                        className={styles.formInput}
+                        value={String(specEditorDraft.id ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => ({ ...current, id: event.target.value }))}
+                        placeholder="order_spec.direct_limit"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Order spec type" detail={getSpecFieldDetail('order.type')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(specEditorDraft.type ?? 'NON_OPTION_ORDER_SPEC')}
+                        onChange={(event) => setSpecEditorDraft((current) => ({ ...current, type: event.target.value }))}
+                      >
+                        <option value="NON_OPTION_ORDER_SPEC">Non-option order spec</option>
+                      </select>
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Entry Orders</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Entry mode" detail={getSpecFieldDetail('order.entryMode')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderEntryDraft.mode ?? 'DIRECT_LIMIT')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderSectionField(current, 'entry', 'mode', event.target.value))}
+                      >
+                        <option value="DIRECT_LIMIT">Direct limit</option>
+                        <option value="MARKETABLE_LIMIT">Marketable limit</option>
+                        <option value="PASSIVE_LIMIT">Passive limit</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Entry limit formula" detail={getSpecFieldDetail('order.limitFormula')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderEntryDraft.limitFormula ?? 'last')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderSectionField(current, 'entry', 'limitFormula', event.target.value))}
+                      >
+                        <option value="last">Last price</option>
+                        <option value="bid_ask_mid">Bid/ask mid</option>
+                        <option value="best_bid_or_offer">Best bid/offer</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Entry fallback" detail={getSpecFieldDetail('order.fallback')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderEntryDraft.fallback ?? 'REJECT_IF_NO_PRICE')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderSectionField(current, 'entry', 'fallback', event.target.value))}
+                      >
+                        <option value="REJECT_IF_NO_PRICE">Reject if no price</option>
+                        <option value="REPRICE_ONCE">Reprice once</option>
+                        <option value="REJECT_IF_NO_FILL">Reject if no fill</option>
+                      </select>
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Exit Orders</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Exit mode" detail={getSpecFieldDetail('order.exitMode')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderExitDraft.mode ?? 'DIRECT_LIMIT')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderSectionField(current, 'exit', 'mode', event.target.value))}
+                      >
+                        <option value="DIRECT_LIMIT">Direct limit</option>
+                        <option value="MARKETABLE_LIMIT">Marketable limit</option>
+                        <option value="PASSIVE_LIMIT">Passive limit</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Exit limit formula" detail={getSpecFieldDetail('order.limitFormula')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderExitDraft.limitFormula ?? 'last')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderSectionField(current, 'exit', 'limitFormula', event.target.value))}
+                      >
+                        <option value="last">Last price</option>
+                        <option value="bid_ask_mid">Bid/ask mid</option>
+                        <option value="best_bid_or_offer">Best bid/offer</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Exit fallback" detail={getSpecFieldDetail('order.fallback')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderExitDraft.fallback ?? 'REPRICE_ONCE')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderSectionField(current, 'exit', 'fallback', event.target.value))}
+                      >
+                        <option value="REJECT_IF_NO_PRICE">Reject if no price</option>
+                        <option value="REPRICE_ONCE">Reprice once</option>
+                        <option value="REJECT_IF_NO_FILL">Reject if no fill</option>
+                      </select>
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Risk & Safety</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Default order type" detail={getSpecFieldDetail('order.orderType')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderDefaultsDraft.orderType ?? 'market')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'defaults', 'orderType', event.target.value))}
+                      >
+                        <option value="market">Market</option>
+                        <option value="limit">Limit</option>
+                        <option value="stop_market">Stop market</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Time in force" detail={getSpecFieldDetail('order.timeInForce')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(orderDefaultsDraft.timeInForce ?? 'DAY')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'defaults', 'timeInForce', event.target.value))}
+                      >
+                        <option value="DAY">DAY</option>
+                        <option value="GTC">GTC</option>
+                        <option value="IOC">IOC</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Max slippage ticks" detail={getSpecFieldDetail('order.maxSlippageTicks')}>
+                      <input
+                        className={styles.formInput}
+                        type="number"
+                        value={String(orderRiskGuardsDraft.maxSlippageTicks ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'riskGuards', 'maxSlippageTicks', Number(event.target.value || 0)))}
+                        placeholder="Max slippage ticks"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Reject stale quote seconds" detail={getSpecFieldDetail('order.rejectStaleQuoteSeconds')}>
+                      <input
+                        className={styles.formInput}
+                        type="number"
+                        value={String(orderRiskGuardsDraft.rejectIfStaleQuoteSeconds ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'riskGuards', 'rejectIfStaleQuoteSeconds', Number(event.target.value || 0)))}
+                        placeholder="Reject stale quote seconds"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Allow live orders" detail={getSpecFieldDetail('order.allowLiveOrders')}>
+                      <label className={styles.formToggle}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(orderDefaultsDraft.allowLiveOrders)}
+                          onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'defaults', 'allowLiveOrders', event.target.checked))}
+                        />
+                        <span>Allow live submission</span>
+                      </label>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Human review" detail={getSpecFieldDetail('order.requiresHumanReview')}>
+                      <label className={styles.formToggle}>
+                        <input
+                          type="checkbox"
+                          checked={orderDefaultsDraft.requiresHumanReview !== false}
+                          onChange={(event) => setSpecEditorDraft((current) => updateOrderNestedField(current, 'defaults', 'requiresHumanReview', event.target.checked))}
+                        />
+                        <span>Require review</span>
+                      </label>
+                    </FieldInfoWrap>
+                  </div>
+                </div>
               </div>
             </>
           ) : null}
@@ -4873,51 +5139,179 @@ function StudioWorkbenchPage() {
                   </button>
                 </TemplateInfoWrap>
               </div>
-              <div className={styles.formGrid}>
-                <FieldInfoWrap label="Simulation enabled" detail={getSpecFieldDetail('simulation.enabled')}>
-                  <select
-                    className={styles.formInput}
-                    value={String(specEditorDraft.enabled ?? true)}
-                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, enabled: event.target.value === 'true' }))}
-                  >
-                    <option value="true">Simulation enabled</option>
-                    <option value="false">Simulation disabled</option>
-                  </select>
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Default profile id" detail={getSpecFieldDetail('simulation.defaultProfileId')}>
-                  <input
-                    className={styles.formInput}
-                    value={String(specEditorDraft.defaultProfileId ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => ({ ...current, defaultProfileId: event.target.value }))}
-                    placeholder="Default profile id"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Profile name" detail={getSpecFieldDetail('simulation.profileName')}>
-                  <input
-                    className={styles.formInput}
-                    value={String(((specEditorDraft.profiles as Array<Record<string, unknown>> | undefined)?.[0]?.name ?? ''))}
-                    onChange={(event) =>
-                      setSpecEditorDraft((current) => ({
-                        ...current,
-                        profiles: [{ ...(((current.profiles as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), name: event.target.value }]
-                      }))
-                    }
-                    placeholder="Profile name"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Simulation type" detail={getSpecFieldDetail('simulation.type')}>
-                  <input
-                    className={styles.formInput}
-                    value={String(((specEditorDraft.profiles as Array<Record<string, unknown>> | undefined)?.[0]?.simulationType ?? ''))}
-                    onChange={(event) =>
-                      setSpecEditorDraft((current) => ({
-                        ...current,
-                        profiles: [{ ...(((current.profiles as Array<Record<string, unknown>> | undefined)?.[0] ?? {})), simulationType: event.target.value }]
-                      }))
-                    }
-                    placeholder="Simulation type"
-                  />
-                </FieldInfoWrap>
+              <div className={styles.editorSectionGrid}>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Global</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Simulation enabled" detail={getSpecFieldDetail('simulation.enabled')}>
+                      <label className={styles.formToggle}>
+                        <input
+                          type="checkbox"
+                          checked={specEditorDraft.enabled !== false}
+                          onChange={(event) => setSpecEditorDraft((current) => ({ ...current, enabled: event.target.checked }))}
+                        />
+                        <span>Enable simulation</span>
+                      </label>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Template id" detail={getSpecFieldDetail('simulation.templateId')}>
+                      <input
+                        className={styles.formInput}
+                        value={String(specEditorDraft.templateId ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => ({ ...current, templateId: event.target.value }))}
+                        placeholder="simulation_preset.historical_replay"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Default profile id" detail={getSpecFieldDetail('simulation.defaultProfileId')}>
+                      <input
+                        className={styles.formInput}
+                        value={String(specEditorDraft.defaultProfileId ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => ({ ...current, defaultProfileId: event.target.value }))}
+                        placeholder="default_historical_replay"
+                      />
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Profile</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Profile id" detail={getSpecFieldDetail('simulation.profileId')}>
+                      <input
+                        className={styles.formInput}
+                        value={String(simulationProfileDraft.profileId ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileField(current, 'profileId', event.target.value))}
+                        placeholder="default_historical_replay"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Profile name" detail={getSpecFieldDetail('simulation.profileName')}>
+                      <input
+                        className={styles.formInput}
+                        value={String(simulationProfileDraft.name ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileField(current, 'name', event.target.value))}
+                        placeholder="Default Historical Replay"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Simulation type" detail={getSpecFieldDetail('simulation.type')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(simulationProfileDraft.simulationType ?? 'HISTORICAL_REPLAY')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileField(current, 'simulationType', event.target.value))}
+                      >
+                        <option value="HISTORICAL_REPLAY">Historical replay</option>
+                        <option value="DRY_RUN_SHADOW">Dry-run shadow</option>
+                        <option value="COUNTERFACTUAL_BATCH">Counterfactual batch</option>
+                      </select>
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Data Source</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Data source type" detail={getSpecFieldDetail('simulation.dataSourceType')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(simulationDataSourceDraft.type ?? 'HISTORICAL_BARS')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'dataSource', 'type', event.target.value))}
+                      >
+                        <option value="HISTORICAL_BARS">Historical bars</option>
+                        <option value="LIVE_FEED">Live feed</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Subscription refs" detail={getSpecFieldDetail('simulation.subscriptionRefs')}>
+                      <input
+                        className={styles.formInput}
+                        value={asArray(simulationDataSourceDraft.subscriptionRefs).map((item) => String(item)).join(', ')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'dataSource', 'subscriptionRefs', parseCsvRefs(event.target.value)))}
+                        placeholder={derivedSubscriptions.map((item) => item.subscriptionId).join(', ')}
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Lookback days" detail={getSpecFieldDetail('simulation.lookbackDays')}>
+                      <input
+                        className={styles.formInput}
+                        type="number"
+                        value={String(simulationDataSourceDraft.lookbackDays ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'dataSource', 'lookbackDays', Number(event.target.value || 0)))}
+                        placeholder="60"
+                      />
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Execution Model</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Fill model" detail={getSpecFieldDetail('simulation.fillModel')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(simulationExecutionDraft.fillModel ?? 'NEXT_BAR_OPEN')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'executionModel', 'fillModel', event.target.value))}
+                      >
+                        <option value="NEXT_BAR_OPEN">Next bar open</option>
+                        <option value="LIVE_BOOK_ESTIMATE">Live book estimate</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Slippage model" detail={getSpecFieldDetail('simulation.slippageModel')}>
+                      <select
+                        className={styles.formInput}
+                        value={String(simulationExecutionDraft.slippageModel ?? 'FIXED_TICKS')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'executionModel', 'slippageModel', event.target.value))}
+                      >
+                        <option value="FIXED_TICKS">Fixed ticks</option>
+                        <option value="BOOK_DEPTH">Book depth</option>
+                      </select>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Fixed slippage ticks" detail={getSpecFieldDetail('simulation.fixedSlippageTicks')}>
+                      <input
+                        className={styles.formInput}
+                        type="number"
+                        value={String(simulationExecutionDraft.fixedSlippageTicks ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'executionModel', 'fixedSlippageTicks', Number(event.target.value || 0)))}
+                        placeholder="1"
+                      />
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Commission model" detail={getSpecFieldDetail('simulation.commissionModel')}>
+                      <input
+                        className={styles.formInput}
+                        value={String(simulationExecutionDraft.commissionModel ?? '')}
+                        onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'executionModel', 'commissionModel', event.target.value))}
+                        placeholder="IBKR_DEFAULT"
+                      />
+                    </FieldInfoWrap>
+                  </div>
+                </div>
+                <div className={styles.editorSectionCard}>
+                  <div className={styles.editorSectionTitle}>Runtime Links</div>
+                  <div className={styles.compactFormGrid}>
+                    <FieldInfoWrap label="Use Risk Policy" detail={getSpecFieldDetail('simulation.useRiskSpec')}>
+                      <label className={styles.formToggle}>
+                        <input
+                          type="checkbox"
+                          checked={simulationRiskModelDraft.useRiskSpec !== false}
+                          onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'riskModel', 'useRiskSpec', event.target.checked))}
+                        />
+                        <span>Apply Risk Policy</span>
+                      </label>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Use Exit Engine" detail={getSpecFieldDetail('simulation.useEESpec')}>
+                      <label className={styles.formToggle}>
+                        <input
+                          type="checkbox"
+                          checked={simulationExitModelDraft.useEESpec !== false}
+                          onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'exitModel', 'useEESpec', event.target.checked))}
+                        />
+                        <span>Apply Exit Engine</span>
+                      </label>
+                    </FieldInfoWrap>
+                    <FieldInfoWrap label="Use Order Spec" detail={getSpecFieldDetail('simulation.useOrderSpec')}>
+                      <label className={styles.formToggle}>
+                        <input
+                          type="checkbox"
+                          checked={simulationOrderModelDraft.useOrderSpec !== false}
+                          onChange={(event) => setSpecEditorDraft((current) => updateSimulationProfileSectionField(current, 'orderModel', 'useOrderSpec', event.target.checked))}
+                        />
+                        <span>Apply Order Spec</span>
+                      </label>
+                    </FieldInfoWrap>
+                  </div>
+                </div>
               </div>
               <div className={styles.previewBlock}>
                 <pre>{derivedSubscriptions.map(subscriptionDisplayLabel).join('\n') || 'No compatible subscription nodes detected.'}</pre>
@@ -5302,7 +5696,7 @@ function StudioWorkbenchPage() {
             </div>
             <div className={styles.configBlockList}>
               {item.summary.map((line) => (
-                <span key={line}>{line}</span>
+                <span key={line} className={line.startsWith('Template:') ? styles.configTemplateLine : undefined}>{line}</span>
               ))}
             </div>
           </div>

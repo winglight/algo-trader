@@ -467,3 +467,40 @@ Backtest evaluation 输出约定：
 
 1. 尚未执行浏览器点击级验证；当前环境缺少 Playwright Chromium 二进制。
 2. 需要在真实页面用 `TrendTracker 2.1 Pro` 再做一次保存确认版本从 V3 递增到 V4。
+
+## 12. 2026-06-04 Runtime/Config Template 行与 Order/Simulation 结构化编辑修复
+
+用户反馈四张 Runtime/Config 卡片中 `Template` 字段通常很长，需要放在最下面并占满整行；同时 Order 和 Simulation 的 Edit 弹窗还没有像 Risk/EE 一样优化布局和交互。
+
+本次完成：
+
+1. Runtime/Config 卡片摘要顺序调整：
+   - Risk Policy、Exit Engine、Order Spec、Simulation 的 `Template:` 行统一放到摘要最后。
+   - `Template:` 行在卡片内使用全宽显示，并允许长 id 自动换行，避免挤占其他字段。
+2. Order Spec Edit 弹窗改为结构化分组编辑：
+   - `Identity`：spec id、spec type。
+   - `Entry Orders`：entry mode、entry limit formula、entry fallback。
+   - `Exit Orders`：exit mode、exit limit formula、exit fallback。
+   - `Risk & Safety`：default order type、time in force、max slippage ticks、reject stale quote seconds、allow live orders、requires human review。
+   - 所有字段继续提供浮动说明，说明含义、用途和建议值。
+3. Simulation Edit 弹窗改为结构化分组编辑：
+   - `Global`：enabled、template id、default profile id。
+   - `Profile`：profile id、profile name、simulation type。
+   - `Data Source`：data source type、subscription refs、lookback days。
+   - `Execution Model`：fill model、slippage model、fixed slippage ticks、commission model。
+   - `Runtime Links`：use Risk Policy、use Exit Engine、use Order Spec。
+   - 保留模板按钮和可编辑 Raw SPEC，但常用有效字段已可通过输入框/选择框/checkbox 修改。
+4. 新增弹窗分组样式：
+   - `editorSectionGrid`、`editorSectionCard`、`compactFormGrid`、`formToggle`。
+   - 窄屏下自动单列布局。
+
+验证：
+
+1. `npm run build`（`frontend-studio`）通过。
+2. 已重启 `algo-trader-frontend-studio`。
+3. 容器内 `fetch('http://127.0.0.1:5174')` 返回 200 和 Vite HTML。
+
+仍未完成：
+
+1. 尚未执行浏览器截图/点击级验证；当前环境缺少 Playwright Chromium 二进制。
+2. 宿主机侧 `curl http://127.0.0.1:5174` 在本次检查中仍出现连接拒绝，但 Docker 显示端口映射存在，容器内服务访问正常。
