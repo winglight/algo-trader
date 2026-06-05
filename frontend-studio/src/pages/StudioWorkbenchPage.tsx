@@ -7049,17 +7049,6 @@ function StudioWorkbenchPage() {
         <header className={styles.headerBar}>
           <div>
             <div className={styles.brandLine}>Strategy Studio Cloud</div>
-            <h1 className={styles.headerTitle}>
-              Single-workspace editor for guest users, with a real drag-and-drop workflow designer.
-            </h1>
-            <p className={styles.headerText}>
-              The studio is currently fixed to the default guest user and the default workspace. Presets, workflows, agents, and backtests are shown as progressive list/detail views instead of parallel panels.
-            </p>
-          </div>
-          <div className={styles.headerMeta}>
-            <span>Light editor</span>
-            <span>Guest workspace</span>
-            <span>React Flow designer</span>
           </div>
         </header>
 

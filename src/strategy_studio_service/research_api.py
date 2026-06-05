@@ -13,6 +13,7 @@ from .research_schemas import (
     StudioResearchEvaluationResponse,
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
+    StudioResearchGenerateSubtitlesResponse,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
     StudioResearchSettingsResponse,
@@ -156,6 +157,23 @@ async def evaluate_research_source(source_id: str, request: Request) -> StudioRe
     except RuntimeError as exc:
         return StudioResearchEvaluationResponse(ok=False, sourceId=source_id, error=str(exc))
     return StudioResearchEvaluationResponse(ok=True, sourceId=source_id, evaluation=evaluation)
+
+
+@router.post(
+    "/strategy-studio/research/sources/{source_id}/generate-subtitles",
+    response_model=StudioResearchGenerateSubtitlesResponse,
+)
+async def generate_research_source_subtitles(source_id: str, request: Request) -> StudioResearchGenerateSubtitlesResponse:
+    try:
+        result = await _service(request).generate_subtitles(source_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        source = await _service(request).get_source(source_id)
+        return StudioResearchGenerateSubtitlesResponse(ok=False, source=source, error=str(exc))
+    return StudioResearchGenerateSubtitlesResponse(ok=True, **result)
 
 
 @router.post(

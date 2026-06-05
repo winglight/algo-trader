@@ -1898,5 +1898,15 @@ def _normalize_timestamp(value: Any) -> str | None:
             value = value.replace(tzinfo=UTC)
         return value.astimezone(UTC).isoformat()
     if isinstance(value, str) and value.strip():
-        return value.strip()
+        text = value.strip()
+        normalized = text.replace(" ", "T")
+        if normalized.endswith("Z"):
+            normalized = f"{normalized[:-1]}+00:00"
+        try:
+            parsed = datetime.fromisoformat(normalized)
+        except ValueError:
+            return text
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).isoformat()
     return None

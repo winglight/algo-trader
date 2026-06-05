@@ -629,7 +629,7 @@ class StrategyStudioWorkflowEngine:
                 inputKeys=["decision", "market", "account"],
                 optionalInputKeys=["market", "account"],
                 configSchema={"required": []},
-                uiSchema={"fields": [{"name": "maxPositions", "component": "number"}]},
+                uiSchema={"fields": []},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
             "risk.trend_guardrails": StrategyStudioNodeDefinition(
@@ -2260,25 +2260,12 @@ class StrategyStudioWorkflowEngine:
             ),
             1,
         )
-        spacing_cfg = dict(node.config.get("signalSpacing") or {})
-        min_bars_between = max(
-            _coerce_int(spacing_cfg.get("minBarsBetweenSignals"), default=8),
-            1,
-        )
-        cooldown_bars = max(_coerce_int(spacing_cfg.get("cooldownBars"), default=24), 1)
-        max_signals_per_day = max(_coerce_int(spacing_cfg.get("maxSignalsPerDay"), default=3), 1)
-        reentry_enabled = _coerce_bool(
-            dict(node.config.get("signalPolicy") or {}).get("reEntryEnabled"),
-            default=False,
-        )
-
         hma_values = _hma_series(closes, hma_len)
         rsi_values = _rsi_series(closes, rsi_len)
         atr_values = _atr_series(highs, lows, closes, 14)
         _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
 
         accepted_signals: list[tuple[int, str]] = []
-        signals_by_day: dict[str, int] = {}
         latest_diagnostics: dict[str, Any] = {}
         latest_candidate_side: str | None = None
 
@@ -2346,10 +2333,6 @@ class StrategyStudioWorkflowEngine:
                     "longStars": long_stars,
                     "shortStars": short_stars,
                     "minStars": min_stars,
-                    "cooldownBars": cooldown_bars,
-                    "minBarsBetweenSignals": min_bars_between,
-                    "maxSignalsPerDay": max_signals_per_day,
-                    "reEntryEnabled": reentry_enabled,
                 }
 
             candidate_side: str | None = None
@@ -2362,37 +2345,13 @@ class StrategyStudioWorkflowEngine:
             if index == len(bars) - 1:
                 latest_candidate_side = candidate_side
 
-            timestamp = (
-                _timestamp_to_iso(bars[index].get("time"))
-                or _timestamp_to_iso(bars[index].get("timestamp"))
-                or ""
-            )
-            day_key = timestamp.split("T", 1)[0] if "T" in timestamp else timestamp[:10]
-            if day_key and signals_by_day.get(day_key, 0) >= max_signals_per_day:
-                if index == len(bars) - 1:
-                    latest_diagnostics["spacingBlock"] = "max_signals_per_day"
-                continue
             if accepted_signals:
                 last_index, last_side = accepted_signals[-1]
                 if index == len(bars) - 1:
                     latest_diagnostics["barsSinceLastSignal"] = index - last_index
                     latest_diagnostics["lastSignalSide"] = last_side
-                if index - last_index < cooldown_bars:
-                    if index == len(bars) - 1:
-                        latest_diagnostics["spacingBlock"] = "cooldown_bars"
-                    continue
-                if index - last_index < min_bars_between:
-                    if index == len(bars) - 1:
-                        latest_diagnostics["spacingBlock"] = "min_bars_between"
-                    continue
-                if not reentry_enabled and last_side == candidate_side:
-                    if index == len(bars) - 1:
-                        latest_diagnostics["spacingBlock"] = "same_side_reentry_disabled"
-                    continue
 
             accepted_signals.append((index, candidate_side))
-            if day_key:
-                signals_by_day[day_key] = signals_by_day.get(day_key, 0) + 1
 
         merged_latest = dict(latest)
         last_bar = bars[-1]
@@ -2407,11 +2366,6 @@ class StrategyStudioWorkflowEngine:
             latest_candidate_side=latest_candidate_side,
             latest_timestamp=merged_latest.get("timestamp"),
             latest_diagnostics=latest_diagnostics,
-            bars=bars,
-            max_signals_per_day=max_signals_per_day,
-            min_bars_between=min_bars_between,
-            cooldown_bars=cooldown_bars,
-            reentry_enabled=reentry_enabled,
         )
         if realtime_decision is not None:
             if realtime_decision["allowed"]:
@@ -2483,11 +2437,6 @@ class StrategyStudioWorkflowEngine:
         latest_candidate_side: str | None,
         latest_timestamp: Any,
         latest_diagnostics: dict[str, Any],
-        bars: Sequence[Mapping[str, Any]],
-        max_signals_per_day: int,
-        min_bars_between: int,
-        cooldown_bars: int,
-        reentry_enabled: bool,
     ) -> dict[str, Any] | None:
         if context is None:
             return None
@@ -2537,27 +2486,12 @@ class StrategyStudioWorkflowEngine:
             for item in runtime_signals
             if latest_day and item["timestamp"].astimezone(_US_EASTERN).date().isoformat() == latest_day
         ]
-        runtime_state: dict[str, Any] = {
-            "signalsToday": len(signals_today),
-            "maxSignalsPerDay": max_signals_per_day,
-        }
-        if len(signals_today) >= max_signals_per_day:
-            return {"allowed": False, "reason": "max_signals_per_day", "state": runtime_state}
+        runtime_state: dict[str, Any] = {"signalsToday": len(signals_today)}
         if runtime_signals:
             last_signal = runtime_signals[-1]
             runtime_state["lastSignalSide"] = last_signal["side"]
             runtime_state["lastSignalTimestamp"] = last_signal["timestamp"].isoformat()
-            bars_since_last = self._bars_since_timestamp(bars, last_signal["timestamp"])
-            if bars_since_last is not None:
-                runtime_state["barsSinceLastSignal"] = bars_since_last
-                latest_diagnostics["barsSinceLastSignal"] = bars_since_last
-                latest_diagnostics["lastSignalSide"] = last_signal["side"]
-                if bars_since_last < cooldown_bars:
-                    return {"allowed": False, "reason": "cooldown_bars", "state": runtime_state}
-                if bars_since_last < min_bars_between:
-                    return {"allowed": False, "reason": "min_bars_between", "state": runtime_state}
-            if not reentry_enabled and last_signal["side"] == latest_candidate_side:
-                return {"allowed": False, "reason": "same_side_reentry_disabled", "state": runtime_state}
+            latest_diagnostics["lastSignalSide"] = last_signal["side"]
         return {"allowed": True, "reason": "runtime_signal_state_allowed", "state": runtime_state}
 
     @staticmethod
@@ -2698,10 +2632,6 @@ class StrategyStudioWorkflowEngine:
             if isinstance(raw_positions, Sequence) and not isinstance(raw_positions, (str, bytes)):
                 account_positions = [dict(item) for item in raw_positions if isinstance(item, Mapping)]
         active_positions = [item for item in account_positions if _is_active_account_position(item)]
-        max_positions = max(_coerce_int(node.config.get("maxPositions"), default=5), 1)
-        if len(active_positions) >= max_positions:
-            data["action"] = "HOLD"
-            data["reason"] = "signal_guardrails blocked due to max positions"
         if market_price is not None:
             data["marketPrice"] = market_price
         return {
@@ -2714,7 +2644,6 @@ class StrategyStudioWorkflowEngine:
                 "positions": len(active_positions),
                 "rawPositions": len(account_positions),
                 "activePositions": len(active_positions),
-                "maxPositions": max_positions,
             },
         }
 

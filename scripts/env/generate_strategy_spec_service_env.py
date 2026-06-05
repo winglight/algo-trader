@@ -61,6 +61,12 @@ def _default_content() -> str:
         "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": (
             defaults.runtime_heartbeat_interval_seconds
         ),
+        "SPEC_RUNTIME_EVALUATION_SCHEDULER_ENABLED": (
+            defaults.runtime_evaluation_scheduler_enabled
+        ),
+        "SPEC_RUNTIME_EVALUATION_SCHEDULER_POLL_INTERVAL_SECONDS": (
+            defaults.runtime_evaluation_scheduler_poll_interval_seconds
+        ),
         "SERVICE_DISCOVERY_ENABLED": defaults.service_discovery_enabled,
         "SERVICE_DISCOVERY_REGISTRY_KEY": defaults.service_discovery_registry_key,
         "ORDERS_SERVICE_URL": defaults.orders_service_url or "",

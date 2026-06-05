@@ -252,6 +252,28 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         row = await self.fetch_one(f"SELECT * FROM {_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._report(row) if row else None
 
+    async def get_report_for_period(
+        self,
+        *,
+        deployment_id: int,
+        period_type: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_REPORT_TABLE}
+            WHERE deployment_id = ?
+              AND period_type = ?
+              AND period_start = ?
+              AND period_end = ?
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (deployment_id, period_type, period_start, period_end),
+        )
+        return self._report(row) if row else None
+
     async def list_reports(
         self,
         *,

@@ -425,6 +425,26 @@ class StudioResearchRepository(BaseRepository):
             (status, source_id),
         )
 
+    async def update_source_payload(
+        self,
+        source_id: str,
+        *,
+        title: str | None = None,
+        raw_content_hash: str | None = None,
+        source: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        await self.execute(
+            f"""
+            UPDATE {_SOURCE_TABLE}
+            SET title = COALESCE(?, title),
+                raw_content_hash = COALESCE(?, raw_content_hash),
+                source_json = ?
+            WHERE source_id = ?
+            """,
+            (title, raw_content_hash, _json_dumps(source), source_id),
+        )
+        return await self.get_source(source_id)
+
     async def mark_duplicate(self, source_id: str, duplicate_of_source_id: str) -> None:
         await self.execute(
             f"""

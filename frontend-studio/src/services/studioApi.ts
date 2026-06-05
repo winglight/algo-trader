@@ -1480,3 +1480,17 @@ export function generateResearchPreset(
     { method: 'POST', body: JSON.stringify(payload) }
   );
 }
+
+export function generateResearchSubtitles(sourceId: string) {
+  return requestJson<{
+    ok: boolean;
+    source: StudioResearchSource;
+    subtitleLanguage?: string | null;
+    subtitleFormat?: string | null;
+    subtitleSource?: string | null;
+    error?: string | null;
+  }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/generate-subtitles`,
+    { method: 'POST' }
+  );
+}

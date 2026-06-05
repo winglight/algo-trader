@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from src.llm import LlmService
 
@@ -19,6 +20,18 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeReportSummary,
 )
 from .service import StrategySpecService
+
+REPORT_TIMEZONE = "America/New_York"
+_REPORT_TZ = ZoneInfo(REPORT_TIMEZONE)
+_WEEKDAY_BY_NAME = {
+    "MON": 0,
+    "TUE": 1,
+    "WED": 2,
+    "THU": 3,
+    "FRI": 4,
+    "SAT": 5,
+    "SUN": 6,
+}
 
 
 class StrategySpecRuntimeEvaluationService:
@@ -91,7 +104,7 @@ class StrategySpecRuntimeEvaluationService:
         if not settings.enabled:
             raise RuntimeError("SPEC Runtime evaluation is disabled")
 
-        period_start, period_end = self._resolve_period(payload)
+        period_start, period_end, period_metadata = self._resolve_period(payload)
         performance = await self._spec_service.get_deployment_performance(
             payload.deployment_id,
             start_time=period_start.isoformat(),
@@ -114,6 +127,7 @@ class StrategySpecRuntimeEvaluationService:
             "llmEvaluation": None,
             "manualActionSuggestions": self._manual_actions(recommendation, drift.drift_type),
             "settings": settings.model_dump(by_alias=True),
+            "period": period_metadata,
         }
         llm_log_id: str | None = None
         if payload.include_llm:
@@ -162,6 +176,46 @@ class StrategySpecRuntimeEvaluationService:
         )
         return StrategySpecRuntimeReportSummary.model_validate(stored)
 
+    async def generate_scheduled_reports(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> list[StrategySpecRuntimeReportSummary]:
+        settings, _ = await self.get_settings()
+        if not settings.enabled:
+            return []
+        periods = self.resolve_due_scheduled_periods(settings, now=now)
+        if not periods:
+            return []
+
+        deployment_ids = await self._reportable_deployment_ids()
+        reports: list[StrategySpecRuntimeReportSummary] = []
+        for deployment_id in deployment_ids:
+            for period_type, period_start, period_end, _metadata in periods:
+                existing = await self._repository.get_report_for_period(
+                    deployment_id=deployment_id,
+                    period_type=period_type,
+                    period_start=period_start.replace(tzinfo=None),
+                    period_end=period_end.replace(tzinfo=None),
+                )
+                if existing is not None:
+                    continue
+                try:
+                    report = await self.generate_report(
+                        StrategySpecRuntimeReportGenerateRequest(
+                            deploymentId=deployment_id,
+                            periodType=period_type,
+                            periodStart=period_start.isoformat(),
+                            periodEnd=period_end.isoformat(),
+                            includeLlm=settings.llm_enabled,
+                        )
+                    )
+                except Exception:
+                    # One deployment must not block scheduled reports for others.
+                    continue
+                reports.append(report)
+        return reports
+
     async def list_reports(
         self,
         *,
@@ -207,17 +261,65 @@ class StrategySpecRuntimeEvaluationService:
         )
         return recommendation, self._summary(perf, recommendation), None
 
-    def _resolve_period(self, payload: StrategySpecRuntimeReportGenerateRequest) -> tuple[datetime, datetime]:
+    def _resolve_period(self, payload: StrategySpecRuntimeReportGenerateRequest) -> tuple[datetime, datetime, dict[str, Any]]:
         if payload.period_start and payload.period_end:
-            return self._parse_dt(payload.period_start), self._parse_dt(payload.period_end)
-        end = datetime.now(UTC)
-        if payload.period_type == "weekly":
-            start = end - timedelta(days=7)
-        elif payload.period_type == "monthly":
-            start = end - timedelta(days=30)
-        else:
-            start = end - timedelta(days=1)
-        return start, end
+            start = self._parse_dt(payload.period_start)
+            end = self._parse_dt(payload.period_end)
+            return start, end, self._period_metadata(payload.period_type, start, end)
+        start, end = self.resolve_previous_completed_period(payload.period_type)
+        return start, end, self._period_metadata(payload.period_type, start, end)
+
+    @classmethod
+    def resolve_previous_completed_period(
+        cls,
+        period_type: str,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[datetime, datetime]:
+        local_now = cls._local_now(now)
+        if period_type == "weekly":
+            current_week_start = local_now.date() - timedelta(days=local_now.weekday())
+            start_date = current_week_start - timedelta(days=7)
+            end_date = current_week_start
+            return cls._local_date_range_to_utc(start_date, end_date)
+        if period_type == "monthly":
+            first_of_month = local_now.date().replace(day=1)
+            previous_month_last_day = first_of_month - timedelta(days=1)
+            start_date = previous_month_last_day.replace(day=1)
+            return cls._local_date_range_to_utc(start_date, first_of_month)
+
+        target_date = cls._previous_trading_day(local_now.date())
+        return cls._local_date_range_to_utc(target_date, target_date + timedelta(days=1))
+
+    @classmethod
+    def resolve_due_scheduled_periods(
+        cls,
+        settings: StrategySpecRuntimeEvaluationSettings,
+        *,
+        now: datetime | None = None,
+    ) -> list[tuple[str, datetime, datetime, dict[str, Any]]]:
+        local_now = cls._local_now(now)
+        due_time = cls._parse_report_time(settings.daily_report_time)
+        if local_now.time().replace(second=0, microsecond=0) < due_time:
+            return []
+
+        due: list[tuple[str, datetime, datetime, dict[str, Any]]] = []
+        previous_day = local_now.date() - timedelta(days=1)
+        if previous_day.weekday() < 5:
+            start, end = cls._local_date_range_to_utc(previous_day, previous_day + timedelta(days=1))
+            due.append(("daily", start, end, cls._period_metadata("daily", start, end)))
+
+        weekly_day = _WEEKDAY_BY_NAME.get(settings.weekly_report_day.strip().upper(), 0)
+        if local_now.weekday() == weekly_day:
+            end_date = local_now.date() - timedelta(days=local_now.weekday())
+            start_date = end_date - timedelta(days=7)
+            start, end = cls._local_date_range_to_utc(start_date, end_date)
+            due.append(("weekly", start, end, cls._period_metadata("weekly", start, end)))
+
+        if local_now.day == 1:
+            start, end = cls.resolve_previous_completed_period("monthly", now=local_now)
+            due.append(("monthly", start, end, cls._period_metadata("monthly", start, end)))
+        return due
 
     def _parse_dt(self, value: str) -> datetime:
         text = value.strip()
@@ -225,6 +327,63 @@ class StrategySpecRuntimeEvaluationService:
             text = text[:-1] + "+00:00"
         parsed = datetime.fromisoformat(text)
         return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+    @classmethod
+    def _local_now(cls, value: datetime | None) -> datetime:
+        moment = value or datetime.now(UTC)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return moment.astimezone(_REPORT_TZ)
+
+    @staticmethod
+    def _parse_report_time(value: str) -> time:
+        text = (value or "").strip()
+        hour_text, minute_text = text.split(":", 1)
+        hour = int(hour_text)
+        minute = int(minute_text)
+        return time(hour=hour, minute=minute)
+
+    @staticmethod
+    def _previous_trading_day(anchor: date) -> date:
+        current = anchor - timedelta(days=1)
+        while current.weekday() >= 5:
+            current -= timedelta(days=1)
+        return current
+
+    @staticmethod
+    def _local_date_range_to_utc(start_date: date, end_date: date) -> tuple[datetime, datetime]:
+        local_start = datetime.combine(start_date, time.min, tzinfo=_REPORT_TZ)
+        local_end = datetime.combine(end_date, time.min, tzinfo=_REPORT_TZ)
+        return local_start.astimezone(UTC), local_end.astimezone(UTC)
+
+    @staticmethod
+    def _period_metadata(period_type: str, period_start: datetime, period_end: datetime) -> dict[str, Any]:
+        local_start = period_start.astimezone(_REPORT_TZ)
+        local_end = period_end.astimezone(_REPORT_TZ)
+        local_end_inclusive = local_end - timedelta(microseconds=1)
+        return {
+            "periodType": period_type,
+            "timezone": REPORT_TIMEZONE,
+            "localStart": local_start.isoformat(),
+            "localEnd": local_end.isoformat(),
+            "localDate": local_start.date().isoformat() if period_type == "daily" else None,
+            "localWeekStart": local_start.date().isoformat() if period_type == "weekly" else None,
+            "localWeekEnd": local_end_inclusive.date().isoformat() if period_type == "weekly" else None,
+            "localMonth": local_start.strftime("%Y-%m") if period_type == "monthly" else None,
+        }
+
+    async def _reportable_deployment_ids(self) -> list[int]:
+        response = await self._spec_service.list_deployments()
+        items = list(getattr(response, "items", []) or [])
+        deployment_ids: list[int] = []
+        for item in items:
+            status = str(getattr(item, "status", "") or "").strip().lower()
+            if status != "running":
+                continue
+            deployment_id = getattr(item, "deployment_id", None)
+            if deployment_id is not None:
+                deployment_ids.append(int(deployment_id))
+        return deployment_ids
 
     async def _build_drift(
         self,

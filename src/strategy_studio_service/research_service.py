@@ -391,6 +391,48 @@ class StudioResearchService:
             llm_log_id=result.log_id,
         )
 
+    async def generate_subtitles(self, source_id: str) -> dict[str, Any]:
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        if source.get("sourceType") != "youtube":
+            raise ValueError("Subtitles can only be generated for YouTube ideas")
+        source_json = dict(source.get("source") or {})
+        url = html.unescape(str(source.get("url") or source_json.get("contentUrl") or "").strip())
+        if not url:
+            raise ValueError("YouTube source URL is required")
+        command = next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
+        if command is None:
+            raise RuntimeError("you-dl or yt-dlp is not installed in the Strategy Studio service container")
+        subtitle = self._download_youtube_subtitle(command, url)
+        if not subtitle or not subtitle.get("text"):
+            raise RuntimeError("No native YouTube subtitles were found for this video")
+        description = str(source_json.get("description") or source.get("title") or "")
+        source_json.update(
+            {
+                "subtitleText": subtitle["text"],
+                "subtitleLanguage": subtitle["language"],
+                "subtitleFormat": subtitle["format"],
+                "subtitleSource": command,
+                "subtitleGeneratedAt": datetime.now(UTC).isoformat(),
+            }
+        )
+        source_json["description"] = f"{description}\n\nTranscript:\n{subtitle['text'][:6000]}".strip()
+        content_hash = hashlib.sha256(f"{source.get('title')}\n{source_json.get('description')}".encode("utf-8")).hexdigest()
+        updated_source = await self._repository.update_source_payload(
+            source_id,
+            raw_content_hash=content_hash,
+            source=source_json,
+        )
+        if updated_source is None:
+            raise KeyError(source_id)
+        return {
+            "source": await self._source_summary(updated_source),
+            "subtitleLanguage": subtitle["language"],
+            "subtitleFormat": subtitle["format"],
+            "subtitleSource": command,
+        }
+
     async def generate_preset(
         self,
         source_id: str,

@@ -144,9 +144,20 @@
 
 .filters {
   display: grid;
-  grid-template-columns: 1fr;
   gap: 8px;
   margin-bottom: 8px;
+}
+
+.searchRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  gap: 6px;
+}
+
+.filterRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .filters button,
@@ -157,6 +168,35 @@
   background: #f8fafc;
   padding: 8px 10px;
   cursor: pointer;
+}
+
+.searchRow button {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.sideTabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.sideTabs button {
+  border: 0;
+  background: #f8fafc;
+  padding: 8px 10px;
+  cursor: pointer;
+  font: inherit;
+}
+
+.sideTabs .sideTabActive {
+  background: #0f172a;
+  color: #fff;
 }
 
 .primary {
@@ -458,15 +498,13 @@
 }
 
 .runHistory {
-  display: grid;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 180px;
+  flex-direction: column;
   gap: 6px;
-  border-top: 1px solid #e2e8f0;
-  margin-top: 8px;
-  padding-top: 10px;
-}
-
-.runHistory h4 {
-  margin: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .runHistory button {

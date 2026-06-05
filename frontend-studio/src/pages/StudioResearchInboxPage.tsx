@@ -8,6 +8,7 @@ import {
   fetchResearchCollectRuns,
   fetchResearchSettings,
   fetchResearchSources,
+  generateResearchSubtitles,
   generateResearchPreset,
   saveResearchSettings,
   type StudioResearchCollectRun,
@@ -91,6 +92,7 @@ function StudioResearchInboxPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
+  const [generatingSubtitlesId, setGeneratingSubtitlesId] = useState<string | null>(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
@@ -101,6 +103,7 @@ function StudioResearchInboxPage() {
   const [collecting, setCollecting] = useState(false);
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
   const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
+  const [sidebarTab, setSidebarTab] = useState<'ideas' | 'runs'>('ideas');
   const manualModalDismiss = useTopModalDismiss(manualModalOpen, () => setManualModalOpen(false));
   const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
@@ -122,6 +125,7 @@ function StudioResearchInboxPage() {
     sourceType: '',
     query: ''
   });
+  const [searchText, setSearchText] = useState('');
   const [noteText, setNoteText] = useState('');
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
@@ -176,6 +180,10 @@ function StudioResearchInboxPage() {
       }
     }
   }, [filters.query, filters.sourceType, filters.status]);
+
+  const applySearch = () => {
+    setFilters((current) => ({ ...current, query: searchText.trim() }));
+  };
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -377,6 +385,27 @@ function StudioResearchInboxPage() {
     }
   };
 
+  const generateSubtitles = async (source: StudioResearchSource) => {
+    setError(null);
+    setFeedback(null);
+    setGeneratingSubtitlesId(source.sourceId);
+    try {
+      const result = await generateResearchSubtitles(source.sourceId);
+      if (!result.ok) {
+        setError(result.error || 'Failed to generate subtitles.');
+        return;
+      }
+      setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
+      setSelectedId(result.source.sourceId);
+      setFeedback(`Subtitles saved${result.subtitleLanguage ? ` (${result.subtitleLanguage})` : ''}.`);
+      await refresh();
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to generate subtitles.');
+    } finally {
+      setGeneratingSubtitlesId(null);
+    }
+  };
+
   const saveSettings = async () => {
     setError(null);
     setFeedback(null);
@@ -499,77 +528,105 @@ function StudioResearchInboxPage() {
       ) : (
         <div className={styles.layout}>
           <div className={styles.list}>
-            <div className={styles.listHeader}>
-              <h3>Ideas {loading ? '...' : `(${sources.length}/${sourcesTotal})`}</h3>
-              <div className={styles.iconActions}>
-                <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
-                <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
-              </div>
+            <div className={styles.sideTabs}>
+              <button
+                type="button"
+                className={sidebarTab === 'ideas' ? styles.sideTabActive : undefined}
+                onClick={() => setSidebarTab('ideas')}
+              >
+                Ideas {loading ? '...' : `(${sources.length}/${sourcesTotal})`}
+              </button>
+              <button
+                type="button"
+                className={sidebarTab === 'runs' ? styles.sideTabActive : undefined}
+                onClick={() => setSidebarTab('runs')}
+              >
+                Runs
+              </button>
             </div>
-            <div className={styles.filters}>
-              <input
-                placeholder="Search"
-                value={filters.query}
-                onChange={(event) => setFilters({ ...filters, query: event.target.value })}
-              />
-              <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
-                <option value="">All status</option>
-                <option value="collected">Collected</option>
-                <option value="evaluated">Evaluated</option>
-                <option value="duplicate">Duplicate</option>
-                <option value="llm_disabled">LLM disabled</option>
-                <option value="llm_not_configured">LLM not configured</option>
-                <option value="llm_request_failed">LLM failed</option>
-                <option value="user_watch">User watch</option>
-                <option value="user_review">User review</option>
-                <option value="user_reject">User reject</option>
-              </select>
-              <select value={filters.sourceType} onChange={(event) => setFilters({ ...filters, sourceType: event.target.value })}>
-                <option value="">All sources</option>
-                <option value="manual">Manual</option>
-                <option value="github">GitHub</option>
-                <option value="youtube">YouTube</option>
-                <option value="reddit">Reddit</option>
-                <option value="tradingview">TradingView</option>
-              </select>
-              <button type="button" onClick={() => void refresh()}>Apply</button>
-            </div>
-            <div className={styles.ideaScroll} ref={listScrollRef} onScroll={handleListScroll}>
-              {sources.map((source) => (
-                <div key={source.sourceId} className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item}>
-                  <button type="button" className={styles.itemMain} onClick={() => setSelectedId(source.sourceId)}>
-                    <strong>{source.title}</strong>
-                    <span>{source.sourceType} · {source.processingStatus}</span>
-                    <span>Imported {formatDateTime(source.collectedAt)}</span>
-                    <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.deleteIdeaButton}
-                    aria-label={`Delete ${source.title}`}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      setDeleteTarget(source);
+            {sidebarTab === 'ideas' ? (
+              <>
+                <div className={styles.listHeader}>
+                  <div />
+                  <div className={styles.iconActions}>
+                    <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
+                    <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
+                  </div>
+                </div>
+                <div className={styles.filters}>
+                  <form
+                    className={styles.searchRow}
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      applySearch();
                     }}
                   >
-                    x
-                  </button>
+                    <input
+                      placeholder="Search"
+                      value={searchText}
+                      onChange={(event) => setSearchText(event.target.value)}
+                    />
+                    <button type="submit" aria-label="Search ideas" title="Search ideas">⌕</button>
+                  </form>
+                  <div className={styles.filterRow}>
+                    <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>
+                      <option value="">All status</option>
+                      <option value="collected">Collected</option>
+                      <option value="evaluated">Evaluated</option>
+                      <option value="duplicate">Duplicate</option>
+                      <option value="llm_disabled">LLM disabled</option>
+                      <option value="llm_not_configured">LLM not configured</option>
+                      <option value="llm_request_failed">LLM failed</option>
+                      <option value="user_watch">User watch</option>
+                      <option value="user_review">User review</option>
+                      <option value="user_reject">User reject</option>
+                    </select>
+                    <select value={filters.sourceType} onChange={(event) => setFilters({ ...filters, sourceType: event.target.value })}>
+                      <option value="">All sources</option>
+                      <option value="manual">Manual</option>
+                      <option value="github">GitHub</option>
+                      <option value="youtube">YouTube</option>
+                      <option value="reddit">Reddit</option>
+                      <option value="tradingview">TradingView</option>
+                    </select>
+                  </div>
                 </div>
-              ))}
-              {loadingMore ? <div className={styles.loadingMore}>Loading more...</div> : null}
-              {!loading && !sources.length ? <div className={styles.empty}>No strategy ideas yet.</div> : null}
-            </div>
-            {collectRuns.length ? (
+                <div className={styles.ideaScroll} ref={listScrollRef} onScroll={handleListScroll}>
+                  {sources.map((source) => (
+                    <div key={source.sourceId} className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item}>
+                      <button type="button" className={styles.itemMain} onClick={() => setSelectedId(source.sourceId)}>
+                        <strong>{source.title}</strong>
+                        <span>{source.sourceType} · {source.processingStatus}</span>
+                        <span>Imported {formatDateTime(source.collectedAt)}</span>
+                        <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.deleteIdeaButton}
+                        aria-label={`Delete ${source.title}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setDeleteTarget(source);
+                        }}
+                      >
+                        x
+                      </button>
+                    </div>
+                  ))}
+                  {loadingMore ? <div className={styles.loadingMore}>Loading more...</div> : null}
+                  {!loading && !sources.length ? <div className={styles.empty}>No strategy ideas yet.</div> : null}
+                </div>
+              </>
+            ) : (
               <div className={styles.runHistory}>
-                <h4>Collect Runs</h4>
-                {collectRuns.map((run) => (
+                {collectRuns.length ? collectRuns.map((run) => (
                   <button key={run.runId} type="button" onClick={() => { setActiveCollectRun(run); setCollectModalOpen(true); }}>
                     <strong>{run.status}</strong>
                     <span>{run.totalCreated} created · {run.totalDuplicates} dup · {run.totalFailed} failed</span>
                   </button>
-                ))}
+                )) : <div className={styles.empty}>No collect runs yet.</div>}
               </div>
-            ) : null}
+            )}
           </div>
           <div className={styles.detail}>
             {selected ? (
@@ -630,6 +687,15 @@ function StudioResearchInboxPage() {
                   )}
                   <button type="button" title="Mark for manual review" onClick={() => void applyAction(selected.sourceId, 'review')}>Mark Review</button>
                   <button type="button" onClick={() => void applyAction(selected.sourceId, 'reject')}>Reject</button>
+                  {selected.sourceType === 'youtube' ? (
+                    <button
+                      type="button"
+                      onClick={() => void generateSubtitles(selected)}
+                      disabled={generatingSubtitlesId === selected.sourceId}
+                    >
+                      {generatingSubtitlesId === selected.sourceId ? 'Generating...' : 'Generate Sub'}
+                    </button>
+                  ) : null}
                   <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
                   <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
                   <button type="button" onClick={() => setPresetModalOpen(true)}>Generate Preset</button>

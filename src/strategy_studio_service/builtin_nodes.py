@@ -223,7 +223,7 @@ class RiskSignalGuardrailsNode(_RunnerBackedNode):
         inputKeys=["decision", "market", "account"],
         optionalInputKeys=["market", "account"],
         configSchema={"required": []},
-        uiSchema={"fields": [{"name": "maxPositions", "component": "number"}]},
+        uiSchema={"fields": []},
         outputSchema={"type": "object", "required": ["type", "data"]},
     )
 

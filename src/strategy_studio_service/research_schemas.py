@@ -186,6 +186,17 @@ class StudioResearchEvaluationResponse(BaseModel):
     llm_log_id: str | None = Field(default=None, alias="llmLogId")
 
 
+class StudioResearchGenerateSubtitlesResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    ok: bool
+    source: StudioResearchSourceSummary
+    subtitle_language: str | None = Field(default=None, alias="subtitleLanguage")
+    subtitle_format: str | None = Field(default=None, alias="subtitleFormat")
+    subtitle_source: str | None = Field(default=None, alias="subtitleSource")
+    error: str | None = None
+
+
 class StudioResearchGeneratePresetRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

@@ -645,8 +645,8 @@ PUT  /spec/runtime/evaluation/settings
 ```json
 {
   "enabled": true,
-  "dailyReportTime": "17:10",
-  "weeklyReportDay": "FRI",
+  "dailyReportTime": "01:00",
+  "weeklyReportDay": "MON",
   "monthlyReportDay": "LAST_TRADING_DAY",
   "llmEnabled": true,
   "minPaperTradesForJudgement": 30,
@@ -919,8 +919,8 @@ generate_monthly_paper_reports
 
 ```text
 SPEC_RUNTIME_EVALUATION_ENABLED=true
-SPEC_RUNTIME_EVALUATION_DAILY_TIME=17:10
-SPEC_RUNTIME_EVALUATION_WEEKLY_DAY=FRI
+SPEC_RUNTIME_EVALUATION_DAILY_TIME=01:00
+SPEC_RUNTIME_EVALUATION_WEEKLY_DAY=MON
 SPEC_RUNTIME_EVALUATION_MONTHLY_DAY=LAST_TRADING_DAY
 SPEC_RUNTIME_EVALUATION_LLM_ENABLED=true
 ```
