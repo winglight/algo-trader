@@ -17,6 +17,9 @@ class _DummyRepository:
 class _LocateRepository:
     def __init__(self, existing: OrderRecord) -> None:
         self.existing = existing
+        self.records: dict[int, OrderRecord] = {}
+        if existing.id is not None:
+            self.records[existing.id] = existing
         self.update_calls: list[tuple[int, dict[str, object]]] = []
 
     async def get_by_ib_order_id(self, _ib_order_id: str) -> OrderRecord | None:
@@ -33,10 +36,15 @@ class _LocateRepository:
 
     async def update_fields(self, order_id: int, fields: dict[str, object]):
         self.update_calls.append((order_id, fields))
+        record = self.records.get(order_id)
+        if record is not None:
+            for key, value in fields.items():
+                setattr(record, key, value)
+            return record
         return self.existing
 
-    async def get_by_id(self, _order_id: int) -> OrderRecord | None:
-        return self.existing
+    async def get_by_id(self, order_id: int) -> OrderRecord | None:
+        return self.records.get(order_id, self.existing)
 
 
 def _service() -> OrderExecutionService:
@@ -303,6 +311,7 @@ async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch(
     existing = _order(id=42, symbol="M2K", ib_order_id="7", status=OrderStatus.FILLED)
     alternate = _order(id=165, symbol="MES", status=OrderStatus.SUBMITTED)
     repository = _LocateRepository(existing)
+    repository.records[165] = alternate
     service = OrderExecutionService(
         repository=repository,  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
@@ -327,6 +336,57 @@ async def test_locate_order_does_not_reassign_ib_order_id_after_symbol_mismatch(
     assert matched is not None
     assert matched.id == 165
     assert repository.update_calls == []
+
+
+@pytest.mark.asyncio
+async def test_locate_order_reassigns_recycled_ib_order_id_after_symbol_mismatch_for_new_active_order() -> None:
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=7279,
+        symbol="M2K",
+        ib_order_id="5476",
+        ib_perm_id="1424867364",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(hours=10),
+        executed_at=now - timedelta(hours=10),
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+    )
+    alternate = _order(
+        id=7290,
+        symbol="MNQ",
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+    repository = _LocateRepository(existing)
+    repository.records[7290] = alternate
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    async def _context_match(_update: TradeUpdate) -> OrderRecord | None:
+        return alternate
+
+    service._match_order_by_context = _context_match  # type: ignore[method-assign]
+
+    update = TradeUpdate(
+        ib_order_id="5476",
+        event_time=now,
+        message={
+            "contract": {"symbol": "MNQ"},
+            "status": {"symbol": "MNQ"},
+        },
+    )
+
+    matched = await service._locate_order(update)
+
+    assert matched is not None
+    assert matched.id == 7290
+    assert repository.update_calls == [
+        (7279, {"ib_order_id": None}),
+        (7290, {"ib_order_id": "5476"}),
+    ]
 
 
 @pytest.mark.asyncio

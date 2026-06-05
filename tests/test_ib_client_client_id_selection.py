@@ -187,11 +187,13 @@ async def test_1102_event_does_not_trigger_reconnect() -> None:
     ib = _FakeIB([])
     client = IBAsyncClient(IBGatewaySettings(client_id=20))
     scheduled: list[str | None] = []
+    states: list[tuple[str, dict]] = []
 
     async def fake_schedule_reconnect(*, reason: str | None = None) -> None:
         scheduled.append(reason)
 
     client._schedule_reconnect = fake_schedule_reconnect  # type: ignore[method-assign]
+    client.add_connection_listener(lambda state, payload: states.append((state, dict(payload))))
     client._install_core_listeners_once(ib)
     ib.errorEvent.emit(
         -1,
@@ -202,6 +204,21 @@ async def test_1102_event_does_not_trigger_reconnect() -> None:
     await asyncio.sleep(0)
 
     assert scheduled == []
+    assert states == [
+        (
+            "restored",
+            {
+                "state": "restored",
+                "host": "127.0.0.1",
+                "port": 4001,
+                "client_id": 20,
+                "connected_since": None,
+                "reconnect_reason": "ib_error_1102",
+                "code": 1102,
+                "message": "Connectivity between IBKR and Trader Workstation has been restored - data maintained.",
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio

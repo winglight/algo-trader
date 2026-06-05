@@ -355,6 +355,9 @@ class OrderExecutionService:
         self._manual_sync_task: asyncio.Task[None] | None = None
         self._manual_sync_job_id: str | None = None
         self._manual_sync_lock = asyncio.Lock()
+        self._metrics_followup_sync_task: asyncio.Task[None] | None = None
+        self._metrics_followup_sync_delay = 60.0
+        self._ib_connection_listener_client: Any | None = None
         self._zombie_check_interval = 5.0
         configured_zombie_age_threshold = getattr(
             settings,
@@ -1471,6 +1474,14 @@ class OrderExecutionService:
                 await manual_sync_task
             except asyncio.CancelledError:
                 pass
+        followup_task = self._metrics_followup_sync_task
+        self._metrics_followup_sync_task = None
+        if followup_task is not None:
+            followup_task.cancel()
+            try:
+                await followup_task
+            except asyncio.CancelledError:
+                pass
         task = self._flush_task
         self._flush_task = None
         if task is not None:
@@ -1502,6 +1513,8 @@ class OrderExecutionService:
         supervisor = self._ib_supervisor
         client = self._ib_client
         self._ib_client = None
+        if client is not None:
+            self._remove_ib_connection_listener(client)
         if supervisor is not None:
             try:
                 await supervisor.stop()
@@ -2119,6 +2132,61 @@ class OrderExecutionService:
                 if self._manual_sync_job_id == job_id:
                     self._manual_sync_task = None
                     self._manual_sync_job_id = None
+            if status == "succeeded" and self._should_schedule_metrics_followup(
+                updated,
+                trigger=trigger,
+            ):
+                self._schedule_metrics_followup_sync(trigger=trigger, request_id=request_id)
+
+    def _should_schedule_metrics_followup(
+        self,
+        updated: Sequence[OrderRecord],
+        *,
+        trigger: str,
+    ) -> bool:
+        if not updated:
+            return False
+        if "metrics_followup" in str(trigger or ""):
+            return False
+        for record in updated:
+            if not isinstance(record, OrderRecord):
+                continue
+            if record.status is not OrderStatus.FILLED:
+                continue
+            filled_quantity = self._safe_float(record.filled_quantity)
+            if filled_quantity is None or filled_quantity <= 0:
+                continue
+            if record.commission is None:
+                return True
+        return False
+
+    def _schedule_metrics_followup_sync(self, *, trigger: str, request_id: str | None) -> None:
+        existing = self._metrics_followup_sync_task
+        if existing is not None and not existing.done():
+            return
+        task = asyncio.create_task(
+            self._run_metrics_followup_sync(trigger=trigger, request_id=request_id),
+            name="orders_metrics_followup_sync",
+        )
+        self._metrics_followup_sync_task = task
+
+    async def _run_metrics_followup_sync(self, *, trigger: str, request_id: str | None) -> None:
+        try:
+            await asyncio.sleep(self._metrics_followup_sync_delay)
+            await self.start_manual_sync_with_broker(
+                lookback=timedelta(minutes=5),
+                match_window=timedelta(minutes=20),
+                trigger=f"{trigger}:metrics_followup",
+                request_id=request_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("orders.sync.metrics_followup_failed")
+        finally:
+            current = asyncio.current_task()
+            if self._metrics_followup_sync_task is current:
+                self._metrics_followup_sync_task = None
 
     async def sync_with_broker(
         self,
@@ -3242,19 +3310,95 @@ class OrderExecutionService:
                             )
                             record = None
                         else:
-                            LOGGER.warning(
-                                "Skipped ib_order_id reassignment after symbol mismatch to prevent cross-order fill contamination (ib_order_id=%s from=%s to=%s symbols=%s)",
-                                identifier,
-                                record.id,
-                                alternate.id,
-                                ",".join(symbol_candidates) if symbol_candidates else None,
-                                extra={
-                                    "orders.ib_order_id": identifier,
-                                    "orders.reassigned_from": record.id,
-                                    "orders.reassigned_to": alternate.id,
-                                },
+                            can_reassign = await self._can_reassign_ib_order_id(
+                                existing=record,
+                                target=alternate,
+                                identifier=identifier,
                             )
-                            record = None
+                            reuse_reason: str | None = None
+                            if not can_reassign:
+                                reuse_reason = self._reuse_reassignment_reason(
+                                    existing=record,
+                                    target=alternate,
+                                    identifier=identifier,
+                                    target_perm_id=perm_identifier,
+                                )
+                                can_reassign = reuse_reason is not None
+                            if can_reassign and record.id is not None and alternate.id is not None:
+                                if reuse_reason:
+                                    LOGGER.info(
+                                        "Allowing ib_order_id reuse after symbol mismatch (ib_order_id=%s from=%s to=%s reason=%s symbols=%s)",
+                                        identifier,
+                                        record.id,
+                                        alternate.id,
+                                        reuse_reason,
+                                        ",".join(symbol_candidates) if symbol_candidates else None,
+                                    )
+                                try:
+                                    await self._repository.update_fields(
+                                        record.id,
+                                        {"ib_order_id": None},
+                                    )
+                                except Exception:  # pragma: no cover - defensive logging
+                                    LOGGER.exception(
+                                        "Failed to release conflicting ib_order_id %s from order %s after symbol mismatch",
+                                        identifier,
+                                        record.id,
+                                        extra={
+                                            "orders.ib_order_id": identifier,
+                                            "orders.existing_order_id": record.id,
+                                            "orders.target_id": alternate.id,
+                                        },
+                                    )
+                                    record = None
+                                else:
+                                    try:
+                                        await self._repository.update_fields(
+                                            alternate.id,
+                                            {"ib_order_id": identifier},
+                                        )
+                                    except Exception:  # pragma: no cover - defensive logging
+                                        LOGGER.exception(
+                                            "Failed assigning ib_order_id %s to order %s after symbol mismatch",
+                                            identifier,
+                                            alternate.id,
+                                            extra={
+                                                "orders.ib_order_id": identifier,
+                                                "orders.reassigned_to": alternate.id,
+                                            },
+                                        )
+                                        record = None
+                                    else:
+                                        LOGGER.info(
+                                            "Reassigned recycled ib_order_id after symbol mismatch (ib_order_id=%s from=%s to=%s)",
+                                            identifier,
+                                            record.id,
+                                            alternate.id,
+                                            extra={
+                                                "orders.ib_order_id": identifier,
+                                                "orders.reassigned_from": record.id,
+                                                "orders.reassigned_to": alternate.id,
+                                            },
+                                        )
+                                        alternate = (
+                                            await self._repository.get_by_id(alternate.id)
+                                            or alternate
+                                        )
+                                        record = alternate
+                            else:
+                                LOGGER.warning(
+                                    "Skipped ib_order_id reassignment after symbol mismatch to prevent cross-order fill contamination (ib_order_id=%s from=%s to=%s symbols=%s)",
+                                    identifier,
+                                    record.id,
+                                    alternate.id,
+                                    ",".join(symbol_candidates) if symbol_candidates else None,
+                                    extra={
+                                        "orders.ib_order_id": identifier,
+                                        "orders.reassigned_from": record.id,
+                                        "orders.reassigned_to": alternate.id,
+                                    },
+                                )
+                                record = None
                     else:
                         record = None
         if (
@@ -7372,9 +7516,7 @@ class OrderExecutionService:
                 if self._ib_client_factory is None:
                     raise OrderExecutionError("IB client factory is not configured")
                 client = self._ib_client_factory()
-            setter = getattr(client, "set_trade_update_handler", None)
-            if callable(setter):
-                setter(self.handle_trade_update)
+            self._configure_ib_client_handlers(client)
             self._ib_client = client
         return self._ib_client
 
@@ -7390,13 +7532,70 @@ class OrderExecutionService:
                     client = self._ib_client_factory()
                 else:
                     return None
-            setter = getattr(client, "set_trade_update_handler", None)
-            if callable(setter):
-                setter(self.handle_trade_update)
+            self._configure_ib_client_handlers(client)
             self._ib_client = client
         except Exception as exc:
             LOGGER.warning("IB warmup failed: %s", exc)
         return None
+
+    def _configure_ib_client_handlers(self, client: Any) -> None:
+        setter = getattr(client, "set_trade_update_handler", None)
+        if callable(setter):
+            setter(self.handle_trade_update)
+        self._add_ib_connection_listener(client)
+
+    def _add_ib_connection_listener(self, client: Any) -> None:
+        if self._ib_connection_listener_client is client:
+            return
+        if self._ib_connection_listener_client is not None:
+            self._remove_ib_connection_listener(self._ib_connection_listener_client)
+        registrar = getattr(client, "add_connection_listener", None)
+        if not callable(registrar):
+            return
+        try:
+            registrar(self._handle_ib_connection_state)
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.debug("Failed to register IB connection listener for orders service", exc_info=True)
+            return
+        self._ib_connection_listener_client = client
+
+    def _remove_ib_connection_listener(self, client: Any) -> None:
+        remover = getattr(client, "remove_connection_listener", None)
+        if callable(remover):
+            with contextlib.suppress(Exception):
+                remover(self._handle_ib_connection_state)
+        if self._ib_connection_listener_client is client:
+            self._ib_connection_listener_client = None
+
+    def _handle_ib_connection_state(self, state: str, payload: Mapping[str, Any]) -> None:
+        if state != "restored":
+            return
+        reconnect_reason = str(payload.get("reconnect_reason") or "")
+        if reconnect_reason != "ib_error_1102":
+            return
+        asyncio.create_task(
+            self._sync_after_ib_connectivity_restored(payload),
+            name="orders_ib_restored_sync",
+        )
+
+    async def _sync_after_ib_connectivity_restored(self, payload: Mapping[str, Any]) -> None:
+        try:
+            job_id, started = await self.start_manual_sync_with_broker(
+                trigger="ib_connectivity_restored",
+                request_id=str(payload.get("code") or "1102"),
+            )
+        except Exception:  # pragma: no cover - defensive logging
+            LOGGER.exception("orders.sync.restore_schedule_failed")
+            return
+        LOGGER.info(
+            "orders.sync.restore_scheduled",
+            extra={
+                "event": "orders.sync.restore_scheduled",
+                "job_id": job_id,
+                "started": started,
+                "ib_error_code": payload.get("code"),
+            },
+        )
 
     async def _resubscribe_after_reconnect(self) -> None:
         """Re-issue status requests after an IB reconnect event."""
