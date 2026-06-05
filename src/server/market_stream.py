@@ -41,12 +41,14 @@ class _StreamHandle:
     timeframe: str | None
     enable_dom: bool
     enable_ticker: bool
+    enable_latest_price: bool
     enable_bars: bool
     topic_counts: Counter[str] = field(default_factory=Counter)
     topic_map: dict[str, str] = field(default_factory=dict)
     last_dom: Mapping[str, Any] | None = None
     last_depth: Mapping[str, Any] | None = None
     last_ticker: Mapping[str, Any] | None = None
+    last_latest_price: Mapping[str, Any] | None = None
     last_bar: Mapping[str, Any] | None = None
     stop_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
@@ -128,6 +130,10 @@ class MarketSubscriptionStreamManager:
                     enable_ticker=_resolve_enabled(
                         "ticker", record.ticker_stream_enabled or record.enable_ticker
                     ),
+                    enable_latest_price=_resolve_enabled(
+                        "latest_price",
+                        record.latest_price_stream_enabled or record.enable_latest_price,
+                    ),
                     enable_bars=_resolve_enabled("bars", record.bar_stream_enabled or record.enable_bars),
                     current_interval=self._default_interval,
                     min_interval=self._min_interval,
@@ -144,6 +150,10 @@ class MarketSubscriptionStreamManager:
                 handle.enable_dom = _resolve_enabled("dom", record.dom_stream_enabled or record.enable_dom)
                 handle.enable_ticker = _resolve_enabled(
                     "ticker", record.ticker_stream_enabled or record.enable_ticker
+                )
+                handle.enable_latest_price = _resolve_enabled(
+                    "latest_price",
+                    record.latest_price_stream_enabled or record.enable_latest_price,
                 )
                 handle.enable_bars = _resolve_enabled(
                     "bars", record.bar_stream_enabled or record.enable_bars
@@ -171,6 +181,12 @@ class MarketSubscriptionStreamManager:
                     pending_initial_fetch.add("ticker")
             else:
                 handle.last_ticker = None
+
+            if handle.enable_latest_price:
+                if handle.last_latest_price is None:
+                    pending_initial_fetch.add("latest_price")
+            else:
+                handle.last_latest_price = None
 
             if handle.enable_bars:
                 if handle.last_bar is None:
@@ -202,17 +218,24 @@ class MarketSubscriptionStreamManager:
                 try:
                     if feature == "dom":
                         dom_snapshot = await self._client.fetch_latest_dom(
-                            record.subscription_id
+                            record.symbol, subscription_id=record.subscription_id
                         )
                         initial_updates["dom"] = dom_snapshot.model_dump()
                     elif feature == "ticker":
                         ticker_snapshot = await self._client.fetch_latest_ticker(
-                            record.subscription_id
+                            record.symbol, subscription_id=record.subscription_id
                         )
                         initial_updates["ticker"] = ticker_snapshot.model_dump()
+                    elif feature == "latest_price":
+                        price_snapshot = await self._client.fetch_latest_price(
+                            record.symbol, subscription_id=record.subscription_id
+                        )
+                        initial_updates["latest_price"] = price_snapshot.model_dump()
                     elif feature == "bars":
                         bar_snapshot = await self._client.fetch_latest_bar(
-                            record.subscription_id
+                            record.symbol,
+                            subscription_id=record.subscription_id,
+                            timeframe=record.timeframe,
                         )
                         initial_updates["bars"] = bar_snapshot.model_dump()
                 except MarketDataServiceError as exc:
@@ -234,6 +257,9 @@ class MarketSubscriptionStreamManager:
                         ticker_entry = initial_updates.get("ticker")
                         if isinstance(ticker_entry, Mapping):
                             handle.last_ticker = dict(ticker_entry)
+                        latest_price_entry = initial_updates.get("latest_price")
+                        if isinstance(latest_price_entry, Mapping):
+                            handle.last_latest_price = dict(latest_price_entry)
                         bar_entry = initial_updates.get("bars")
                         if isinstance(bar_entry, Mapping):
                             handle.last_bar = dict(bar_entry)
@@ -328,7 +354,15 @@ class MarketSubscriptionStreamManager:
         loop = asyncio.get_running_loop()
         try:
             while not handle.stop_event.is_set():
-                topic_groups, symbol, timeframe, fetch_dom, fetch_ticker, fetch_bar = (
+                (
+                    topic_groups,
+                    symbol,
+                    timeframe,
+                    fetch_dom,
+                    fetch_ticker,
+                    fetch_latest_price,
+                    fetch_bar,
+                ) = (
                     await self._snapshot_stream_requirements(handle.subscription_id)
                 )
                 if topic_groups is None:
@@ -339,7 +373,7 @@ class MarketSubscriptionStreamManager:
                 try:
                     if fetch_dom:
                         dom_snapshot = await self._client.fetch_latest_dom(
-                            handle.subscription_id
+                            symbol, subscription_id=handle.subscription_id
                         )
                         dom_payload = dom_snapshot.model_dump()
                         dom_broadcast = dict(dom_payload)
@@ -349,14 +383,23 @@ class MarketSubscriptionStreamManager:
                             updates.append(("market.depth", dom_broadcast))
                     if fetch_ticker:
                         ticker_snapshot = await self._client.fetch_latest_ticker(
-                            handle.subscription_id
+                            symbol, subscription_id=handle.subscription_id
                         )
                         ticker_payload = ticker_snapshot.model_dump()
                         ticker_broadcast = dict(ticker_payload)
                         updates.append(("market.ticker", ticker_broadcast))
+                    if fetch_latest_price:
+                        price_snapshot = await self._client.fetch_latest_price(
+                            symbol, subscription_id=handle.subscription_id
+                        )
+                        price_payload = price_snapshot.model_dump()
+                        price_broadcast = dict(price_payload)
+                        updates.append(("market.price.latest", price_broadcast))
                     if fetch_bar:
                         bar_snapshot = await self._client.fetch_latest_bar(
-                            handle.subscription_id
+                            symbol,
+                            subscription_id=handle.subscription_id,
+                            timeframe=timeframe,
                         )
                         bar_payload = bar_snapshot.model_dump()
                         bar_broadcast = dict(bar_payload)
@@ -413,11 +456,12 @@ class MarketSubscriptionStreamManager:
         bool,
         bool,
         bool,
+        bool,
     ]:
         async with self._lock:
             handle = self._handles.get(subscription_id)
             if handle is None:
-                return (None, "", None, False, False, False)
+                return (None, "", None, False, False, False, False)
             active_topics = {
                 topic for topic, count in handle.topic_counts.items() if count > 0
             }
@@ -432,6 +476,9 @@ class MarketSubscriptionStreamManager:
                 base in topic_groups for base in ("market.dom", "market.depth")
             )
             fetch_ticker = handle.enable_ticker and "market.ticker" in topic_groups
+            fetch_latest_price = (
+                handle.enable_latest_price and "market.price.latest" in topic_groups
+            )
             fetch_bar = handle.enable_bars and "market.bar" in topic_groups
             return (
                 topic_groups,
@@ -439,6 +486,7 @@ class MarketSubscriptionStreamManager:
                 handle.timeframe,
                 fetch_dom,
                 fetch_ticker,
+                fetch_latest_price,
                 fetch_bar,
             )
 
@@ -477,6 +525,14 @@ class MarketSubscriptionStreamManager:
                     if handle.last_ticker == payload:
                         continue
                     handle.last_ticker = dict(payload)
+                    targets = topic_groups.get(event)
+                    if targets:
+                        for target in targets:
+                            broadcasts.append((target, payload))
+                elif event == "market.price.latest":
+                    if handle.last_latest_price == payload:
+                        continue
+                    handle.last_latest_price = dict(payload)
                     targets = topic_groups.get(event)
                     if targets:
                         for target in targets:
@@ -559,4 +615,3 @@ class MarketSubscriptionStreamManager:
                 key: replace(diagnostics)
                 for key, diagnostics in self._diagnostics.items()
             }
-
