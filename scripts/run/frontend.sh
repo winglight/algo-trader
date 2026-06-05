@@ -33,7 +33,7 @@ run_install() {
     echo "frontend/package.json not found under ${frontend_dir}" >&2
     exit 1
   fi
-  if [ -d "${frontend_dir}/node_modules" ]; then
+  if [ -x "${frontend_dir}/node_modules/.bin/vite" ] && [ -x "${frontend_dir}/node_modules/.bin/tsc" ]; then
     return
   fi
 
