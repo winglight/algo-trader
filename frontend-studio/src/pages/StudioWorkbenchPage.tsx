@@ -28,6 +28,7 @@ import {
   type StudioAgentSession
 } from '@services/agentsApi';
 import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
+import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import {
   activateWorkflowVersion,
   createWorkflow,
@@ -2224,7 +2225,7 @@ function StudioWorkbenchPage() {
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !hasOpenModal()) {
         setIsDesignerFullscreen(false);
       }
     };
@@ -3997,6 +3998,16 @@ function StudioWorkbenchPage() {
     setAgentDialogError(null);
   };
 
+  const agentDialogDismiss = useTopModalDismiss(agentDialogMode !== null, closeAgentDialog);
+  const workflowMetadataModalDismiss = useTopModalDismiss(isWorkflowMetadataModalOpen, closeWorkflowMetadataModal);
+  const runtimeRulesFixModalDismiss = useTopModalDismiss(Boolean(runtimeRulesFixModal), () => setRuntimeRulesFixModal(null));
+  const specEditorModalDismiss = useTopModalDismiss(specEditorKind !== null, closeSpecEditor);
+  const presetSourceModalDismiss = useTopModalDismiss(isPresetSourceModalOpen, closePresetSourceModal);
+  const workflowSourceModalDismiss = useTopModalDismiss(isWorkflowSourceModalOpen, closeWorkflowSourceModal);
+  const workflowVersionsModalDismiss = useTopModalDismiss(isWorkflowVersionsModalOpen, closeWorkflowVersionsModal);
+  const presetVersionsModalDismiss = useTopModalDismiss(isPresetVersionsModalOpen, closePresetVersionsModal);
+  const presetDeleteConfirmModalDismiss = useTopModalDismiss(Boolean(presetDeleteConfirm), closePresetDeleteConfirm);
+
   const handleRunAgent = async (mode: AgentDialogMode) => {
     const prompt = agentPrompt.trim();
     if (!prompt) {
@@ -4226,7 +4237,7 @@ function StudioWorkbenchPage() {
 
   const agentDialogModal =
     agentDialogMode === null ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closeAgentDialog}>
+      <div className={styles.modalOverlay} role="presentation" onClick={agentDialogDismiss.handleBackdropClick}>
         <div className={clsx(styles.modalCard, styles.agentModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -4354,7 +4365,7 @@ function StudioWorkbenchPage() {
 
   const workflowMetadataModal =
     !isWorkflowMetadataModalOpen || !workflowMetadataDraft ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closeWorkflowMetadataModal}>
+      <div className={styles.modalOverlay} role="presentation" onClick={workflowMetadataModalDismiss.handleBackdropClick}>
         <div className={styles.modalCard} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -4481,7 +4492,7 @@ function StudioWorkbenchPage() {
     );
 
   const runtimeRulesFixModalView = runtimeRulesFixModal ? (
-    <div className={styles.modalOverlay} role="presentation" onClick={() => setRuntimeRulesFixModal(null)}>
+    <div className={styles.modalOverlay} role="presentation" onClick={runtimeRulesFixModalDismiss.handleBackdropClick}>
       <div className={styles.modalCard} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
         <div className={styles.sectionHeader}>
           <div>
@@ -4570,7 +4581,7 @@ function StudioWorkbenchPage() {
 
   const specEditorModal =
     specEditorKind === null ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closeSpecEditor}>
+      <div className={styles.modalOverlay} role="presentation" onClick={specEditorModalDismiss.handleBackdropClick}>
         <div className={styles.modalCard} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -5409,7 +5420,7 @@ function StudioWorkbenchPage() {
 
   const presetSourceModal =
     !isPresetSourceModalOpen || !selectedPreset ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closePresetSourceModal}>
+      <div className={styles.modalOverlay} role="presentation" onClick={presetSourceModalDismiss.handleBackdropClick}>
         <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -5468,7 +5479,7 @@ function StudioWorkbenchPage() {
 
   const workflowSourceModal =
     !isWorkflowSourceModalOpen || !workflowDraft ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closeWorkflowSourceModal}>
+      <div className={styles.modalOverlay} role="presentation" onClick={workflowSourceModalDismiss.handleBackdropClick}>
         <div className={clsx(styles.modalCard, styles.workflowSourceModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -5527,7 +5538,7 @@ function StudioWorkbenchPage() {
 
   const workflowVersionsModal =
     !isWorkflowVersionsModalOpen || !selectedWorkflowId ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closeWorkflowVersionsModal}>
+      <div className={styles.modalOverlay} role="presentation" onClick={workflowVersionsModalDismiss.handleBackdropClick}>
         <div className={clsx(styles.modalCard, styles.workflowVersionsModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -5626,7 +5637,7 @@ function StudioWorkbenchPage() {
 
   const presetVersionsModal =
     !isPresetVersionsModalOpen || !selectedPresetId ? null : (
-      <div className={styles.modalOverlay} role="presentation" onClick={closePresetVersionsModal}>
+      <div className={styles.modalOverlay} role="presentation" onClick={presetVersionsModalDismiss.handleBackdropClick}>
         <div className={clsx(styles.modalCard, styles.workflowVersionsModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
           <div className={styles.sectionHeader}>
             <div>
@@ -5687,7 +5698,7 @@ function StudioWorkbenchPage() {
     );
 
   const presetDeleteConfirmModal = !presetDeleteConfirm ? null : (
-    <div className={styles.modalOverlay} role="presentation" onClick={closePresetDeleteConfirm}>
+    <div className={styles.modalOverlay} role="presentation" onClick={presetDeleteConfirmModalDismiss.handleBackdropClick}>
       <div
         className={clsx(styles.modalCard, styles.confirmModalCard)}
         role="dialog"

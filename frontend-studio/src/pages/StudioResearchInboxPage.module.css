@@ -189,15 +189,13 @@
 
 .item,
 .selectedItem {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  position: relative;
+  display: grid;
   gap: 3px;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
   background: #fff;
-  padding: 10px;
-  cursor: pointer;
+  padding: 0;
   text-align: left;
 }
 
@@ -206,10 +204,47 @@
   background: #f8fafc;
 }
 
+.itemMain {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 10px 28px 20px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+
 .item span,
 .selectedItem span {
   color: #64748b;
   font-size: 12px;
+}
+
+.item strong,
+.selectedItem strong {
+  overflow-wrap: anywhere;
+}
+
+.deleteIdeaButton {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  border: 0;
+  background: transparent;
+  color: rgb(100 116 139 / 55%);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+.deleteIdeaButton:hover {
+  color: #dc2626;
 }
 
 .loadingMore {
@@ -300,6 +335,22 @@
 .mediaLinks span {
   color: #64748b;
   font-size: 12px;
+}
+
+.videoEmbed {
+  width: min(720px, 100%);
+  aspect-ratio: 16 / 9;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #0f172a;
+  margin: 10px 0;
+}
+
+.videoEmbed iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
 }
 
 .tags span {
@@ -444,7 +495,8 @@
   padding: 18px;
 }
 
-.modal {
+.modal,
+.confirmModal {
   width: min(760px, calc(100vw - 36px));
   min-width: 0;
   max-height: min(86vh, 820px);
@@ -455,6 +507,18 @@
   background: #fff;
   padding: 16px;
   box-shadow: 0 24px 60px rgb(15 23 42 / 22%);
+}
+
+.confirmModal {
+  width: min(420px, calc(100vw - 36px));
+}
+
+.confirmModal p {
+  margin: 0;
+}
+
+.confirmModal strong {
+  overflow-wrap: anywhere;
 }
 
 .modal h3 {
@@ -491,6 +555,12 @@
 .modalActions .primary {
   border-color: #0f172a;
   background: #0f172a;
+  color: #fff;
+}
+
+.modalActions .danger {
+  border-color: #dc2626;
+  background: #dc2626;
   color: #fff;
 }
 

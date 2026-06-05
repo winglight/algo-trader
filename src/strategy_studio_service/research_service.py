@@ -6,13 +6,18 @@ import hashlib
 import html
 import re
 import asyncio
+import json
+import shutil
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 from uuid import uuid4
 
 try:
@@ -46,6 +51,7 @@ _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "reddit": ["https://www.reddit.com/r/algotrading/.rss"],
     "tradingview": ["https://www.tradingview.com/scripts/?script_type=indicators"],
 }
+_YOUTUBE_CAPTION_COMMANDS = ("you-dl", "yt-dlp")
 
 
 class StudioResearchService:
@@ -285,6 +291,8 @@ class StudioResearchService:
             source_payload_status = "collected"
             duplicate_of_source_id = None
             status = "created"
+        if status == "created" and source_type == "youtube":
+            candidate = self._enrich_youtube_candidate_with_subtitles(candidate)
         await self._repository.create_source(
             {
                 "source_id": source_id,
@@ -311,6 +319,12 @@ class StudioResearchService:
                     "collectSourceType": source_type,
                     "mediaUrls": candidate.get("media_urls") or [],
                     "contentUrl": candidate.get("url"),
+                    "videoId": candidate.get("video_id"),
+                    "duration": candidate.get("duration"),
+                    "subtitleText": candidate.get("subtitle_text"),
+                    "subtitleLanguage": candidate.get("subtitle_language"),
+                    "subtitleFormat": candidate.get("subtitle_format"),
+                    "subtitleSource": candidate.get("subtitle_source"),
                 },
             }
         )
@@ -539,12 +553,14 @@ class StudioResearchService:
         return [candidate for candidate in candidates if candidate.get("title")]
 
     def _parse_html_candidates(self, source_type: str, base_url: str, text: str, limit: int) -> list[dict[str, Any]]:
+        if source_type == "youtube":
+            return self._parse_youtube_candidates(base_url, text, limit)
         title_matches = re.findall(r"<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", text, flags=re.IGNORECASE | re.DOTALL)
         candidates: list[dict[str, Any]] = []
         seen: set[str] = set()
         for href, raw_title in title_matches:
             title = self._clean_text(raw_title)
-            full_url = urljoin(base_url, href)
+            full_url = self._normalize_candidate_url(source_type, urljoin(base_url, html.unescape(href)))
             if not self._is_candidate_link(source_type, href, title):
                 continue
             dedup_key = f"{title}|{full_url}"
@@ -564,6 +580,206 @@ class StudioResearchService:
             if len(candidates) >= limit:
                 break
         return candidates
+
+    def _parse_youtube_candidates(self, base_url: str, text: str, limit: int) -> list[dict[str, Any]]:
+        payloads = self._extract_youtube_initial_data(text)
+        candidates: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for payload in payloads:
+            for renderer in self._iter_youtube_video_renderers(payload):
+                video_id = str(renderer.get("videoId") or "").strip()
+                title = self._youtube_text(renderer.get("title"))
+                if not video_id or not title or self._is_bad_youtube_title(title):
+                    continue
+                url = f"https://www.youtube.com/watch?v={video_id}"
+                if url in seen:
+                    continue
+                seen.add(url)
+                duration = self._youtube_text(renderer.get("lengthText")) or None
+                candidates.append(
+                    {
+                        "title": title[:180],
+                        "url": url,
+                        "summary": title[:280],
+                        "published_at": None,
+                        "author": self._youtube_text(renderer.get("ownerText")) or self._youtube_text(renderer.get("shortBylineText")),
+                        "media_urls": [],
+                        "video_id": video_id,
+                        "duration": duration,
+                    }
+                )
+                if len(candidates) >= limit:
+                    return candidates
+        if candidates:
+            return candidates
+        return self._parse_youtube_anchor_candidates(base_url, text, limit)
+
+    def _parse_youtube_anchor_candidates(self, base_url: str, text: str, limit: int) -> list[dict[str, Any]]:
+        matches = re.findall(r"<a[^>]+href=[\"']([^\"']*?/watch\?[^\"']*?v=[^\"'&]+[^\"']*)[\"'][^>]*>(.*?)</a>", text, flags=re.IGNORECASE | re.DOTALL)
+        candidates: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for href, raw_title in matches:
+            title = self._clean_youtube_title(raw_title)
+            url = self._normalize_candidate_url("youtube", urljoin(base_url, html.unescape(href)))
+            video_id = self._youtube_video_id(url)
+            if not video_id or not title or self._is_bad_youtube_title(title) or url in seen:
+                continue
+            seen.add(url)
+            candidates.append(
+                {
+                    "title": title[:180],
+                    "url": url,
+                    "summary": title[:280],
+                    "published_at": None,
+                    "author": None,
+                    "media_urls": [],
+                    "video_id": video_id,
+                    "duration": None,
+                }
+            )
+            if len(candidates) >= limit:
+                break
+        return candidates
+
+    @staticmethod
+    def _extract_youtube_initial_data(text: str) -> list[Any]:
+        payloads: list[Any] = []
+        for pattern in (r"ytInitialData\s*=\s*({.+?});</script>", r"window\[[\"']ytInitialData[\"']\]\s*=\s*({.+?});"):
+            for match in re.finditer(pattern, text, flags=re.DOTALL):
+                try:
+                    payloads.append(json.loads(match.group(1)))
+                except json.JSONDecodeError:
+                    continue
+        return payloads
+
+    def _iter_youtube_video_renderers(self, value: Any) -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        stack = [value]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, dict):
+                for key in ("videoRenderer", "compactVideoRenderer", "gridVideoRenderer", "reelItemRenderer"):
+                    renderer = current.get(key)
+                    if isinstance(renderer, dict):
+                        found.append(renderer)
+                stack.extend(current.values())
+            elif isinstance(current, list):
+                stack.extend(current)
+        return found
+
+    @staticmethod
+    def _youtube_text(value: Any) -> str | None:
+        if isinstance(value, str):
+            return value.strip() or None
+        if not isinstance(value, dict):
+            return None
+        if isinstance(value.get("simpleText"), str):
+            return value["simpleText"].strip() or None
+        runs = value.get("runs")
+        if isinstance(runs, list):
+            text = "".join(str(item.get("text") or "") for item in runs if isinstance(item, dict)).strip()
+            return text or None
+        return None
+
+    def _clean_youtube_title(self, raw_title: str) -> str:
+        title = self._clean_text(raw_title)
+        title = re.sub(r"^\d{1,2}:\d{2}(?::\d{2})?\s+", "", title)
+        title = re.sub(r"\s+\d{1,2}:\d{2}(?::\d{2})?$", "", title)
+        return title.strip()
+
+    @staticmethod
+    def _is_bad_youtube_title(title: str) -> bool:
+        cleaned = title.strip().lower()
+        return cleaned in {"now playing", "play all", "mix"} or cleaned.endswith(" now playing")
+
+    @staticmethod
+    def _youtube_video_id(url: str) -> str | None:
+        parsed = urlparse(url)
+        if parsed.netloc.endswith("youtu.be"):
+            return parsed.path.strip("/") or None
+        values = parse_qs(parsed.query).get("v") or []
+        return values[0] if values else None
+
+    def _normalize_candidate_url(self, source_type: str, url: str) -> str:
+        if source_type != "youtube":
+            return url
+        video_id = self._youtube_video_id(url)
+        return f"https://www.youtube.com/watch?v={video_id}" if video_id else url
+
+    def _enrich_youtube_candidate_with_subtitles(self, candidate: dict[str, Any]) -> dict[str, Any]:
+        url = str(candidate.get("url") or "").strip()
+        if not url:
+            return candidate
+        command = next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
+        if not command:
+            candidate["subtitle_source"] = "missing_command"
+            return candidate
+        try:
+            subtitle = self._download_youtube_subtitle(command, url)
+        except Exception as exc:
+            candidate["subtitle_source"] = f"failed: {exc}"
+            return candidate
+        if subtitle:
+            candidate["subtitle_text"] = subtitle["text"]
+            candidate["subtitle_language"] = subtitle["language"]
+            candidate["subtitle_format"] = subtitle["format"]
+            candidate["subtitle_source"] = command
+            if subtitle["text"]:
+                candidate["summary"] = f"{candidate.get('summary') or candidate.get('title')}\n\nTranscript:\n{subtitle['text'][:6000]}"
+        return candidate
+
+    def _download_youtube_subtitle(self, command: str, url: str) -> dict[str, str] | None:
+        with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:
+            output = str(Path(tmp_dir) / "subtitle")
+            args = [
+                command,
+                "--skip-download",
+                "--write-subs",
+                "--sub-langs",
+                "all,-live_chat",
+                "--sub-format",
+                "vtt/srt/best",
+                "--output",
+                output,
+                url,
+            ]
+            result = subprocess.run(args, capture_output=True, text=True, timeout=90, check=False)
+            if result.returncode != 0:
+                raise RuntimeError((result.stderr or result.stdout or "subtitle download failed").strip()[-500:])
+            files = sorted(Path(tmp_dir).glob("subtitle.*"))
+            subtitle_file = next((item for item in files if item.suffix.lower() in {".vtt", ".srt"}), None)
+            if subtitle_file is None:
+                return None
+            return {
+                "text": self._clean_subtitle_text(subtitle_file.read_text(encoding="utf-8", errors="replace")),
+                "language": self._subtitle_language_from_path(subtitle_file),
+                "format": subtitle_file.suffix.lstrip(".").lower(),
+            }
+
+    @staticmethod
+    def _subtitle_language_from_path(path: Path) -> str:
+        parts = path.name.split(".")
+        return parts[-2] if len(parts) >= 3 else "unknown"
+
+    @staticmethod
+    def _clean_subtitle_text(text: str) -> str:
+        lines: list[str] = []
+        for raw_line in text.splitlines():
+            line = raw_line.strip()
+            if not line or line.upper() == "WEBVTT" or "-->" in line or line.isdigit():
+                continue
+            line = re.sub(r"<[^>]+>", "", line)
+            line = re.sub(r"\{[^}]+\}", "", line)
+            line = html.unescape(line).strip()
+            if line:
+                lines.append(line)
+        deduped: list[str] = []
+        previous = ""
+        for line in lines:
+            if line != previous:
+                deduped.append(line)
+            previous = line
+        return "\n".join(deduped)[:20000]
 
     @staticmethod
     def _is_candidate_link(source_type: str, href: str, title: str) -> bool:

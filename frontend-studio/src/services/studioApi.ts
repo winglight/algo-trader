@@ -767,6 +767,9 @@ async function requestJson<T>(path: string, init: StudioRequestInit = {}): Promi
       const text = await response.text();
       throw new StudioApiError(parseErrorText(text), response.status);
     }
+    if (response.status === 204) {
+      return undefined as T;
+    }
     const value = (await response.json()) as T;
     if (cacheKey && cacheTtlMs && cacheTtlMs > 0) {
       cachedGetResponses.set(cacheKey, { expiresAt: Date.now() + cacheTtlMs, value });
@@ -1413,6 +1416,13 @@ export function createManualResearchSource(payload: {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+export function deleteResearchSource(sourceId: string) {
+  return requestJson<{ ok: boolean }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}`,
+    { method: 'DELETE' }
+  );
 }
 
 export function createResearchCollectRun(payload: {

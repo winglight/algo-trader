@@ -2,6 +2,18 @@ FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
 
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ARG PIP_TRUSTED_HOST=mirrors.aliyun.com
+ARG PIP_DEFAULT_TIMEOUT=180
+
+RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
+        -i "${PIP_INDEX_URL}" --trusted-host "${PIP_TRUSTED_HOST}" \
+        "playwright>=1.44.0,<2.0" && \
+    python -m playwright install --with-deps chromium
+RUN pip install --no-cache-dir --timeout "${PIP_DEFAULT_TIMEOUT}" --retries 5 \
+        -i "${PIP_INDEX_URL}" --trusted-host "${PIP_TRUSTED_HOST}" \
+        "yt-dlp>=2024.7.1"
+
 COPY src/__init__.py ./src/__init__.py
 COPY src/config.py ./src/config.py
 COPY src/strategy_studio_service ./src/strategy_studio_service
@@ -14,9 +26,6 @@ COPY config/*.env.example ./config/
 
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
-
-RUN pip install --no-cache-dir "playwright>=1.44.0,<2.0" && \
-    python -m playwright install --with-deps chromium
 
 COPY docker/start_strategy_studio_service.sh ./docker/start_strategy_studio_service.sh
 RUN chmod +x ./docker/start_strategy_studio_service.sh

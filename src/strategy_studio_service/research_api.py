@@ -119,12 +119,13 @@ async def get_research_source(source_id: str, request: Request) -> StudioResearc
     return StudioResearchSourceResponse(source=source)
 
 
-@router.delete("/strategy-studio/research/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_research_source(source_id: str, request: Request) -> None:
+@router.delete("/strategy-studio/research/sources/{source_id}")
+async def delete_research_source(source_id: str, request: Request) -> dict[str, bool]:
     try:
         await _service(request).delete_source(source_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    return {"ok": True}
 
 
 @router.post(

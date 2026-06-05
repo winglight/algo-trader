@@ -33,6 +33,7 @@ import {
   formatBrowserLocalDateTime,
   parseUtcTimestamp
 } from '../utils/time';
+import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioBacktestsPage.module.css';
 
 type SortField =
@@ -1249,6 +1250,7 @@ export default function StudioBacktestsPage({
   const [tradePage, setTradePage] = useState(1);
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const createBacktestModalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
   const [form, setForm] = useState<BacktestFormState>({
     workflowId: initialWorkflowId ?? searchParams.get('workflowId') ?? '',
     symbols: 'MNQ',
@@ -2232,8 +2234,8 @@ export default function StudioBacktestsPage({
         )}
       </main>
       {modalOpen ? (
-        <div className={styles.modalBackdrop}>
-          <div className={styles.modal}>
+        <div className={styles.modalBackdrop} onClick={createBacktestModalDismiss.handleBackdropClick}>
+          <div className={styles.modal} onClick={(event) => event.stopPropagation()}>
             <div className={styles.cardHeader}>
               <div>
                 <div className={styles.cardTitle}>Create Backtest</div>

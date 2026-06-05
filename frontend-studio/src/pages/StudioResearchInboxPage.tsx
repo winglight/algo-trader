@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyResearchSourceAction,
   createResearchCollectRun,
+  deleteResearchSource,
   createManualResearchSource,
   evaluateResearchSource,
   fetchResearchCollectRuns,
@@ -16,6 +17,7 @@ import {
 import { useAppDispatch } from '@store/hooks';
 import { setActiveView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
+import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioResearchInboxPage.module.css';
 
 const defaultSettings: StudioResearchSettings = {
@@ -54,6 +56,27 @@ const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key:
 const jsonText = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
 const researchSourceOptions = ['github', 'youtube', 'reddit', 'tradingview'];
 const researchPageSize = 10;
+const formatDateTime = (value: string | null | undefined): string => {
+  if (!value) {
+    return 'n/a';
+  }
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+};
+const youtubeEmbedUrl = (url: string | null | undefined): string | null => {
+  if (!url) {
+    return null;
+  }
+  try {
+    const parsed = new URL(url);
+    const videoId = parsed.hostname.endsWith('youtu.be')
+      ? parsed.pathname.replace('/', '')
+      : parsed.searchParams.get('v');
+    return videoId ? `https://www.youtube.com/embed/${videoId}` : null;
+  } catch {
+    return null;
+  }
+};
 
 function StudioResearchInboxPage() {
   const dispatch = useAppDispatch();
@@ -72,10 +95,18 @@ function StudioResearchInboxPage() {
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<StudioResearchSource | null>(null);
+  const [deletingSourceId, setDeletingSourceId] = useState<string | null>(null);
   const [collectModalOpen, setCollectModalOpen] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
   const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
+  const manualModalDismiss = useTopModalDismiss(manualModalOpen, () => setManualModalOpen(false));
+  const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
+  const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
+  const presetModalDismiss = useTopModalDismiss(presetModalOpen, () => setPresetModalOpen(false));
+  const deleteConfirmModalDismiss = useTopModalDismiss(Boolean(deleteTarget), () => setDeleteTarget(null));
+  const collectModalDismiss = useTopModalDismiss(collectModalOpen, () => setCollectModalOpen(false));
   const [draft, setDraft] = useState({
     title: '',
     description: '',
@@ -104,6 +135,10 @@ function StudioResearchInboxPage() {
     const raw = selected?.source?.mediaUrls;
     return Array.isArray(raw) ? raw.map((item) => String(item)).filter(Boolean) : [];
   }, [selected]);
+  const selectedYoutubeEmbedUrl = useMemo(
+    () => selected?.sourceType === 'youtube' ? youtubeEmbedUrl(selected.url) : null,
+    [selected]
+  );
 
   const loadSources = useCallback(async (page: number, append = false) => {
     if (append) {
@@ -263,6 +298,25 @@ function StudioResearchInboxPage() {
     await refresh();
   };
 
+  const confirmDeleteSource = async () => {
+    if (!deleteTarget) {
+      return;
+    }
+    const targetId = deleteTarget.sourceId;
+    setError(null);
+    setDeletingSourceId(targetId);
+    try {
+      await deleteResearchSource(targetId);
+      setDeleteTarget(null);
+      setFeedback('Idea deleted.');
+      await refresh();
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to delete idea.');
+    } finally {
+      setDeletingSourceId(null);
+    }
+  };
+
   const handleListScroll = () => {
     const element = listScrollRef.current;
     if (!element || loading || loadingMore || sources.length >= sourcesTotal) {
@@ -386,7 +440,7 @@ function StudioResearchInboxPage() {
               </label>
               <label className={styles.checkField}>
                 <input type="checkbox" checked={settings.manualEntryAutoEvaluate} onChange={(event) => setSettings({ ...settings, manualEntryAutoEvaluate: event.target.checked })} />
-                <span>Manual auto evaluate</span>
+                <span>Auto-evaluate manual ideas</span>
               </label>
               <label className={styles.checkField}>
                 <input type="checkbox" checked={settings.llm.enabled} onChange={(event) => setSettings({ ...settings, llm: { ...settings.llm, enabled: event.target.checked } })} />
@@ -482,11 +536,25 @@ function StudioResearchInboxPage() {
             </div>
             <div className={styles.ideaScroll} ref={listScrollRef} onScroll={handleListScroll}>
               {sources.map((source) => (
-                <button key={source.sourceId} type="button" className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item} onClick={() => setSelectedId(source.sourceId)}>
-                  <strong>{source.title}</strong>
-                  <span>{source.sourceType} · {source.processingStatus}</span>
-                  <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
-                </button>
+                <div key={source.sourceId} className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item}>
+                  <button type="button" className={styles.itemMain} onClick={() => setSelectedId(source.sourceId)}>
+                    <strong>{source.title}</strong>
+                    <span>{source.sourceType} · {source.processingStatus}</span>
+                    <span>Imported {formatDateTime(source.collectedAt)}</span>
+                    <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.deleteIdeaButton}
+                    aria-label={`Delete ${source.title}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setDeleteTarget(source);
+                    }}
+                  >
+                    x
+                  </button>
+                </div>
               ))}
               {loadingMore ? <div className={styles.loadingMore}>Loading more...</div> : null}
               {!loading && !sources.length ? <div className={styles.empty}>No strategy ideas yet.</div> : null}
@@ -513,6 +581,16 @@ function StudioResearchInboxPage() {
                     <a href={selected.url} target="_blank" rel="noreferrer">Open source</a>
                   </p>
                 ) : null}
+                {selectedYoutubeEmbedUrl ? (
+                  <div className={styles.videoEmbed}>
+                    <iframe
+                      src={selectedYoutubeEmbedUrl}
+                      title={selected.title}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                      allowFullScreen
+                    />
+                  </div>
+                ) : null}
                 {selectedMediaUrls.length ? (
                   <div className={styles.mediaLinks}>
                     <span>Media</span>
@@ -526,6 +604,8 @@ function StudioResearchInboxPage() {
                   <strong>{selected.sourceId}</strong>
                   <span>Status</span>
                   <strong>{selected.processingStatus}</strong>
+                  <span>Imported</span>
+                  <strong>{formatDateTime(selected.collectedAt)}</strong>
                   <span>Action</span>
                   <strong>{String(selected.latestAction?.actionType || 'none')}</strong>
                   <span>Recommended</span>
@@ -563,7 +643,7 @@ function StudioResearchInboxPage() {
         </div>
       )}
       {manualModalOpen ? (
-        <div className={styles.modalBackdrop} role="presentation">
+        <div className={styles.modalBackdrop} role="presentation" onClick={manualModalDismiss.handleBackdropClick}>
           <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void submitManualIdea(); }}>
             <div className={styles.modalHeader}>
               <h3>New Manual Idea</h3>
@@ -585,7 +665,7 @@ function StudioResearchInboxPage() {
         </div>
       ) : null}
       {selected && noteModalOpen ? (
-        <div className={styles.modalBackdrop} role="presentation">
+        <div className={styles.modalBackdrop} role="presentation" onClick={noteModalDismiss.handleBackdropClick}>
           <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void addNote(selected.sourceId); }}>
             <div className={styles.modalHeader}>
               <h3>Add Note</h3>
@@ -600,7 +680,7 @@ function StudioResearchInboxPage() {
         </div>
       ) : null}
       {selected && duplicateModalOpen ? (
-        <div className={styles.modalBackdrop} role="presentation">
+        <div className={styles.modalBackdrop} role="presentation" onClick={duplicateModalDismiss.handleBackdropClick}>
           <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void markDuplicate(selected.sourceId); }}>
             <div className={styles.modalHeader}>
               <h3>Mark Duplicate</h3>
@@ -615,7 +695,7 @@ function StudioResearchInboxPage() {
         </div>
       ) : null}
       {selected && presetModalOpen ? (
-        <div className={styles.modalBackdrop} role="presentation">
+        <div className={styles.modalBackdrop} role="presentation" onClick={presetModalDismiss.handleBackdropClick}>
           <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void generatePreset(selected); }}>
             <div className={styles.modalHeader}>
               <h3>Generate Preset</h3>
@@ -630,8 +710,28 @@ function StudioResearchInboxPage() {
           </form>
         </div>
       ) : null}
+      {deleteTarget ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={deleteConfirmModalDismiss.handleBackdropClick}>
+          <form className={styles.confirmModal} onSubmit={(event) => { event.preventDefault(); void confirmDeleteSource(); }}>
+            <div className={styles.modalHeader}>
+              <h3>Delete Idea</h3>
+              <button type="button" aria-label="Close" onClick={() => setDeleteTarget(null)}>×</button>
+            </div>
+            <p>Delete this idea?</p>
+            <strong>{deleteTarget.title}</strong>
+            <div className={styles.modalActions}>
+              <button type="submit" className={styles.danger} autoFocus disabled={deletingSourceId === deleteTarget.sourceId}>
+                {deletingSourceId === deleteTarget.sourceId ? 'Deleting...' : 'Delete'}
+              </button>
+              <button type="button" onClick={() => setDeleteTarget(null)} disabled={deletingSourceId === deleteTarget.sourceId}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
       {collectModalOpen ? (
-        <div className={styles.modalBackdrop} role="presentation">
+        <div className={styles.modalBackdrop} role="presentation" onClick={collectModalDismiss.handleBackdropClick}>
           <div className={styles.modal}>
             <div className={styles.modalHeader}>
               <h3>Collect Progress</h3>
