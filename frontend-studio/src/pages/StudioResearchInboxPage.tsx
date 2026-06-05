@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyResearchSourceAction,
   createResearchCollectRun,
@@ -53,10 +53,14 @@ const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key:
 
 const jsonText = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
 const researchSourceOptions = ['github', 'youtube', 'reddit', 'tradingview'];
+const researchPageSize = 10;
 
 function StudioResearchInboxPage() {
   const dispatch = useAppDispatch();
   const [sources, setSources] = useState<StudioResearchSource[]>([]);
+  const [sourcesPage, setSourcesPage] = useState(1);
+  const [sourcesTotal, setSourcesTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [settings, setSettings] = useState<StudioResearchSettings>(defaultSettings);
   const [mode, setMode] = useState<'inbox' | 'settings'>('inbox');
@@ -65,6 +69,9 @@ function StudioResearchInboxPage() {
   const [loading, setLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
   const [collectModalOpen, setCollectModalOpen] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
@@ -87,39 +94,71 @@ function StudioResearchInboxPage() {
   const [noteText, setNoteText] = useState('');
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   const selected = useMemo(
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
     [selectedId, sources]
   );
+  const selectedMediaUrls = useMemo(() => {
+    const raw = selected?.source?.mediaUrls;
+    return Array.isArray(raw) ? raw.map((item) => String(item)).filter(Boolean) : [];
+  }, [selected]);
+
+  const loadSources = useCallback(async (page: number, append = false) => {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setLoading(true);
+    }
+    setError(null);
+    try {
+      const sourcePayload = await fetchResearchSources({
+        status: filters.status || undefined,
+        sourceType: filters.sourceType || undefined,
+        query: filters.query || undefined,
+        page,
+        pageSize: researchPageSize
+      });
+      setSources((current) => append ? [...current, ...sourcePayload.items] : sourcePayload.items);
+      setSourcesPage(sourcePayload.page);
+      setSourcesTotal(sourcePayload.total);
+      setSelectedId((current) => {
+        if (append) {
+          return current;
+        }
+        return current && sourcePayload.items.some((item) => item.sourceId === current)
+          ? current
+          : sourcePayload.items[0]?.sourceId ?? null;
+      });
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to load research ideas.');
+    } finally {
+      if (append) {
+        setLoadingMore(false);
+      } else {
+        setLoading(false);
+      }
+    }
+  }, [filters.query, filters.sourceType, filters.status]);
 
   const refresh = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [sourcePayload, settingsPayload, collectRunsPayload] = await Promise.all([
-        fetchResearchSources({
-          status: filters.status || undefined,
-          sourceType: filters.sourceType || undefined,
-          query: filters.query || undefined
-        }),
+      const [settingsPayload, collectRunsPayload] = await Promise.all([
         fetchResearchSettings(),
         fetchResearchCollectRuns({ pageSize: 5 })
       ]);
-      setSources(sourcePayload.items);
       setSettings(settingsPayload.settings);
       setCollectRuns(collectRunsPayload.items);
-      setSelectedId((current) =>
-        current && sourcePayload.items.some((item) => item.sourceId === current)
-          ? current
-          : sourcePayload.items[0]?.sourceId ?? null
-      );
+      await loadSources(1, false);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to load research inbox.');
     } finally {
       setLoading(false);
     }
-  }, [filters.query, filters.sourceType, filters.status]);
+  }, [loadSources]);
 
   useEffect(() => {
     void refresh();
@@ -217,11 +256,22 @@ function StudioResearchInboxPage() {
     await refresh();
   };
 
-  const applyAction = async (sourceId: string, actionType: 'reject' | 'watch' | 'review') => {
+  const applyAction = async (sourceId: string, actionType: 'reject' | 'watch' | 'unwatch' | 'review') => {
     setError(null);
     await applyResearchSourceAction(sourceId, { actionType });
     setFeedback(`Marked ${actionType}.`);
     await refresh();
+  };
+
+  const handleListScroll = () => {
+    const element = listScrollRef.current;
+    if (!element || loading || loadingMore || sources.length >= sourcesTotal) {
+      return;
+    }
+    const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
+    if (remaining < 80) {
+      void loadSources(sourcesPage + 1, true);
+    }
   };
 
   const addNote = async (sourceId: string) => {
@@ -232,6 +282,7 @@ function StudioResearchInboxPage() {
     setError(null);
     await applyResearchSourceAction(sourceId, { actionType: 'add_note', note: noteText.trim() });
     setNoteText('');
+    setNoteModalOpen(false);
     setFeedback('Note saved.');
     await refresh();
   };
@@ -247,6 +298,7 @@ function StudioResearchInboxPage() {
       duplicateOfSourceId: duplicateOfSourceId.trim()
     });
     setDuplicateOfSourceId('');
+    setDuplicateModalOpen(false);
     setFeedback('Duplicate link saved.');
     await refresh();
   };
@@ -262,6 +314,7 @@ function StudioResearchInboxPage() {
         conflictPolicy: 'version'
       });
       setPresetDraft({ presetId: '', name: '' });
+      setPresetModalOpen(false);
       setFeedback(`Preset generated: ${result.preset.presetId}`);
       await refresh();
       dispatch(setActiveView('workspace'));
@@ -393,7 +446,7 @@ function StudioResearchInboxPage() {
         <div className={styles.layout}>
           <div className={styles.list}>
             <div className={styles.listHeader}>
-              <h3>Ideas {loading ? '...' : `(${sources.length})`}</h3>
+              <h3>Ideas {loading ? '...' : `(${sources.length}/${sourcesTotal})`}</h3>
               <div className={styles.iconActions}>
                 <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
                 <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
@@ -413,6 +466,9 @@ function StudioResearchInboxPage() {
                 <option value="llm_disabled">LLM disabled</option>
                 <option value="llm_not_configured">LLM not configured</option>
                 <option value="llm_request_failed">LLM failed</option>
+                <option value="user_watch">User watch</option>
+                <option value="user_review">User review</option>
+                <option value="user_reject">User reject</option>
               </select>
               <select value={filters.sourceType} onChange={(event) => setFilters({ ...filters, sourceType: event.target.value })}>
                 <option value="">All sources</option>
@@ -424,13 +480,17 @@ function StudioResearchInboxPage() {
               </select>
               <button type="button" onClick={() => void refresh()}>Apply</button>
             </div>
-            {sources.map((source) => (
-              <button key={source.sourceId} type="button" className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item} onClick={() => setSelectedId(source.sourceId)}>
-                <strong>{source.title}</strong>
-                <span>{source.sourceType} · {source.processingStatus}</span>
-                <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
-              </button>
-            ))}
+            <div className={styles.ideaScroll} ref={listScrollRef} onScroll={handleListScroll}>
+              {sources.map((source) => (
+                <button key={source.sourceId} type="button" className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item} onClick={() => setSelectedId(source.sourceId)}>
+                  <strong>{source.title}</strong>
+                  <span>{source.sourceType} · {source.processingStatus}</span>
+                  <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
+                </button>
+              ))}
+              {loadingMore ? <div className={styles.loadingMore}>Loading more...</div> : null}
+              {!loading && !sources.length ? <div className={styles.empty}>No strategy ideas yet.</div> : null}
+            </div>
             {collectRuns.length ? (
               <div className={styles.runHistory}>
                 <h4>Collect Runs</h4>
@@ -448,6 +508,19 @@ function StudioResearchInboxPage() {
               <>
                 <h3>{selected.title}</h3>
                 <p>{String(selected.source.description || '')}</p>
+                {selected.url ? (
+                  <p className={styles.sourceLink}>
+                    <a href={selected.url} target="_blank" rel="noreferrer">Open source</a>
+                  </p>
+                ) : null}
+                {selectedMediaUrls.length ? (
+                  <div className={styles.mediaLinks}>
+                    <span>Media</span>
+                    {selectedMediaUrls.map((url) => (
+                      <a key={url} href={url} target="_blank" rel="noreferrer">{url}</a>
+                    ))}
+                  </div>
+                ) : null}
                 <div className={styles.metaGrid}>
                   <span>Source ID</span>
                   <strong>{selected.sourceId}</strong>
@@ -470,23 +543,16 @@ function StudioResearchInboxPage() {
                 </div>
                 <div className={styles.actions}>
                   <button type="button" onClick={() => void runEvaluation(selected.sourceId)}>Evaluate</button>
-                  <button type="button" onClick={() => void applyAction(selected.sourceId, 'watch')}>Watch</button>
-                  <button type="button" onClick={() => void applyAction(selected.sourceId, 'review')}>Review</button>
+                  {selected.processingStatus === 'user_watch' ? (
+                    <button type="button" onClick={() => void applyAction(selected.sourceId, 'unwatch')}>Unwatch</button>
+                  ) : (
+                    <button type="button" onClick={() => void applyAction(selected.sourceId, 'watch')}>Watch</button>
+                  )}
+                  <button type="button" title="Mark for manual review" onClick={() => void applyAction(selected.sourceId, 'review')}>Mark Review</button>
                   <button type="button" onClick={() => void applyAction(selected.sourceId, 'reject')}>Reject</button>
-                </div>
-                <div className={styles.inlineForm}>
-                  <textarea placeholder="Add note" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
-                  <button type="button" onClick={() => void addNote(selected.sourceId)}>Add Note</button>
-                </div>
-                <div className={styles.inlineForm}>
-                  <input placeholder="Duplicate of source id" value={duplicateOfSourceId} onChange={(event) => setDuplicateOfSourceId(event.target.value)} />
-                  <button type="button" onClick={() => void markDuplicate(selected.sourceId)}>Mark Duplicate</button>
-                </div>
-                <div className={styles.generateBox}>
-                  <h4>Generate Preset</h4>
-                  <input placeholder="Preset id optional" value={presetDraft.presetId} onChange={(event) => setPresetDraft({ ...presetDraft, presetId: event.target.value })} />
-                  <input placeholder="Preset name" value={presetDraft.name} onChange={(event) => setPresetDraft({ ...presetDraft, name: event.target.value })} />
-                  <button type="button" className={styles.primary} onClick={() => void generatePreset(selected)}>Generate Preset</button>
+                  <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
+                  <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
+                  <button type="button" onClick={() => setPresetModalOpen(true)}>Generate Preset</button>
                 </div>
                 <pre>{jsonText({ evaluation: selected.latestEvaluation, action: selected.latestAction, source: selected.source })}</pre>
               </>
@@ -514,6 +580,52 @@ function StudioResearchInboxPage() {
             <div className={styles.modalActions}>
               <button type="button" onClick={() => setManualModalOpen(false)}>Cancel</button>
               <button type="submit" className={styles.primary}>Save idea</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+      {selected && noteModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation">
+          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void addNote(selected.sourceId); }}>
+            <div className={styles.modalHeader}>
+              <h3>Add Note</h3>
+              <button type="button" aria-label="Close" onClick={() => setNoteModalOpen(false)}>×</button>
+            </div>
+            <textarea placeholder="Add note" value={noteText} onChange={(event) => setNoteText(event.target.value)} />
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setNoteModalOpen(false)}>Cancel</button>
+              <button type="submit" className={styles.primary}>Save note</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+      {selected && duplicateModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation">
+          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void markDuplicate(selected.sourceId); }}>
+            <div className={styles.modalHeader}>
+              <h3>Mark Duplicate</h3>
+              <button type="button" aria-label="Close" onClick={() => setDuplicateModalOpen(false)}>×</button>
+            </div>
+            <input placeholder="Duplicate of source id" value={duplicateOfSourceId} onChange={(event) => setDuplicateOfSourceId(event.target.value)} />
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setDuplicateModalOpen(false)}>Cancel</button>
+              <button type="submit" className={styles.primary}>Mark duplicate</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+      {selected && presetModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation">
+          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void generatePreset(selected); }}>
+            <div className={styles.modalHeader}>
+              <h3>Generate Preset</h3>
+              <button type="button" aria-label="Close" onClick={() => setPresetModalOpen(false)}>×</button>
+            </div>
+            <input placeholder="Preset id optional" value={presetDraft.presetId} onChange={(event) => setPresetDraft({ ...presetDraft, presetId: event.target.value })} />
+            <input placeholder="Preset name" value={presetDraft.name} onChange={(event) => setPresetDraft({ ...presetDraft, name: event.target.value })} />
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setPresetModalOpen(false)}>Cancel</button>
+              <button type="submit" className={styles.primary}>Generate Preset</button>
             </div>
           </form>
         </div>

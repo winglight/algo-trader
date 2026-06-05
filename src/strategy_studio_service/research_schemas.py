@@ -160,7 +160,7 @@ class StudioResearchSourceResponse(BaseModel):
 class StudioResearchActionRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    action_type: Literal["reject", "watch", "review", "mark_duplicate", "link_strategy", "add_note"] = Field(alias="actionType")
+    action_type: Literal["reject", "watch", "unwatch", "review", "mark_duplicate", "link_strategy", "add_note"] = Field(alias="actionType")
     note: str | None = None
     duplicate_of_source_id: str | None = Field(default=None, alias="duplicateOfSourceId")
     linked_strategy_id: str | None = Field(default=None, alias="linkedStrategyId")

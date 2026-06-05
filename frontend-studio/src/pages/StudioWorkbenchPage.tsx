@@ -4789,36 +4789,6 @@ function StudioWorkbenchPage() {
                     placeholder="Runtime timeframe"
                   />
                 </FieldInfoWrap>
-                <FieldInfoWrap label="Hard stop value" detail={getSpecFieldDetail('ee.hardStop')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points')?.params).value ?? asRecord(findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.atr_multiple')?.params).value ?? '')}
-                    onChange={(event) => {
-                      const ruleId = findRuntimeRule(specEditorDraft, 'risk', 'hard_stop.fixed_points') ? 'hard_stop.fixed_points' : 'hard_stop.atr_multiple';
-                      setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'risk', ruleId, { value: Number(event.target.value || 0) }));
-                    }}
-                    placeholder="Hard stop value"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Take profit RR" detail={getSpecFieldDetail('ee.takeProfitRR')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'take_profit.rr')?.params).rr ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'take_profit.rr', { rr: Number(event.target.value || 0) }))}
-                    placeholder="Take profit RR"
-                  />
-                </FieldInfoWrap>
-                <FieldInfoWrap label="Break-even trigger RR" detail={getSpecFieldDetail('ee.breakEvenRR')}>
-                  <input
-                    className={styles.formInput}
-                    type="number"
-                    value={String(asRecord(findRuntimeRule(specEditorDraft, 'profit', 'break_even.after_rr')?.params).activateAtRR ?? '')}
-                    onChange={(event) => setSpecEditorDraft((current) => updateRuntimeRuleParams(current, 'profit', 'break_even.after_rr', { activateAtRR: Number(event.target.value || 0) }))}
-                    placeholder="Break-even trigger RR"
-                  />
-                </FieldInfoWrap>
               </div>
               <div className={styles.summaryCardGrid}>
                 {(['risk', 'profit', 'state'] as const).map((layer) => (

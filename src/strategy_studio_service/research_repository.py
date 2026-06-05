@@ -245,6 +245,22 @@ class StudioResearchRepository(BaseRepository):
         )
         return self._hydrate_source(row) if row else None
 
+    async def find_source_by_url(self, url: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT * FROM {_SOURCE_TABLE} WHERE url = ? ORDER BY collected_at DESC, id DESC LIMIT 1",
+            (url,),
+        )
+        return self._hydrate_source(row) if row else None
+
+    async def delete_source(self, source_id: str) -> bool:
+        existing = await self.get_source(source_id)
+        if existing is None:
+            return False
+        await self.execute(f"DELETE FROM {_ACTION_TABLE} WHERE source_id = ?", (source_id,))
+        await self.execute(f"DELETE FROM {_EVALUATION_TABLE} WHERE source_id = ?", (source_id,))
+        await self.execute(f"DELETE FROM {_SOURCE_TABLE} WHERE source_id = ?", (source_id,))
+        return True
+
     async def list_sources(
         self,
         *,
@@ -372,6 +388,8 @@ class StudioResearchRepository(BaseRepository):
         if action_type == "mark_duplicate":
             duplicate_of = metadata.get("duplicateOfSourceId") or metadata.get("duplicate_of_source_id")
             await self.mark_duplicate(source_id, str(duplicate_of or ""))
+        elif action_type == "unwatch":
+            await self.update_source_status(source_id, "collected")
         elif action_type in {"reject", "watch", "review"}:
             await self.update_source_status(source_id, f"user_{action_type}")
         return await self.latest_action(source_id) or {}

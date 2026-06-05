@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from uuid import uuid4
 
 try:
@@ -249,17 +249,27 @@ class StudioResearchService:
             raise KeyError(source_id)
         return await self._source_summary(source)
 
+    async def delete_source(self, source_id: str) -> None:
+        deleted = await self._repository.delete_source(source_id)
+        if not deleted:
+            raise KeyError(source_id)
+
     async def _store_collected_candidate(
         self,
         source_type: str,
         candidate: dict[str, Any],
         dedup_enabled: bool,
     ) -> tuple[str | None, str]:
+        candidate_url = str(candidate.get("url") or "").strip()
+        if candidate_url:
+            existing_by_url = await self._repository.find_source_by_url(candidate_url)
+            if existing_by_url is not None:
+                return str(existing_by_url.get("sourceId") or ""), "duplicate"
         content_hash = hashlib.sha256(
             "\n".join(
                 [
                     source_type,
-                    str(candidate.get("url") or "").strip().lower(),
+                    candidate_url.lower(),
                     str(candidate.get("title") or "").strip().lower(),
                     str(candidate.get("summary") or "").strip().lower(),
                 ]
@@ -299,6 +309,8 @@ class StudioResearchService:
                     "description": candidate.get("summary") or candidate.get("title") or "",
                     "collected": True,
                     "collectSourceType": source_type,
+                    "mediaUrls": candidate.get("media_urls") or [],
+                    "contentUrl": candidate.get("url"),
                 },
             }
         )
@@ -501,7 +513,10 @@ class StudioResearchService:
             if not link and atom_link is not None:
                 link = atom_link.attrib.get("href")
             summary = (
-                self._child_text(node, "description")
+                self._child_text(node, "{http://purl.org/rss/1.0/modules/content/}encoded")
+                or self._child_text(node, "content")
+                or self._child_text(node, "{http://www.w3.org/2005/Atom}content")
+                or self._child_text(node, "description")
                 or self._child_text(node, "summary")
                 or self._child_text(node, "{http://www.w3.org/2005/Atom}summary")
                 or title
@@ -518,6 +533,7 @@ class StudioResearchService:
                     "summary": self._clean_text(summary or ""),
                     "published_at": self._parse_published_at(published),
                     "author": self._child_text(node, "author"),
+                    "media_urls": self._extract_feed_media_urls(node, summary or "", base_url),
                 }
             )
         return [candidate for candidate in candidates if candidate.get("title")]
@@ -542,6 +558,7 @@ class StudioResearchService:
                     "summary": title[:280],
                     "published_at": None,
                     "author": None,
+                    "media_urls": [],
                 }
             )
             if len(candidates) >= limit:
@@ -575,6 +592,34 @@ class StudioResearchService:
         if child is None or child.text is None:
             return None
         return child.text
+
+    @staticmethod
+    def _extract_feed_media_urls(node: ET.Element, html_text: str, base_url: str) -> list[str]:
+        urls: list[str] = []
+        for child in node.iter():
+            tag = child.tag.lower()
+            candidate = child.attrib.get("url") or child.attrib.get("href") or child.attrib.get("src")
+            if candidate and (
+                "enclosure" in tag
+                or "thumbnail" in tag
+                or "content" in tag
+                or str(child.attrib.get("type") or "").startswith(("image/", "video/"))
+            ):
+                urls.append(urljoin(base_url, candidate))
+        for value in re.findall(r"<(?:img|video|source)[^>]+(?:src|poster)=[\"']([^\"']+)[\"']", html_text, flags=re.IGNORECASE):
+            urls.append(urljoin(base_url, value))
+        for value in re.findall(r"https?://[^\s\"'<>]+", html_text):
+            parsed = urlparse(value)
+            if re.search(r"\.(?:jpg|jpeg|png|gif|webp|mp4|webm|mov)(?:$|[?#])", parsed.path, flags=re.IGNORECASE):
+                urls.append(value)
+        seen: set[str] = set()
+        unique: list[str] = []
+        for url in urls:
+            clean = url.strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                unique.append(clean)
+        return unique[:12]
 
     @staticmethod
     def _clean_text(value: str) -> str:

@@ -1446,7 +1446,7 @@ export function evaluateResearchSource(sourceId: string) {
 export function applyResearchSourceAction(
   sourceId: string,
   payload: {
-    actionType: 'reject' | 'watch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note';
+    actionType: 'reject' | 'watch' | 'unwatch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note';
     note?: string | null;
     duplicateOfSourceId?: string | null;
     linkedPresetId?: string | null;
