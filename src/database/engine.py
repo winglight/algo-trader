@@ -12,7 +12,7 @@ try:
     from sqlalchemy.ext.asyncio import AsyncEngine as SQLAlchemyAsyncEngine
     from sqlalchemy.ext.asyncio import AsyncSession as SQLAlchemyAsyncSession
     from sqlalchemy.ext.asyncio import create_async_engine as sqlalchemy_create_async_engine
-    from sqlalchemy import text
+    from sqlalchemy import event, text
     SQLALCHEMY_AVAILABLE = True
 except ImportError:  # pragma: no cover - defensive
     SQLALCHEMY_AVAILABLE = False
@@ -198,10 +198,23 @@ def create_async_engine(settings: DatabaseSettings) -> AsyncEngine:
 				sqlalchemy_dsn,
 				**settings.engine_options(),
 		)
+		_set_mysql_session_timezone(sqlalchemy_engine)
 
 		return AsyncEngine(sqlalchemy_engine)
 
 	raise ValueError(f"Unsupported DSN: {dsn}")
+
+
+def _set_mysql_session_timezone(sqlalchemy_engine: SQLAlchemyAsyncEngine) -> None:
+    """Keep SQL CURRENT_TIMESTAMP semantics aligned with UTC storage rules."""
+
+    @event.listens_for(sqlalchemy_engine.sync_engine, "connect")
+    def _on_connect(dbapi_connection, connection_record):  # noqa: ANN001, ARG001
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("SET time_zone = '+00:00'")
+        finally:
+            cursor.close()
 
 
 def create_session_factory(engine: AsyncEngine):

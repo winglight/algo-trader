@@ -2781,6 +2781,12 @@ class IBAsyncClient:
                 )
             elif code == 1102:
                 LOGGER.info("IB connectivity restored with data maintained (code 1102): %s", msg)
+                self._notify_connection_state(
+                    "restored",
+                    reconnect_reason="ib_error_1102",
+                    code=code,
+                    message=str(msg),
+                )
             else:
                 LOGGER.debug("IB error %s: %s", code, msg)
 

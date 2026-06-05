@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from src.orders.config import OrdersServiceSettings
+from src.orders.models import OrderRecord, OrderStatus
 from src.orders.service import OrderExecutionService
 
 
@@ -85,3 +86,83 @@ async def test_start_manual_sync_returns_existing_job_when_running(monkeypatch):
     task = service._manual_sync_task  # type: ignore[attr-defined]
     assert task is not None
     await asyncio.wait_for(task, timeout=1.0)
+
+
+@pytest.mark.asyncio
+async def test_manual_sync_schedules_delayed_metrics_followup_when_commission_missing(monkeypatch):
+    service = OrderExecutionService(
+        repository=_DummyRepository(),
+        settings=OrdersServiceSettings(),
+    )
+    service._metrics_followup_sync_delay = 0.0
+    calls: list[dict[str, object]] = []
+
+    async def _fake_sync(**kwargs: object):
+        calls.append(dict(kwargs))
+        if len(calls) == 1:
+            return [
+                OrderRecord(
+                    id=7295,
+                    symbol="MNQ",
+                    status=OrderStatus.FILLED,
+                    filled_quantity=1.0,
+                    commission=None,
+                )
+            ]
+        return []
+
+    monkeypatch.setattr(service, "sync_with_broker", _fake_sync)
+
+    _, started = await service.start_manual_sync_with_broker(trigger="api")
+    assert started is True
+    first_task = service._manual_sync_task  # type: ignore[attr-defined]
+    assert first_task is not None
+    await asyncio.wait_for(first_task, timeout=1.0)
+
+    for _ in range(20):
+        if len(calls) >= 2:
+            break
+        await asyncio.sleep(0)
+
+    second_task = service._manual_sync_task  # type: ignore[attr-defined]
+    if second_task is not None:
+        await asyncio.wait_for(second_task, timeout=1.0)
+
+    assert len(calls) == 2
+    assert calls[1]["lookback"].total_seconds() == 300
+    assert calls[1]["match_window"].total_seconds() == 1200
+
+
+@pytest.mark.asyncio
+async def test_manual_sync_does_not_repeat_metrics_followup(monkeypatch):
+    service = OrderExecutionService(
+        repository=_DummyRepository(),
+        settings=OrdersServiceSettings(),
+    )
+    service._metrics_followup_sync_delay = 0.0
+    calls = 0
+
+    async def _fake_sync(**_: object):
+        nonlocal calls
+        calls += 1
+        return [
+            OrderRecord(
+                id=7295,
+                symbol="MNQ",
+                status=OrderStatus.FILLED,
+                filled_quantity=1.0,
+                commission=None,
+            )
+        ]
+
+    monkeypatch.setattr(service, "sync_with_broker", _fake_sync)
+
+    _, started = await service.start_manual_sync_with_broker(trigger="api:metrics_followup")
+    assert started is True
+    task = service._manual_sync_task  # type: ignore[attr-defined]
+    assert task is not None
+    await asyncio.wait_for(task, timeout=1.0)
+    await asyncio.sleep(0)
+
+    assert calls == 1
+    assert service._metrics_followup_sync_task is None  # type: ignore[attr-defined]

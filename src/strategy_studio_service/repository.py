@@ -143,15 +143,16 @@ class StrategyStudioWorkspaceRepository(BaseRepository):
             await self.execute(
                 f"""
                 INSERT INTO {_STUDIO_WORKSPACE_TABLE}
-                (workspace_id, owner_user_id, tenant_id, name, strategy_name, is_selected, workspace_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (workspace_id, owner_user_id, tenant_id, name, strategy_name, is_selected, workspace_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
                 ON DUPLICATE KEY UPDATE
                     owner_user_id = VALUES(owner_user_id),
                     tenant_id = VALUES(tenant_id),
                     name = VALUES(name),
                     strategy_name = VALUES(strategy_name),
                     is_selected = VALUES(is_selected),
-                    workspace_json = VALUES(workspace_json)
+                    workspace_json = VALUES(workspace_json),
+                    updated_at = UTC_TIMESTAMP()
                 """,
                 (
                     workspace.workspace_id,
@@ -296,7 +297,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 """
                 UPDATE studio_workflow_definitions
                 SET name = ?, category = ?, description = ?, status = ?, entry_workflow = ?, current_version = ?,
-                    workflow_json = ?, layout_json = ?, settings_json = ?, source_workspace_id = ?, updated_by = NULL
+                    workflow_json = ?, layout_json = ?, settings_json = ?, source_workspace_id = ?, updated_by = NULL,
+                    updated_at = UTC_TIMESTAMP()
                 WHERE workflow_id = ?
                 """,
                 (
@@ -318,8 +320,8 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 """
                 INSERT INTO studio_workflow_definitions
                 (workflow_id, name, category, description, status, entry_workflow, current_version,
-                 workflow_json, layout_json, settings_json, source_workspace_id, created_by, updated_by)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+                 workflow_json, layout_json, settings_json, source_workspace_id, created_by, updated_by, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, UTC_TIMESTAMP(), UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
@@ -345,7 +347,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     """
                     INSERT INTO studio_workflow_versions
                     (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
-                    VALUES (?, ?, ?, ?, NULL, 0, NULL, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, NULL, 0, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
@@ -359,7 +361,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 """
                 INSERT INTO studio_workflow_versions
                 (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
-                VALUES (?, ?, ?, ?, NULL, 0, NULL, CURRENT_TIMESTAMP)
+                VALUES (?, ?, ?, ?, NULL, 0, NULL, UTC_TIMESTAMP())
                 """,
                 (
                     workflow.workflow_id,
@@ -378,7 +380,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     """
                     INSERT INTO studio_workflow_versions
                     (workflow_id, version, workflow_json, change_note, created_by, synced_to_preset, synced_to_preset_at, updated_at)
-                    VALUES (?, ?, ?, ?, NULL, 0, NULL, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, ?, ?, NULL, 0, NULL, UTC_TIMESTAMP())
                     """,
                     (
                         workflow.workflow_id,
@@ -391,7 +393,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                 await self.execute(
                     """
                     UPDATE studio_workflow_versions
-                    SET workflow_json = ?, change_note = ?, updated_at = CURRENT_TIMESTAMP
+                    SET workflow_json = ?, change_note = ?, updated_at = UTC_TIMESTAMP()
                     WHERE workflow_id = ? AND version = ?
                     """,
                     (
@@ -563,7 +565,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         await self.execute(
             """
             UPDATE studio_workflow_versions
-            SET synced_to_preset = 1, synced_to_preset_at = CURRENT_TIMESTAMP
+            SET synced_to_preset = 1, synced_to_preset_at = UTC_TIMESTAMP()
             WHERE workflow_id = ? AND version = ?
             """,
             (workflow_id, version),
@@ -621,13 +623,13 @@ class StrategyStudioBindingRepository(BaseRepository):
             """
             INSERT INTO studio_workflow_publish_bindings
             (binding_id, workflow_id, strategy_id, strategy_template, signal_contract_json, status, published_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
             ON DUPLICATE KEY UPDATE
                 strategy_id = VALUES(strategy_id),
                 strategy_template = VALUES(strategy_template),
                 signal_contract_json = VALUES(signal_contract_json),
                 status = VALUES(status),
-                updated_at = CURRENT_TIMESTAMP
+                updated_at = UTC_TIMESTAMP()
             """,
             (
                 f"bind_{workflow_id}",
@@ -769,8 +771,8 @@ class StrategyStudioPresetRepository(BaseRepository):
                 INSERT INTO {_STUDIO_PRESET_TABLE}
                 (preset_id, version_label, revision_number, base_name, name, category, description,
                  lifecycle_json, tags_json, parameters_json, workflow_json, source, created_by,
-                 install_count, is_latest)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 install_count, is_latest, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP())
                 ON DUPLICATE KEY UPDATE
                     version_label = VALUES(version_label),
                     base_name = VALUES(base_name),
@@ -784,7 +786,8 @@ class StrategyStudioPresetRepository(BaseRepository):
                     source = VALUES(source),
                     created_by = VALUES(created_by),
                     install_count = VALUES(install_count),
-                    is_latest = VALUES(is_latest)
+                    is_latest = VALUES(is_latest),
+                    updated_at = UTC_TIMESTAMP()
                 """,
                 (
                     preset.preset_id,
