@@ -72,6 +72,30 @@ def _build_bars(count: int = 720) -> list[dict[str, object]]:
     return bars
 
 
+def _build_downtrend_bars(count: int = 720) -> list[dict[str, object]]:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bars: list[dict[str, object]] = []
+    price = 100.0
+    for index in range(count):
+        if index < count - 120:
+            price -= 0.05
+        else:
+            price -= 0.4
+        timestamp = start + timedelta(minutes=5 * index)
+        bars.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "time": timestamp.isoformat(),
+                "open": price + 0.15,
+                "high": price + 0.25,
+                "low": price - 0.25,
+                "close": price,
+                "volume": 1000 + (index % 15) * 20,
+            }
+        )
+    return bars
+
+
 class _WorkflowMarketDataClient:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
@@ -563,9 +587,6 @@ async def test_run_trend_tracker_workflow_with_inline_bars(tmp_path) -> None:
                     "useAdxFilter": False,
                     "autoSlopeThresh": False,
                     "capFloor": 1.0,
-                    "minBarsBetweenSig": 0,
-                    "cooldownBars": 0,
-                    "maxSignalsDay": 20,
                 }
             )
 
@@ -1173,9 +1194,6 @@ async def test_subflow_node_executes_child_workflow_and_persists_child_run(tmp_p
                     "useAdxFilter": False,
                     "autoSlopeThresh": False,
                     "capFloor": 1.0,
-                    "minBarsBetweenSig": 0,
-                    "cooldownBars": 0,
-                    "maxSignalsDay": 20,
                 }
             )
     await service.save_workflow(child, source_workspace_id=service.get_workflow("trend-tracker-v1").source_workspace_id)
@@ -1429,7 +1447,7 @@ def generate_signal(inputs, config, helpers):
                 nodeId="guardrails",
                 type="risk.signal_guardrails",
                 title="Guardrails",
-                config={"maxPositions": 3},
+                config={},
             ),
             StrategyStudioWorkflowNode(
                 nodeId="signals",
@@ -1511,7 +1529,7 @@ def generate_signal(inputs, config, helpers):
                 nodeId="guardrails",
                 type="risk.signal_guardrails",
                 title="Guardrails",
-                config={"maxPositions": 1},
+                config={},
             ),
             StrategyStudioWorkflowNode(
                 nodeId="signals",
@@ -1568,9 +1586,8 @@ def generate_signal(inputs, config, helpers):
         },
     )
 
-    assert active_response.output["data"]["signals"] == []
+    assert active_response.output["data"]["latestSignal"]["action"] == "BUY"
     guardrail_run = next(item for item in active_response.node_runs if item.node_id == "guardrails")
-    assert guardrail_run.output["data"]["reason"] == "signal_guardrails blocked due to max positions"
     assert guardrail_run.output["stats"]["activePositions"] == 1
 
 
@@ -1720,12 +1737,7 @@ def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
         title="Decision",
         config={
             "strategyType": "trendtracker_2_pro",
-            "signalPolicy": {"minStars": 4, "reEntryEnabled": False},
-            "signalSpacing": {
-                "cooldownBars": 24,
-                "minBarsBetweenSignals": 8,
-                "maxSignalsPerDay": 3,
-            },
+            "signalPolicy": {"minStars": 4},
         },
     )
 
@@ -1741,7 +1753,56 @@ def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
     assert decision["trace"]["runtimeSignalState"]["signalsToday"] == 0
 
 
-def test_trendtracker_backtest_keeps_historical_spacing_scan() -> None:
+def test_trendtracker_realtime_ignores_reentry_flag_in_signal_layer() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trendtracker-reentry-policy",
+        name="TrendTracker Reentry Policy",
+        executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
+    )
+    context = type(
+        "Context",
+        (),
+        {
+            "workflow": workflow,
+            "variables": {
+                "runtimeMode": "realtime",
+                "symbol": "MNQ",
+                "__runtimeSignalState__": {
+                    "signals": [
+                        {
+                            "symbol": "MNQ",
+                            "side": "SELL",
+                            "timestamp": "2026-01-01T01:00:00+00:00",
+                        }
+                    ],
+                },
+            },
+        },
+    )()
+    node = StrategyStudioWorkflowNode(
+        nodeId="decision",
+        type="decision.signal_rule_engine",
+        title="Decision",
+        config={
+            "strategyType": "trendtracker_2_pro",
+            "signalPolicy": {"minStars": 4},
+        },
+    )
+
+    decision = engine._evaluate_trendtracker_rule(
+        node=node,
+        bars=_build_downtrend_bars(300),
+        latest={},
+        context=context,  # type: ignore[arg-type]
+    )
+
+    assert decision["action"] == "SELL"
+    assert decision["reason"] == "trendtracker_sell_qualified"
+    assert decision["trace"]["runtimeSignalState"]["lastSignalSide"] == "SELL"
+
+
+def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
     engine = StrategyStudioWorkflowEngine()
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-trendtracker-backtest",
@@ -1766,12 +1827,7 @@ def test_trendtracker_backtest_keeps_historical_spacing_scan() -> None:
         title="Decision",
         config={
             "strategyType": "trendtracker_2_pro",
-            "signalPolicy": {"minStars": 4, "reEntryEnabled": False},
-            "signalSpacing": {
-                "cooldownBars": 24,
-                "minBarsBetweenSignals": 8,
-                "maxSignalsPerDay": 3,
-            },
+            "signalPolicy": {"minStars": 4},
         },
     )
 
@@ -1782,8 +1838,8 @@ def test_trendtracker_backtest_keeps_historical_spacing_scan() -> None:
         context=context,  # type: ignore[arg-type]
     )
 
-    assert decision["action"] == "HOLD"
-    assert decision["trace"]["reasons"] == ["same_side_reentry_disabled"]
+    assert decision["action"] == "BUY"
+    assert decision["reason"] == "trendtracker_buy_qualified"
 
 
 @pytest.mark.asyncio

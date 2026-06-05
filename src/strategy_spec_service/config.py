@@ -51,6 +51,8 @@ class StrategySpecServiceSettings:
     risk_service_url: str | None = None
     risk_request_timeout: float = 10.0
     runtime_heartbeat_interval_seconds: float = 15.0
+    runtime_evaluation_scheduler_enabled: bool = True
+    runtime_evaluation_scheduler_poll_interval_seconds: float = 60.0
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
     require_bundle_signature: bool = True
@@ -120,6 +122,12 @@ def load_strategy_spec_service_example_defaults() -> dict[str, str]:
         "RISK_SERVICE_TIMEOUT": str(defaults.risk_request_timeout),
         "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS": str(
             defaults.runtime_heartbeat_interval_seconds
+        ),
+        "SPEC_RUNTIME_EVALUATION_SCHEDULER_ENABLED": (
+            "true" if defaults.runtime_evaluation_scheduler_enabled else "false"
+        ),
+        "SPEC_RUNTIME_EVALUATION_SCHEDULER_POLL_INTERVAL_SECONDS": str(
+            defaults.runtime_evaluation_scheduler_poll_interval_seconds
         ),
         "STRATEGY_SPEC_BUNDLE_SIGNATURE_KEY_ID": defaults.bundle_signature_key_id,
         "STRATEGY_SPEC_BUNDLE_SIGNATURE_SECRET": defaults.bundle_signature_secret,
@@ -250,6 +258,16 @@ def load_strategy_spec_service_settings(
             env_map.get(
                 "STRATEGY_SPEC_RUNTIME_HEARTBEAT_INTERVAL_SECONDS",
                 str(defaults.runtime_heartbeat_interval_seconds),
+            )
+        ),
+        runtime_evaluation_scheduler_enabled=_coerce_bool(
+            env_map.get("SPEC_RUNTIME_EVALUATION_SCHEDULER_ENABLED"),
+            default=defaults.runtime_evaluation_scheduler_enabled,
+        ),
+        runtime_evaluation_scheduler_poll_interval_seconds=float(
+            env_map.get(
+                "SPEC_RUNTIME_EVALUATION_SCHEDULER_POLL_INTERVAL_SECONDS",
+                str(defaults.runtime_evaluation_scheduler_poll_interval_seconds),
             )
         ),
         bundle_signature_key_id=env_map.get(

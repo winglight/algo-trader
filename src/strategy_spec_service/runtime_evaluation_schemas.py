@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class StrategySpecRuntimeDriftThresholds(BaseModel):
@@ -28,13 +28,37 @@ class StrategySpecRuntimeEvaluationSettings(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     enabled: bool = True
-    daily_report_time: str = Field(default="17:10", alias="dailyReportTime")
-    weekly_report_day: str = Field(default="FRI", alias="weeklyReportDay")
+    daily_report_time: str = Field(default="01:00", alias="dailyReportTime")
+    weekly_report_day: str = Field(default="MON", alias="weeklyReportDay")
     monthly_report_day: str = Field(default="LAST_TRADING_DAY", alias="monthlyReportDay")
     llm_enabled: bool = Field(default=True, alias="llmEnabled")
     min_paper_trades_for_judgement: int = Field(default=30, alias="minPaperTradesForJudgement")
     drift_thresholds: StrategySpecRuntimeDriftThresholds = Field(default_factory=StrategySpecRuntimeDriftThresholds, alias="driftThresholds")
     baseline: StrategySpecRuntimeBaselineSettings = Field(default_factory=StrategySpecRuntimeBaselineSettings)
+
+    @field_validator("daily_report_time")
+    @classmethod
+    def _validate_daily_report_time(cls, value: str) -> str:
+        text = str(value or "").strip()
+        parts = text.split(":")
+        if len(parts) != 2:
+            raise ValueError("dailyReportTime must use HH:MM format")
+        try:
+            hour = int(parts[0])
+            minute = int(parts[1])
+        except ValueError as exc:
+            raise ValueError("dailyReportTime must use HH:MM format") from exc
+        if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+            raise ValueError("dailyReportTime must be a valid 24-hour time")
+        return f"{hour:02d}:{minute:02d}"
+
+    @field_validator("weekly_report_day")
+    @classmethod
+    def _validate_weekly_report_day(cls, value: str) -> str:
+        text = str(value or "").strip().upper()
+        if text not in {"MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"}:
+            raise ValueError("weeklyReportDay must be one of MON,TUE,WED,THU,FRI,SAT,SUN")
+        return text
 
 
 class StrategySpecRuntimeEvaluationSettingsResponse(BaseModel):
