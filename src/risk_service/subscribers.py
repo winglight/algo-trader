@@ -150,6 +150,7 @@ class RiskDataMonitor:
                             sorted(flat_symbols),
                         )
                 try:
+                    await self._state.update_account_prices(payload)
                     positions = await self._state.update_positions(payload)
                 except Exception:  # pragma: no cover - defensive logging
                     LOGGER.exception("Failed to update position cache for payload: %s", payload)
@@ -418,9 +419,10 @@ class RiskDataMonitor:
         if price is None:
             return None
         now = datetime.now(timezone.utc)
-        return price.best_latest_price_if_fresh(
+        return price.best_live_price(
             now=now,
-            stale_seconds=self._settings.price_ticker_stale_seconds,
+            ticker_stale_seconds=self._settings.price_ticker_stale_seconds,
+            account_stale_seconds=self._settings.price_account_stale_seconds,
         )
 
     def _market_open_for_position(
