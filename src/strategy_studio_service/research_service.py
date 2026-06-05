@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import re
+import asyncio
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urljoin
 from uuid import uuid4
+
+try:
+    from playwright.sync_api import sync_playwright
+except ModuleNotFoundError:  # pragma: no cover - depends on service image extras
+    sync_playwright = None
 
 from src.common.risk_ee_spec import (
     build_default_order_spec,
@@ -18,6 +30,8 @@ from src.llm import LlmService
 from .research_repository import StudioResearchRepository
 from .research_schemas import (
     StudioResearchActionRequest,
+    StudioResearchCollectRunRequest,
+    StudioResearchCollectRunSummary,
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
     StudioResearchManualSourceRequest,
@@ -25,6 +39,13 @@ from .research_schemas import (
     StudioResearchSourceSummary,
 )
 from .schemas import StrategyStudioPresetImportRequest
+
+_DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
+    "github": ["https://github.com/search?q=trading+strategy+language%3APython&type=repositories&s=updated&o=desc"],
+    "youtube": ["https://www.youtube.com/results?search_query=trading+strategy+indicator"],
+    "reddit": ["https://www.reddit.com/r/algotrading/.rss"],
+    "tradingview": ["https://www.tradingview.com/scripts/?script_type=indicators"],
+}
 
 
 class StudioResearchService:
@@ -128,11 +149,160 @@ class StudioResearchService:
         )
         return [await self._source_summary(item) for item in items], total
 
+    async def run_collect(self, payload: StudioResearchCollectRunRequest) -> StudioResearchCollectRunSummary:
+        settings, _ = await self.get_settings()
+        allowed = [source for source in (payload.source_types or settings.allowed_sources) if source != "manual"]
+        allowed = [source for source in allowed if source in settings.allowed_sources]
+        max_sources = max(1, min(int(payload.max_sources or settings.max_sources_per_run or 20), 50))
+        started_at = datetime.now(UTC).replace(tzinfo=None)
+        run: dict[str, Any] = {
+            "runId": f"collect_{uuid4().hex[:16]}",
+            "status": "running",
+            "startedAt": started_at,
+            "finishedAt": None,
+            "sourcesRequested": allowed,
+            "totalFound": 0,
+            "totalCreated": 0,
+            "totalDuplicates": 0,
+            "totalFailed": 0,
+            "items": [],
+            "logs": [f"collect run started for sources: {', '.join(allowed) or 'none'}"],
+        }
+        await self._repository.save_collect_run(run)
+        items: list[dict[str, Any]] = []
+        logs: list[str] = list(run["logs"])
+        created = 0
+        duplicates = 0
+        failed = 0
+        try:
+            for source_type in allowed:
+                urls = payload.source_urls.get(source_type) or settings.source_urls.get(source_type) or _DEFAULT_COLLECT_URLS.get(source_type) or []
+                if not urls:
+                    logs.append(f"{source_type}: no collector URL configured")
+                    continue
+                source_limit = max(1, max_sources - created - duplicates)
+                for url in urls:
+                    if created + duplicates >= max_sources:
+                        break
+                    logs.append(f"{source_type}: fetching {url}")
+                    try:
+                        candidates = await asyncio.to_thread(self._fetch_collect_candidates, source_type, url, source_limit)
+                    except Exception as exc:
+                        failed += 1
+                        items.append({
+                            "sourceType": source_type,
+                            "url": url,
+                            "title": None,
+                            "textSummary": None,
+                            "sourceId": None,
+                            "status": "failed",
+                            "error": str(exc),
+                        })
+                        logs.append(f"{source_type}: failed {url}: {exc}")
+                        continue
+                    logs.append(f"{source_type}: found {len(candidates)} candidates from {url}")
+                    for candidate in candidates:
+                        if created + duplicates >= max_sources:
+                            break
+                        source_id, status = await self._store_collected_candidate(source_type, candidate, settings.dedup.enabled)
+                        if status == "created":
+                            created += 1
+                        elif status == "duplicate":
+                            duplicates += 1
+                        items.append({
+                            "sourceType": source_type,
+                            "url": candidate.get("url"),
+                            "title": candidate.get("title"),
+                            "textSummary": candidate.get("summary"),
+                            "sourceId": source_id,
+                            "status": status,
+                            "error": None,
+                        })
+            status = "completed" if failed == 0 else "completed_with_errors"
+        except Exception as exc:
+            status = "failed"
+            failed += 1
+            logs.append(f"collect run failed: {exc}")
+        finished_at = datetime.now(UTC).replace(tzinfo=None)
+        run.update(
+            {
+                "status": status,
+                "finishedAt": finished_at,
+                "totalFound": len(items),
+                "totalCreated": created,
+                "totalDuplicates": duplicates,
+                "totalFailed": failed,
+                "items": items,
+                "logs": logs,
+            }
+        )
+        stored = await self._repository.save_collect_run(run)
+        return StudioResearchCollectRunSummary.model_validate(stored)
+
+    async def list_collect_runs(self, *, page: int, page_size: int) -> tuple[list[StudioResearchCollectRunSummary], int]:
+        rows, total = await self._repository.list_collect_runs(page=page, page_size=page_size)
+        return [StudioResearchCollectRunSummary.model_validate(row) for row in rows], total
+
     async def get_source(self, source_id: str) -> StudioResearchSourceSummary:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
         return await self._source_summary(source)
+
+    async def _store_collected_candidate(
+        self,
+        source_type: str,
+        candidate: dict[str, Any],
+        dedup_enabled: bool,
+    ) -> tuple[str | None, str]:
+        content_hash = hashlib.sha256(
+            "\n".join(
+                [
+                    source_type,
+                    str(candidate.get("url") or "").strip().lower(),
+                    str(candidate.get("title") or "").strip().lower(),
+                    str(candidate.get("summary") or "").strip().lower(),
+                ]
+            ).encode("utf-8")
+        ).hexdigest()
+        duplicate = await self._repository.find_source_by_hash(content_hash)
+        source_id = f"src_{uuid4().hex[:16]}"
+        if duplicate and dedup_enabled:
+            source_payload_status = "duplicate"
+            duplicate_of_source_id = duplicate.get("sourceId")
+            status = "duplicate"
+        else:
+            source_payload_status = "collected"
+            duplicate_of_source_id = None
+            status = "created"
+        await self._repository.create_source(
+            {
+                "source_id": source_id,
+                "tenant_id": self._tenant_id,
+                "workspace_id": self._workspace_id,
+                "source_type": source_type,
+                "title": str(candidate.get("title") or "Collected Strategy Idea")[:512],
+                "url": candidate.get("url"),
+                "author": candidate.get("author"),
+                "published_at": candidate.get("published_at"),
+                "collected_at": datetime.now(UTC).replace(tzinfo=None),
+                "raw_content_ref": candidate.get("url"),
+                "raw_content_hash": content_hash,
+                "symbols_mentioned": [],
+                "timeframes_mentioned": [],
+                "has_code": False,
+                "public_code": source_type == "github",
+                "rights_status": "public_summary",
+                "processing_status": source_payload_status,
+                "duplicate_of_source_id": duplicate_of_source_id,
+                "source": {
+                    "description": candidate.get("summary") or candidate.get("title") or "",
+                    "collected": True,
+                    "collectSourceType": source_type,
+                },
+            }
+        )
+        return source_id, status
 
     async def apply_action(
         self,
@@ -262,6 +432,167 @@ class StudioResearchService:
             ]
         )
         return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    def _fetch_collect_candidates(self, source_type: str, url: str, limit: int) -> list[dict[str, Any]]:
+        if not self._looks_like_feed_url(url):
+            rendered = self._fetch_rendered_collect_page(url)
+            if rendered:
+                return self._parse_html_candidates(source_type, url, rendered, limit)
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "AlgoTraderStrategyStudio/1.0",
+                "Accept": "application/rss+xml, application/atom+xml, text/html;q=0.8",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                content_type = str(response.headers.get("content-type") or "")
+                raw = response.read(512_000)
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"collector returned HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(str(exc.reason)) from exc
+        text = raw.decode("utf-8", errors="replace")
+        if "xml" in content_type or text.lstrip().startswith("<?xml") or "<rss" in text[:500].lower() or "<feed" in text[:500].lower():
+            return self._parse_feed_candidates(source_type, url, text, limit)
+        return self._parse_html_candidates(source_type, url, text, limit)
+
+    @staticmethod
+    def _looks_like_feed_url(url: str) -> bool:
+        lowered = url.lower()
+        return lowered.endswith(".rss") or "/rss" in lowered or "feed" in lowered
+
+    def _fetch_rendered_collect_page(self, url: str) -> str | None:
+        if sync_playwright is None:
+            raise RuntimeError("playwright is not installed in the Strategy Studio service container")
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch(headless=True)
+                context = browser.new_context(
+                    user_agent=(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/123.0.0.0 Safari/537.36"
+                    ),
+                    locale="en-US",
+                    timezone_id="America/New_York",
+                    viewport={"width": 1440, "height": 1100},
+                )
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                page.wait_for_timeout(2500)
+                content = page.content()
+                browser.close()
+                return content
+        except Exception as exc:
+            raise RuntimeError(f"chromium collector failed: {exc}") from exc
+
+    def _parse_feed_candidates(self, source_type: str, base_url: str, text: str, limit: int) -> list[dict[str, Any]]:
+        root = ET.fromstring(text)
+        candidates: list[dict[str, Any]] = []
+        nodes = list(root.findall(".//item"))
+        if not nodes:
+            nodes = list(root.findall(".//{http://www.w3.org/2005/Atom}entry"))
+        for node in nodes[:limit]:
+            title = self._child_text(node, "title") or self._child_text(node, "{http://www.w3.org/2005/Atom}title")
+            link = self._child_text(node, "link")
+            atom_link = node.find("{http://www.w3.org/2005/Atom}link")
+            if not link and atom_link is not None:
+                link = atom_link.attrib.get("href")
+            summary = (
+                self._child_text(node, "description")
+                or self._child_text(node, "summary")
+                or self._child_text(node, "{http://www.w3.org/2005/Atom}summary")
+                or title
+            )
+            published = (
+                self._child_text(node, "pubDate")
+                or self._child_text(node, "published")
+                or self._child_text(node, "{http://www.w3.org/2005/Atom}published")
+            )
+            candidates.append(
+                {
+                    "title": self._clean_text(title or f"{source_type} strategy idea"),
+                    "url": urljoin(base_url, str(link or "")) if link else base_url,
+                    "summary": self._clean_text(summary or ""),
+                    "published_at": self._parse_published_at(published),
+                    "author": self._child_text(node, "author"),
+                }
+            )
+        return [candidate for candidate in candidates if candidate.get("title")]
+
+    def _parse_html_candidates(self, source_type: str, base_url: str, text: str, limit: int) -> list[dict[str, Any]]:
+        title_matches = re.findall(r"<a[^>]+href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>", text, flags=re.IGNORECASE | re.DOTALL)
+        candidates: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for href, raw_title in title_matches:
+            title = self._clean_text(raw_title)
+            full_url = urljoin(base_url, href)
+            if not self._is_candidate_link(source_type, href, title):
+                continue
+            dedup_key = f"{title}|{full_url}"
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            candidates.append(
+                {
+                    "title": title[:180],
+                    "url": full_url,
+                    "summary": title[:280],
+                    "published_at": None,
+                    "author": None,
+                }
+            )
+            if len(candidates) >= limit:
+                break
+        return candidates
+
+    @staticmethod
+    def _is_candidate_link(source_type: str, href: str, title: str) -> bool:
+        lowered = title.strip().lower()
+        if len(lowered) < 8 or lowered in {"skip to content", "sign in", "sign up"}:
+            return False
+        if href.startswith("#") or href.startswith("mailto:") or href.startswith("javascript:"):
+            return False
+        if source_type == "github":
+            match = re.match(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/?$", href.strip())
+            if match is None:
+                return False
+            owner = match.group(1).lower()
+            if owner in {"about", "collections", "customer-stories", "enterprise", "explore", "features", "github", "login", "marketplace", "new", "organizations", "pricing", "search", "security", "sponsors", "topics", "trending"}:
+                return False
+            return "/" in title or bool(re.search(r"[A-Za-z0-9_.-]+\s*/\s*[A-Za-z0-9_.-]+", title))
+        if source_type == "youtube":
+            return "/watch" in href and "v=" in href
+        if source_type == "tradingview":
+            return re.match(r"^/script/[A-Za-z0-9]+[-/]", href.strip()) is not None
+        return True
+
+    @staticmethod
+    def _child_text(node: ET.Element, child_name: str) -> str | None:
+        child = node.find(child_name)
+        if child is None or child.text is None:
+            return None
+        return child.text
+
+    @staticmethod
+    def _clean_text(value: str) -> str:
+        text = re.sub(r"<[^>]+>", " ", value)
+        text = html.unescape(text)
+        return re.sub(r"\s+", " ", text).strip()
+
+    @staticmethod
+    def _parse_published_at(value: str | None) -> datetime | None:
+        if not value:
+            return None
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+        return parsed
 
     def _recommend_action(self, evaluation: dict[str, Any], settings: StudioResearchSettings) -> str:
         try:

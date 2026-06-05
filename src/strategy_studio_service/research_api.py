@@ -7,6 +7,9 @@ from fastapi import APIRouter, HTTPException, Request, status
 from .research_schemas import (
     StudioResearchActionRequest,
     StudioResearchActionResponse,
+    StudioResearchCollectRunListResponse,
+    StudioResearchCollectRunRequest,
+    StudioResearchCollectRunResponse,
     StudioResearchEvaluationResponse,
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
@@ -63,6 +66,32 @@ async def list_research_sources(
         page_size=min(max(page_size, 1), 200),
     )
     return StudioResearchSourceListResponse(items=items, total=total, page=page, pageSize=page_size)
+
+
+@router.get("/strategy-studio/research/collect-runs", response_model=StudioResearchCollectRunListResponse)
+async def list_research_collect_runs(
+    request: Request,
+    page: int = 1,
+    page_size: int = 20,
+) -> StudioResearchCollectRunListResponse:
+    items, total = await _service(request).list_collect_runs(
+        page=max(page, 1),
+        page_size=min(max(page_size, 1), 100),
+    )
+    return StudioResearchCollectRunListResponse(items=items, total=total)
+
+
+@router.post(
+    "/strategy-studio/research/collect-runs",
+    response_model=StudioResearchCollectRunResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_research_collect_run(
+    payload: StudioResearchCollectRunRequest,
+    request: Request,
+) -> StudioResearchCollectRunResponse:
+    run = await _service(request).run_collect(payload)
+    return StudioResearchCollectRunResponse(run=run)
 
 
 @router.post(

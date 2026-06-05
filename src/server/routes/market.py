@@ -731,6 +731,29 @@ async def list_active_market_subscriptions(
             dict(features) if isinstance(features, Mapping) else None,
         )
 
+    def _stream_enabled(
+        record: SubscriptionRecord | None,
+        config: MarketDataSubscriptionConfig,
+        stream_type: str,
+    ) -> bool | None:
+        enable_field = f"enable_{stream_type}"
+        stream_field = (
+            "bar_stream_enabled"
+            if stream_type == "bars"
+            else f"{stream_type}_stream_enabled"
+        )
+        if record is not None:
+            stream_value = getattr(record, stream_field, None)
+            if isinstance(stream_value, bool):
+                return stream_value
+            record_value = getattr(record, enable_field, None)
+            if isinstance(record_value, bool):
+                return record_value
+        config_value = getattr(config, enable_field, None)
+        if isinstance(config_value, bool):
+            return config_value
+        return None
+
     for index, config in enumerate(configs):
         try:
             config_subscription_id = _extract_config_subscription_id(config)
@@ -807,16 +830,7 @@ async def list_active_market_subscriptions(
                         if subscriber.owner_id
                     }
                     owner_count = len(owner_ids)
-                enabled_field = (
-                    "bar_stream_enabled"
-                    if stream_type == "bars"
-                    else f"{stream_type}_stream_enabled"
-                )
-                stream_enabled = (
-                    getattr(record, enabled_field)
-                    if record is not None
-                    else getattr(config, f"enable_{stream_type}")
-                )
+                stream_enabled = _stream_enabled(record, config, stream_type)
                 stream_metadata, stream_diagnostics, stream_features = _config_stream_details(
                     config, stream_type
                 )
@@ -869,20 +883,10 @@ async def list_active_market_subscriptions(
                 if owner_ids:
                     owner_count = len(owner_ids)
                     owners = sorted(owner_ids)
-            enable_dom = (
-                record.dom_stream_enabled if record else config.enable_dom
-            )
-            enable_ticker = (
-                record.ticker_stream_enabled if record else config.enable_ticker
-            )
-            enable_latest_price = (
-                getattr(record, "latest_price_stream_enabled", config.enable_latest_price)
-                if record
-                else config.enable_latest_price
-            )
-            enable_bars = (
-                record.bar_stream_enabled if record else config.enable_bars
-            )
+            enable_dom = _stream_enabled(record, config, "dom")
+            enable_ticker = _stream_enabled(record, config, "ticker")
+            enable_latest_price = _stream_enabled(record, config, "latest_price")
+            enable_bars = _stream_enabled(record, config, "bars")
             sources = sorted(
                 {
                     subscriber.source

@@ -1307,6 +1307,7 @@ export interface StudioResearchSettings {
   manualEntryAutoEvaluate: boolean;
   collectCron: string;
   maxSourcesPerRun: number;
+  sourceUrls: Record<string, string[]>;
   dedup: {
     enabled: boolean;
     titleSimilarityThreshold: number;
@@ -1340,6 +1341,30 @@ export interface StudioResearchSource {
   latestEvaluation?: Record<string, unknown> | null;
   latestAction?: Record<string, unknown> | null;
   source: Record<string, unknown>;
+}
+
+export interface StudioResearchCollectRunItem {
+  sourceType: string;
+  url?: string | null;
+  title?: string | null;
+  textSummary?: string | null;
+  sourceId?: string | null;
+  status: string;
+  error?: string | null;
+}
+
+export interface StudioResearchCollectRun {
+  runId: string;
+  status: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  sourcesRequested: string[];
+  totalFound: number;
+  totalCreated: number;
+  totalDuplicates: number;
+  totalFailed: number;
+  items: StudioResearchCollectRunItem[];
+  logs: string[];
 }
 
 export function fetchResearchSettings() {
@@ -1388,6 +1413,27 @@ export function createManualResearchSource(payload: {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+export function createResearchCollectRun(payload: {
+  sourceTypes?: string[] | null;
+  maxSources?: number | null;
+  sourceUrls?: Record<string, string[]>;
+} = {}) {
+  return requestJson<{ run: StudioResearchCollectRun }>('/strategy-studio/research/collect-runs', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchResearchCollectRuns(params: { page?: number; pageSize?: number } = {}) {
+  const search = new URLSearchParams();
+  if (params.page) search.set('page', String(params.page));
+  if (params.pageSize) search.set('page_size', String(params.pageSize));
+  const suffix = search.toString() ? `?${search.toString()}` : '';
+  return requestJson<{ items: StudioResearchCollectRun[]; total: number }>(
+    `/strategy-studio/research/collect-runs${suffix}`
+  );
 }
 
 export function evaluateResearchSource(sourceId: string) {

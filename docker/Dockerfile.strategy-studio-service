@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 FROM ghcr.io/winglight/algo-trader/algo-trader-base:latest
 
 WORKDIR /app
@@ -15,6 +14,9 @@ COPY config/*.env.example ./config/
 
 COPY docker/cleanup_source.py ./cleanup_source.py
 RUN python ./cleanup_source.py
+
+RUN pip install --no-cache-dir "playwright>=1.44.0,<2.0" && \
+    python -m playwright install --with-deps chromium
 
 COPY docker/start_strategy_studio_service.sh ./docker/start_strategy_studio_service.sh
 RUN chmod +x ./docker/start_strategy_studio_service.sh

@@ -177,7 +177,13 @@ class AppSettings:
                     docs.append(
                         ServiceDocConfig(name="market-data", openapi_url=openapi_url)
                     )
-        default_market_topics = {"market.ticker", "market.dom", "market.depth", "market.bar"}
+        default_market_topics = {
+            "market.ticker",
+            "market.price.latest",
+            "market.dom",
+            "market.depth",
+            "market.bar",
+        }
         websocket_channels.update(default_market_topics)
         websocket_channels.add(MARKET_DATA_BACKFILL_TOPIC_PREFIX)
         if self.websocket_channel_prefix:
@@ -192,6 +198,7 @@ class AppSettings:
                 f"{self.websocket_channel_prefix}{MARKET_DATA_BACKFILL_TOPIC_PREFIX}"
             )
         channel_mappings.setdefault("market.ticker", "market.ticker")
+        channel_mappings.setdefault("market.price.latest", "market.price.latest")
         channel_mappings.setdefault("market.dom", "market.dom")
         channel_mappings.setdefault("market.depth", "market.depth")
         channel_mappings.setdefault("market.bar", "market.bar")

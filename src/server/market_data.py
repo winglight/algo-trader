@@ -1306,6 +1306,9 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     local_symbol: str | None = Field(None, description="Local symbol override")
     enable_dom: bool = Field(True, description="Whether to stream DOM updates")
     enable_ticker: bool = Field(True, description="Whether to stream tick updates")
+    enable_latest_price: bool = Field(
+        False, description="Whether to stream latest price updates"
+    )
     enable_bars: bool = Field(True, description="Whether to stream bars")
     depth_rows: int | None = Field(None, ge=1, description="DOM depth to request")
     dom_channel: str | None = Field(None, description="Override Redis DOM channel")
@@ -1356,6 +1359,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
             "local_symbol",
             "enable_dom",
             "enable_ticker",
+            "enable_latest_price",
             "enable_bars",
             "depth_rows",
             "dom_channel",

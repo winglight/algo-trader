@@ -352,6 +352,7 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         "symbol": record.symbol,
         "enable_dom": record.enable_dom,
         "enable_ticker": record.enable_ticker,
+        "enable_latest_price": record.enable_latest_price,
         "enable_bars": record.enable_bars,
     }
     if record.timeframe is not None:
@@ -366,6 +367,7 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
     for stream_name, enabled, collection in (
         ("dom", record.dom_stream_enabled, record.dom_subscribers),
         ("ticker", record.ticker_stream_enabled, record.ticker_subscribers),
+        ("latest_price", record.latest_price_stream_enabled, record.latest_price_subscribers),
         ("bars", record.bar_stream_enabled, record.bar_subscribers),
     ):
         stream_payload: dict[str, Any] = {"enabled": bool(enabled)}
@@ -385,6 +387,7 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
             "market.dom": "dom",
             "market.depth": "dom",
             "market.ticker": "ticker",
+            "market.price.latest": "latest_price",
             "market.bar": "bars",
         }
         return mapping.get(base_topic)

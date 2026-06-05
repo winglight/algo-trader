@@ -14,6 +14,7 @@ _SOURCE_TABLE = "studio_strategy_sources"
 _EVALUATION_TABLE = "studio_strategy_ai_evaluations"
 _ACTION_TABLE = "studio_strategy_idea_actions"
 _SETTINGS_TABLE = "studio_research_settings"
+_COLLECT_RUN_TABLE = "studio_research_collect_runs"
 
 
 def _json_dumps(value: Any) -> str:
@@ -130,6 +131,28 @@ class StudioResearchRepository(BaseRepository):
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                 CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_COLLECT_RUN_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(191) NOT NULL,
+                status VARCHAR(64) NOT NULL,
+                started_at DATETIME NOT NULL,
+                finished_at DATETIME NULL,
+                sources_requested_json LONGTEXT NOT NULL,
+                total_found INT NOT NULL DEFAULT 0,
+                total_created INT NOT NULL DEFAULT 0,
+                total_duplicates INT NOT NULL DEFAULT 0,
+                total_failed INT NOT NULL DEFAULT 0,
+                run_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                CONSTRAINT uq_studio_research_collect_runs_run_id UNIQUE KEY (run_id),
+                KEY idx_studio_research_collect_runs_started_at (started_at),
+                KEY idx_studio_research_collect_runs_status (status)
             )
             """
         )
@@ -393,6 +416,75 @@ class StudioResearchRepository(BaseRepository):
             """,
             (duplicate_of_source_id or None, source_id),
         )
+
+    async def save_collect_run(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_COLLECT_RUN_TABLE}
+            (run_id, status, started_at, finished_at, sources_requested_json,
+             total_found, total_created, total_duplicates, total_failed, run_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                status = VALUES(status),
+                finished_at = VALUES(finished_at),
+                sources_requested_json = VALUES(sources_requested_json),
+                total_found = VALUES(total_found),
+                total_created = VALUES(total_created),
+                total_duplicates = VALUES(total_duplicates),
+                total_failed = VALUES(total_failed),
+                run_json = VALUES(run_json)
+            """,
+            (
+                payload["runId"],
+                payload["status"],
+                payload["startedAt"],
+                payload.get("finishedAt"),
+                _json_dumps(payload.get("sourcesRequested") or []),
+                int(payload.get("totalFound") or 0),
+                int(payload.get("totalCreated") or 0),
+                int(payload.get("totalDuplicates") or 0),
+                int(payload.get("totalFailed") or 0),
+                _json_dumps(payload),
+            ),
+        )
+        return await self.get_collect_run(str(payload["runId"])) or dict(payload)
+
+    async def get_collect_run(self, run_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT * FROM {_COLLECT_RUN_TABLE} WHERE run_id = ?",
+            (run_id,),
+        )
+        return self._hydrate_collect_run(row) if row else None
+
+    async def list_collect_runs(self, *, page: int = 1, page_size: int = 20) -> tuple[list[dict[str, Any]], int]:
+        count_row = await self.fetch_one(f"SELECT COUNT(*) AS total FROM {_COLLECT_RUN_TABLE}")
+        offset = max(page - 1, 0) * page_size
+        rows = await self.fetch_all(
+            f"""
+            SELECT * FROM {_COLLECT_RUN_TABLE}
+            ORDER BY started_at DESC, id DESC
+            LIMIT ? OFFSET ?
+            """,
+            (page_size, offset),
+        )
+        return [self._hydrate_collect_run(row) for row in rows], int((count_row or {}).get("total") or 0)
+
+    def _hydrate_collect_run(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        payload = _json_loads(row.get("run_json"), {})
+        if not isinstance(payload, dict):
+            payload = {}
+        payload.setdefault("runId", row.get("run_id"))
+        payload.setdefault("status", row.get("status"))
+        payload.setdefault("startedAt", _format_ts(row.get("started_at")))
+        payload.setdefault("finishedAt", _format_ts(row.get("finished_at")))
+        payload.setdefault("sourcesRequested", _json_loads(row.get("sources_requested_json"), []))
+        payload.setdefault("totalFound", int(row.get("total_found") or 0))
+        payload.setdefault("totalCreated", int(row.get("total_created") or 0))
+        payload.setdefault("totalDuplicates", int(row.get("total_duplicates") or 0))
+        payload.setdefault("totalFailed", int(row.get("total_failed") or 0))
+        payload.setdefault("items", [])
+        payload.setdefault("logs", [])
+        return payload
 
     def _hydrate_source(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {

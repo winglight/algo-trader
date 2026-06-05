@@ -7819,7 +7819,7 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
         if "price.latest" in channel_token or "latest_price" in channel_token:
             inferred.add("latest_price")
         else:
-            inferred.add("ticker")
+            inferred.add("latest_price")
 
     dom_channel = getattr(strategy, "dom_channel", None)
     if dom_channel:
@@ -7833,7 +7833,7 @@ def _resolve_strategy_streams(strategy: BaseStrategy) -> FrozenSet[str]:
         elif "price.latest" in lowered or "latest_price" in lowered:
             inferred.add("latest_price")
         elif "ticker" in lowered:
-            inferred.add("ticker")
+            inferred.add("latest_price")
         elif "bar" in lowered or "candle" in lowered:
             inferred.add("bar")
 

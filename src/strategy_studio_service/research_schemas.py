@@ -9,6 +9,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from .schemas import StrategyStudioPreset, StrategyStudioWorkflowValidationIssue
 
 
+def default_research_source_urls() -> dict[str, list[str]]:
+    return {
+        "github": ["https://github.com/search?q=trading+strategy+language%3APython&type=repositories&s=updated&o=desc"],
+        "youtube": ["https://www.youtube.com/results?search_query=trading+strategy+indicator"],
+        "reddit": ["https://www.reddit.com/r/algotrading/.rss"],
+        "tradingview": ["https://www.tradingview.com/scripts/?script_type=indicators"],
+    }
+
+
 class StudioResearchDedupSettings(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -44,6 +53,7 @@ class StudioResearchSettings(BaseModel):
     manual_entry_auto_evaluate: bool = Field(default=True, alias="manualEntryAutoEvaluate")
     collect_cron: str = Field(default="0 8 * * *", alias="collectCron")
     max_sources_per_run: int = Field(default=100, alias="maxSourcesPerRun")
+    source_urls: dict[str, list[str]] = Field(default_factory=default_research_source_urls, alias="sourceUrls")
     dedup: StudioResearchDedupSettings = Field(default_factory=StudioResearchDedupSettings)
     llm: StudioResearchLlmSettings = Field(default_factory=StudioResearchLlmSettings)
     thresholds: StudioResearchThresholdSettings = Field(default_factory=StudioResearchThresholdSettings)
@@ -62,6 +72,55 @@ class StudioResearchManualSourceRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     rights_status: str = Field(default="user_provided", alias="rightsStatus")
     note: str | None = None
+
+
+class StudioResearchCollectRunRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    source_types: list[str] | None = Field(default=None, alias="sourceTypes")
+    max_sources: int | None = Field(default=None, alias="maxSources")
+    source_urls: dict[str, list[str]] = Field(default_factory=dict, alias="sourceUrls")
+
+
+class StudioResearchCollectRunItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    source_type: str = Field(alias="sourceType")
+    url: str | None = None
+    title: str | None = None
+    text_summary: str | None = Field(default=None, alias="textSummary")
+    source_id: str | None = Field(default=None, alias="sourceId")
+    status: str
+    error: str | None = None
+
+
+class StudioResearchCollectRunSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run_id: str = Field(alias="runId")
+    status: str
+    started_at: str | None = Field(default=None, alias="startedAt")
+    finished_at: str | None = Field(default=None, alias="finishedAt")
+    sources_requested: list[str] = Field(default_factory=list, alias="sourcesRequested")
+    total_found: int = Field(default=0, alias="totalFound")
+    total_created: int = Field(default=0, alias="totalCreated")
+    total_duplicates: int = Field(default=0, alias="totalDuplicates")
+    total_failed: int = Field(default=0, alias="totalFailed")
+    items: list[StudioResearchCollectRunItem] = Field(default_factory=list)
+    logs: list[str] = Field(default_factory=list)
+
+
+class StudioResearchCollectRunResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run: StudioResearchCollectRunSummary
+
+
+class StudioResearchCollectRunListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StudioResearchCollectRunSummary]
+    total: int
 
 
 class StudioResearchSourceSummary(BaseModel):

@@ -47,7 +47,19 @@ class StrategySpecRuntimeEvaluationService:
     async def get_baseline(self, deployment_id: int) -> StrategySpecRuntimeBaselineResponse:
         baseline = await self._repository.get_baseline(deployment_id=deployment_id)
         if baseline is None:
-            raise KeyError(deployment_id)
+            return StrategySpecRuntimeBaselineResponse.model_validate(
+                {
+                    "baselineId": "not_configured",
+                    "deploymentId": deployment_id,
+                    "packageId": None,
+                    "versionId": None,
+                    "workflowId": None,
+                    "backtestRunId": None,
+                    "sourceId": None,
+                    "baseline": {},
+                    "importedAt": None,
+                }
+            )
         return StrategySpecRuntimeBaselineResponse.model_validate(baseline)
 
     async def save_baseline(

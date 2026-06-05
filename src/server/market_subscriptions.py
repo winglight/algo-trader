@@ -30,6 +30,7 @@ LOGGER = logging.getLogger(__name__)
 _RELEVANT_TOPICS = {
     "market.dom",
     "market.depth",
+    "market.price.latest",
     "market.ticker",
     "market.bar",
 }
@@ -39,6 +40,7 @@ MARKET_SYMBOL_TOPICS = frozenset(_RELEVANT_TOPICS)
 _TOPIC_FEATURE = {
     "market.dom": "dom",
     "market.depth": "dom",
+    "market.price.latest": "latest_price",
     "market.ticker": "ticker",
     "market.bar": "bars",
 }
@@ -184,7 +186,7 @@ def _separate_stream_metadata(
     if not isinstance(metadata, Mapping):
         return general, streams
     for key, value in metadata.items():
-        if key in {"dom", "ticker", "bars"} and isinstance(value, Mapping):
+        if key in {"dom", "ticker", "latest_price", "bars"} and isinstance(value, Mapping):
             streams[key] = _normalise_stream_block(key, value)
         else:
             general[key] = value
@@ -293,6 +295,9 @@ def _identify_stream_from_subscriber(entry: Mapping[str, Any]) -> str | None:
         "depth": "dom",
         "market.ticker": "ticker",
         "ticker": "ticker",
+        "market.price.latest": "latest_price",
+        "latest_price": "latest_price",
+        "latest-price": "latest_price",
         "market.bar": "bars",
         "market.bars": "bars",
         "bars": "bars",
@@ -313,6 +318,7 @@ class SubscriptionKey:
 class OwnerStreamAttachment:
     enable_dom: bool
     enable_ticker: bool
+    enable_latest_price: bool
     enable_bars: bool
     metadata: dict[str, Any]
 
@@ -320,6 +326,7 @@ class OwnerStreamAttachment:
         return OwnerStreamAttachment(
             enable_dom=self.enable_dom,
             enable_ticker=self.enable_ticker,
+            enable_latest_price=self.enable_latest_price,
             enable_bars=self.enable_bars,
             metadata=dict(self.metadata),
         )
@@ -331,6 +338,7 @@ class OwnerStreamState:
 
     dom: int = 0
     ticker: int = 0
+    latest_price: int = 0
     bars: int = 0
     _references: list[OwnerStreamAttachment] = field(default_factory=list)
 
@@ -339,12 +347,14 @@ class OwnerStreamState:
         *,
         enable_dom: bool,
         enable_ticker: bool,
+        enable_latest_price: bool = False,
         enable_bars: bool,
         metadata: Mapping[str, Any] | None = None,
     ) -> None:
         attachment = OwnerStreamAttachment(
             enable_dom=enable_dom,
             enable_ticker=enable_ticker,
+            enable_latest_price=enable_latest_price,
             enable_bars=enable_bars,
             metadata=dict(metadata) if isinstance(metadata, Mapping) else {},
         )
@@ -353,6 +363,8 @@ class OwnerStreamState:
             self.dom += 1
         if attachment.enable_ticker:
             self.ticker += 1
+        if attachment.enable_latest_price:
+            self.latest_price += 1
         if attachment.enable_bars:
             self.bars += 1
 
@@ -364,6 +376,8 @@ class OwnerStreamState:
             self.dom -= 1
         if attachment.enable_ticker and self.ticker > 0:
             self.ticker -= 1
+        if attachment.enable_latest_price and self.latest_price > 0:
+            self.latest_price -= 1
         if attachment.enable_bars and self.bars > 0:
             self.bars -= 1
         return attachment
@@ -385,6 +399,7 @@ class OwnerStreamState:
         payload: dict[str, Any] = {
             "dom": self.dom,
             "ticker": self.ticker,
+            "latest_price": self.latest_price,
             "bars": self.bars,
         }
         metadata_sources = list(self.metadata_items())
@@ -398,11 +413,12 @@ class OwnerStreamState:
 
 def _aggregate_owner_states(
     owners: Mapping[str, OwnerStreamState]
-) -> tuple[bool, bool, bool]:
+) -> tuple[bool, bool, bool, bool]:
     dom_required = any(state.dom > 0 for state in owners.values())
     ticker_required = any(state.ticker > 0 for state in owners.values())
+    latest_price_required = any(state.latest_price > 0 for state in owners.values())
     bars_required = any(state.bars > 0 for state in owners.values())
-    return dom_required, ticker_required, bars_required
+    return dom_required, ticker_required, latest_price_required, bars_required
 
 
 def _clone_stream_value(value: Any) -> Any:
@@ -422,6 +438,7 @@ class SubscriptionRecord:
     timeframe: str | None
     enable_dom: bool
     enable_ticker: bool
+    enable_latest_price: bool
     enable_bars: bool
     sec_type: str | None
     exchange: str | None
@@ -435,9 +452,11 @@ class SubscriptionRecord:
     subscribers: list[dict[str, Any]] = field(default_factory=list)
     dom_subscribers: list[dict[str, Any]] = field(default_factory=list)
     ticker_subscribers: list[dict[str, Any]] = field(default_factory=list)
+    latest_price_subscribers: list[dict[str, Any]] = field(default_factory=list)
     bar_subscribers: list[dict[str, Any]] = field(default_factory=list)
     dom_stream_enabled: bool = False
     ticker_stream_enabled: bool = False
+    latest_price_stream_enabled: bool = False
     bar_stream_enabled: bool = False
 
     def to_payload(self) -> dict[str, Any]:
@@ -448,6 +467,7 @@ class SubscriptionRecord:
             "symbol": self.symbol,
             "enable_dom": self.enable_dom,
             "enable_ticker": self.enable_ticker,
+            "enable_latest_price": self.enable_latest_price,
             "enable_bars": self.enable_bars,
         }
         metadata_copy, _ = _separate_stream_metadata(self.metadata)
@@ -460,6 +480,7 @@ class SubscriptionRecord:
         for stream_name, enabled, collection in (
             ("dom", self.dom_stream_enabled, self.dom_subscribers),
             ("ticker", self.ticker_stream_enabled, self.ticker_subscribers),
+            ("latest_price", self.latest_price_stream_enabled, self.latest_price_subscribers),
             ("bars", self.bar_stream_enabled, self.bar_subscribers),
         ):
             normalized = [
@@ -574,6 +595,11 @@ class MarketSubscriptionCoordinator:
                     stream_metadata=streams_metadata.get("ticker"),
                     subscribers=config.ticker_subscribers,
                 )
+                latest_price_enabled = _infer_stream_enabled(
+                    declared=getattr(config, "enable_latest_price", None),
+                    stream_metadata=streams_metadata.get("latest_price"),
+                    subscribers=config.latest_price_subscribers,
+                )
                 bars_enabled = _infer_stream_enabled(
                     declared=getattr(config, "enable_bars", None),
                     stream_metadata=streams_metadata.get("bars"),
@@ -583,6 +609,7 @@ class MarketSubscriptionCoordinator:
                     update={
                         "enable_dom": dom_enabled,
                         "enable_ticker": ticker_enabled,
+                        "enable_latest_price": latest_price_enabled,
                         "enable_bars": bars_enabled,
                     }
                 )
@@ -627,6 +654,7 @@ class MarketSubscriptionCoordinator:
         }
         requested_dom = "dom" in requested_features
         requested_ticker = "ticker" in requested_features
+        requested_latest_price = "latest_price" in requested_features
         requested_bars = "bars" in requested_features
 
         owner_id = self._owner_id(client_id)
@@ -643,6 +671,7 @@ class MarketSubscriptionCoordinator:
                     symbol=symbol,
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
+                    enable_latest_price=requested_latest_price,
                     enable_bars=requested_bars,
                     bar_timeframe=timeframe,
                     metadata=metadata or None,
@@ -652,6 +681,7 @@ class MarketSubscriptionCoordinator:
                 owner_state.add_reference(
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
+                    enable_latest_price=requested_latest_price,
                     enable_bars=requested_bars,
                     metadata=metadata,
                 )
@@ -661,6 +691,7 @@ class MarketSubscriptionCoordinator:
                     timeframe=timeframe,
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
+                    enable_latest_price=requested_latest_price,
                     enable_bars=requested_bars,
                     sec_type=_get_optional_field(template, "sec_type")
                     or self._get_default_field(symbol, "sec_type"),
@@ -678,6 +709,7 @@ class MarketSubscriptionCoordinator:
                 (
                     record.enable_dom,
                     record.enable_ticker,
+                    record.enable_latest_price,
                     record.enable_bars,
                 ) = _aggregate_owner_states(record.owners)
                 _apply_symbol_state(record, update_response.symbol_state, template)
@@ -691,6 +723,7 @@ class MarketSubscriptionCoordinator:
                     metadata["timeframe"] = timeframe
                 new_dom = record.enable_dom or requested_dom
                 new_ticker = record.enable_ticker or requested_ticker
+                new_latest_price = record.enable_latest_price or requested_latest_price
                 new_bars = record.enable_bars or requested_bars
 
                 owner_state = record.owners.get(owner_id)
@@ -698,6 +731,7 @@ class MarketSubscriptionCoordinator:
                 requires_update = (
                     new_dom != record.enable_dom
                     or new_ticker != record.enable_ticker
+                    or new_latest_price != record.enable_latest_price
                     or new_bars != record.enable_bars
                     or metadata != record.metadata
                 )
@@ -710,6 +744,7 @@ class MarketSubscriptionCoordinator:
                         symbol=record.symbol,
                         enable_dom=new_dom,
                         enable_ticker=new_ticker,
+                        enable_latest_price=new_latest_price,
                         enable_bars=new_bars,
                         bar_timeframe=timeframe or record.timeframe,
                         metadata=metadata or None,
@@ -717,6 +752,7 @@ class MarketSubscriptionCoordinator:
                     update_response = await self._client.start_subscription(request)
                     record.enable_dom = request.enable_dom
                     record.enable_ticker = request.enable_ticker
+                    record.enable_latest_price = request.enable_latest_price
                     record.enable_bars = request.enable_bars
                     record.metadata = metadata
                     if timeframe and record.timeframe != timeframe:
@@ -725,12 +761,14 @@ class MarketSubscriptionCoordinator:
                 owner_state.add_reference(
                     enable_dom=requested_dom,
                     enable_ticker=requested_ticker,
+                    enable_latest_price=requested_latest_price,
                     enable_bars=requested_bars,
                     metadata=metadata,
                 )
                 (
                     record.enable_dom,
                     record.enable_ticker,
+                    record.enable_latest_price,
                     record.enable_bars,
                 ) = _aggregate_owner_states(record.owners)
                 if update_response is not None:
@@ -764,6 +802,7 @@ class MarketSubscriptionCoordinator:
         for stream_name, enabled, collection in (
             ("dom", record.dom_stream_enabled, record.dom_subscribers),
             ("ticker", record.ticker_stream_enabled, record.ticker_subscribers),
+            ("latest_price", record.latest_price_stream_enabled, record.latest_price_subscribers),
             ("bars", record.bar_stream_enabled, record.bar_subscribers),
         ):
             stream_details[stream_name] = {
@@ -868,11 +907,13 @@ class MarketSubscriptionCoordinator:
                     (
                         record.enable_dom,
                         record.enable_ticker,
+                        record.enable_latest_price,
                         record.enable_bars,
                     ) = _aggregate_owner_states(record.owners)
                 else:
                     record.enable_dom = False
                     record.enable_ticker = False
+                    record.enable_latest_price = False
                     record.enable_bars = False
                 self._synchronise_feature_toggles(record)
                 release_subscription = owner_removed
@@ -917,11 +958,13 @@ class MarketSubscriptionCoordinator:
                     (
                         record.enable_dom,
                         record.enable_ticker,
+                        record.enable_latest_price,
                         record.enable_bars,
                     ) = _aggregate_owner_states(record.owners)
                 else:
                     record.enable_dom = False
                     record.enable_ticker = False
+                    record.enable_latest_price = False
                     record.enable_bars = False
                 self._synchronise_feature_toggles(record)
                 release_subscription = owner_removed
@@ -950,6 +993,9 @@ class MarketSubscriptionCoordinator:
             clone.subscribers = [dict(entry) for entry in record.subscribers]
             clone.dom_subscribers = [dict(entry) for entry in record.dom_subscribers]
             clone.ticker_subscribers = [dict(entry) for entry in record.ticker_subscribers]
+            clone.latest_price_subscribers = [
+                dict(entry) for entry in record.latest_price_subscribers
+            ]
             clone.bar_subscribers = [dict(entry) for entry in record.bar_subscribers]
             return clone
 
@@ -982,6 +1028,7 @@ class MarketSubscriptionCoordinator:
                     source=owner_id,
                     enable_dom=False,
                     enable_ticker=False,
+                    enable_latest_price=False,
                     enable_bars=False,
                 )
                 await self._client.stop_subscription(request)
@@ -1010,6 +1057,9 @@ class MarketSubscriptionCoordinator:
         record.ticker_subscribers = _normalize_subscribers(
             _extract_subscriber_entries(response.ticker_subscribers)
         )
+        record.latest_price_subscribers = _normalize_subscribers(
+            _extract_subscriber_entries(response.latest_price_subscribers)
+        )
         record.bar_subscribers = _normalize_subscribers(
             _extract_subscriber_entries(response.bar_subscribers)
         )
@@ -1027,6 +1077,14 @@ class MarketSubscriptionCoordinator:
                     entry
                     for entry in subscriber_entries
                     if _identify_stream_from_subscriber(entry) == "ticker"
+                ]
+            )
+        if not record.latest_price_subscribers:
+            record.latest_price_subscribers = _normalize_subscribers(
+                [
+                    entry
+                    for entry in subscriber_entries
+                    if _identify_stream_from_subscriber(entry) == "latest_price"
                 ]
             )
         if not record.bar_subscribers:
@@ -1059,10 +1117,12 @@ class MarketSubscriptionCoordinator:
 
         response_dom: bool | None = None
         response_ticker: bool | None = None
+        response_latest_price: bool | None = None
         response_bars: bool | None = None
         if isinstance(response, (MarketDataSubscriptionResponse, MarketDataSubscriptionConfig)):
             response_dom = getattr(response, "enable_dom", None)
             response_ticker = getattr(response, "enable_ticker", None)
+            response_latest_price = getattr(response, "enable_latest_price", None)
             response_bars = getattr(response, "enable_bars", None)
 
         record.dom_stream_enabled = _resolve_state(
@@ -1070,6 +1130,11 @@ class MarketSubscriptionCoordinator:
         )
         record.ticker_stream_enabled = _resolve_state(
             response_ticker, record.enable_ticker, record.ticker_subscribers
+        )
+        record.latest_price_stream_enabled = _resolve_state(
+            response_latest_price,
+            record.enable_latest_price,
+            record.latest_price_subscribers,
         )
         record.bar_stream_enabled = _resolve_state(
             response_bars, record.enable_bars, record.bar_subscribers
@@ -1092,6 +1157,7 @@ class MarketSubscriptionCoordinator:
                 timeframe=record.timeframe,
                 enable_dom=record.dom_stream_enabled,
                 enable_ticker=record.ticker_stream_enabled,
+                enable_latest_price=record.latest_price_stream_enabled,
                 enable_bars=record.bar_stream_enabled,
                 symbol_state=record.symbol_state,
                 metadata=dict(record.metadata),
@@ -1100,6 +1166,9 @@ class MarketSubscriptionCoordinator:
                 ],
                 dom_subscribers=[dict(entry) for entry in record.dom_subscribers],
                 ticker_subscribers=[dict(entry) for entry in record.ticker_subscribers],
+                latest_price_subscribers=[
+                    dict(entry) for entry in record.latest_price_subscribers
+                ],
                 bar_subscribers=[dict(entry) for entry in record.bar_subscribers],
             )
         except Exception:  # pragma: no cover - defensive, pydantic may raise

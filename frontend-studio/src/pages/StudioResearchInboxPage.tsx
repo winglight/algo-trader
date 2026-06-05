@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   applyResearchSourceAction,
+  createResearchCollectRun,
   createManualResearchSource,
   evaluateResearchSource,
+  fetchResearchCollectRuns,
   fetchResearchSettings,
   fetchResearchSources,
   generateResearchPreset,
   saveResearchSettings,
+  type StudioResearchCollectRun,
   type StudioResearchSettings,
   type StudioResearchSource
 } from '@services/studioApi';
@@ -21,6 +24,12 @@ const defaultSettings: StudioResearchSettings = {
   manualEntryAutoEvaluate: true,
   collectCron: '0 8 * * *',
   maxSourcesPerRun: 100,
+  sourceUrls: {
+    github: ['https://github.com/search?q=trading+strategy+language%3APython&type=repositories&s=updated&o=desc'],
+    youtube: ['https://www.youtube.com/results?search_query=trading+strategy+indicator'],
+    reddit: ['https://www.reddit.com/r/algotrading/.rss'],
+    tradingview: ['https://www.tradingview.com/scripts/?script_type=indicators']
+  },
   dedup: { enabled: true, titleSimilarityThreshold: 0.86, contentHashEnabled: true },
   llm: {
     enabled: true,
@@ -43,6 +52,7 @@ const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key:
 };
 
 const jsonText = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+const researchSourceOptions = ['github', 'youtube', 'reddit', 'tradingview'];
 
 function StudioResearchInboxPage() {
   const dispatch = useAppDispatch();
@@ -53,9 +63,17 @@ function StudioResearchInboxPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+  const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [collectModalOpen, setCollectModalOpen] = useState(false);
+  const [collecting, setCollecting] = useState(false);
+  const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
+  const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
   const [draft, setDraft] = useState({
     title: '',
     description: '',
+    sourceUrl: '',
+    author: '',
     symbols: '',
     timeframes: '',
     tags: '',
@@ -79,16 +97,18 @@ function StudioResearchInboxPage() {
     setLoading(true);
     setError(null);
     try {
-      const [sourcePayload, settingsPayload] = await Promise.all([
+      const [sourcePayload, settingsPayload, collectRunsPayload] = await Promise.all([
         fetchResearchSources({
           status: filters.status || undefined,
           sourceType: filters.sourceType || undefined,
           query: filters.query || undefined
         }),
-        fetchResearchSettings()
+        fetchResearchSettings(),
+        fetchResearchCollectRuns({ pageSize: 5 })
       ]);
       setSources(sourcePayload.items);
       setSettings(settingsPayload.settings);
+      setCollectRuns(collectRunsPayload.items);
       setSelectedId((current) =>
         current && sourcePayload.items.some((item) => item.sourceId === current)
           ? current
@@ -130,17 +150,57 @@ function StudioResearchInboxPage() {
       const response = await createManualResearchSource({
         title: draft.title || null,
         description: draft.description,
+        sourceUrl: draft.sourceUrl || null,
+        author: draft.author || null,
         symbolsMentioned: splitList(draft.symbols),
         timeframesMentioned: splitList(draft.timeframes),
         tags: splitList(draft.tags),
         note: draft.note || null
       });
-      setDraft({ title: '', description: '', symbols: '', timeframes: '', tags: '', note: '' });
+      setDraft({ title: '', description: '', sourceUrl: '', author: '', symbols: '', timeframes: '', tags: '', note: '' });
+      setManualModalOpen(false);
       setFeedback('Manual idea saved.');
       await refresh();
       setSelectedId(response.source.sourceId);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to save manual idea.');
+    }
+  };
+
+  const runCollect = async () => {
+    setError(null);
+    setFeedback(null);
+    setCollectModalOpen(true);
+    setCollecting(true);
+    setActiveCollectRun({
+      runId: 'starting',
+      status: 'running',
+      sourcesRequested: settings.allowedSources.filter((source) => source !== 'manual'),
+      totalFound: 0,
+      totalCreated: 0,
+      totalDuplicates: 0,
+      totalFailed: 0,
+      items: [],
+      logs: ['starting collect run...']
+    });
+    try {
+      const result = await createResearchCollectRun({
+        sourceTypes: settings.allowedSources.filter((source) => source !== 'manual'),
+        maxSources: settings.maxSourcesPerRun,
+        sourceUrls: settings.sourceUrls
+      });
+      setActiveCollectRun(result.run);
+      setFeedback(`Collect run ${result.run.status}.`);
+      await refresh();
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to run research collection.');
+      setActiveCollectRun((current) => current ? {
+        ...current,
+        status: 'failed',
+        logs: [...current.logs, nextError instanceof Error ? nextError.message : 'Failed to run research collection.']
+      } : current);
+    } finally {
+      setCollecting(false);
     }
   };
 
@@ -213,13 +273,41 @@ function StudioResearchInboxPage() {
   const saveSettings = async () => {
     setError(null);
     setFeedback(null);
+    setSettingsSaving(true);
     try {
       const result = await saveResearchSettings(settings);
-      setSettings(result.settings);
+      const refreshed = await fetchResearchSettings();
+      setSettings(refreshed.settings ?? result.settings);
       setFeedback('Settings saved.');
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to save settings.');
+    } finally {
+      setSettingsSaving(false);
     }
+  };
+
+  const sourceUrlsText = (sourceType: string): string => (settings.sourceUrls?.[sourceType] ?? []).join('\n');
+
+  const updateSourceUrls = (sourceType: string, value: string) => {
+    setSettings((current) => ({
+      ...current,
+      sourceUrls: {
+        ...(current.sourceUrls ?? {}),
+        [sourceType]: value
+          .split('\n')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      }
+    }));
+  };
+
+  const toggleAllowedSource = (sourceType: string, enabled: boolean) => {
+    setSettings((current) => ({
+      ...current,
+      allowedSources: enabled
+        ? Array.from(new Set([...current.allowedSources, sourceType]))
+        : current.allowedSources.filter((item) => item !== sourceType)
+    }));
   };
 
   return (
@@ -235,55 +323,82 @@ function StudioResearchInboxPage() {
         </div>
       </div>
       {mode === 'settings' ? (
-        <div className={styles.settingsGrid}>
-          <label>
-            <span>Collect enabled</span>
-            <input type="checkbox" checked={settings.collectEnabled} onChange={(event) => setSettings({ ...settings, collectEnabled: event.target.checked })} />
-          </label>
-          <label>
-            <span>Manual auto evaluate</span>
-            <input type="checkbox" checked={settings.manualEntryAutoEvaluate} onChange={(event) => setSettings({ ...settings, manualEntryAutoEvaluate: event.target.checked })} />
-          </label>
-          <label>
-            <span>LLM enabled</span>
-            <input type="checkbox" checked={settings.llm.enabled} onChange={(event) => setSettings({ ...settings, llm: { ...settings.llm, enabled: event.target.checked } })} />
-          </label>
-          <label>
-            <span>Collect cron</span>
-            <input value={settings.collectCron} onChange={(event) => setSettings({ ...settings, collectCron: event.target.value })} />
-          </label>
-          <label>
-            <span>Max sources per run</span>
-            <input type="number" value={settings.maxSourcesPerRun} onChange={(event) => setSettings({ ...settings, maxSourcesPerRun: Number(event.target.value) || 1 })} />
-          </label>
-          <label>
-            <span>Reject below</span>
-            <input type="number" value={settings.thresholds.rejectBelow} onChange={(event) => setSettings({ ...settings, thresholds: { ...settings.thresholds, rejectBelow: Number(event.target.value) } })} />
-          </label>
-          <label>
-            <span>Watch below</span>
-            <input type="number" value={settings.thresholds.watchBelow} onChange={(event) => setSettings({ ...settings, thresholds: { ...settings.thresholds, watchBelow: Number(event.target.value) } })} />
-          </label>
-          <label>
-            <span>Review below</span>
-            <input type="number" value={settings.thresholds.reviewBelow} onChange={(event) => setSettings({ ...settings, thresholds: { ...settings.thresholds, reviewBelow: Number(event.target.value) } })} />
-          </label>
-          <button type="button" className={styles.primary} onClick={saveSettings}>Save settings</button>
+        <div className={styles.settingsPanel}>
+          <div className={styles.settingsSection}>
+            <h3>Automation</h3>
+            <div className={styles.settingsGrid}>
+              <label className={styles.checkField}>
+                <input type="checkbox" checked={settings.collectEnabled} onChange={(event) => setSettings({ ...settings, collectEnabled: event.target.checked })} />
+                <span>Collect enabled</span>
+              </label>
+              <label className={styles.checkField}>
+                <input type="checkbox" checked={settings.manualEntryAutoEvaluate} onChange={(event) => setSettings({ ...settings, manualEntryAutoEvaluate: event.target.checked })} />
+                <span>Manual auto evaluate</span>
+              </label>
+              <label className={styles.checkField}>
+                <input type="checkbox" checked={settings.llm.enabled} onChange={(event) => setSettings({ ...settings, llm: { ...settings.llm, enabled: event.target.checked } })} />
+                <span>LLM enabled</span>
+              </label>
+              <label>
+                <span>Collect cron</span>
+                <input value={settings.collectCron} onChange={(event) => setSettings({ ...settings, collectCron: event.target.value })} />
+              </label>
+              <label>
+                <span>Max per run</span>
+                <input type="number" value={settings.maxSourcesPerRun} onChange={(event) => setSettings({ ...settings, maxSourcesPerRun: Number(event.target.value) || 1 })} />
+              </label>
+              <label>
+                <span>Reject below</span>
+                <input type="number" value={settings.thresholds.rejectBelow} onChange={(event) => setSettings({ ...settings, thresholds: { ...settings.thresholds, rejectBelow: Number(event.target.value) } })} />
+              </label>
+              <label>
+                <span>Watch below</span>
+                <input type="number" value={settings.thresholds.watchBelow} onChange={(event) => setSettings({ ...settings, thresholds: { ...settings.thresholds, watchBelow: Number(event.target.value) } })} />
+              </label>
+              <label>
+                <span>Review below</span>
+                <input type="number" value={settings.thresholds.reviewBelow} onChange={(event) => setSettings({ ...settings, thresholds: { ...settings.thresholds, reviewBelow: Number(event.target.value) } })} />
+              </label>
+            </div>
+          </div>
+          <div className={styles.settingsSection}>
+            <h3>Sources</h3>
+            <div className={styles.sourceGrid}>
+              {researchSourceOptions.map((sourceType) => (
+                <label key={sourceType} className={styles.sourceField}>
+                  <span className={styles.sourceFieldHeader}>
+                    <span>{sourceType}</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.allowedSources.includes(sourceType)}
+                      onChange={(event) => toggleAllowedSource(sourceType, event.target.checked)}
+                    />
+                  </span>
+                  <textarea
+                    value={sourceUrlsText(sourceType)}
+                    onChange={(event) => updateSourceUrls(sourceType, event.target.value)}
+                    placeholder="One URL per line"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className={styles.settingsActions}>
+            <button type="button" className={styles.primary} onClick={saveSettings} disabled={settingsSaving}>
+              {settingsSaving ? 'Saving...' : 'Save settings'}
+            </button>
+          </div>
         </div>
       ) : (
         <div className={styles.layout}>
-          <form className={styles.form} onSubmit={(event) => { event.preventDefault(); void submitManualIdea(); }}>
-            <h3>New Manual Idea</h3>
-            <input placeholder="Title" value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
-            <textarea placeholder="Strategy description" value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
-            <input placeholder="Symbols, comma separated" value={draft.symbols} onChange={(event) => setDraft({ ...draft, symbols: event.target.value })} />
-            <input placeholder="Timeframes, comma separated" value={draft.timeframes} onChange={(event) => setDraft({ ...draft, timeframes: event.target.value })} />
-            <input placeholder="Tags, comma separated" value={draft.tags} onChange={(event) => setDraft({ ...draft, tags: event.target.value })} />
-            <textarea placeholder="Note" value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
-            <button type="submit" className={styles.primary}>Save idea</button>
-          </form>
           <div className={styles.list}>
-            <h3>Ideas {loading ? '...' : `(${sources.length})`}</h3>
+            <div className={styles.listHeader}>
+              <h3>Ideas {loading ? '...' : `(${sources.length})`}</h3>
+              <div className={styles.iconActions}>
+                <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
+                <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
+              </div>
+            </div>
             <div className={styles.filters}>
               <input
                 placeholder="Search"
@@ -316,6 +431,17 @@ function StudioResearchInboxPage() {
                 <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
               </button>
             ))}
+            {collectRuns.length ? (
+              <div className={styles.runHistory}>
+                <h4>Collect Runs</h4>
+                {collectRuns.map((run) => (
+                  <button key={run.runId} type="button" onClick={() => { setActiveCollectRun(run); setCollectModalOpen(true); }}>
+                    <strong>{run.status}</strong>
+                    <span>{run.totalCreated} created · {run.totalDuplicates} dup · {run.totalFailed} failed</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
           <div className={styles.detail}>
             {selected ? (
@@ -370,6 +496,68 @@ function StudioResearchInboxPage() {
           </div>
         </div>
       )}
+      {manualModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation">
+          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void submitManualIdea(); }}>
+            <div className={styles.modalHeader}>
+              <h3>New Manual Idea</h3>
+              <button type="button" aria-label="Close" onClick={() => setManualModalOpen(false)}>×</button>
+            </div>
+            <input placeholder="Title" value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
+            <textarea placeholder="Strategy description" value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
+            <input placeholder="Source URL" value={draft.sourceUrl} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} />
+            <input placeholder="Author" value={draft.author} onChange={(event) => setDraft({ ...draft, author: event.target.value })} />
+            <input placeholder="Symbols, comma separated" value={draft.symbols} onChange={(event) => setDraft({ ...draft, symbols: event.target.value })} />
+            <input placeholder="Timeframes, comma separated" value={draft.timeframes} onChange={(event) => setDraft({ ...draft, timeframes: event.target.value })} />
+            <input placeholder="Tags, comma separated" value={draft.tags} onChange={(event) => setDraft({ ...draft, tags: event.target.value })} />
+            <textarea placeholder="Note" value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setManualModalOpen(false)}>Cancel</button>
+              <button type="submit" className={styles.primary}>Save idea</button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+      {collectModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation">
+          <div className={styles.modal}>
+            <div className={styles.modalHeader}>
+              <h3>Collect Progress</h3>
+              <button type="button" aria-label="Close" onClick={() => setCollectModalOpen(false)}>×</button>
+            </div>
+            {activeCollectRun ? (
+              <>
+                <div className={styles.metaGrid}>
+                  <span>Run</span>
+                  <strong>{activeCollectRun.runId}</strong>
+                  <span>Status</span>
+                  <strong>{activeCollectRun.status}</strong>
+                  <span>Sources</span>
+                  <strong>{activeCollectRun.sourcesRequested.join(', ') || 'none'}</strong>
+                  <span>Results</span>
+                  <strong>{activeCollectRun.totalCreated} created · {activeCollectRun.totalDuplicates} duplicate · {activeCollectRun.totalFailed} failed</strong>
+                </div>
+                <div className={styles.collectItems}>
+                  {activeCollectRun.items.length ? activeCollectRun.items.map((item, index) => (
+                    <div key={item.sourceId || `${item.sourceType}-${item.url || 'missing'}-${index}`}>
+                      <span>{item.sourceType} · {item.status}</span>
+                      <strong>{item.title || item.url || 'untitled'}</strong>
+                      {item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.url}</a> : null}
+                      {item.textSummary ? <p>{item.textSummary}</p> : null}
+                      {item.error ? <p className={styles.feedbackError}>{item.error}</p> : null}
+                    </div>
+                  )) : (
+                    <div className={styles.empty}>{collecting ? 'Collecting...' : 'No collected items in this run.'}</div>
+                  )}
+                </div>
+                <pre>{activeCollectRun.logs.join('\n')}</pre>
+              </>
+            ) : (
+              <div className={styles.empty}>No collect run selected.</div>
+            )}
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

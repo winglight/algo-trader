@@ -785,11 +785,17 @@ def _is_pubsub_timeout_error(exc: BaseException) -> bool:
 def _ensure_market_payload_normalized(event_type: str, payload: Any) -> Any:
     parsed_event = parse_market_topic(event_type)
     base_event = parsed_event.base if parsed_event is not None else event_type
-    if base_event not in {"market.ticker", "market.dom", "market.depth", "market.bar"}:
+    if base_event not in {
+        "market.ticker",
+        "market.price.latest",
+        "market.dom",
+        "market.depth",
+        "market.bar",
+    }:
         return payload
     if not isinstance(payload, Mapping):
         return payload
-    if base_event == "market.ticker":
+    if base_event in {"market.ticker", "market.price.latest"}:
         normalized = _normalize_ticker_payload(payload)
     elif base_event in {"market.dom", "market.depth"}:
         normalized = _normalize_dom_payload(payload)

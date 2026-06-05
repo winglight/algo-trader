@@ -1496,6 +1496,25 @@ CREATE TABLE IF NOT EXISTS studio_research_settings (
     CONSTRAINT uq_studio_research_settings_scope UNIQUE KEY (tenant_id, workspace_id, settings_key)
 );
 
+CREATE TABLE IF NOT EXISTS studio_research_collect_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    started_at DATETIME NOT NULL,
+    finished_at DATETIME NULL,
+    sources_requested_json LONGTEXT NOT NULL,
+    total_found INT NOT NULL DEFAULT 0,
+    total_created INT NOT NULL DEFAULT 0,
+    total_duplicates INT NOT NULL DEFAULT 0,
+    total_failed INT NOT NULL DEFAULT 0,
+    run_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_research_collect_runs_run_id UNIQUE KEY (run_id),
+    KEY idx_studio_research_collect_runs_started_at (started_at),
+    KEY idx_studio_research_collect_runs_status (status)
+);
+
 CREATE TABLE IF NOT EXISTS studio_backtest_ai_evaluations (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     evaluation_id VARCHAR(191) NOT NULL,
