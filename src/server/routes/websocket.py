@@ -78,6 +78,15 @@ async def websocket_events(websocket: WebSocket) -> None:
             try:
                 payload = await websocket.receive_json()
                 LOGGER.info("Received WebSocket payload from %s: %s", client_id, payload)
+            except RuntimeError as exc:
+                message = str(exc)
+                if "WebSocket is not connected" in message:
+                    LOGGER.info(
+                        "WebSocket client %s disconnected before next payload",
+                        client_id,
+                    )
+                    raise WebSocketDisconnect() from exc
+                raise
             except ValueError:
                 LOGGER.warning("Invalid JSON payload received from %s", client_id)
                 await _send_json_safe(
