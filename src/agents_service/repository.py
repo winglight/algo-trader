@@ -188,6 +188,13 @@ class AgentChatSessionRepository(BaseRepository):
         )
         return _normalize_timestamp(row.get("updated_at") if row else None) or session.updated_at
 
+    async def delete_session(self, session_id: str) -> str:
+        await self.execute(
+            "DELETE FROM agents_chat_sessions WHERE session_id = ?",
+            (session_id,),
+        )
+        return _now()
+
 
 class AgentRunRepository(BaseRepository):
     async def ensure_schema(self) -> None:
@@ -506,6 +513,15 @@ class AgentChatSessionStore:
         self._items[session.session_id] = session.model_copy(deep=True)
         await self._persist(session)
         return session.model_copy(deep=True)
+
+    async def delete_session(self, session_id: str) -> str:
+        if session_id not in self._items:
+            raise KeyError(session_id)
+        self._items.pop(session_id, None)
+        if self._repository is not None:
+            self._updated_at = await self._repository.delete_session(session_id)
+            return self._updated_at
+        raise RuntimeError("AgentChatSessionStore requires a repository-backed database")
 
     async def _persist(self, session: AgentChatSession) -> str:
         if self._repository is not None:

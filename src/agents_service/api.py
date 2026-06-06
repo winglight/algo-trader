@@ -249,6 +249,14 @@ async def get_session(session_id: str, request: Request) -> AgentChatSession:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from exc
 
 
+@router.delete("/agents/chat/sessions/{session_id}", summary="Delete a chat session")
+async def delete_session(session_id: str, request: Request) -> dict[str, object]:
+    try:
+        return await _service(request).delete_session(session_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from exc
+
+
 @router.post(
     "/agents/chat/sessions/{session_id}/messages",
     response_model=AgentChatSession,

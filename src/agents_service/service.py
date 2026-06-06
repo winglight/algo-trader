@@ -108,6 +108,10 @@ class AgentsService:
     def get_session(self, session_id: str) -> AgentChatSession:
         return self._with_llm_logs(self._session_store.get_session(session_id))
 
+    async def delete_session(self, session_id: str) -> dict[str, Any]:
+        await self._session_store.delete_session(session_id)
+        return {"ok": True, "sessionId": session_id, "updatedAt": self._session_store.updated_at}
+
     @staticmethod
     def _summarize_session(session: AgentChatSession) -> AgentChatSession:
         return session.model_copy(
@@ -476,7 +480,7 @@ class AgentsService:
                 if run.action_id == "generate_preset_yaml"
                 else "awaiting_manual_workflow_revision"
                 if run.action_id == "modify_workflow"
-                else "awaiting_user_input"
+                else "awaiting_manual_workflow_evaluation"
                 if run.action_id == "evaluate_workflow"
                 else "failed"
             )
@@ -1400,6 +1404,13 @@ class AgentsService:
                     self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
                 ]
             )
+        if session.state == "awaiting_manual_workflow_evaluation":
+            actions.extend(
+                [
+                    self._make_action("evaluate_workflow", "重新生成 Workflow 评估", "/evaluate_workflow", variant="primary"),
+                    self._make_action("artifacts", "查看 Artifacts", "/artifacts"),
+                ]
+            )
         return self._dedupe_actions(actions)
 
     async def _remove_artifact_types(
@@ -1454,8 +1465,9 @@ class AgentsService:
         mode = AgentsService._session_agent_mode(session)
         if mode == "modify-workflow":
             return (
-                "已创建 Workflow 修改会话。你可以描述修改需求，系统会生成 `Workflow` 修订稿；"
-                "也可以直接发送完整 Workflow JSON，系统会识别并校验为可应用的修订稿。"
+                "已创建 Workflow 修改/评估会话。你可以直接评估当前 Workflow、描述修改需求，"
+                "或粘贴 Workflow Evaluation JSON / 完整 Workflow JSON；"
+                "系统会识别、校验并生成可应用的修订稿。"
             )
         if mode == "modify-preset":
             return (
@@ -1735,8 +1747,11 @@ class AgentsService:
             "files": files,
             "evaluation_generation_hint": (
                 "只评估当前 SPEC V2 workflow，不要修改节点、边、runtimeSpecs、simulationSpec 或其他业务配置。"
-                " 必须基于附件 current_workflow.json 输出结构化评估结论，覆盖策略劣势、推荐风控类型、建议退出规则和人工复核点。"
-                " descriptionNote 必须是一段可追加到 workflow.description 的中文结论，包含上述四类信息。"
+                " 必须基于附件 current_workflow.json 输出结构化评估结论，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"
+                " 输出 JSON 必须额外包含 recommendedOrderRules 与 recommendedSimulationRules 两个字符串数组；"
+                " recommendedOrderRules 至少 1 条，必须评估 orderSpec 的订单类型、TIF、滑点、报价新鲜度、无报价拒单、限价/市价保护、人工复核或 live 权限；"
+                " recommendedSimulationRules 至少 1 条，必须评估 simulationSpec 的 enabled/profile/dataSource/executionModel/slippage/commission/useRiskSpec/useEESpec/useOrderSpec 与仿真验收缺口。"
+                " descriptionNote 必须是一段可追加到 workflow.description 的中文结论，包含策略劣势、Risk 建议、EE 建议、Order 建议、Simulation 建议、人工复核风险点。"
                 " 不得声称已应用配置修改；只有后续 apply_workflow_revision 才能写回。"
             ),
         }
@@ -1821,7 +1836,7 @@ class AgentsService:
             if not isinstance(value, str) or not value.strip():
                 raise RuntimeError(f"workflow evaluation response missing `{field}`")
             result[field] = value.strip()
-        for field in ("weaknesses", "reviewRisks", "recommendedRiskRules", "recommendedExitRules"):
+        for field in ("weaknesses", "reviewRisks", "recommendedRiskRules", "recommendedExitRules", "recommendedOrderRules", "recommendedSimulationRules"):
             value = result.get(field)
             if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                 raise RuntimeError(f"workflow evaluation response missing `{field}`")
@@ -1832,6 +1847,27 @@ class AgentsService:
         if len(result["descriptionNote"]) < 80:
             raise RuntimeError("workflow evaluation `descriptionNote` is too short")
         return result
+
+    @staticmethod
+    def _looks_like_workflow_evaluation_payload(payload: Mapping[str, Any]) -> bool:
+        evaluation_fields = {
+            "summary",
+            "recommendedRiskType",
+            "suggestedExitRule",
+            "weaknesses",
+            "recommendedRiskRules",
+            "recommendedExitRules",
+            "recommendedOrderRules",
+            "recommendedSimulationRules",
+            "reviewRisks",
+            "currentRuntime",
+            "descriptionNote",
+        }
+        workflow_fields = {"workflowId", "workflow_id", "nodes", "edges", "runtimeSpecs", "workflowConfig"}
+        keys = set(payload.keys())
+        if keys & workflow_fields:
+            return False
+        return len(keys & evaluation_fields) >= 2
 
     @staticmethod
     def _workflow_symbols(workflow: Mapping[str, Any]) -> list[str]:
@@ -2358,9 +2394,16 @@ class AgentsService:
             return await self._apply_manual_strategy_intent(session, normalized)
         if session.state == "awaiting_manual_preset_yaml":
             return await self._apply_manual_preset(session, normalized)
+        parsed_payload = self._parse_manual_json_object(normalized)
+        if session.state == "awaiting_manual_workflow_evaluation":
+            evaluation_payload = parsed_payload
+            if evaluation_payload is not None:
+                return await self._apply_manual_workflow_evaluation(session, evaluation_payload)
         if session.state == "awaiting_manual_workflow_revision" or self._session_agent_mode(session) == "modify-workflow":
-            workflow_payload = self._parse_manual_json_object(normalized)
+            workflow_payload = parsed_payload
             if workflow_payload is not None:
+                if self._looks_like_workflow_evaluation_payload(workflow_payload):
+                    return await self._apply_manual_workflow_evaluation(session, workflow_payload)
                 return await self._apply_manual_workflow_revision(session, workflow_payload)
         return None
 
@@ -2506,6 +2549,8 @@ class AgentsService:
             )
         workflow_content = self._extract_workflow_content(payload)
         if not isinstance(workflow_content, Mapping):
+            if self._looks_like_workflow_evaluation_payload(payload):
+                return await self._apply_manual_workflow_evaluation(session, payload)
             return await self._append_assistant_message(
                 session,
                 content="手工 `Workflow` 导入失败：JSON 顶层必须是 workflow 对象，或包含 `workflow` 对象。",
@@ -2579,6 +2624,118 @@ class AgentsService:
                 self._make_action("artifacts", "查看修订稿", "/artifacts"),
             ],
             state="workflow_revision_ready",
+        )
+
+    async def _apply_manual_workflow_evaluation(
+        self,
+        session: AgentChatSession,
+        payload: Mapping[str, Any],
+    ) -> AgentChatSession:
+        target = self._extract_target_context(session, "workflow")
+        workflow_id = str(target.get("workflowId") or target.get("workflow_id") or "").strip()
+        if not workflow_id:
+            return await self._append_assistant_message(
+                session,
+                content="手工 `Workflow Evaluation` 导入失败：当前会话缺少目标 workflowId，请从目标 Workflow 的修改入口重新打开会话。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_evaluation",
+            )
+        try:
+            evaluation = self._normalize_workflow_evaluation_payload(payload)
+        except RuntimeError as exc:
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Workflow Evaluation` 校验失败：{exc}。请粘贴符合 Workflow Evaluation schema 的 JSON。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_evaluation",
+            )
+        try:
+            workflow_detail = await self._fetch_workflow_detail(workflow_id)
+            current_workflow = workflow_detail.get("workflow")
+        except Exception as exc:
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Workflow Evaluation` 导入失败：无法读取当前 Workflow，错误：{exc}。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_evaluation",
+            )
+        if not isinstance(current_workflow, Mapping):
+            return await self._append_assistant_message(
+                session,
+                content="手工 `Workflow Evaluation` 导入失败：当前 Workflow 内容无效。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_evaluation",
+            )
+        revised_workflow = self._with_workflow_description_note(
+            current_workflow,
+            str(evaluation.get("descriptionNote") or ""),
+        )
+        validation = await self._validate_workflow_content(workflow_id, revised_workflow)
+        if not bool(validation.get("ok")):
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Workflow Evaluation` 生成的 description 修订稿校验失败：{validation.get('issues')}。请修正后重新发送 JSON。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_evaluation",
+            )
+        runtime_validation = await self._validate_workflow_risk_ee(workflow_id, revised_workflow)
+        if not bool(runtime_validation.get("ok")):
+            return await self._append_assistant_message(
+                session,
+                content=f"手工 `Workflow Evaluation` Risk/EE 校验失败：{runtime_validation.get('issues')}。请修正后重新发送 JSON。",
+                actions=self._build_contextual_actions(session),
+                state="awaiting_manual_workflow_evaluation",
+            )
+        validation = {
+            **validation,
+            "riskEeValidation": runtime_validation,
+        }
+        diff_summary = self._build_revision_diff_summary(current_workflow, revised_workflow)
+        artifacts = [
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_evaluation",
+                title="Workflow Evaluation",
+                content=evaluation,
+                metadata={"workflowId": workflow_id, "source": "manual_user_input", "contentType": "json"},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_revision",
+                title="Workflow Description Revision",
+                content=revised_workflow,
+                metadata={"workflowId": workflow_id, "source": "manual_workflow_evaluation"},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_revision_diff",
+                title="Workflow Evaluation Diff",
+                content=diff_summary,
+                metadata={"workflowId": workflow_id, "source": "manual_workflow_evaluation", "contentType": "json"},
+                createdAt=_now(),
+            ),
+            AgentArtifact(
+                artifactId=f"artifact-{uuid4().hex[:10]}",
+                type="workflow_validation",
+                title="Workflow Evaluation Validation",
+                content=validation,
+                metadata={"workflowId": workflow_id, "source": "manual_workflow_evaluation"},
+                createdAt=_now(),
+            ),
+        ]
+        updated_session = self._session_store.get_session(session.session_id)
+        for artifact in artifacts:
+            updated_session = await self._save_artifact(updated_session, artifact, state="workflow_evaluation_ready")
+        return await self._append_assistant_message(
+            updated_session,
+            content="已识别并校验你手工输入的 `Workflow Evaluation` JSON，并准备好只追加 `description` 的修订稿。确认后可写回 Strategy Studio。",
+            actions=[
+                self._make_action("apply_workflow_revision", "应用评估结论", "/apply_workflow_revision", variant="primary"),
+                self._make_action("artifacts", "查看评估", "/artifacts"),
+            ],
+            state="workflow_evaluation_ready",
         )
 
     @staticmethod
@@ -2903,7 +3060,8 @@ class AgentsService:
         if action_id == "evaluate_workflow":
             return (
                 f"`{action_id}` 执行失败：{normalized_error}\n"
-                "请确认 LLM 服务已配置并返回符合 Workflow Evaluation schema 的 JSON。"
+                "你可以重新执行评估；也可以直接粘贴符合 Workflow Evaluation schema 的 JSON，"
+                "系统会校验后生成只追加 `description` 的 Workflow 修订稿，并支持继续应用保存。"
             )
         return f"`{action_id}` 执行失败：{normalized_error}"
 

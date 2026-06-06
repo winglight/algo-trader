@@ -1,4 +1,4 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode, type UIEvent } from 'react';
 import clsx from 'clsx';
 import { dump as dumpYaml, load as loadYaml } from 'js-yaml';
 import {
@@ -19,11 +19,13 @@ import '@xyflow/react/dist/style.css';
 import {
   appendAgentSessionMessage,
   createStrategyStudioAgentSession,
+  deleteAgentSession,
   fetchAgentSessions,
   fetchAgentSession,
   subscribeAgentRunEvents,
   subscribeAgentSessionEvents,
   triggerAgentSessionAction,
+  type StudioAgentAction,
   type StudioAgentSessionListResponse,
   type StudioAgentSession
 } from '@services/agentsApi';
@@ -127,6 +129,11 @@ type ArtifactChartMarker = {
 };
 type SpecEditorKind = 'risk' | 'ee' | 'order' | 'simulation';
 type AgentDialogMode = 'generate' | 'modify-preset' | 'modify-workflow';
+type WorkflowEvaluationReport = {
+  evaluation: Record<string, unknown>;
+  diff: Record<string, unknown> | null;
+  revision: Record<string, unknown> | null;
+};
 type TemplateHoverDetail = {
   summary: string;
   goal: string;
@@ -135,7 +142,7 @@ type TemplateHoverDetail = {
 };
 
 const AGENT_COMMAND_HINTS = [
-  { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze weaknesses, risk type, and exit rules.', modes: ['modify-workflow'] },
+  { command: '/evaluate_workflow', label: 'Evaluate Workflow', description: 'Analyze the selected workflow without extra input.', modes: ['modify-workflow'] },
   { command: '/modify_workflow', label: 'Modify Workflow', description: 'Change nodes or runtime configuration.', modes: ['modify-workflow'] },
   { command: '/modify_preset', label: 'Modify Preset', description: 'Generate a revised preset.', modes: ['modify-preset'] },
   { command: '/generate_strategy_intent', label: 'Strategy Intent', description: 'Generate strategy intent from the request.', modes: ['generate'] },
@@ -146,8 +153,41 @@ const AGENT_COMMAND_HINTS = [
 ];
 
 const WORKFLOW_AGENT_SCOPE_HINTS = [
-  'The agent can evaluate and revise Risk Policy, Exit Engine, Order Spec, and Simulation settings for the selected workflow.'
+  'Evaluate Workflow uses the selected workflow as input; extra text is only an optional focus area. Modify Workflow requires a concrete change request.'
 ];
+
+const asPlainRecord = (value: unknown): Record<string, unknown> | null => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+  return value as Record<string, unknown>;
+};
+
+const stringValue = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+const stringListValue = (value: unknown): string[] => (
+  Array.isArray(value)
+    ? value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : []
+);
+
+const buildWorkflowEvaluationReport = (session: StudioAgentSession | null): WorkflowEvaluationReport | null => {
+  if (!session) {
+    return null;
+  }
+  const evaluation = [...session.artifacts].reverse().find((artifact) => artifact.type === 'workflow_evaluation');
+  const diff = [...session.artifacts].reverse().find((artifact) => artifact.type === 'workflow_revision_diff');
+  const revision = [...session.artifacts].reverse().find((artifact) => artifact.type === 'workflow_revision');
+  const evaluationContent = asPlainRecord(evaluation?.content);
+  if (!evaluationContent) {
+    return null;
+  }
+  return {
+    evaluation: evaluationContent,
+    diff: asPlainRecord(diff?.content),
+    revision: asPlainRecord(revision?.content)
+  };
+};
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'workspace', label: 'Workspace', short: 'WS' },
@@ -2145,6 +2185,14 @@ function StudioWorkbenchPage() {
   const [agentSession, setAgentSession] = useState<StudioAgentSession | null>(null);
   const [agentSessions, setAgentSessions] = useState<StudioAgentSessionListResponse['items']>([]);
   const [selectedAgentHistorySessionId, setSelectedAgentHistorySessionId] = useState<string | null>(null);
+  const [agentHistoryPrompt, setAgentHistoryPrompt] = useState('');
+  const [agentHistoryBusy, setAgentHistoryBusy] = useState(false);
+  const [agentHistoryError, setAgentHistoryError] = useState<string | null>(null);
+  const [isAgentHistoryArtifactsOpen, setIsAgentHistoryArtifactsOpen] = useState(false);
+  const [visibleAgentHistoryCount, setVisibleAgentHistoryCount] = useState(10);
+  const [workflowEvaluationReport, setWorkflowEvaluationReport] = useState<WorkflowEvaluationReport | null>(null);
+  const [agentHistoryDeleteConfirm, setAgentHistoryDeleteConfirm] = useState<{ sessionId: string; title: string } | null>(null);
+  const [deletingAgentHistorySessionId, setDeletingAgentHistorySessionId] = useState<string | null>(null);
   const loadedAgentSessionIdsRef = useRef<Set<string>>(new Set());
   const [newWorkflowName, setNewWorkflowName] = useState('');
   const [newWorkflowDescription, setNewWorkflowDescription] = useState('');
@@ -2201,6 +2249,8 @@ function StudioWorkbenchPage() {
   const flowWrapperRef = useRef<HTMLDivElement | null>(null);
   const agentMessagesRef = useRef<HTMLDivElement | null>(null);
   const agentPromptRef = useRef<HTMLTextAreaElement | null>(null);
+  const agentHistoryArtifactsRef = useRef<HTMLDivElement | null>(null);
+  const agentHistoryDeleteConfirmButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!status) {
@@ -2253,6 +2303,28 @@ function StudioWorkbenchPage() {
     () => agentSessions.find((item) => item.sessionId === selectedAgentHistorySessionId) ?? null,
     [agentSessions, selectedAgentHistorySessionId]
   );
+  const visibleAgentHistorySessions = useMemo(
+    () => agentSessions.slice(0, visibleAgentHistoryCount),
+    [agentSessions, visibleAgentHistoryCount]
+  );
+  const agentHistoryReport = useMemo(
+    () => buildWorkflowEvaluationReport(selectedAgentHistorySession),
+    [selectedAgentHistorySession]
+  );
+  const updateAgentSessionSnapshot = useCallback((session: StudioAgentSession) => {
+    setAgentSession((current) => (
+      current?.sessionId === session.sessionId || selectedAgentHistorySessionId === session.sessionId ? session : current
+    ));
+    setAgentSessions((current) => {
+      const index = current.findIndex((item) => item.sessionId === session.sessionId);
+      if (index < 0) {
+        return [session, ...current];
+      }
+      const next = current.slice();
+      next[index] = session;
+      return next;
+    });
+  }, [selectedAgentHistorySessionId]);
   const agentDialogContext = useMemo<Record<string, unknown>>(() => {
     const context: Record<string, unknown> = {};
     if (agentDialogMode) {
@@ -2288,7 +2360,7 @@ function StudioWorkbenchPage() {
     agentDialogMode === 'modify-preset'
       ? 'Generate Preset Revision'
       : agentDialogMode === 'modify-workflow'
-        ? 'Generate Workflow Revision'
+        ? 'Evaluate Workflow'
         : 'Generate Preset';
   const selectedEditorNode = useMemo(
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
@@ -2469,6 +2541,7 @@ function StudioWorkbenchPage() {
           return;
         }
         loadedAgentSessionIdsRef.current.clear();
+        setVisibleAgentHistoryCount(10);
         setAgentSessions(response.items ?? []);
         setSelectedAgentHistorySessionId((previous) =>
           (response.items ?? []).some((item) => item.sessionId === previous)
@@ -2802,6 +2875,13 @@ function StudioWorkbenchPage() {
     }
     agentMessagesRef.current.scrollTop = agentMessagesRef.current.scrollHeight;
   }, [agentSession?.messages.length, agentSession?.artifacts.length]);
+
+  useEffect(() => {
+    if (!agentHistoryDeleteConfirm) {
+      return;
+    }
+    window.setTimeout(() => agentHistoryDeleteConfirmButtonRef.current?.focus(), 0);
+  }, [agentHistoryDeleteConfirm]);
 
   useEffect(() => {
     if (!workflowDraft) {
@@ -4007,9 +4087,15 @@ function StudioWorkbenchPage() {
   const workflowVersionsModalDismiss = useTopModalDismiss(isWorkflowVersionsModalOpen, closeWorkflowVersionsModal);
   const presetVersionsModalDismiss = useTopModalDismiss(isPresetVersionsModalOpen, closePresetVersionsModal);
   const presetDeleteConfirmModalDismiss = useTopModalDismiss(Boolean(presetDeleteConfirm), closePresetDeleteConfirm);
+  const workflowEvaluationReportDismiss = useTopModalDismiss(workflowEvaluationReport !== null, () => setWorkflowEvaluationReport(null));
+  const agentHistoryDeleteConfirmDismiss = useTopModalDismiss(Boolean(agentHistoryDeleteConfirm), () => {
+    if (!deletingAgentHistorySessionId) {
+      setAgentHistoryDeleteConfirm(null);
+    }
+  });
 
   const handleRunAgent = async (mode: AgentDialogMode) => {
-    const prompt = agentPrompt.trim();
+    const prompt = agentPrompt.trim() || (mode === 'modify-workflow' ? '/evaluate_workflow' : '');
     if (!prompt) {
       setAgentDialogError('Agent prompt is empty');
       return;
@@ -4084,21 +4170,116 @@ function StudioWorkbenchPage() {
     window.setTimeout(() => agentPromptRef.current?.focus(), 0);
   };
 
-  const handleRunAgentAction = async (actionId: string) => {
+  const runAgentSessionAction = async (sessionId: string, action: Pick<StudioAgentAction, 'actionId' | 'command'>): Promise<StudioAgentSession> => {
+    const command = action.command.trim();
+    const isChatCommand = ['/help', '/examples', '/status', '/artifacts'].includes(command);
+    return isChatCommand
+      ? appendAgentSessionMessage(sessionId, command)
+      : (await triggerAgentSessionAction(sessionId, action.actionId), await fetchAgentSession(sessionId));
+  };
+
+  const handleRunAgentAction = async (action: Pick<StudioAgentAction, 'actionId' | 'command'>) => {
     if (!agentSession) {
       return;
     }
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
-      await triggerAgentSessionAction(agentSession.sessionId, actionId);
-      const refreshed = await fetchAgentSession(agentSession.sessionId);
-      setAgentSession(refreshed);
+      const refreshed = await runAgentSessionAction(agentSession.sessionId, action);
+      updateAgentSessionSnapshot(refreshed);
       await refreshBase();
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
     } finally {
       setAgentBusy(false);
+    }
+  };
+
+  const handleSendAgentHistoryMessage = async () => {
+    if (!selectedAgentHistorySession || !agentHistoryPrompt.trim()) {
+      return;
+    }
+    setAgentHistoryBusy(true);
+    setAgentHistoryError(null);
+    try {
+      const session = await appendAgentSessionMessage(selectedAgentHistorySession.sessionId, agentHistoryPrompt.trim());
+      updateAgentSessionSnapshot(session);
+      setAgentHistoryPrompt('');
+      await refreshBase();
+    } catch (agentError) {
+      setAgentHistoryError(agentError instanceof Error ? agentError.message : 'Failed to send agent message');
+    } finally {
+      setAgentHistoryBusy(false);
+    }
+  };
+
+  const handleRunAgentHistoryAction = async (action: Pick<StudioAgentAction, 'actionId' | 'command'>) => {
+    if (!selectedAgentHistorySession) {
+      return;
+    }
+    if (action.command.trim() === '/artifacts') {
+      const report = buildWorkflowEvaluationReport(selectedAgentHistorySession);
+      if (report) {
+        setWorkflowEvaluationReport(report);
+        return;
+      }
+      if (!selectedAgentHistorySession.artifacts.length) {
+        setAgentHistoryError('No artifacts are available for this session.');
+        return;
+      }
+      setAgentHistoryError(null);
+      setIsAgentHistoryArtifactsOpen(true);
+      window.setTimeout(() => agentHistoryArtifactsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+      return;
+    }
+    setAgentHistoryBusy(true);
+    setAgentHistoryError(null);
+    try {
+      const session = await runAgentSessionAction(selectedAgentHistorySession.sessionId, action);
+      updateAgentSessionSnapshot(session);
+      await refreshBase();
+    } catch (agentError) {
+      setAgentHistoryError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
+    } finally {
+      setAgentHistoryBusy(false);
+    }
+  };
+
+  const handleAgentHistoryScroll = (event: UIEvent<HTMLDivElement>) => {
+    const target = event.currentTarget;
+    if (target.scrollTop + target.clientHeight >= target.scrollHeight - 24) {
+      setVisibleAgentHistoryCount((current) => Math.min(current + 10, agentSessions.length));
+    }
+  };
+
+  const openAgentHistoryDeleteConfirm = (session: StudioAgentSession) => {
+    setAgentHistoryError(null);
+    setAgentHistoryDeleteConfirm({ sessionId: session.sessionId, title: session.title || session.sessionId });
+  };
+
+  const handleDeleteAgentHistorySession = async () => {
+    if (!agentHistoryDeleteConfirm) {
+      return;
+    }
+    const { sessionId } = agentHistoryDeleteConfirm;
+    setDeletingAgentHistorySessionId(sessionId);
+    setAgentHistoryError(null);
+    try {
+      await deleteAgentSession(sessionId);
+      loadedAgentSessionIdsRef.current.delete(sessionId);
+      const remainingSessions = agentSessions.filter((item) => item.sessionId !== sessionId);
+      setAgentSessions((current) => {
+        return current.filter((item) => item.sessionId !== sessionId);
+      });
+      setSelectedAgentHistorySessionId((previous) => (previous === sessionId ? remainingSessions[0]?.sessionId ?? null : previous));
+      setAgentSession((current) => (current?.sessionId === sessionId ? null : current));
+      setAgentHistoryDeleteConfirm(null);
+      setAgentHistoryPrompt('');
+      setIsAgentHistoryArtifactsOpen(false);
+    } catch (deleteError) {
+      setAgentHistoryError(deleteError instanceof Error ? deleteError.message : 'Failed to delete agent session');
+    } finally {
+      setDeletingAgentHistorySessionId(null);
     }
   };
 
@@ -4235,6 +4416,13 @@ function StudioWorkbenchPage() {
     );
   };
 
+  const reportEvaluation = workflowEvaluationReport?.evaluation ?? null;
+  const reportDiff = workflowEvaluationReport?.diff ?? null;
+  const reportRuntime = asPlainRecord(reportEvaluation?.currentRuntime);
+  const reportChangedPaths = stringListValue(reportDiff?.changedPaths);
+  const reportSummary = stringValue(reportEvaluation?.summary);
+  const reportDescriptionNote = stringValue(reportEvaluation?.descriptionNote);
+
   const agentDialogModal =
     agentDialogMode === null ? null : (
       <div className={styles.modalOverlay} role="presentation" onClick={agentDialogDismiss.handleBackdropClick}>
@@ -4273,7 +4461,7 @@ function StudioWorkbenchPage() {
                                 key={`${action.actionId}-${action.command}`}
                                 type="button"
                                 className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
-                                onClick={() => void handleRunAgentAction(action.actionId)}
+                                onClick={() => void handleRunAgentAction(action)}
                                 disabled={agentBusy}
                               >
                                 {action.label}
@@ -4358,6 +4546,156 @@ function StudioWorkbenchPage() {
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    );
+
+  const workflowEvaluationReportModal =
+    workflowEvaluationReport === null || reportEvaluation === null ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={workflowEvaluationReportDismiss.handleBackdropClick}>
+        <div className={clsx(styles.modalCard, styles.evaluationReportModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Workflow Evaluation</div>
+              <h3 className={styles.sectionTitle}>Evaluation Report</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={() => setWorkflowEvaluationReport(null)}>
+              Close
+            </button>
+          </div>
+          <div className={styles.evaluationReportHero}>
+            <div>
+              <span>Conclusion</span>
+              <strong>{reportSummary || 'Workflow evaluation completed.'}</strong>
+            </div>
+          </div>
+          <div className={styles.evaluationReportGrid}>
+            <section className={styles.evaluationReportSection}>
+              <h4>Risk Recommendation</h4>
+              <p>{stringValue(reportEvaluation.recommendedRiskType) || '-'}</p>
+            </section>
+            <section className={styles.evaluationReportSection}>
+              <h4>Exit Recommendation</h4>
+              <p>{stringValue(reportEvaluation.suggestedExitRule) || '-'}</p>
+            </section>
+          </div>
+          <div className={styles.evaluationReportGrid}>
+            <section className={styles.evaluationReportSection}>
+              <h4>Order Recommendation</h4>
+              <ul>
+                {stringListValue(reportEvaluation.recommendedOrderRules).map((item) => <li key={item}>{item}</li>)}
+                {!stringListValue(reportEvaluation.recommendedOrderRules).length ? <li>No explicit Order Spec recommendation was returned.</li> : null}
+              </ul>
+            </section>
+            <section className={styles.evaluationReportSection}>
+              <h4>Simulation Recommendation</h4>
+              <ul>
+                {stringListValue(reportEvaluation.recommendedSimulationRules).map((item) => <li key={item}>{item}</li>)}
+                {!stringListValue(reportEvaluation.recommendedSimulationRules).length ? <li>No explicit Simulation Spec recommendation was returned.</li> : null}
+              </ul>
+            </section>
+          </div>
+          <div className={styles.evaluationReportGrid}>
+            <section className={styles.evaluationReportSection}>
+              <h4>Workflow Weaknesses</h4>
+              <ul>
+                {stringListValue(reportEvaluation.weaknesses).map((item) => <li key={item}>{item}</li>)}
+              </ul>
+            </section>
+            <section className={styles.evaluationReportSection}>
+              <h4>Recommended Actions</h4>
+              <div className={styles.evaluationActionGroups}>
+                {[
+                  ['Risk', stringListValue(reportEvaluation.recommendedRiskRules)],
+                  ['Exit', stringListValue(reportEvaluation.recommendedExitRules)],
+                  ['Order', stringListValue(reportEvaluation.recommendedOrderRules)],
+                  ['Simulation', stringListValue(reportEvaluation.recommendedSimulationRules)]
+                ].map(([label, items]) => (
+                  <div key={label as string}>
+                    <strong>{label as string}</strong>
+                    <ul>
+                      {(items as string[]).map((item) => <li key={item}>{item}</li>)}
+                      {!(items as string[]).length ? <li>No explicit recommendation returned.</li> : null}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
+          <section className={styles.evaluationReportSection}>
+            <h4>Planned Description Revision</h4>
+            <p>{reportDescriptionNote || '-'}</p>
+          </section>
+          <div className={styles.evaluationReportGrid}>
+            <section className={styles.evaluationReportSection}>
+              <h4>Diff Against Current Version</h4>
+              <div className={styles.dataList}>
+                <div className={styles.dataRow}><span>Changed</span><strong>{String(Boolean(reportDiff?.changed))}</strong></div>
+                <div className={styles.dataRow}><span>Changed paths</span><strong>{String(reportDiff?.changedPathCount ?? reportChangedPaths.length)}</strong></div>
+                <div className={styles.dataRow}><span>Summary</span><strong>{stringValue(reportDiff?.summary) || '-'}</strong></div>
+              </div>
+              {reportChangedPaths.length ? (
+                <ul>
+                  {reportChangedPaths.slice(0, 20).map((item) => <li key={item}>{item}</li>)}
+                </ul>
+              ) : null}
+            </section>
+            <section className={styles.evaluationReportSection}>
+              <h4>Manual Review Risks</h4>
+              <ul>
+                {stringListValue(reportEvaluation.reviewRisks).map((item) => <li key={item}>{item}</li>)}
+              </ul>
+            </section>
+          </div>
+          {reportRuntime ? (
+            <section className={styles.evaluationReportSection}>
+              <h4>Current Runtime Snapshot</h4>
+              <div className={styles.dataList}>
+                {Object.entries(reportRuntime).map(([key, value]) => (
+                  <div key={key} className={styles.dataRow}>
+                    <span>{humanizeTemplateKey(key)}</span>
+                    <strong>{typeof value === 'boolean' ? String(value) : stringValue(value) || formatJson(value)}</strong>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </div>
+      </div>
+    );
+
+  const agentHistoryDeleteConfirmModal =
+    agentHistoryDeleteConfirm === null ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={agentHistoryDeleteConfirmDismiss.handleBackdropClick}>
+        <div className={clsx(styles.modalCard, styles.confirmModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Delete Conversation</div>
+              <h3 className={styles.sectionTitle}>Delete this history item?</h3>
+            </div>
+          </div>
+          <p className={styles.confirmText}>
+            This will delete <strong>{agentHistoryDeleteConfirm.title}</strong> from the conversation history.
+          </p>
+          <div className={styles.cardActions}>
+            <button
+              ref={agentHistoryDeleteConfirmButtonRef}
+              type="button"
+              className={styles.primaryButton}
+              onClick={() => void handleDeleteAgentHistorySession()}
+              disabled={deletingAgentHistorySessionId === agentHistoryDeleteConfirm.sessionId}
+            >
+              {deletingAgentHistorySessionId === agentHistoryDeleteConfirm.sessionId ? 'Deleting...' : 'Confirm Delete'}
+            </button>
+            <button
+              type="button"
+              className={styles.secondaryButton}
+              onClick={() => setAgentHistoryDeleteConfirm(null)}
+              disabled={Boolean(deletingAgentHistorySessionId)}
+            >
+              Cancel
+            </button>
           </div>
         </div>
       </div>
@@ -6926,28 +7264,41 @@ function StudioWorkbenchPage() {
 
   const agentsView = (
     <section className={styles.contentLayout}>
-      <aside className={styles.workflowRail}>
-        <div className={styles.workspaceSummary}>
-          <div className={styles.workspaceBadge}>Agents</div>
-          <h2>Agent History</h2>
-          <p>Review past Strategy Studio agent conversations and LLM traces.</p>
-        </div>
-        <div className={styles.workflowList}>
-          {agentSessions.map((item) => (
-            <button
-              key={item.sessionId}
-              type="button"
-              className={clsx(styles.workflowItem, item.sessionId === selectedAgentHistorySessionId && styles.workflowItemActive)}
-              onClick={() => {
-                setSelectedAgentHistorySessionId(item.sessionId);
-              }}
-            >
-              <strong>{item.title}</strong>
-              <span>{item.state}</span>
-              <span>{formatTime(item.updatedAt)}</span>
-            </button>
+      <aside className={clsx(styles.workflowRail, styles.agentHistoryRail)}>
+        <div className={styles.agentHistoryTitle}>Conversation History</div>
+        <div className={clsx(styles.workflowList, styles.agentHistoryList)} onScroll={handleAgentHistoryScroll}>
+          {visibleAgentHistorySessions.map((item) => (
+            <div key={item.sessionId} className={styles.agentHistoryItemShell}>
+              <button
+                type="button"
+                className={clsx(styles.workflowItem, item.sessionId === selectedAgentHistorySessionId && styles.workflowItemActive)}
+                onClick={() => {
+                  setSelectedAgentHistorySessionId(item.sessionId);
+                  setAgentHistoryPrompt('');
+                  setAgentHistoryError(null);
+                  setIsAgentHistoryArtifactsOpen(false);
+                }}
+              >
+                <strong>{item.title}</strong>
+                <span>{item.state}</span>
+                <span>{formatTime(item.updatedAt)}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.agentHistoryDeleteButton}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  openAgentHistoryDeleteConfirm(item);
+                }}
+                disabled={deletingAgentHistorySessionId === item.sessionId}
+                aria-label={`Delete ${item.title}`}
+              >
+                x
+              </button>
+            </div>
           ))}
           {!agentSessions.length ? <div className={styles.empty}>No agent sessions yet.</div> : null}
+          {visibleAgentHistoryCount < agentSessions.length ? <div className={styles.empty}>Loading more conversations...</div> : null}
         </div>
       </aside>
       <section className={styles.detailPane}>
@@ -6971,10 +7322,94 @@ function StudioWorkbenchPage() {
                   <div key={message.messageId} className={styles.timelineItem}>
                     <strong>{message.role}</strong>
                     <div className={styles.agentMessageContent}>{message.content}</div>
+                    {message.actions.length ? (
+                      <div className={styles.cardActions}>
+                        {message.actions.map((action) => (
+                          <button
+                            key={`${action.actionId}-${action.command}`}
+                            type="button"
+                            className={action.variant === 'primary' ? styles.primaryButton : styles.secondaryButton}
+                            onClick={() => void handleRunAgentHistoryAction(action)}
+                            disabled={agentHistoryBusy}
+                          >
+                            {action.command.trim() === '/artifacts' && agentHistoryReport ? '查看评估' : action.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 ))}
               </div>
+              <div className={styles.agentComposer}>
+                {agentHistoryError ? <div className={styles.errorBanner}>{agentHistoryError}</div> : null}
+                <textarea
+                  className={styles.agentPromptInput}
+                  value={agentHistoryPrompt}
+                  onChange={(event) => setAgentHistoryPrompt(event.target.value)}
+                  placeholder="Continue this session, paste Workflow Evaluation JSON, or enter a command like /artifacts."
+                  spellCheck={false}
+                />
+                <div className={styles.cardActions}>
+                  <button
+                    type="button"
+                    className={styles.primaryButton}
+                    onClick={() => void handleSendAgentHistoryMessage()}
+                    disabled={agentHistoryBusy || !agentHistoryPrompt.trim()}
+                  >
+                    {agentHistoryBusy ? 'Sending...' : 'Send Message'}
+                  </button>
+                </div>
+              </div>
             </div>
+            {selectedAgentHistorySession.artifacts.length ? (
+              <div ref={agentHistoryArtifactsRef} className={styles.card}>
+                <div className={styles.sectionHeader}>
+                  <div>
+                    <div className={styles.sectionEyebrow}>Artifacts</div>
+                    <h3 className={styles.sectionTitle}>Generated Results</h3>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.linkButton}
+                    onClick={() => setIsAgentHistoryArtifactsOpen((current) => !current)}
+                  >
+                    {isAgentHistoryArtifactsOpen ? 'Hide' : 'Show JSON'}
+                  </button>
+                </div>
+                <div className={styles.dataList}>
+                  {selectedAgentHistorySession.artifacts.map((artifact) => (
+                    <div key={artifact.artifactId} className={styles.dataRow}>
+                      <span>{artifact.type}</span>
+                      <strong>{artifact.title}</strong>
+                    </div>
+                  ))}
+                </div>
+                {isAgentHistoryArtifactsOpen ? (
+                  <div className={styles.agentLlmLogList}>
+                    {selectedAgentHistorySession.artifacts.map((artifact) => (
+                      <div key={artifact.artifactId} className={styles.agentLlmLogCard}>
+                        <div className={styles.timelineItem}>
+                          <strong>{artifact.type}</strong>
+                          <span>{formatTime(artifact.createdAt)}</span>
+                        </div>
+                        <div className={styles.dataList}>
+                          <div className={styles.dataRow}><span>Title</span><strong>{artifact.title}</strong></div>
+                          <div className={styles.dataRow}><span>ID</span><strong>{artifact.artifactId}</strong></div>
+                        </div>
+                        {Object.keys(artifact.metadata ?? {}).length ? (
+                          <div className={styles.previewBlock}>
+                            <pre>{formatJson(artifact.metadata)}</pre>
+                          </div>
+                        ) : null}
+                        <div className={styles.previewBlock}>
+                          <pre>{formatJson(artifact.content)}</pre>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             <div className={styles.card}>
               <div className={styles.sectionHeader}>
                 <div>
@@ -7072,6 +7507,8 @@ function StudioWorkbenchPage() {
       {presetVersionsModal}
       {presetDeleteConfirmModal}
       {agentDialogModal}
+      {workflowEvaluationReportModal}
+      {agentHistoryDeleteConfirmModal}
       {workflowMetadataModal}
     </div>
   );

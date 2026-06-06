@@ -546,13 +546,6 @@ function StudioResearchInboxPage() {
             </div>
             {sidebarTab === 'ideas' ? (
               <>
-                <div className={styles.listHeader}>
-                  <div />
-                  <div className={styles.iconActions}>
-                    <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
-                    <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
-                  </div>
-                </div>
                 <div className={styles.filters}>
                   <form
                     className={styles.searchRow}
@@ -567,6 +560,8 @@ function StudioResearchInboxPage() {
                       onChange={(event) => setSearchText(event.target.value)}
                     />
                     <button type="submit" aria-label="Search ideas" title="Search ideas">⌕</button>
+                    <button type="button" aria-label="New manual idea" title="New manual idea" onClick={() => setManualModalOpen(true)}>+</button>
+                    <button type="button" aria-label="Collect strategy ideas" title="Collect strategy ideas" onClick={() => void runCollect()} disabled={collecting}>↓</button>
                   </form>
                   <div className={styles.filterRow}>
                     <select value={filters.status} onChange={(event) => setFilters({ ...filters, status: event.target.value })}>

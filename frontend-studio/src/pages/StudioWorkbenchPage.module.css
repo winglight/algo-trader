@@ -190,6 +190,66 @@
   padding: 12px 8px;
 }
 
+.agentHistoryRail {
+  height: calc(100vh - 112px);
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agentHistoryTitle {
+  flex: 0 0 auto;
+  color: #0f172a;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.agentHistoryList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 0;
+  padding-right: 2px;
+}
+
+.agentHistoryItemShell {
+  position: relative;
+  min-width: 0;
+}
+
+.agentHistoryItemShell .workflowItem {
+  padding-right: 42px;
+}
+
+.agentHistoryDeleteButton {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(100, 116, 139, 0.52);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.agentHistoryDeleteButton:hover,
+.agentHistoryDeleteButton:focus-visible {
+  color: #dc2626;
+  outline: none;
+}
+
+.agentHistoryDeleteButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
 .detailPane {
   display: flex;
   flex-direction: column;
@@ -1492,6 +1552,79 @@
   width: min(1200px, 100%);
 }
 
+.evaluationReportModalCard {
+  width: min(1120px, 100%);
+}
+
+.evaluationReportHero {
+  padding: 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(191, 219, 254, 0.9);
+  background: linear-gradient(180deg, #eff6ff, #ffffff);
+}
+
+.evaluationReportHero div,
+.evaluationReportSection {
+  display: grid;
+  gap: 8px;
+}
+
+.evaluationReportHero span,
+.evaluationReportSection h4 {
+  margin: 0;
+  color: #1d4ed8;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+}
+
+.evaluationReportHero strong {
+  color: #0f172a;
+  font-size: 18px;
+  line-height: 1.45;
+}
+
+.evaluationReportGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.evaluationReportSection {
+  padding: 14px;
+  border-radius: 16px;
+  border: 1px solid rgba(214, 225, 237, 0.96);
+  background: #f8fbfe;
+  min-width: 0;
+}
+
+.evaluationReportSection p,
+.evaluationReportSection ul {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.evaluationReportSection ul {
+  padding-left: 18px;
+}
+
+.evaluationReportSection li + li {
+  margin-top: 6px;
+}
+
+.evaluationActionGroups {
+  display: grid;
+  gap: 10px;
+}
+
+.evaluationActionGroups strong {
+  display: block;
+  margin-bottom: 4px;
+  color: #0f172a;
+}
+
 .publishModalCard {
   width: min(720px, 100%);
 }
@@ -1588,6 +1721,7 @@
   .agentDialogGrid,
   .agentDialogLayout,
   .agentLlmPayloadGrid,
+  .evaluationReportGrid,
   .canvasLayout,
   .configStrip,
   .editorSectionGrid,

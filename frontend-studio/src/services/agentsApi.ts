@@ -139,6 +139,13 @@ export function fetchAgentSession(sessionId: string) {
   return requestJson<StudioAgentSession>(`/agents/chat/sessions/${encodeURIComponent(sessionId)}`);
 }
 
+export function deleteAgentSession(sessionId: string) {
+  return requestJson<{ ok: boolean; sessionId: string; updatedAt?: string | null }>(
+    `/agents/chat/sessions/${encodeURIComponent(sessionId)}`,
+    { method: 'DELETE' }
+  );
+}
+
 export function fetchAgentSessions() {
   return requestJson<StudioAgentSessionListResponse>('/agents/chat/sessions');
 }
