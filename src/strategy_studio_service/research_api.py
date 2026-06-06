@@ -14,9 +14,11 @@ from .research_schemas import (
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
     StudioResearchGenerateSubtitlesResponse,
+    StudioResearchInputRequest,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
     StudioResearchSettingsResponse,
+    StudioResearchSourceBatchResponse,
     StudioResearchSourceListResponse,
     StudioResearchSourceResponse,
 )
@@ -111,12 +113,39 @@ async def create_manual_research_source(
     return StudioResearchSourceResponse(source=source)
 
 
+@router.post(
+    "/strategy-studio/research/sources/input",
+    response_model=StudioResearchSourceBatchResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_research_sources_from_input(
+    payload: StudioResearchInputRequest,
+    request: Request,
+) -> StudioResearchSourceBatchResponse:
+    try:
+        sources = await _service(request).create_sources_from_input(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return StudioResearchSourceBatchResponse(sources=sources)
+
+
 @router.get("/strategy-studio/research/sources/{source_id}", response_model=StudioResearchSourceResponse)
 async def get_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
     try:
         source = await _service(request).get_source(source_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    return StudioResearchSourceResponse(source=source)
+
+
+@router.post("/strategy-studio/research/sources/{source_id}/crawl", response_model=StudioResearchSourceResponse)
+async def crawl_research_source(source_id: str, request: Request) -> StudioResearchSourceResponse:
+    try:
+        source = await _service(request).enqueue_source_crawl(source_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StudioResearchSourceResponse(source=source)
 
 

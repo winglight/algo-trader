@@ -1411,6 +1411,7 @@ export function fetchResearchSource(sourceId: string) {
 export function createManualResearchSource(payload: {
   title?: string | null;
   description: string;
+  contentFormat?: 'text' | 'markdown';
   sourceUrl?: string | null;
   author?: string | null;
   symbolsMentioned?: string[];
@@ -1422,6 +1423,20 @@ export function createManualResearchSource(payload: {
     method: 'POST',
     body: JSON.stringify(payload)
   });
+}
+
+export function createResearchSourcesFromInput(payload: { content: string }) {
+  return requestJson<{ sources: StudioResearchSource[] }>('/strategy-studio/research/sources/input', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function crawlResearchSource(sourceId: string) {
+  return requestJson<{ source: StudioResearchSource }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/crawl`,
+    { method: 'POST' }
+  );
 }
 
 export function deleteResearchSource(sourceId: string) {

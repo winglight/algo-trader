@@ -7,6 +7,8 @@ import html
 import re
 import asyncio
 import json
+import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -39,6 +41,7 @@ from .research_schemas import (
     StudioResearchCollectRunSummary,
     StudioResearchGeneratePresetRequest,
     StudioResearchGeneratePresetResponse,
+    StudioResearchInputRequest,
     StudioResearchManualSourceRequest,
     StudioResearchSettings,
     StudioResearchSourceSummary,
@@ -52,6 +55,8 @@ _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "tradingview": ["https://www.tradingview.com/scripts/?script_type=indicators"],
 }
 _YOUTUBE_CAPTION_COMMANDS = ("you-dl", "yt-dlp")
+_RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
+LOGGER = logging.getLogger(__name__)
 
 
 class StudioResearchService:
@@ -61,14 +66,20 @@ class StudioResearchService:
         *,
         llm_service: LlmService | None = None,
         studio_service: Any | None = None,
+        publisher: Any | None = None,
+        research_event_channel: str = _RESEARCH_EVENT_CHANNEL,
         tenant_id: str = "public-cloud",
         workspace_id: str = "guest-default-workspace",
     ) -> None:
         self._repository = repository
         self._llm_service = llm_service
         self._studio_service = studio_service
+        self._publisher = publisher
+        self._research_event_channel = research_event_channel
         self._tenant_id = tenant_id
         self._workspace_id = workspace_id
+        self._crawl_tasks: set[asyncio.Task[None]] = set()
+        self._crawl_run_locks: dict[str, asyncio.Lock] = {}
 
     async def get_settings(self) -> tuple[StudioResearchSettings, str | None]:
         return await self._repository.load_settings(
@@ -118,6 +129,8 @@ class StudioResearchService:
             "duplicate_of_source_id": duplicate.get("sourceId") if duplicate and settings.dedup.enabled else None,
             "source": {
                 "description": description,
+                "contentFormat": payload.content_format,
+                "markdown": payload.content_format == "markdown",
                 "tags": payload.tags,
                 "note": payload.note,
                 "manual": True,
@@ -136,6 +149,347 @@ class StudioResearchService:
                 if refreshed is not None:
                     source = refreshed
         return await self._source_summary(source)
+
+    async def create_sources_from_input(self, payload: StudioResearchInputRequest) -> list[StudioResearchSourceSummary]:
+        content = payload.content.strip()
+        if not content:
+            raise ValueError("Idea content is required")
+        lines = [line.strip() for line in content.splitlines() if line.strip()]
+        if lines and all(self._is_http_url(line) for line in lines):
+            settings, _ = await self.get_settings()
+            run_id = f"crawl_{uuid4().hex[:16]}"
+            sources: list[StudioResearchSourceSummary] = []
+            for url in lines:
+                source = await self._create_url_placeholder_source(url, settings, crawl_run_id=run_id)
+                sources.append(source)
+            await self._save_crawl_run(
+                run_id=run_id,
+                items=[
+                    {
+                        "sourceType": source.source_type,
+                        "url": source.url,
+                        "title": source.title,
+                        "textSummary": None,
+                        "sourceId": source.source_id,
+                        "status": "queued",
+                        "error": None,
+                    }
+                    for source in sources
+                ],
+                logs=[f"queued {len(sources)} URL crawl jobs"],
+            )
+            for source in sources:
+                self._schedule_source_crawl(source.source_id, run_id)
+            return sources
+        first_line, _, remainder = content.partition("\n")
+        title = first_line.strip() or "Manual Strategy Idea"
+        description = (remainder.strip() or title).strip()
+        return [
+            await self.create_manual_source(
+                StudioResearchManualSourceRequest(
+                    title=title,
+                    description=description,
+                    contentFormat="markdown",
+                )
+            )
+        ]
+
+    async def _create_url_placeholder_source(
+        self,
+        url: str,
+        settings: StudioResearchSettings,
+        *,
+        crawl_run_id: str | None = None,
+    ) -> StudioResearchSourceSummary:
+        source_type = self._infer_source_type_from_url(url)
+        existing = await self._repository.find_source_by_url(url)
+        requested_at = datetime.now(UTC).isoformat()
+        if existing is not None and settings.dedup.enabled:
+            source_id = str(existing.get("sourceId") or "")
+            source_json = dict(existing.get("source") or {})
+            source_json.update(
+                {
+                    "contentUrl": url,
+                    "collectSourceType": source_type,
+                    "crawlStatus": "pending",
+                    "crawlRequestedAt": requested_at,
+                    "crawlRunId": crawl_run_id,
+                    "crawlError": None,
+                }
+            )
+            updated = await self._repository.update_source_payload(source_id, source=source_json)
+            await self._repository.update_source_status(source_id, "crawl_pending")
+            refreshed = await self._repository.get_source(source_id)
+            return await self._source_summary(refreshed or updated or existing)
+        source_id = f"src_{uuid4().hex[:16]}"
+        content_hash = hashlib.sha256(f"{source_type}\n{url.lower()}".encode("utf-8")).hexdigest()
+        source = await self._repository.create_source(
+            {
+                "source_id": source_id,
+                "tenant_id": self._tenant_id,
+                "workspace_id": self._workspace_id,
+                "source_type": source_type,
+                "title": self._placeholder_title_from_url(source_type, url),
+                "url": url,
+                "author": None,
+                "published_at": None,
+                "collected_at": datetime.now(UTC).replace(tzinfo=None),
+                "raw_content_ref": url,
+                "raw_content_hash": content_hash,
+                "symbols_mentioned": [],
+                "timeframes_mentioned": [],
+                "has_code": False,
+                "public_code": source_type == "github",
+                "rights_status": "public_summary",
+                "processing_status": "crawl_pending",
+                "duplicate_of_source_id": None,
+                "source": {
+                    "description": url,
+                    "collected": True,
+                    "collectSourceType": source_type,
+                    "mediaUrls": [],
+                    "contentUrl": url,
+                    "crawlStatus": "pending",
+                    "crawlRequestedAt": requested_at,
+                    "crawlRunId": crawl_run_id,
+                    "crawlError": None,
+                },
+            }
+        )
+        return await self._source_summary(source)
+
+    async def enqueue_source_crawl(self, source_id: str) -> StudioResearchSourceSummary:
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        source_json = dict(source.get("source") or {})
+        url = str(source.get("url") or source_json.get("contentUrl") or "").strip()
+        if not self._is_http_url(url):
+            raise ValueError("Source URL is required for crawl")
+        run_id = f"crawl_{uuid4().hex[:16]}"
+        source_json.update(
+            {
+                "contentUrl": url,
+                "crawlStatus": "pending",
+                "crawlRequestedAt": datetime.now(UTC).isoformat(),
+                "crawlRunId": run_id,
+                "crawlError": None,
+            }
+        )
+        updated = await self._repository.update_source_payload(source_id, source=source_json)
+        await self._repository.update_source_status(source_id, "crawl_pending")
+        await self._save_crawl_run(
+            run_id=run_id,
+            items=[
+                {
+                    "sourceType": str(source.get("sourceType") or source_json.get("collectSourceType") or "website"),
+                    "url": url,
+                    "title": str(source.get("title") or url),
+                    "textSummary": None,
+                    "sourceId": source_id,
+                    "status": "queued",
+                    "error": None,
+                }
+            ],
+            logs=[f"queued manual crawl for {source_id}"],
+        )
+        self._schedule_source_crawl(source_id, run_id)
+        refreshed = await self._repository.get_source(source_id)
+        return await self._source_summary(refreshed or updated or source)
+
+    def _schedule_source_crawl(self, source_id: str, crawl_run_id: str | None = None) -> None:
+        try:
+            task = asyncio.create_task(self._crawl_source_task(source_id, crawl_run_id=crawl_run_id))
+        except RuntimeError:
+            LOGGER.warning("Skipping research crawl scheduling outside a running event loop: %s", source_id)
+            return
+        self._crawl_tasks.add(task)
+        task.add_done_callback(self._crawl_tasks.discard)
+
+    async def _crawl_source_task(self, source_id: str, *, crawl_run_id: str | None = None) -> None:
+        await self._publish_research_event("research.crawl.started", {"sourceId": source_id})
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            await self._publish_research_event("research.crawl.failed", {"sourceId": source_id, "error": "Source not found"})
+            return
+        source_json = dict(source.get("source") or {})
+        url = str(source.get("url") or source_json.get("contentUrl") or "").strip()
+        run_id = crawl_run_id or str(source_json.get("crawlRunId") or "").strip() or None
+        try:
+            if not self._is_http_url(url):
+                raise ValueError("Source URL is required for crawl")
+            await self._repository.update_source_status(source_id, "crawl_running")
+            if run_id:
+                await self._update_crawl_run_item(run_id, source_id, status="running", log=f"started crawl for {source_id}")
+            source_type = self._infer_source_type_from_url(url)
+            candidate = await asyncio.to_thread(self._fetch_direct_url_candidate, source_type, url)
+            if source_type == "youtube":
+                candidate = await asyncio.to_thread(self._enrich_youtube_candidate_with_subtitles, candidate)
+            if source_type == "github":
+                candidate = await asyncio.to_thread(self._enrich_github_candidate_with_readme, candidate)
+            updated_source = await self._apply_crawled_candidate(source, source_type, candidate)
+            if run_id:
+                await self._update_crawl_run_item(
+                    run_id,
+                    source_id,
+                    status="completed",
+                    title=str(updated_source.get("title") or source.get("title") or ""),
+                    text_summary=str(candidate.get("summary") or "")[:500],
+                    log=f"completed crawl for {source_id}",
+                )
+            await self._publish_research_event(
+                "research.crawl.completed",
+                {
+                    "sourceId": source_id,
+                    "sourceType": source_type,
+                    "title": updated_source.get("title"),
+                },
+            )
+        except Exception as exc:
+            LOGGER.exception("Research source crawl failed for %s", source_id)
+            source_json = dict(source_json)
+            source_json.update(
+                {
+                    "crawlStatus": "failed",
+                    "crawlError": str(exc),
+                    "crawlCompletedAt": datetime.now(UTC).isoformat(),
+                }
+            )
+            await self._repository.update_source_payload(source_id, source=source_json)
+            await self._repository.update_source_status(source_id, "crawl_failed")
+            if run_id:
+                await self._update_crawl_run_item(
+                    run_id,
+                    source_id,
+                    status="failed",
+                    error=str(exc),
+                    log=f"failed crawl for {source_id}: {exc}",
+                )
+            await self._publish_research_event("research.crawl.failed", {"sourceId": source_id, "error": str(exc)})
+
+    async def _save_crawl_run(
+        self,
+        *,
+        run_id: str,
+        items: list[dict[str, Any]],
+        logs: list[str],
+    ) -> None:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        run = {
+            "runId": run_id,
+            "status": "running",
+            "startedAt": now,
+            "finishedAt": None,
+            "sourcesRequested": ["crawl"],
+            "totalFound": len(items),
+            "totalCreated": 0,
+            "totalDuplicates": 0,
+            "totalFailed": 0,
+            "items": items,
+            "logs": logs,
+        }
+        await self._repository.save_collect_run(run)
+
+    async def _update_crawl_run_item(
+        self,
+        run_id: str,
+        source_id: str,
+        *,
+        status: str,
+        title: str | None = None,
+        text_summary: str | None = None,
+        error: str | None = None,
+        log: str | None = None,
+    ) -> None:
+        lock = self._crawl_run_locks.setdefault(run_id, asyncio.Lock())
+        async with lock:
+            run = await self._repository.get_collect_run(run_id)
+            if run is None:
+                return
+            items = [dict(item) for item in run.get("items") or [] if isinstance(item, dict)]
+            for item in items:
+                if str(item.get("sourceId") or "") != source_id:
+                    continue
+                item["status"] = status
+                if title is not None:
+                    item["title"] = title
+                if text_summary is not None:
+                    item["textSummary"] = text_summary
+                if error is not None:
+                    item["error"] = error
+                elif status in {"running", "completed"}:
+                    item["error"] = None
+                break
+            completed = sum(1 for item in items if item.get("status") == "completed")
+            failed = sum(1 for item in items if item.get("status") == "failed")
+            pending = sum(1 for item in items if item.get("status") in {"queued", "running"})
+            logs = list(run.get("logs") or [])
+            if log:
+                logs.append(log)
+            now = datetime.now(UTC).replace(tzinfo=None)
+            run.update(
+                {
+                    "status": "running" if pending else ("completed" if failed == 0 else "completed_with_errors"),
+                    "finishedAt": None if pending else now,
+                    "totalFound": len(items),
+                    "totalCreated": completed,
+                    "totalFailed": failed,
+                    "items": items,
+                    "logs": logs,
+                }
+            )
+            await self._repository.save_collect_run(run)
+
+    async def _apply_crawled_candidate(
+        self,
+        source: dict[str, Any],
+        source_type: str,
+        candidate: dict[str, Any],
+    ) -> dict[str, Any]:
+        source_id = str(source["sourceId"])
+        existing_json = dict(source.get("source") or {})
+        merged_json = self._candidate_source_payload(source_type, candidate)
+        merged_json.update(
+            {
+                "crawlStatus": "completed",
+                "crawlCompletedAt": datetime.now(UTC).isoformat(),
+                "crawlError": None,
+            }
+        )
+        source_json = {**existing_json, **merged_json}
+        content_hash = hashlib.sha256(
+            "\n".join(
+                [
+                    source_type,
+                    str(candidate.get("url") or source.get("url") or "").strip().lower(),
+                    str(candidate.get("title") or "").strip().lower(),
+                    str(candidate.get("summary") or "").strip().lower(),
+                ]
+            ).encode("utf-8")
+        ).hexdigest()
+        updated = await self._repository.update_source_payload(
+            source_id,
+            title=str(candidate.get("title") or source.get("title") or "Collected Strategy Idea")[:512],
+            raw_content_hash=content_hash,
+            source=source_json,
+        )
+        await self._repository.update_source_status(source_id, "collected")
+        return updated or source
+
+    async def _publish_research_event(self, event_type: str, payload: dict[str, Any]) -> None:
+        if self._publisher is None:
+            return
+        event_payload = {
+            "eventType": event_type,
+            "tenantId": self._tenant_id,
+            "workspaceId": self._workspace_id,
+            "timestamp": datetime.now(UTC).isoformat(),
+            **payload,
+        }
+        try:
+            await self._publisher.publish(self._research_event_channel, event_payload)
+        except Exception:
+            LOGGER.exception("Failed to publish research event %s", event_type)
 
     async def list_sources(
         self,
@@ -297,6 +651,7 @@ class StudioResearchService:
             candidate = self._enrich_youtube_candidate_with_subtitles(candidate)
         if status == "created" and source_type == "github":
             candidate = await asyncio.to_thread(self._enrich_github_candidate_with_readme, candidate)
+        source_json = self._candidate_source_payload(source_type, candidate)
         await self._repository.create_source(
             {
                 "source_id": source_id,
@@ -317,25 +672,36 @@ class StudioResearchService:
                 "rights_status": "public_summary",
                 "processing_status": source_payload_status,
                 "duplicate_of_source_id": duplicate_of_source_id,
-                "source": {
-                    "description": candidate.get("summary") or candidate.get("title") or "",
-                    "collected": True,
-                    "collectSourceType": source_type,
-                    "mediaUrls": candidate.get("media_urls") or [],
-                    "contentUrl": candidate.get("url"),
-                    "videoId": candidate.get("video_id"),
-                    "duration": candidate.get("duration"),
-                    "githubReadmeMarkdown": candidate.get("github_readme_markdown"),
-                    "githubReadmeFetchedAt": candidate.get("github_readme_fetched_at"),
-                    "githubReadmeUrl": candidate.get("github_readme_url"),
-                    "subtitleText": candidate.get("subtitle_text"),
-                    "subtitleLanguage": candidate.get("subtitle_language"),
-                    "subtitleFormat": candidate.get("subtitle_format"),
-                    "subtitleSource": candidate.get("subtitle_source"),
-                },
+                "source": source_json,
             }
         )
         return source_id, status
+
+    @staticmethod
+    def _candidate_source_payload(source_type: str, candidate: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "description": candidate.get("summary") or candidate.get("title") or "",
+            "collected": True,
+            "collectSourceType": source_type,
+            "mediaUrls": candidate.get("media_urls") or [],
+            "contentUrl": candidate.get("url"),
+            "videoId": candidate.get("video_id"),
+            "duration": candidate.get("duration"),
+            "githubReadmeMarkdown": candidate.get("github_readme_markdown"),
+            "githubReadmeFetchedAt": candidate.get("github_readme_fetched_at"),
+            "githubReadmeUrl": candidate.get("github_readme_url"),
+            "subtitleText": candidate.get("subtitle_text"),
+            "subtitleLanguage": candidate.get("subtitle_language"),
+            "subtitleFormat": candidate.get("subtitle_format"),
+            "subtitleSource": candidate.get("subtitle_source"),
+        }
+        crawl_message = candidate.get("crawl_message")
+        if crawl_message:
+            payload["crawlMessage"] = crawl_message
+        text_source = candidate.get("text_source")
+        if text_source:
+            payload["textSource"] = text_source
+        return payload
 
     async def apply_action(
         self,
@@ -553,6 +919,246 @@ class StudioResearchService:
         if "xml" in content_type or text.lstrip().startswith("<?xml") or "<rss" in text[:500].lower() or "<feed" in text[:500].lower():
             return self._parse_feed_candidates(source_type, url, text, limit)
         return self._parse_html_candidates(source_type, url, text, limit)
+
+    def _fetch_direct_url_candidate(self, source_type: str, url: str) -> dict[str, Any]:
+        if source_type == "github" and self._parse_github_repo_url(url) is not None:
+            owner, repo = self._parse_github_repo_url(url) or ("", "")
+            return {"url": url, "title": f"{owner}/{repo}", "summary": f"{owner}/{repo}"}
+        return self._fetch_rendered_url_candidate(source_type, url)
+
+    @staticmethod
+    def _placeholder_title_from_url(source_type: str, url: str) -> str:
+        parsed = urlparse(url)
+        if source_type == "github":
+            repo = StudioResearchService._parse_github_repo_url(url)
+            if repo is not None:
+                owner, name = repo
+                return f"{owner}/{name}"
+        path = parsed.path.strip("/") or parsed.hostname or url
+        title = path.split("/")[-1] or parsed.hostname or url
+        return html.unescape(title.replace("-", " ").replace("_", " "))[:180] or url
+
+    def _fetch_rendered_url_candidate(self, source_type: str, url: str) -> dict[str, Any]:
+        if sync_playwright is None:
+            raise RuntimeError("playwright is not installed in the Strategy Studio service container")
+        cdp_url = os.environ.get("STRATEGY_STUDIO_CRAWLER_CDP_URL", "").strip()
+        user_data_dir = os.environ.get("STRATEGY_STUDIO_CRAWLER_USER_DATA_DIR", "").strip()
+        with sync_playwright() as playwright:
+            browser = None
+            context = None
+            page = None
+            connected_over_cdp = False
+            try:
+                if cdp_url:
+                    browser = playwright.chromium.connect_over_cdp(cdp_url, timeout=15000)
+                    context = browser.contexts[0] if browser.contexts else browser.new_context()
+                    connected_over_cdp = True
+                elif user_data_dir:
+                    context = playwright.chromium.launch_persistent_context(
+                        user_data_dir=user_data_dir,
+                        headless=True,
+                        user_agent=self._browser_user_agent(),
+                        locale="en-US",
+                        timezone_id="America/New_York",
+                        viewport={"width": 1440, "height": 1100},
+                    )
+                else:
+                    browser = playwright.chromium.launch(headless=True)
+                    context = browser.new_context(
+                        user_agent=self._browser_user_agent(),
+                        locale="en-US",
+                        timezone_id="America/New_York",
+                        viewport={"width": 1440, "height": 1100},
+                    )
+                page = context.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.wait_for_timeout(2500)
+                self._expand_rendered_page(page)
+                for _ in range(4):
+                    page.mouse.wheel(0, 1800)
+                    page.wait_for_timeout(700)
+                title = self._clean_text(page.title() or url) or url
+                body_text = self._best_rendered_text(page)
+                final_url = str(page.url or "")
+                self._validate_rendered_crawl_result(
+                    source_type=source_type,
+                    requested_url=url,
+                    final_url=final_url,
+                    title=title,
+                    body_text=body_text,
+                )
+                html_text = page.content()
+                summary = body_text or self._extract_html_description(html_text) or title
+                media_urls = self._extract_feed_media_urls(ET.Element("empty"), html_text, url)
+                candidate: dict[str, Any] = {
+                    "url": url,
+                    "title": title,
+                    "summary": summary[:80_000],
+                    "media_urls": media_urls,
+                    "published_at": None,
+                    "text_source": "rendered_browser_cdp" if connected_over_cdp else "rendered_browser",
+                }
+                if source_type == "youtube":
+                    candidate.update(self._youtube_metadata_from_url(url))
+                if source_type == "tradingview" and self._looks_truncated(summary):
+                    candidate["crawl_message"] = (
+                        "Rendered text still appears truncated; configure STRATEGY_STUDIO_CRAWLER_CDP_URL "
+                        "to connect to a logged-in host browser for login-gated TradingView pages."
+                    )
+                return candidate
+            finally:
+                if page is not None:
+                    try:
+                        page.close()
+                    except Exception:
+                        pass
+                if context is not None and not connected_over_cdp:
+                    context.close()
+                if browser is not None:
+                    browser.close()
+
+    @staticmethod
+    def _browser_user_agent() -> str:
+        return (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/123.0.0.0 Safari/537.36"
+        )
+
+    @staticmethod
+    def _expand_rendered_page(page: Any) -> None:
+        labels = (
+            "Show more",
+            "Read more",
+            "More",
+            "See more",
+            "展开",
+            "显示更多",
+        )
+        for label in labels:
+            try:
+                locator = page.get_by_text(label, exact=False).first
+                if locator.count():
+                    locator.click(timeout=1000)
+                    page.wait_for_timeout(800)
+            except Exception:
+                continue
+
+    def _best_rendered_text(self, page: Any) -> str:
+        selectors = (
+            "article",
+            "main",
+            "[data-name*='description' i]",
+            "[class*='description' i]",
+            "[class*='content' i]",
+            "[class*='body' i]",
+            "body",
+        )
+        candidates: list[str] = []
+        for selector in selectors:
+            try:
+                locators = page.locator(selector)
+                count = min(locators.count(), 8)
+                for index in range(count):
+                    text = self._clean_text(locators.nth(index).inner_text(timeout=1500))
+                    if len(text) >= 120:
+                        candidates.append(text)
+            except Exception:
+                continue
+        if not candidates:
+            try:
+                text = self._clean_text(page.locator("body").inner_text(timeout=3000))
+            except Exception:
+                return ""
+            return text
+        candidates.sort(key=lambda value: (self._rendered_text_score(value), len(value)), reverse=True)
+        return candidates[0]
+
+    @staticmethod
+    def _rendered_text_score(value: str) -> int:
+        lowered = value.lower()
+        penalty_terms = ("cookie", "sign in", "log in", "navigation", "subscribe")
+        penalty = sum(lowered.count(term) for term in penalty_terms) * 250
+        return max(len(value) - penalty, 0)
+
+    @staticmethod
+    def _looks_truncated(value: str) -> bool:
+        text = value.strip()
+        return text.endswith("...") or text.endswith("…") or " / ..." in text[-120:]
+
+    def _validate_rendered_crawl_result(
+        self,
+        *,
+        source_type: str,
+        requested_url: str,
+        final_url: str,
+        title: str,
+        body_text: str,
+    ) -> None:
+        requested_host = (urlparse(requested_url).hostname or "").lower()
+        final_host = (urlparse(final_url).hostname or "").lower()
+        if final_host and requested_host and final_host != requested_host:
+            raise RuntimeError(f"crawler was redirected from {requested_host} to {final_host}")
+        lowered_title = title.lower()
+        lowered_body = body_text.lower()
+        if source_type == "tradingview":
+            if "help center and support" in lowered_title or "/support/" in final_url.lower():
+                raise RuntimeError("TradingView returned its Help Center instead of the requested idea page")
+            navigation_signature = "search products community markets brokers more"
+            if navigation_signature in lowered_body and "pine script" in lowered_body and "terms of use" in lowered_body:
+                raise RuntimeError("TradingView returned site navigation text instead of idea content")
+            if any(marker in lowered_body for marker in ("verify you are human", "access denied", "captcha")):
+                raise RuntimeError("TradingView anti-bot verification blocked the crawler")
+            if len(body_text.strip()) < 120:
+                raise RuntimeError("TradingView rendered content is too short to be a valid idea page")
+
+    @staticmethod
+    def _is_http_url(value: str) -> bool:
+        try:
+            parsed = urlparse(value)
+        except ValueError:
+            return False
+        return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+    @staticmethod
+    def _infer_source_type_from_url(url: str) -> str:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        if host in {"github.com", "www.github.com"}:
+            return "github"
+        if host.endswith("youtube.com") or host == "youtu.be":
+            return "youtube"
+        if host.endswith("reddit.com"):
+            return "reddit"
+        if host.endswith("tradingview.com"):
+            return "tradingview"
+        return "website"
+
+    @staticmethod
+    def _extract_html_title(html_text: str) -> str | None:
+        match = re.search(r"<title[^>]*>(.*?)</title>", html_text, flags=re.IGNORECASE | re.DOTALL)
+        if match is None:
+            return None
+        return re.sub(r"\s+", " ", html.unescape(match.group(1))).strip() or None
+
+    @staticmethod
+    def _extract_html_description(html_text: str) -> str | None:
+        for pattern in (
+            r"<meta[^>]+name=[\"']description[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            r"<meta[^>]+property=[\"']og:description[\"'][^>]+content=[\"']([^\"']+)[\"']",
+            r"<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+name=[\"']description[\"']",
+            r"<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+property=[\"']og:description[\"']",
+        ):
+            match = re.search(pattern, html_text, flags=re.IGNORECASE | re.DOTALL)
+            if match is not None:
+                return re.sub(r"\s+", " ", html.unescape(match.group(1))).strip() or None
+        return None
+
+    @staticmethod
+    def _youtube_metadata_from_url(url: str) -> dict[str, str]:
+        parsed = urlparse(url)
+        video_id = parsed.path.lstrip("/") if parsed.hostname == "youtu.be" else parse_qs(parsed.query).get("v", [""])[0]
+        return {"video_id": video_id} if video_id else {}
 
     def _enrich_github_candidate_with_readme(self, candidate: dict[str, Any]) -> dict[str, Any]:
         url = str(candidate.get("url") or "").strip()

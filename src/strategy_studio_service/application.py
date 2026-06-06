@@ -453,6 +453,7 @@ def create_app(
                 research_repository,
                 llm_service=llm_service,
                 studio_service=service,
+                publisher=publisher,
                 tenant_id="public-cloud",
                 workspace_id=settings.default_workspace_id,
             )

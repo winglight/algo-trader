@@ -111,6 +111,11 @@
   resize: vertical;
 }
 
+.manualInput {
+  min-height: min(420px, 52vh);
+  resize: vertical;
+}
+
 .modalHeader,
 .modalActions {
   display: flex;
@@ -349,7 +354,8 @@
   padding: 12px;
 }
 
-.readmePanel {
+.readmePanel,
+.markdownPanel {
   display: grid;
   gap: 8px;
   border: 1px solid #e2e8f0;
@@ -363,13 +369,17 @@
   margin: 0;
 }
 
-.readmeContent {
+.readmeContent,
+.markdownPanel {
   display: grid;
   gap: 8px;
-  max-height: 420px;
   overflow: auto;
   color: #1f2937;
   line-height: 1.5;
+}
+
+.readmeContent {
+  max-height: 420px;
 }
 
 .readmeContent h1,
@@ -377,25 +387,37 @@
 .readmeContent h3,
 .readmeContent h4,
 .readmeContent p,
-.readmeContent ul {
+.readmeContent ul,
+.markdownPanel h1,
+.markdownPanel h2,
+.markdownPanel h3,
+.markdownPanel h4,
+.markdownPanel p,
+.markdownPanel ul {
   margin: 0;
 }
 
 .readmeContent h1,
-.readmeContent h2 {
+.readmeContent h2,
+.markdownPanel h1,
+.markdownPanel h2 {
   font-size: 18px;
 }
 
 .readmeContent h3,
-.readmeContent h4 {
+.readmeContent h4,
+.markdownPanel h3,
+.markdownPanel h4 {
   font-size: 15px;
 }
 
-.readmeContent ul {
+.readmeContent ul,
+.markdownPanel ul {
   padding-left: 20px;
 }
 
-.readmeContent pre {
+.readmeContent pre,
+.markdownPanel pre {
   max-height: none;
   margin: 0;
   white-space: pre-wrap;

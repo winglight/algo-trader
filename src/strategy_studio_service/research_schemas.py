@@ -65,6 +65,7 @@ class StudioResearchManualSourceRequest(BaseModel):
 
     title: str | None = None
     description: str
+    content_format: Literal["text", "markdown"] = Field(default="text", alias="contentFormat")
     source_url: str | None = Field(default=None, alias="sourceUrl")
     author: str | None = None
     symbols_mentioned: list[str] = Field(default_factory=list, alias="symbolsMentioned")
@@ -72,6 +73,12 @@ class StudioResearchManualSourceRequest(BaseModel):
     tags: list[str] = Field(default_factory=list)
     rights_status: str = Field(default="user_provided", alias="rightsStatus")
     note: str | None = None
+
+
+class StudioResearchInputRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    content: str
 
 
 class StudioResearchCollectRunRequest(BaseModel):
@@ -155,6 +162,12 @@ class StudioResearchSourceResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     source: StudioResearchSourceSummary
+
+
+class StudioResearchSourceBatchResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    sources: list[StudioResearchSourceSummary]
 
 
 class StudioResearchActionRequest(BaseModel):

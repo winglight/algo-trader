@@ -1,0 +1,866 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ATI Mobile Monitoring Demo</title>
+    <style>
+      :root {
+        --bg: #eef2f7;
+        --ink: #0f172a;
+        --muted: #64748b;
+        --line: #d8e0ec;
+        --blue: #2563eb;
+        --green: #059669;
+        --red: #dc2626;
+        --amber: #d97706;
+        --panel: #ffffff;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+
+      .board {
+        width: 2360px;
+        padding: 42px;
+      }
+
+      .title {
+        display: flex;
+        align-items: end;
+        justify-content: space-between;
+        margin-bottom: 28px;
+      }
+
+      .title h1 {
+        margin: 0;
+        font-size: 34px;
+        letter-spacing: 0;
+      }
+
+      .title p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 18px;
+      }
+
+      .phones {
+        display: grid;
+        grid-template-columns: repeat(5, 360px);
+        gap: 24px;
+      }
+
+      .phone {
+        width: 360px;
+        height: 780px;
+        border: 12px solid #111827;
+        border-radius: 44px;
+        background: #f8fafc;
+        box-shadow: 0 24px 70px rgb(15 23 42 / 0.22);
+        overflow: hidden;
+        position: relative;
+      }
+
+      .screen {
+        height: 100%;
+        padding: 18px 16px 74px;
+        overflow: hidden;
+      }
+
+      .top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 38px;
+        margin-bottom: 6px;
+      }
+
+      .brand {
+        font-weight: 800;
+        font-size: 21px;
+      }
+
+      .status {
+        display: flex;
+        gap: 7px;
+        align-items: center;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 4px 9px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: #fff;
+        color: #334155;
+        font-size: 12px;
+        font-weight: 650;
+        white-space: nowrap;
+      }
+
+      .pill.blue {
+        background: #2563eb;
+        border-color: #2563eb;
+        color: #fff;
+      }
+
+      .pill.green {
+        background: #dcfce7;
+        border-color: #bbf7d0;
+        color: #047857;
+      }
+
+      .pill.red {
+        background: #fee2e2;
+        border-color: #fecaca;
+        color: #b91c1c;
+      }
+
+      .page-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin: 4px 0 12px;
+      }
+
+      .page-title h2 {
+        margin: 0;
+        font-size: 24px;
+        letter-spacing: 0;
+      }
+
+      .icon-row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .icon {
+        width: 30px;
+        height: 30px;
+        border: 1px solid var(--line);
+        border-radius: 15px;
+        display: grid;
+        place-items: center;
+        color: #334155;
+        background: #fff;
+        font-size: 13px;
+      }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        box-shadow: 0 10px 28px rgb(15 23 42 / 0.05);
+        padding: 12px;
+        margin-bottom: 10px;
+      }
+
+      .metric-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .label {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .value {
+        margin-top: 3px;
+        font-size: 18px;
+        font-weight: 780;
+      }
+
+      .value.big {
+        font-size: 24px;
+      }
+
+      .green-text {
+        color: var(--green);
+      }
+
+      .red-text {
+        color: var(--red);
+      }
+
+      .amber-text {
+        color: var(--amber);
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .stack {
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+        min-width: 0;
+      }
+
+      .strong {
+        font-weight: 760;
+      }
+
+      .sub {
+        color: var(--muted);
+        font-size: 12px;
+      }
+
+      .section-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin: 12px 2px 8px;
+        font-weight: 760;
+      }
+
+      .list {
+        display: grid;
+        gap: 8px;
+      }
+
+      .list-card {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: 8px;
+        padding: 11px 12px;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+
+      .account-switch {
+        height: 34px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 10px;
+        margin-bottom: 10px;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+        background: #fff;
+        color: #334155;
+        font-weight: 700;
+      }
+
+      .position-actions {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        margin-top: 8px;
+      }
+
+      .mini-btn {
+        height: 28px;
+        border: 1px solid #bfdbfe;
+        border-radius: 999px;
+        background: #eff6ff;
+        color: var(--blue);
+        font-weight: 760;
+        font-size: 12px;
+      }
+
+      .mini-btn.green {
+        border-color: #bbf7d0;
+        background: #f0fdf4;
+        color: var(--green);
+      }
+
+      .micro-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 8px;
+      }
+
+      .micro {
+        padding: 8px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background: #f8fafc;
+      }
+
+      .nav {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 68px;
+        background: rgb(255 255 255 / 0.96);
+        border-top: 1px solid var(--line);
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        align-items: center;
+        padding: 4px 8px 8px;
+      }
+
+      .nav-item {
+        display: grid;
+        place-items: center;
+        gap: 2px;
+        color: #64748b;
+        font-size: 11px;
+        font-weight: 650;
+      }
+
+      .nav-item b {
+        width: 22px;
+        height: 22px;
+        border-radius: 6px;
+        display: grid;
+        place-items: center;
+        font-size: 13px;
+      }
+
+      .nav-item.active {
+        color: var(--blue);
+      }
+
+      .nav-item.active b {
+        background: #dbeafe;
+      }
+
+      .tabs {
+        display: flex;
+        gap: 7px;
+        margin-bottom: 10px;
+        overflow: hidden;
+      }
+
+      .chart {
+        height: 290px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        background:
+          linear-gradient(#eef2f7 1px, transparent 1px),
+          linear-gradient(90deg, #eef2f7 1px, transparent 1px),
+          #fff;
+        background-size: 52px 42px;
+        position: relative;
+        overflow: hidden;
+      }
+
+      .kline-sheet {
+        position: absolute;
+        left: 14px;
+        right: 14px;
+        bottom: 76px;
+        height: 300px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #fff;
+        box-shadow: 0 -14px 34px rgb(15 23 42 / 0.14);
+        padding: 10px;
+      }
+
+      .kline-chart {
+        height: 188px;
+        margin-top: 8px;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        position: relative;
+        background:
+          linear-gradient(#eef2f7 1px, transparent 1px),
+          linear-gradient(90deg, #eef2f7 1px, transparent 1px),
+          #fff;
+        background-size: 44px 34px;
+        overflow: hidden;
+      }
+
+      .trade-marker {
+        position: absolute;
+        display: grid;
+        place-items: center;
+        width: 20px;
+        height: 20px;
+        font-size: 10px;
+        font-weight: 900;
+        transform: translate(-50%, -50%);
+      }
+
+      .trade-marker.buy {
+        color: var(--green);
+      }
+
+      .trade-marker.sell {
+        color: var(--red);
+      }
+
+      .trade-marker::before {
+        content: "";
+        position: absolute;
+        top: -4px;
+        border-left: 7px solid transparent;
+        border-right: 7px solid transparent;
+        border-bottom: 11px solid currentColor;
+      }
+
+      .trade-marker.sell::before {
+        top: 13px;
+        border-bottom: 0;
+        border-top: 11px solid currentColor;
+      }
+
+      .trade-marker span {
+        position: relative;
+        z-index: 1;
+        color: #0f172a;
+        margin-top: 1px;
+      }
+
+      .line {
+        position: absolute;
+        left: 18px;
+        right: 18px;
+        top: 132px;
+        height: 2px;
+        background: #3b82f6;
+        transform: rotate(-8deg);
+      }
+
+      .candles {
+        position: absolute;
+        inset: 54px 24px 54px;
+        display: flex;
+        align-items: end;
+        gap: 7px;
+      }
+
+      .candle {
+        width: 7px;
+        border-radius: 2px;
+        background: var(--green);
+      }
+
+      .candle.red {
+        background: var(--red);
+      }
+
+      .volumes {
+        position: absolute;
+        left: 24px;
+        right: 24px;
+        bottom: 14px;
+        height: 42px;
+        display: flex;
+        align-items: end;
+        gap: 7px;
+      }
+
+      .vol {
+        width: 7px;
+        background: rgb(5 150 105 / 0.25);
+      }
+
+      .heatmap {
+        display: grid;
+        grid-template-columns: repeat(7, 1fr);
+        gap: 5px;
+      }
+
+      .day {
+        height: 40px;
+        border-radius: 7px;
+        border: 1px solid #e2e8f0;
+        padding: 5px;
+        font-size: 10px;
+        color: #475569;
+        background: #f8fafc;
+      }
+
+      .day.pos {
+        background: #dcfce7;
+        border-color: #bbf7d0;
+      }
+
+      .day.neg {
+        background: #fee2e2;
+        border-color: #fecaca;
+      }
+
+      .day.flat {
+        background: #f1f5f9;
+      }
+
+      .notice {
+        border-left: 3px solid var(--blue);
+      }
+
+      .notice.danger {
+        border-left-color: var(--red);
+      }
+
+      .notice.warn {
+        border-left-color: var(--amber);
+      }
+
+      .sheet {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 385px;
+        padding: 10px 14px 74px;
+        background: #fff;
+        border-radius: 22px 22px 0 0;
+        box-shadow: 0 -18px 42px rgb(15 23 42 / 0.16);
+        border: 1px solid #e2e8f0;
+      }
+
+      .grabber {
+        width: 44px;
+        height: 4px;
+        background: #cbd5e1;
+        border-radius: 999px;
+        margin: 0 auto 12px;
+      }
+
+      .action-bar {
+        position: absolute;
+        left: 14px;
+        right: 14px;
+        bottom: 76px;
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 8px;
+      }
+
+      .btn {
+        height: 36px;
+        border: 1px solid #bfdbfe;
+        border-radius: 8px;
+        background: #eff6ff;
+        color: var(--blue);
+        font-weight: 760;
+      }
+
+      .btn.primary {
+        background: var(--blue);
+        border-color: var(--blue);
+        color: #fff;
+      }
+
+      .btn.danger {
+        background: #fff1f2;
+        border-color: #fecaca;
+        color: var(--red);
+      }
+
+      .link-symbol {
+        color: var(--blue);
+        font-weight: 820;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+
+      .gesture {
+        margin-top: 12px;
+        color: #334155;
+        font-size: 15px;
+        display: flex;
+        gap: 14px;
+      }
+
+      .gesture span {
+        padding: 8px 12px;
+        background: #fff;
+        border: 1px solid var(--line);
+        border-radius: 999px;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="board">
+      <div class="title">
+        <div>
+          <h1>ATI 手机版监控体验 Demo</h1>
+          <p>横向切换模块，纵向巡检内容，详情使用 Bottom Sheet，操作默认收纳。</p>
+        </div>
+        <div class="gesture">
+          <span>左右滑动切换模块</span>
+          <span>上拉查看详情</span>
+          <span>列表左滑显示操作</span>
+        </div>
+      </div>
+
+      <section class="phones">
+        <article class="phone">
+          <div class="screen">
+            <div class="top">
+              <div class="brand">ATI</div>
+              <div class="status"><span class="pill green">低风险</span><span>18:38:07</span></div>
+            </div>
+            <div class="page-title">
+              <h2>账户</h2>
+              <div class="icon-row"><span class="icon">🔔</span><span class="icon">↻</span></div>
+            </div>
+            <div class="account-switch">
+              <span>👤 DU********</span>
+              <span>👁 18:38:07</span>
+            </div>
+            <div class="card">
+              <div class="metric-grid">
+                <div><div class="label">账户净值</div><div class="value big green-text">$102,165.54</div></div>
+                <div><div class="label">可用资金</div><div class="value">$102,159.85</div></div>
+                <div><div class="label">今日 PnL</div><div class="value green-text">+$1,592.96</div></div>
+                <div><div class="label">保证金占用</div><div class="value">0.0%</div></div>
+              </div>
+            </div>
+            <div class="section-head"><span>持仓监控</span><span class="sub">3 个合约</span></div>
+            <div class="list">
+              <div class="list-card">
+                <div class="stack">
+                  <span class="strong"><span class="link-symbol">MNQ</span> <span class="pill green">多 4</span></span>
+                  <span class="sub">均价 29,240.50 · 最新 29,283.25</span>
+                  <span class="position-actions"><button class="mini-btn">平仓</button><button class="mini-btn">反手</button><button class="mini-btn green">Risk</button></span>
+                </div>
+                <div class="stack"><span class="green-text strong">+952.54</span><span class="sub">+0.65%</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack">
+                  <span class="strong"><span class="link-symbol">M2K</span> <span class="pill green">多 0</span></span>
+                  <span class="sub">均价 -- · 最新 2,105.25</span>
+                  <span class="position-actions"><button class="mini-btn">平仓</button><button class="mini-btn">反手</button><button class="mini-btn green">Risk</button></span>
+                </div>
+                <div class="stack"><span class="strong">0.00</span><span class="sub">0.00%</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack">
+                  <span class="strong"><span class="link-symbol">SPY</span> <span class="pill green">多 0</span></span>
+                  <span class="sub">均价 -- · 最新 534.18</span>
+                  <span class="position-actions"><button class="mini-btn">平仓</button><button class="mini-btn">反手</button><button class="mini-btn green">Risk</button></span>
+                </div>
+                <div class="stack"><span class="strong">0.00</span><span class="sub">0.00%</span></div>
+              </div>
+            </div>
+          </div>
+          <nav class="nav">
+            <div class="nav-item active"><b>◔</b><span>账户</span></div><div class="nav-item"><b>▤</b><span>订单</span></div><div class="nav-item"><b>▦</b><span>策略</span></div><div class="nav-item"><b>⌁</b><span>图表</span></div><div class="nav-item"><b>···</b><span>更多</span></div>
+          </nav>
+        </article>
+
+        <article class="phone">
+          <div class="screen">
+            <div class="top"><div class="brand">ATI</div><div class="status"><span>筛选</span></div></div>
+            <div class="page-title"><h2>订单</h2><div class="icon-row"><span class="pill blue">同步</span><span class="pill red">异常 2</span></div></div>
+            <div class="tabs"><span class="pill blue">全部</span><span class="pill">异常</span><span class="pill">成交</span><span class="pill">PnL</span><span class="pill">MNQ</span></div>
+            <div class="card row">
+              <div class="stack"><span class="label">订单总数</span><span class="value">99</span></div>
+              <div class="stack"><span class="label">拒单</span><span class="value red-text">2</span></div>
+              <div class="stack"><span class="label">待成交</span><span class="value amber-text">4</span></div>
+              <div class="stack"><span class="label">同步</span><span class="value green-text">正常</span></div>
+            </div>
+            <div class="list">
+              <div class="list-card">
+                <div class="stack"><span class="strong">MNQ <span class="pill green">买入</span> 4/4</span><span class="sub">@29,240.50 · 03:40:06</span></div>
+                <div class="stack"><span class="green-text strong">+952.54</span><span class="sub">已成交 ›</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack"><span class="strong">MNQ <span class="pill red">卖出</span> 1/1</span><span class="sub">@29,283.25 · 02:16:23</span></div>
+                <div class="stack"><span class="red-text strong">-0.62</span><span class="sub">已成交 ›</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack"><span class="strong">MES <span class="pill red">拒单</span> 0/1</span><span class="sub">Risk: max daily loss · 02:03:10</span></div>
+                <div class="stack"><span class="red-text strong">阻断</span><span class="sub">查看 ›</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack"><span class="strong">MNQ <span class="pill green">买入</span> 1/1</span><span class="sub">@29,233.75 · 02:30:14</span></div>
+                <div class="stack"><span class="red-text strong">-0.62</span><span class="sub">已成交 ›</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="sheet">
+            <div class="grabber"></div>
+            <div class="row"><strong>订单详情</strong><span class="sub">2 / 99</span></div>
+            <div class="micro-grid">
+              <div class="micro"><div class="label">合约</div><strong>MNQ</strong></div>
+              <div class="micro"><div class="label">方向</div><strong class="red-text">卖出</strong></div>
+              <div class="micro"><div class="label">状态</div><strong class="green-text">已成交</strong></div>
+              <div class="micro"><div class="label">数量</div><strong>1 / 1</strong></div>
+              <div class="micro"><div class="label">成交均价</div><strong>29,283.25</strong></div>
+              <div class="micro"><div class="label">PnL</div><strong class="red-text">-0.62</strong></div>
+            </div>
+            <div class="card">
+              <div class="row"><span class="label">策略 / 规则</span><strong>TrendTracker 2.1 Pro</strong></div>
+              <div class="row"><span class="label">订单时间</span><strong>2026/6/6 02:16:23</strong></div>
+              <div class="row"><span class="label">佣金</span><strong>$0.74</strong></div>
+              <div class="row"><span class="label">Trace</span><strong>dt_8f21 · sim_6a42</strong></div>
+            </div>
+            <div class="card">
+              <div class="label">notes</div>
+              <div class="strong">Strategy intent requested exit · market_auto_timeout · CLOSE_LONG</div>
+            </div>
+          </div>
+          <nav class="nav">
+            <div class="nav-item"><b>◔</b><span>账户</span></div><div class="nav-item active"><b>▤</b><span>订单</span></div><div class="nav-item"><b>▦</b><span>策略</span></div><div class="nav-item"><b>⌁</b><span>图表</span></div><div class="nav-item"><b>···</b><span>更多</span></div>
+          </nav>
+        </article>
+
+        <article class="phone">
+          <div class="screen">
+            <div class="top"><div class="brand">ATI</div><div class="status"><span class="pill green">运行 8</span><span class="pill red">异常 1</span></div></div>
+            <div class="page-title"><h2>策略</h2><div class="icon-row"><span class="pill blue">绩效</span><span class="icon">↻</span></div></div>
+            <div class="card">
+              <div class="row"><strong>全策略绩效</strong><span class="sub">点击“绩效”后显示</span></div>
+              <div class="micro-grid">
+                <div><div class="label">TrendTracker</div><div class="value green-text">+952</div></div>
+                <div><div class="label">VWAP MR</div><div class="value green-text">+184</div></div>
+                <div><div class="label">ORB</div><div class="value red-text">-32</div></div>
+              </div>
+            </div>
+            <div class="list">
+              <div class="list-card">
+                <div class="stack">
+                  <span class="strong">TrendTracker 2.1 Pro <span class="pill green">运行中</span></span>
+                  <span class="sub"><span class="link-symbol">MNQ</span> · v8 · staleness 0.8s</span>
+                  <span class="sub">PnL +952.54 · 成交 3 · 胜率 66.7%</span>
+                </div>
+                <div class="stack"><span class="green-text strong">+0.42%</span><span class="sub">回撤</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack">
+                  <span class="strong">VWAP Mean Reversion <span class="pill green">运行中</span></span>
+                  <span class="sub"><span class="link-symbol">MES</span> · staleness 1.2s · 最新信号 flat</span>
+                  <span class="sub">PnL +184.22 · 成交 9 · 胜率 58.1%</span>
+                </div>
+                <div class="stack"><span class="green-text strong">0.38%</span><span class="sub">回撤</span></div>
+              </div>
+              <div class="list-card">
+                <div class="stack">
+                  <span class="strong">ORB Dynamic <span class="pill red">异常</span></span>
+                  <span class="sub"><span class="link-symbol">M2K</span> · staleness 8.6s · order reject x2</span>
+                  <span class="sub">PnL -32.10 · 成交 2 · 胜率 40.0%</span>
+                </div>
+                <div class="stack"><span class="red-text strong">告警</span><span class="sub">查看 ›</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="sheet">
+            <div class="grabber"></div>
+            <div class="row"><strong>TrendTracker 2.1 Pro</strong><span class="pill green">运行中</span></div>
+            <div class="micro-grid">
+              <div class="micro"><div class="label">合约</div><strong>MNQ</strong></div>
+              <div class="micro"><div class="label">今日 PnL</div><strong class="green-text">+952.54</strong></div>
+              <div class="micro"><div class="label">胜率</div><strong>66.7%</strong></div>
+              <div class="micro"><div class="label">回撤</div><strong>0.42%</strong></div>
+              <div class="micro"><div class="label">持仓</div><strong>多 4</strong></div>
+              <div class="micro"><div class="label">成交</div><strong>3</strong></div>
+            </div>
+            <div class="card">
+              <div class="row"><span class="label">订阅状态</span><strong class="green-text">market.bar-MNQ-5m · staleness 0.8s</strong></div>
+              <div class="row"><span class="label">最新信号</span><strong>buy @ 29,240.50</strong></div>
+              <div class="row"><span class="label">处理日志</span><strong>03:38:21 candle processed · latency 42ms</strong></div>
+            </div>
+            <div class="action-bar"><button class="btn danger">停止</button><button class="btn">订单</button><button class="btn primary">详情</button></div>
+          </div>
+          <nav class="nav">
+            <div class="nav-item"><b>◔</b><span>账户</span></div><div class="nav-item"><b>▤</b><span>订单</span></div><div class="nav-item active"><b>▦</b><span>策略</span></div><div class="nav-item"><b>⌁</b><span>图表</span></div><div class="nav-item"><b>···</b><span>更多</span></div>
+          </nav>
+        </article>
+
+        <article class="phone">
+          <div class="screen">
+            <div class="top"><div class="brand">ATI</div><div class="status"><span class="pill green">本月盈利</span></div></div>
+            <div class="page-title"><h2>PnL Calendar</h2><span class="sub">图表标签页</span></div>
+            <div class="card">
+              <div class="metric-grid">
+                <div><div class="label">本月 PnL</div><div class="value green-text">+$4,820.30</div></div>
+                <div><div class="label">今日 PnL</div><div class="value green-text">+$952.54</div></div>
+                <div><div class="label">胜率</div><div class="value">61.9%</div></div>
+                <div><div class="label">最大单日亏损</div><div class="value red-text">-$412.20</div></div>
+              </div>
+            </div>
+            <div class="heatmap">
+              <div class="day flat">1</div><div class="day pos">2<br>+420</div><div class="day pos">3<br>+180</div><div class="day neg">4<br>-96</div><div class="day pos">5<br>+940</div><div class="day flat">6</div><div class="day flat">7</div>
+              <div class="day pos">8<br>+250</div><div class="day neg">9<br>-412</div><div class="day pos">10<br>+610</div><div class="day pos">11<br>+120</div><div class="day neg">12<br>-80</div><div class="day flat">13</div><div class="day flat">14</div>
+              <div class="day pos">15<br>+320</div><div class="day pos">16<br>+700</div><div class="day neg">17<br>-140</div><div class="day pos">18<br>+230</div><div class="day pos">19<br>+880</div><div class="day flat">20</div><div class="day flat">21</div>
+            </div>
+            <div class="section-head"><span>交易日志</span><span class="pill blue">AI 生成复盘</span></div>
+            <div class="list">
+              <div class="list-card">
+                <div class="stack"><span class="strong"><span class="link-symbol">MNQ</span> 开仓 O · Buy 4</span><span class="sub">03:40:06 @29,240.50 · TrendTracker</span></div>
+                <span class="green-text strong">+952.54</span>
+              </div>
+              <div class="list-card">
+                <div class="stack"><span class="strong"><span class="link-symbol">MNQ</span> 平仓 C · Sell 1</span><span class="sub">02:16:23 @29,283.25 · notes 已生成</span></div>
+                <span class="red-text strong">-0.62</span>
+              </div>
+            </div>
+          </div>
+          <div class="kline-sheet">
+            <div class="row"><strong>MNQ · 5m K 线</strong><span class="sub">点击 symbol 打开</span></div>
+            <div class="kline-chart">
+              <div class="line"></div>
+              <div class="candles">
+                <i class="candle" style="height:58px"></i><i class="candle red" style="height:74px"></i><i class="candle" style="height:92px"></i><i class="candle" style="height:84px"></i><i class="candle red" style="height:70px"></i><i class="candle" style="height:112px"></i><i class="candle" style="height:128px"></i><i class="candle red" style="height:104px"></i><i class="candle" style="height:138px"></i><i class="candle" style="height:156px"></i><i class="candle red" style="height:126px"></i><i class="candle" style="height:166px"></i>
+              </div>
+              <div class="trade-marker buy" style="left: 25%; top: 64%"><span>O</span></div>
+              <div class="trade-marker sell" style="left: 68%; top: 34%"><span>C</span></div>
+              <div class="trade-marker buy" style="left: 80%; top: 42%"><span>O</span></div>
+            </div>
+            <div class="sub">三角形方向/颜色表示买卖方向，垂直高度对应成交价格，O/C 表示开仓/平仓。</div>
+          </div>
+          <nav class="nav">
+            <div class="nav-item"><b>◔</b><span>账户</span></div><div class="nav-item"><b>▤</b><span>订单</span></div><div class="nav-item"><b>▦</b><span>策略</span></div><div class="nav-item active"><b>⌁</b><span>图表</span></div><div class="nav-item"><b>···</b><span>更多</span></div>
+          </nav>
+        </article>
+
+        <article class="phone">
+          <div class="screen">
+            <div class="top"><div class="brand">ATI</div><div class="status"><span class="pill red">严重 2</span><span class="pill">未读 8</span></div></div>
+            <div class="page-title"><h2>更多</h2><div class="icon-row"><span class="icon">⚙</span></div></div>
+            <div class="card row">
+              <div class="stack"><span class="strong">系统与通知</span><span class="sub">通知、服务状态、风控、日志</span></div>
+              <span class="pill green">推送在线</span>
+            </div>
+            <div class="micro-grid">
+              <div class="micro"><div class="label">API</div><strong class="green-text">正常</strong></div>
+              <div class="micro"><div class="label">Orders</div><strong class="green-text">正常</strong></div>
+              <div class="micro"><div class="label">Market</div><strong class="green-text">正常</strong></div>
+            </div>
+            <div class="list">
+              <div class="list-card notice danger">
+                <div class="stack"><span class="strong">Risk 阻断订单</span><span class="sub">MES · max daily loss · 2 分钟前</span></div><span class="red-text strong">严重</span>
+              </div>
+              <div class="list-card notice warn">
+                <div class="stack"><span class="strong">Orders 同步延迟</span><span class="sub">最近一次同步 18:36:58</span></div><span class="amber-text strong">警告</span>
+              </div>
+              <div class="list-card notice">
+                <div class="stack"><span class="strong">策略绩效刷新</span><span class="sub">TrendTracker PnL +952.54</span></div><span class="green-text strong">交易</span>
+              </div>
+            </div>
+            <div class="section-head"><span>快捷入口</span><span class="sub">监控优先</span></div>
+            <div class="micro-grid">
+              <div class="micro"><div class="label">通知</div><strong>Center</strong></div>
+              <div class="micro"><div class="label">风控</div><strong>Exit</strong></div>
+              <div class="micro"><div class="label">日志</div><strong>Logs</strong></div>
+              <div class="micro"><div class="label">通知</div><strong>Settings</strong></div>
+              <div class="micro"><div class="label">系统</div><strong>Health</strong></div>
+              <div class="micro"><div class="label">模式</div><strong>桌面版</strong></div>
+            </div>
+          </div>
+          <nav class="nav">
+            <div class="nav-item"><b>◔</b><span>账户</span></div><div class="nav-item"><b>▤</b><span>订单</span></div><div class="nav-item"><b>▦</b><span>策略</span></div><div class="nav-item"><b>⌁</b><span>图表</span></div><div class="nav-item active"><b>···</b><span>更多</span></div>
+          </nav>
+        </article>
+      </section>
+    </main>
+  </body>
+</html>

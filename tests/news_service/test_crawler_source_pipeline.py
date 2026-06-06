@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from src.news_service.application import create_app
 from src.news_service.config import load_settings
 from src.news_service.dependencies import reset_container_for_tests
+from src.news_service.sources.crawler_source import _extract_detail_text
 
 
 def _reset_news_state() -> None:
@@ -122,6 +123,24 @@ def test_crawler_source_extracts_publisher_from_rss_title(monkeypatch, tmp_path:
         assert first["content"] != first["title"]
 
     _reset_news_state()
+
+
+def test_crawler_source_extracts_full_detail_text() -> None:
+    page = """
+    <html><body><article>
+      <p>First paragraph has enough detail about NQ futures momentum and market context.</p>
+      <p>Second paragraph has additional detail about liquidity, rates, and index breadth.</p>
+      <p>Third paragraph has more detail about order flow and intraday volatility changes.</p>
+      <p>Fourth paragraph should still be included rather than silently dropped.</p>
+      <p>Fifth paragraph should also be included so the crawler stores full article text.</p>
+    </article></body></html>
+    """
+
+    detail = _extract_detail_text(page)
+
+    assert "First paragraph" in detail
+    assert "Fourth paragraph should still be included" in detail
+    assert "Fifth paragraph should also be included" in detail
 
 
 def test_crawler_source_does_not_relabel_unmatched_symbols(monkeypatch, tmp_path: Path) -> None:

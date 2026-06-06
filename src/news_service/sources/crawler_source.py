@@ -87,7 +87,7 @@ class CrawlerNewsSource(NewsSource):
             params.get("enable_rendered_detail_fallback")
             if "enable_rendered_detail_fallback" in params
             else params.get("enableRenderedDetailFallback"),
-            False,
+            True,
         )
         rss_detail_enrichment_limit = max(
             0,
@@ -207,7 +207,11 @@ class CrawlerNewsSource(NewsSource):
                 summary = _extract_text(page, _PARAGRAPH_PATTERN) or title
                 if not _is_meaningful_text(summary):
                     continue
-                detail_text = _extract_detail_text(page)
+                detail_text = ""
+                if enable_rendered_detail_fallback and detail_url not in mock_pages:
+                    detail_text = await _fetch_rendered_article_detail(detail_url, title=title)
+                if not _is_better_detail(detail_text, title):
+                    detail_text = _extract_detail_text(page)
                 symbols = _resolve_symbols(
                     title=title,
                     summary=summary,
@@ -503,11 +507,16 @@ async def _enrich_rss_details(
                 symbol=None,
                 allow_browser_fallback=allow_browser_fallback,
             )
-            if page:
+            detail = ""
+            if enable_rendered_detail_fallback and link not in mock_pages:
+                detail = await _fetch_rendered_article_detail(link, title=record.title)
+            if page and not _is_better_detail(detail, record.title):
                 detail = _extract_detail_text(page)
                 if not _is_better_detail(detail, record.title):
                     resolved_link = _extract_external_article_link(page, base_url=link)
                     if resolved_link and resolved_link != link:
+                        if enable_rendered_detail_fallback and resolved_link not in mock_pages:
+                            detail = await _fetch_rendered_article_detail(resolved_link, title=record.title)
                         article_page, _ = await _fetch_page(
                             client,
                             resolved_link,
@@ -515,10 +524,8 @@ async def _enrich_rss_details(
                             symbol=None,
                             allow_browser_fallback=allow_browser_fallback,
                         )
-                        if article_page:
+                        if article_page and not _is_better_detail(detail, record.title):
                             detail = _extract_detail_text(article_page)
-                if enable_rendered_detail_fallback and not _is_better_detail(detail, record.title):
-                    detail = await _fetch_rendered_article_detail(link, title=record.title)
                 if _is_better_detail(detail, record.title):
                     content = detail
         enriched.append(
@@ -557,7 +564,7 @@ def _extract_detail_text_from_fragment(fragment: str) -> str:
         if len(segment) >= 30 and not _looks_like_error_detail(segment)
     ]
     if candidates:
-        return " ".join(candidates[:3]).strip()
+        return " ".join(candidates).strip()
     encoded = _clean_fragment(_extract_fragment(fragment, _CONTENT_ENCODED_PATTERN))
     return "" if _looks_like_error_detail(encoded) else encoded.strip()
 
@@ -733,18 +740,25 @@ def _looks_like_error_detail(detail: str) -> bool:
 
 def _extract_detail_from_dom(page) -> str:
     try:
-        blocks = page.locator("article p, main p, [role='main'] p").evaluate_all(
-            "(nodes) => nodes.map((node) => (node.textContent || '').trim()).filter((text) => text.length >= 40)"
+        blocks = page.locator("article, main, [role='main']").evaluate_all(
+            "(nodes) => nodes.map((node) => (node.innerText || node.textContent || '').trim()).filter(Boolean)"
         )
     except Exception:
         blocks = []
+    if not blocks:
+        try:
+            blocks = page.locator("article p, main p, [role='main'] p").evaluate_all(
+                "(nodes) => nodes.map((node) => (node.textContent || '').trim()).filter((text) => text.length >= 40)"
+            )
+        except Exception:
+            blocks = []
     cleaned = [
         _clean_fragment(str(item))
         for item in blocks
         if _clean_fragment(str(item)) and not _looks_like_error_detail(str(item))
     ]
     if cleaned:
-        return " ".join(cleaned[:5]).strip()
+        return " ".join(cleaned).strip()
     return ""
 
 

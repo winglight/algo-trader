@@ -26,6 +26,7 @@ import {
   subscribeAgentSessionEvents,
   triggerAgentSessionAction,
   type StudioAgentAction,
+  type StudioAgentArtifact,
   type StudioAgentSessionListResponse,
   type StudioAgentSession
 } from '@services/agentsApi';
@@ -171,6 +172,10 @@ const stringListValue = (value: unknown): string[] => (
     : []
 );
 
+const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAgentArtifact[] => (
+  Array.isArray(session?.artifacts) ? session.artifacts : []
+);
+
 const normalizeAgentSessionTitlePart = (value: string | null | undefined, fallback: string): string => {
   const normalized = (value ?? '').replace(/\s+/g, ' ').trim();
   return (normalized || fallback).slice(0, 96);
@@ -194,9 +199,10 @@ const buildWorkflowEvaluationReport = (session: StudioAgentSession | null): Work
   if (!session) {
     return null;
   }
-  const evaluation = [...session.artifacts].reverse().find((artifact) => artifact.type === 'workflow_evaluation');
-  const diff = [...session.artifacts].reverse().find((artifact) => artifact.type === 'workflow_revision_diff');
-  const revision = [...session.artifacts].reverse().find((artifact) => artifact.type === 'workflow_revision');
+  const artifacts = getAgentSessionArtifacts(session);
+  const evaluation = [...artifacts].reverse().find((artifact) => artifact.type === 'workflow_evaluation');
+  const diff = [...artifacts].reverse().find((artifact) => artifact.type === 'workflow_revision_diff');
+  const revision = [...artifacts].reverse().find((artifact) => artifact.type === 'workflow_revision');
   const evaluationContent = asPlainRecord(evaluation?.content);
   if (!evaluationContent) {
     return null;
@@ -206,6 +212,16 @@ const buildWorkflowEvaluationReport = (session: StudioAgentSession | null): Work
     diff: asPlainRecord(diff?.content),
     revision: asPlainRecord(revision?.content)
   };
+};
+
+const getAgentActionLabel = (session: StudioAgentSession | null, action: Pick<StudioAgentAction, 'command' | 'label'>): string => {
+  if (
+    action.command.trim() === '/artifacts'
+    && (buildWorkflowEvaluationReport(session) || session?.state === 'workflow_evaluation_ready')
+  ) {
+    return '查看评估';
+  }
+  return action.label;
 };
 
 const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
@@ -2326,10 +2342,6 @@ function StudioWorkbenchPage() {
     () => agentSessions.slice(0, visibleAgentHistoryCount),
     [agentSessions, visibleAgentHistoryCount]
   );
-  const agentHistoryReport = useMemo(
-    () => buildWorkflowEvaluationReport(selectedAgentHistorySession),
-    [selectedAgentHistorySession]
-  );
   const updateAgentSessionSnapshot = useCallback((session: StudioAgentSession) => {
     setAgentSession((current) => (
       current?.sessionId === session.sessionId || selectedAgentHistorySessionId === session.sessionId ? session : current
@@ -4210,6 +4222,32 @@ function StudioWorkbenchPage() {
     if (!agentSession) {
       return;
     }
+    if (action.command.trim() === '/artifacts') {
+      let session = agentSession;
+      if (!getAgentSessionArtifacts(session).length) {
+        setAgentBusy(true);
+        setAgentDialogError(null);
+        try {
+          session = await fetchAgentSession(session.sessionId);
+          loadedAgentSessionIdsRef.current.add(session.sessionId);
+          updateAgentSessionSnapshot(session);
+        } catch (agentError) {
+          setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to load agent artifacts');
+          setAgentBusy(false);
+          return;
+        }
+        setAgentBusy(false);
+      }
+      const report = buildWorkflowEvaluationReport(session);
+      if (report) {
+        setWorkflowEvaluationReport(report);
+        return;
+      }
+      if (session.state === 'workflow_evaluation_ready') {
+        setAgentDialogError('No workflow evaluation artifact is available for this session.');
+        return;
+      }
+    }
     setAgentBusy(true);
     setAgentDialogError(null);
     try {
@@ -4246,12 +4284,28 @@ function StudioWorkbenchPage() {
       return;
     }
     if (action.command.trim() === '/artifacts') {
-      const report = buildWorkflowEvaluationReport(selectedAgentHistorySession);
+      let session = selectedAgentHistorySession;
+      if (!getAgentSessionArtifacts(session).length) {
+        setAgentHistoryBusy(true);
+        setAgentHistoryError(null);
+        try {
+          session = await fetchAgentSession(session.sessionId);
+          loadedAgentSessionIdsRef.current.add(session.sessionId);
+          updateAgentSessionSnapshot(session);
+        } catch (agentError) {
+          setAgentHistoryError(agentError instanceof Error ? agentError.message : 'Failed to load agent artifacts');
+          setAgentHistoryBusy(false);
+          return;
+        }
+        setAgentHistoryBusy(false);
+      }
+      const artifacts = getAgentSessionArtifacts(session);
+      const report = buildWorkflowEvaluationReport(session);
       if (report) {
         setWorkflowEvaluationReport(report);
         return;
       }
-      if (!selectedAgentHistorySession.artifacts.length) {
+      if (!artifacts.length) {
         setAgentHistoryError('No artifacts are available for this session.');
         return;
       }
@@ -4492,7 +4546,7 @@ function StudioWorkbenchPage() {
                                 onClick={() => void handleRunAgentAction(action)}
                                 disabled={agentBusy}
                               >
-                                {action.label}
+                                {getAgentActionLabel(agentSession, action)}
                               </button>
                             ))}
                           </div>
@@ -7360,7 +7414,7 @@ function StudioWorkbenchPage() {
                             onClick={() => void handleRunAgentHistoryAction(action)}
                             disabled={agentHistoryBusy}
                           >
-                            {action.command.trim() === '/artifacts' && agentHistoryReport ? '查看评估' : action.label}
+                            {getAgentActionLabel(selectedAgentHistorySession, action)}
                           </button>
                         ))}
                       </div>
@@ -7389,7 +7443,7 @@ function StudioWorkbenchPage() {
                 </div>
               </div>
             </div>
-            {selectedAgentHistorySession.artifacts.length ? (
+            {getAgentSessionArtifacts(selectedAgentHistorySession).length ? (
               <div ref={agentHistoryArtifactsRef} className={styles.card}>
                 <div className={styles.sectionHeader}>
                   <div>
@@ -7405,7 +7459,7 @@ function StudioWorkbenchPage() {
                   </button>
                 </div>
                 <div className={styles.dataList}>
-                  {selectedAgentHistorySession.artifacts.map((artifact) => (
+                  {getAgentSessionArtifacts(selectedAgentHistorySession).map((artifact) => (
                     <div key={artifact.artifactId} className={styles.dataRow}>
                       <span>{artifact.type}</span>
                       <strong>{artifact.title}</strong>
@@ -7414,7 +7468,7 @@ function StudioWorkbenchPage() {
                 </div>
                 {isAgentHistoryArtifactsOpen ? (
                   <div className={styles.agentLlmLogList}>
-                    {selectedAgentHistorySession.artifacts.map((artifact) => (
+                    {getAgentSessionArtifacts(selectedAgentHistorySession).map((artifact) => (
                       <div key={artifact.artifactId} className={styles.agentLlmLogCard}>
                         <div className={styles.timelineItem}>
                           <strong>{artifact.type}</strong>

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyResearchSourceAction,
+  crawlResearchSource,
   createResearchCollectRun,
   deleteResearchSource,
-  createManualResearchSource,
+  createResearchSourcesFromInput,
   evaluateResearchSource,
   fetchResearchCollectRuns,
   fetchResearchSettings,
@@ -16,6 +17,7 @@ import {
   type StudioResearchSettings,
   type StudioResearchSource
 } from '@services/studioApi';
+import { subscribeWebSocket } from '@services/websocketHub';
 import { useAppDispatch } from '@store/hooks';
 import { setActiveView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
@@ -43,12 +45,6 @@ const defaultSettings: StudioResearchSettings = {
   thresholds: { rejectBelow: 40, watchBelow: 60, reviewBelow: 75 },
   researchDailyReportEnabled: true
 };
-
-const splitList = (value: string): string[] =>
-  value
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
 
 const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key: string): string => {
   const value = evaluation?.[key];
@@ -85,6 +81,14 @@ const youtubeEmbedUrl = (url: string | null | undefined): string | null => {
     return null;
   }
 };
+const isHttpUrl = (value: string): boolean => {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+};
 const scoreNumber = (evaluation: Record<string, unknown> | null | undefined, key: string): string | null => {
   const value = evaluation?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(0) : null;
@@ -103,6 +107,22 @@ const statusBadgeText = (status: string): string => {
     .filter(Boolean)
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('');
+};
+const runKindLabel = (run: StudioResearchCollectRun): string =>
+  run.runId.startsWith('crawl_') || run.sourcesRequested.includes('crawl') ? 'Crawl' : 'Collect';
+const runProgressText = (run: StudioResearchCollectRun): string => {
+  if (runKindLabel(run) === 'Crawl') {
+    const running = run.items.filter((item) => item.status === 'running').length;
+    const queued = run.items.filter((item) => item.status === 'queued').length;
+    const completed = run.items.filter((item) => item.status === 'completed').length;
+    const failed = run.items.filter((item) => item.status === 'failed').length;
+    return `${completed} completed · ${running} running · ${queued} queued · ${failed} failed`;
+  }
+  return `${run.totalCreated} created · ${run.totalDuplicates} dup · ${run.totalFailed} failed`;
+};
+const sourceString = (source: Record<string, unknown>, key: string): string | null => {
+  const value = source[key];
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
 };
 const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> => {
   const blocks: Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> = [];
@@ -182,6 +202,7 @@ function StudioResearchInboxPage() {
   const [loading, setLoading] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [generatingSubtitlesId, setGeneratingSubtitlesId] = useState<string | null>(null);
+  const [crawlingSourceId, setCrawlingSourceId] = useState<string | null>(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
@@ -199,16 +220,7 @@ function StudioResearchInboxPage() {
   const presetModalDismiss = useTopModalDismiss(presetModalOpen, () => setPresetModalOpen(false));
   const deleteConfirmModalDismiss = useTopModalDismiss(Boolean(deleteTarget), () => setDeleteTarget(null));
   const collectModalDismiss = useTopModalDismiss(collectModalOpen, () => setCollectModalOpen(false));
-  const [draft, setDraft] = useState({
-    title: '',
-    description: '',
-    sourceUrl: '',
-    author: '',
-    symbols: '',
-    timeframes: '',
-    tags: '',
-    note: ''
-  });
+  const [manualInput, setManualInput] = useState('');
   const [filters, setFilters] = useState({
     status: '',
     sourceType: '',
@@ -219,6 +231,7 @@ function StudioResearchInboxPage() {
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+  const researchRefreshTimerRef = useRef<number | null>(null);
 
   const selected = useMemo(
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
@@ -240,6 +253,19 @@ function StudioResearchInboxPage() {
     () => selectedReadmeMarkdown ? markdownBlocks(selectedReadmeMarkdown) : [],
     [selectedReadmeMarkdown]
   );
+  const selectedDescriptionMarkdown = useMemo(() => {
+    const raw = selected?.source?.description;
+    const isMarkdown = selected?.source?.markdown === true || selected?.source?.contentFormat === 'markdown';
+    return isMarkdown && typeof raw === 'string' ? raw.trim() : '';
+  }, [selected]);
+  const selectedDescriptionBlocks = useMemo(
+    () => selectedDescriptionMarkdown ? markdownBlocks(selectedDescriptionMarkdown) : [],
+    [selectedDescriptionMarkdown]
+  );
+  const manualInputIsUrlBatch = useMemo(() => {
+    const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    return lines.length > 0 && lines.every(isHttpUrl);
+  }, [manualInput]);
 
   const loadSources = useCallback(async (page: number, append = false) => {
     if (append) {
@@ -292,6 +318,12 @@ function StudioResearchInboxPage() {
       ]);
       setSettings(settingsPayload.settings);
       setCollectRuns(collectRunsPayload.items);
+      setActiveCollectRun((current) => {
+        if (!current) {
+          return current;
+        }
+        return collectRunsPayload.items.find((run) => run.runId === current.runId) ?? current;
+      });
       await loadSources(1, false);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to load research inbox.');
@@ -302,6 +334,62 @@ function StudioResearchInboxPage() {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const topic = 'strategy_studio.research';
+    let subscribed = false;
+    const scheduleRefresh = () => {
+      if (researchRefreshTimerRef.current !== null) {
+        window.clearTimeout(researchRefreshTimerRef.current);
+      }
+      researchRefreshTimerRef.current = window.setTimeout(() => {
+        researchRefreshTimerRef.current = null;
+        void refresh();
+      }, 350);
+    };
+    const sendSubscribe = (handle: ReturnType<typeof subscribeWebSocket>) => {
+      if (!subscribed && handle.send({ action: 'subscribe', topics: [topic] })) {
+        subscribed = true;
+      }
+    };
+    const subscription = subscribeWebSocket({
+      name: 'strategy-studio-research-events',
+      path: '/ws/events',
+      onOpen: () => {
+        subscribed = false;
+        sendSubscribe(subscription);
+      },
+      onMessage: (raw) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          return;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return;
+        }
+        const envelope = parsed as Record<string, unknown>;
+        if (envelope.type === 'event' && envelope.event === topic) {
+          scheduleRefresh();
+        }
+      },
+      onClose: () => {
+        subscribed = false;
+      }
+    });
+    sendSubscribe(subscription);
+    return () => {
+      if (researchRefreshTimerRef.current !== null) {
+        window.clearTimeout(researchRefreshTimerRef.current);
+        researchRefreshTimerRef.current = null;
+      }
+      if (subscribed) {
+        subscription.send({ action: 'unsubscribe', topics: [topic] });
+      }
+      subscription.dispose();
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -343,30 +431,33 @@ function StudioResearchInboxPage() {
   }, [dispatch, error]);
 
   const submitManualIdea = async () => {
-    if (!draft.description.trim()) {
-      setError('Description is required.');
+    if (!manualInput.trim()) {
+      setError('Idea content or URLs are required.');
       return;
     }
     setError(null);
     setFeedback(null);
     try {
-      const response = await createManualResearchSource({
-        title: draft.title || null,
-        description: draft.description,
-        sourceUrl: draft.sourceUrl || null,
-        author: draft.author || null,
-        symbolsMentioned: splitList(draft.symbols),
-        timeframesMentioned: splitList(draft.timeframes),
-        tags: splitList(draft.tags),
-        note: draft.note || null
-      });
-      setDraft({ title: '', description: '', sourceUrl: '', author: '', symbols: '', timeframes: '', tags: '', note: '' });
+      const response = await createResearchSourcesFromInput({ content: manualInput });
+      setManualInput('');
       setManualModalOpen(false);
-      setFeedback('Manual idea saved.');
+      setFeedback(
+        manualInputIsUrlBatch
+          ? `${response.sources.length} crawl ${response.sources.length === 1 ? 'job' : 'jobs'} queued.`
+          : 'Idea saved.'
+      );
       await refresh();
-      setSelectedId(response.source.sourceId);
+      setSelectedId(response.sources[0]?.sourceId ?? null);
+      const runId = response.sources.map((source) => sourceString(source.source, 'crawlRunId')).find(Boolean);
+      if (manualInputIsUrlBatch && runId) {
+        const runs = await fetchResearchCollectRuns({ pageSize: 5 });
+        setCollectRuns(runs.items);
+        setActiveCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
+        setSidebarTab('runs');
+        setCollectModalOpen(true);
+      }
     } catch (nextError) {
-      setError(nextError instanceof Error ? nextError.message : 'Failed to save manual idea.');
+      setError(nextError instanceof Error ? nextError.message : 'Failed to save idea.');
     }
   };
 
@@ -524,6 +615,31 @@ function StudioResearchInboxPage() {
       setError(nextError instanceof Error ? nextError.message : 'Failed to generate subtitles.');
     } finally {
       setGeneratingSubtitlesId(null);
+    }
+  };
+
+  const crawlSource = async (source: StudioResearchSource) => {
+    setError(null);
+    setFeedback(null);
+    setCrawlingSourceId(source.sourceId);
+    try {
+      const result = await crawlResearchSource(source.sourceId);
+      setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
+      setSelectedId(result.source.sourceId);
+      setFeedback('Crawl queued.');
+      await refresh();
+      const runId = sourceString(result.source.source, 'crawlRunId');
+      if (runId) {
+        const runs = await fetchResearchCollectRuns({ pageSize: 5 });
+        setCollectRuns(runs.items);
+        setActiveCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
+        setSidebarTab('runs');
+        setCollectModalOpen(true);
+      }
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to queue crawl.');
+    } finally {
+      setCrawlingSourceId(null);
     }
   };
 
@@ -743,10 +859,10 @@ function StudioResearchInboxPage() {
               <div className={styles.runHistory}>
                 {collectRuns.length ? collectRuns.map((run) => (
                   <button key={run.runId} type="button" onClick={() => { setActiveCollectRun(run); setCollectModalOpen(true); }}>
-                    <strong>{run.status}</strong>
-                    <span>{run.totalCreated} created · {run.totalDuplicates} dup · {run.totalFailed} failed</span>
+                    <strong>{runKindLabel(run)} · {run.status}</strong>
+                    <span>{runProgressText(run)}</span>
                   </button>
-                )) : <div className={styles.empty}>No collect runs yet.</div>}
+                )) : <div className={styles.empty}>No runs yet.</div>}
               </div>
             )}
           </div>
@@ -754,7 +870,13 @@ function StudioResearchInboxPage() {
             {selected ? (
               <>
                 <h3>{selected.title}</h3>
-                <p>{String(selected.source.description || '')}</p>
+                {selectedDescriptionBlocks.length ? (
+                  <div className={styles.markdownPanel}>
+                    <MarkdownContent blocks={selectedDescriptionBlocks} />
+                  </div>
+                ) : (
+                  <p>{String(selected.source.description || '')}</p>
+                )}
                 {selected.url ? (
                   <p className={styles.sourceLink}>
                     <a href={selected.url} target="_blank" rel="noreferrer">Open source</a>
@@ -801,6 +923,13 @@ function StudioResearchInboxPage() {
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
                 </div>
                 <div className={styles.actions}>
+                  <button
+                    type="button"
+                    onClick={() => void crawlSource(selected)}
+                    disabled={!selected.url || crawlingSourceId === selected.sourceId}
+                  >
+                    {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'}
+                  </button>
                   <button type="button" onClick={() => void runEvaluation(selected.sourceId)}>Evaluate</button>
                   {selected.processingStatus === 'user_watch' ? (
                     <button type="button" onClick={() => void applyAction(selected.sourceId, 'unwatch')}>Unwatch</button>
@@ -827,23 +956,7 @@ function StudioResearchInboxPage() {
                     <h4>README</h4>
                     {selectedReadmeBlocks.length ? (
                       <div className={styles.readmeContent}>
-                        {selectedReadmeBlocks.map((block, index) => {
-                          if (block.kind === 'heading') {
-                            const HeadingTag = (`h${Math.min(block.level ?? 3, 4)}` as 'h1' | 'h2' | 'h3' | 'h4');
-                            return <HeadingTag key={`${block.kind}-${index}`}>{block.text}</HeadingTag>;
-                          }
-                          if (block.kind === 'list') {
-                            return (
-                              <ul key={`${block.kind}-${index}`}>
-                                {(block.items ?? []).map((item, itemIndex) => <li key={`${item}-${itemIndex}`}>{item}</li>)}
-                              </ul>
-                            );
-                          }
-                          if (block.kind === 'code') {
-                            return <pre key={`${block.kind}-${index}`}>{block.text}</pre>;
-                          }
-                          return <p key={`${block.kind}-${index}`}>{block.text}</p>;
-                        })}
+                        <MarkdownContent blocks={selectedReadmeBlocks} />
                       </div>
                     ) : (
                       <div className={styles.empty}>README not available.</div>
@@ -865,17 +978,15 @@ function StudioResearchInboxPage() {
               <h3>New Manual Idea</h3>
               <button type="button" aria-label="Close" onClick={() => setManualModalOpen(false)}>×</button>
             </div>
-            <input placeholder="Title" value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
-            <textarea placeholder="Strategy description" value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
-            <input placeholder="Source URL" value={draft.sourceUrl} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} />
-            <input placeholder="Author" value={draft.author} onChange={(event) => setDraft({ ...draft, author: event.target.value })} />
-            <input placeholder="Symbols, comma separated" value={draft.symbols} onChange={(event) => setDraft({ ...draft, symbols: event.target.value })} />
-            <input placeholder="Timeframes, comma separated" value={draft.timeframes} onChange={(event) => setDraft({ ...draft, timeframes: event.target.value })} />
-            <input placeholder="Tags, comma separated" value={draft.tags} onChange={(event) => setDraft({ ...draft, tags: event.target.value })} />
-            <textarea placeholder="Note" value={draft.note} onChange={(event) => setDraft({ ...draft, note: event.target.value })} />
+            <textarea
+              className={styles.manualInput}
+              placeholder={'Paste a markdown idea, or paste one URL per line'}
+              value={manualInput}
+              onChange={(event) => setManualInput(event.target.value)}
+            />
             <div className={styles.modalActions}>
               <button type="button" onClick={() => setManualModalOpen(false)}>Cancel</button>
-              <button type="submit" className={styles.primary}>Save idea</button>
+              <button type="submit" className={styles.primary}>{manualInputIsUrlBatch ? 'Save Ideas' : 'Save idea'}</button>
             </div>
           </form>
         </div>
@@ -950,7 +1061,7 @@ function StudioResearchInboxPage() {
         <div className={styles.modalBackdrop} role="presentation" onClick={collectModalDismiss.handleBackdropClick}>
           <div className={styles.modal}>
             <div className={styles.modalHeader}>
-              <h3>Collect Progress</h3>
+              <h3>{activeCollectRun ? `${runKindLabel(activeCollectRun)} Progress` : 'Run Progress'}</h3>
               <button type="button" aria-label="Close" onClick={() => setCollectModalOpen(false)}>×</button>
             </div>
             {activeCollectRun ? (
@@ -963,7 +1074,7 @@ function StudioResearchInboxPage() {
                   <span>Sources</span>
                   <strong>{activeCollectRun.sourcesRequested.join(', ') || 'none'}</strong>
                   <span>Results</span>
-                  <strong>{activeCollectRun.totalCreated} created · {activeCollectRun.totalDuplicates} duplicate · {activeCollectRun.totalFailed} failed</strong>
+                  <strong>{runProgressText(activeCollectRun)}</strong>
                 </div>
                 <div className={styles.collectItems}>
                   {activeCollectRun.items.length ? activeCollectRun.items.map((item, index) => (
@@ -987,6 +1098,32 @@ function StudioResearchInboxPage() {
         </div>
       ) : null}
     </section>
+  );
+}
+
+type MarkdownBlock = ReturnType<typeof markdownBlocks>[number];
+
+function MarkdownContent({ blocks }: { blocks: MarkdownBlock[] }) {
+  return (
+    <>
+      {blocks.map((block, index) => {
+        if (block.kind === 'heading') {
+          const HeadingTag = (`h${Math.min(block.level ?? 3, 4)}` as 'h1' | 'h2' | 'h3' | 'h4');
+          return <HeadingTag key={`${block.kind}-${index}`}>{block.text}</HeadingTag>;
+        }
+        if (block.kind === 'list') {
+          return (
+            <ul key={`${block.kind}-${index}`}>
+              {(block.items ?? []).map((item, itemIndex) => <li key={`${item}-${itemIndex}`}>{item}</li>)}
+            </ul>
+          );
+        }
+        if (block.kind === 'code') {
+          return <pre key={`${block.kind}-${index}`}>{block.text}</pre>;
+        }
+        return <p key={`${block.kind}-${index}`}>{block.text}</p>;
+      })}
+    </>
   );
 }
 
