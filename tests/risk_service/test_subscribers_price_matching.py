@@ -38,7 +38,7 @@ def test_price_without_identifiers_does_not_match_identified_position():
     assert _price_matches_position(unidentified, position) is False
 
 
-def test_risk_monitor_uses_fresh_ticker_only_for_market_price():
+def test_risk_monitor_uses_fresh_account_price_when_ticker_is_stale():
     settings = RiskServiceSettings(price_ticker_stale_seconds=3.0, price_account_stale_seconds=15.0)
     store = RiskStateStore(position_epsilon=1e-6)
     service = RiskService(settings, state_store=store)
@@ -51,6 +51,24 @@ def test_risk_monitor_uses_fresh_ticker_only_for_market_price():
         timestamp=now - timedelta(seconds=8),
         account_price=29187.75,
         account_timestamp=now - timedelta(seconds=1),
+    )
+
+    assert monitor._resolve_market_price(price) == 29187.75
+
+
+def test_risk_monitor_rejects_stale_ticker_and_stale_account_price():
+    settings = RiskServiceSettings(price_ticker_stale_seconds=3.0, price_account_stale_seconds=15.0)
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    now = datetime.now(timezone.utc)
+
+    price = PriceState(
+        symbol="MNQ",
+        last=29089.0,
+        timestamp=now - timedelta(seconds=8),
+        account_price=29187.75,
+        account_timestamp=now - timedelta(seconds=16),
     )
 
     assert monitor._resolve_market_price(price) is None
@@ -71,7 +89,7 @@ def test_risk_monitor_default_freshness_matches_latest_price_cadence():
         contract_id=756733,
     )
 
-    assert settings.price_ticker_stale_seconds == 30.0
+    assert settings.price_ticker_stale_seconds == 60.0
     assert monitor._resolve_market_price(price) == 752.42
 
 
@@ -190,6 +208,49 @@ async def test_fresh_market_price_evaluates_stale_position_snapshot() -> None:
 
 
 @pytest.mark.asyncio
+async def test_position_payload_updates_account_price_for_risk_evaluation() -> None:
+    settings = RiskServiceSettings(
+        price_ticker_stale_seconds=3.0,
+        price_account_stale_seconds=15.0,
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    now = datetime.now(timezone.utc)
+    payload = {
+        "updated_at": now.isoformat(),
+        "positions": [
+            {
+                "symbol": "M2K",
+                "position": 2.0,
+                "avg_cost": 2920.674,
+                "sec_type": "FUT",
+                "local_symbol": "M2KM6",
+                "contract_id": 770561189,
+                "market_price": 2920.1,
+                "market_price_updated_at": (now - timedelta(seconds=1)).isoformat(),
+                "updated_at": now.isoformat(),
+            }
+        ],
+    }
+    pubsub = _SinglePayloadPubSub(payload)
+    monitor = RiskDataMonitor(settings, service, pubsub=pubsub, state_store=store)  # type: ignore[arg-type]
+    evaluated: list[float | None] = []
+
+    async def _capture_evaluate(context):
+        evaluated.append(context.market_price)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+
+    await monitor._consume_positions("account.positions")
+
+    matched = await store.get_price("M2K", local_symbol="M2KM6", contract_id=770561189)
+    assert matched is not None
+    assert matched.account_price == 2920.1
+    assert evaluated == [2920.1]
+
+
+@pytest.mark.asyncio
 async def test_position_trigger_waits_for_market_data_price(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -266,6 +327,29 @@ class _RecordingPubSub:
     async def listen(self, channel: str):
         self.channels.append(channel)
         return _NeverListener()
+
+
+class _SinglePayloadPubSub:
+    def __init__(self, payload):
+        self.payload = payload
+
+    async def listen(self, channel: str):
+        return _SinglePayloadListener(self.payload)
+
+
+class _SinglePayloadListener:
+    def __init__(self, payload):
+        self.payload = payload
+        self._sent = False
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if self._sent:
+            raise StopAsyncIteration
+        self._sent = True
+        return self.payload
 
 
 class _NeverListener:
