@@ -1402,6 +1402,12 @@ export function fetchResearchSources(params: {
   );
 }
 
+export function fetchResearchSource(sourceId: string) {
+  return requestJson<{ source: StudioResearchSource }>(
+    `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}`
+  );
+}
+
 export function createManualResearchSource(payload: {
   title?: string | null;
   description: string;

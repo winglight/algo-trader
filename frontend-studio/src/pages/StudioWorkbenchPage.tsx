@@ -171,6 +171,25 @@ const stringListValue = (value: unknown): string[] => (
     : []
 );
 
+const normalizeAgentSessionTitlePart = (value: string | null | undefined, fallback: string): string => {
+  const normalized = (value ?? '').replace(/\s+/g, ' ').trim();
+  return (normalized || fallback).slice(0, 96);
+};
+
+const titleFromAgentPrompt = (value: string, fallback: string): string => {
+  const line = value
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .find((item) => item && !item.startsWith('/'));
+  if (!line) {
+    return fallback;
+  }
+  const withoutPrefix = line
+    .replace(/^(new|create|generate|build|新增|新建|创建)\s+(preset|strategy|spec|策略|预设)[:：-]?\s*/i, '')
+    .trim();
+  return normalizeAgentSessionTitlePart(withoutPrefix, fallback);
+};
+
 const buildWorkflowEvaluationReport = (session: StudioAgentSession | null): WorkflowEvaluationReport | null => {
   if (!session) {
     return null;
@@ -2362,6 +2381,15 @@ function StudioWorkbenchPage() {
       : agentDialogMode === 'modify-workflow'
         ? 'Evaluate Workflow'
         : 'Generate Preset';
+  const buildAgentSessionTitle = useCallback((mode: AgentDialogMode, prompt = ''): string => {
+    if (mode === 'modify-workflow') {
+      return `Revision: ${normalizeAgentSessionTitlePart(workflowDraft?.name, 'Workflow')}`;
+    }
+    if (mode === 'modify-preset') {
+      return `Revision: ${normalizeAgentSessionTitlePart(selectedPreset?.name, 'Preset')}`;
+    }
+    return `New Preset: ${titleFromAgentPrompt(prompt, 'Untitled Preset')}`;
+  }, [selectedPreset?.name, workflowDraft?.name]);
   const selectedEditorNode = useMemo(
     () => workflowDraft?.nodes.find((item) => item.nodeId === selectedEditorNodeId) ?? null,
     [selectedEditorNodeId, workflowDraft]
@@ -4105,7 +4133,7 @@ function StudioWorkbenchPage() {
     try {
       const session = await createStrategyStudioAgentSession(
         '',
-        mode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
+        buildAgentSessionTitle(mode, prompt),
         agentDialogContext
       );
       setAgentPrompt('');
@@ -4146,7 +4174,7 @@ function StudioWorkbenchPage() {
         agentSession ??
         (await createStrategyStudioAgentSession(
           '',
-          agentDialogMode === 'generate' ? 'Strategy Studio V2 Preset Generation' : 'Strategy Studio V2 Revision',
+          buildAgentSessionTitle(agentDialogMode),
           agentDialogContext
         ));
       const updated = await appendAgentSessionMessage(session.sessionId, '/help');
@@ -7309,7 +7337,7 @@ function StudioWorkbenchPage() {
           </div>
         </div>
         {selectedAgentHistorySession ? (
-          <div className={styles.detailGrid}>
+          <div className={clsx(styles.detailGrid, styles.agentHistoryDetailGrid)}>
             <div className={styles.card}>
               <div className={styles.sectionHeader}>
                 <div>

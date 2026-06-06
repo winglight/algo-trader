@@ -43,6 +43,28 @@ from .schemas import (
 
 LOGGER = logging.getLogger(__name__)
 
+_GENERIC_SESSION_TITLES = {
+    "strategy studio v2 revision",
+    "strategy studio v2 preset generation",
+    "strategy studio v2 agent",
+}
+
+
+def _title_part(value: Any, fallback: str) -> str:
+    text = str(value or "").strip()
+    text = re.sub(r"\s+", " ", text)
+    return (text or fallback)[:96]
+
+
+def _mapping_name(value: Any) -> str | None:
+    if not isinstance(value, Mapping):
+        return None
+    for key in ("name", "title", "workflowName", "presetName"):
+        candidate = value.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_PRESET_MODULE = "agents_strategy_studio_v2_preset"
 _STRATEGY_STUDIO_V2_PRESET_REVISION_MODULE = "agents_strategy_studio_v2_preset_revision"
@@ -106,7 +128,7 @@ class AgentsService:
         )
 
     def get_session(self, session_id: str) -> AgentChatSession:
-        return self._with_llm_logs(self._session_store.get_session(session_id))
+        return self._with_llm_logs(self._with_display_title(self._session_store.get_session(session_id)))
 
     async def delete_session(self, session_id: str) -> dict[str, Any]:
         await self._session_store.delete_session(session_id)
@@ -114,6 +136,7 @@ class AgentsService:
 
     @staticmethod
     def _summarize_session(session: AgentChatSession) -> AgentChatSession:
+        session = AgentsService._with_display_title(session)
         return session.model_copy(
             deep=True,
             update={
@@ -123,6 +146,22 @@ class AgentsService:
                 "llm_logs": [],
             },
         )
+
+    @staticmethod
+    def _with_display_title(session: AgentChatSession) -> AgentChatSession:
+        if session.title.strip().lower() not in _GENERIC_SESSION_TITLES:
+            return session
+        mode = str(session.context.get("agentMode") or "").strip()
+        if mode == "modify-workflow":
+            workflow_name = _mapping_name(session.context.get("workflow"))
+            return session.model_copy(update={"title": f"Revision: {_title_part(workflow_name, 'Workflow')}"})
+        if mode == "modify-preset":
+            preset_name = _mapping_name(session.context.get("preset"))
+            return session.model_copy(update={"title": f"Revision: {_title_part(preset_name, 'Preset')}"})
+        if mode == "generate":
+            preset_name = _mapping_name(session.context.get("preset"))
+            return session.model_copy(update={"title": f"New Preset: {_title_part(preset_name, 'Untitled Preset')}"})
+        return session
 
     def _with_llm_logs(self, session: AgentChatSession) -> AgentChatSession:
         if self._llm_log_store is None:

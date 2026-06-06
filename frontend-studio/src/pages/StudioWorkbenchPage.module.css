@@ -206,9 +206,14 @@
   font-weight: 700;
 }
 
-.agentHistoryList {
+.workflowList.agentHistoryList {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 10px;
   overflow-y: auto;
   margin-top: 0;
   padding-right: 2px;
@@ -217,10 +222,12 @@
 .agentHistoryItemShell {
   position: relative;
   min-width: 0;
+  flex: 0 0 auto;
 }
 
 .agentHistoryItemShell .workflowItem {
   padding-right: 42px;
+  min-height: 0;
 }
 
 .agentHistoryDeleteButton {
@@ -1004,6 +1011,10 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+}
+
+.agentHistoryDetailGrid {
+  align-items: start;
 }
 
 .fullWidthCard {

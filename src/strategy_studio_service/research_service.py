@@ -253,6 +253,8 @@ class StudioResearchService:
         source = await self._repository.get_source(source_id)
         if source is None:
             raise KeyError(source_id)
+        if source.get("sourceType") == "github":
+            source = await self._maybe_enrich_github_readme(source)
         return await self._source_summary(source)
 
     async def delete_source(self, source_id: str) -> None:
@@ -293,6 +295,8 @@ class StudioResearchService:
             status = "created"
         if status == "created" and source_type == "youtube":
             candidate = self._enrich_youtube_candidate_with_subtitles(candidate)
+        if status == "created" and source_type == "github":
+            candidate = await asyncio.to_thread(self._enrich_github_candidate_with_readme, candidate)
         await self._repository.create_source(
             {
                 "source_id": source_id,
@@ -321,6 +325,9 @@ class StudioResearchService:
                     "contentUrl": candidate.get("url"),
                     "videoId": candidate.get("video_id"),
                     "duration": candidate.get("duration"),
+                    "githubReadmeMarkdown": candidate.get("github_readme_markdown"),
+                    "githubReadmeFetchedAt": candidate.get("github_readme_fetched_at"),
+                    "githubReadmeUrl": candidate.get("github_readme_url"),
                     "subtitleText": candidate.get("subtitle_text"),
                     "subtitleLanguage": candidate.get("subtitle_language"),
                     "subtitleFormat": candidate.get("subtitle_format"),
@@ -490,6 +497,27 @@ class StudioResearchService:
         payload["latestAction"] = await self._repository.latest_action(str(source["sourceId"]))
         return StudioResearchSourceSummary.model_validate(payload)
 
+    async def _maybe_enrich_github_readme(self, source: dict[str, Any]) -> dict[str, Any]:
+        source_json = dict(source.get("source") or {})
+        if str(source_json.get("githubReadmeMarkdown") or "").strip():
+            return source
+        url = str(source.get("url") or source_json.get("contentUrl") or "").strip()
+        if not url:
+            return source
+        enriched = await asyncio.to_thread(self._enrich_github_candidate_with_readme, {"url": url})
+        readme = str(enriched.get("github_readme_markdown") or "").strip()
+        if not readme:
+            return source
+        source_json.update(
+            {
+                "githubReadmeMarkdown": readme,
+                "githubReadmeFetchedAt": enriched.get("github_readme_fetched_at"),
+                "githubReadmeUrl": enriched.get("github_readme_url"),
+            }
+        )
+        updated = await self._repository.update_source_payload(str(source["sourceId"]), source=source_json)
+        return updated or source
+
     def _hash_manual_source(self, payload: StudioResearchManualSourceRequest) -> str:
         normalized = "\n".join(
             [
@@ -525,6 +553,61 @@ class StudioResearchService:
         if "xml" in content_type or text.lstrip().startswith("<?xml") or "<rss" in text[:500].lower() or "<feed" in text[:500].lower():
             return self._parse_feed_candidates(source_type, url, text, limit)
         return self._parse_html_candidates(source_type, url, text, limit)
+
+    def _enrich_github_candidate_with_readme(self, candidate: dict[str, Any]) -> dict[str, Any]:
+        url = str(candidate.get("url") or "").strip()
+        repo = self._parse_github_repo_url(url)
+        if repo is None:
+            return candidate
+        owner, name = repo
+        readme = self._fetch_github_readme_markdown(owner, name)
+        if readme is None:
+            return candidate
+        enriched = dict(candidate)
+        enriched["github_readme_markdown"] = readme["markdown"]
+        enriched["github_readme_fetched_at"] = datetime.now(UTC).isoformat()
+        enriched["github_readme_url"] = readme["url"]
+        summary = str(enriched.get("summary") or enriched.get("title") or "").strip()
+        if summary:
+            enriched["summary"] = f"{summary}\n\nREADME:\n{readme['markdown'][:6000]}"
+        return enriched
+
+    @staticmethod
+    def _parse_github_repo_url(url: str) -> tuple[str, str] | None:
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return None
+        if parsed.hostname not in {"github.com", "www.github.com"}:
+            return None
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) < 2:
+            return None
+        owner, name = parts[0], parts[1]
+        if not re.match(r"^[A-Za-z0-9_.-]+$", owner) or not re.match(r"^[A-Za-z0-9_.-]+$", name):
+            return None
+        return owner, name.removesuffix(".git")
+
+    @staticmethod
+    def _fetch_github_readme_markdown(owner: str, repo: str) -> dict[str, str] | None:
+        api_url = f"https://api.github.com/repos/{owner}/{repo}/readme"
+        request = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": "AlgoTraderStrategyStudio/1.0",
+                "Accept": "application/vnd.github.raw",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                raw = response.read(512_000)
+                final_url = str(response.geturl() or api_url)
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            return None
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            return None
+        return {"markdown": text[:200_000], "url": final_url}
 
     @staticmethod
     def _looks_like_feed_url(url: str) -> bool:

@@ -186,7 +186,8 @@ class StudioResearchRepository(BaseRepository):
             VALUES (?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE
                 settings_json = VALUES(settings_json),
-                updated_by = VALUES(updated_by)
+                updated_by = VALUES(updated_by),
+                updated_at = CURRENT_TIMESTAMP
             """,
             (
                 tenant_id,

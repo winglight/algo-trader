@@ -7,6 +7,7 @@ import {
   evaluateResearchSource,
   fetchResearchCollectRuns,
   fetchResearchSettings,
+  fetchResearchSource,
   fetchResearchSources,
   generateResearchSubtitles,
   generateResearchPreset,
@@ -57,6 +58,12 @@ const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key:
 const jsonText = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
 const researchSourceOptions = ['github', 'youtube', 'reddit', 'tradingview'];
 const researchPageSize = 10;
+const statusLabels: Record<string, string> = {
+  review: 'RV',
+  user_review: 'RV',
+  reject: 'RJ',
+  user_reject: 'RJ'
+};
 const formatDateTime = (value: string | null | undefined): string => {
   if (!value) {
     return 'n/a';
@@ -77,6 +84,88 @@ const youtubeEmbedUrl = (url: string | null | undefined): string | null => {
   } catch {
     return null;
   }
+};
+const scoreNumber = (evaluation: Record<string, unknown> | null | undefined, key: string): string | null => {
+  const value = evaluation?.[key];
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(0) : null;
+};
+const statusBadgeText = (status: string): string => {
+  const normalized = status.trim().toLowerCase();
+  if (statusLabels[normalized]) {
+    return statusLabels[normalized];
+  }
+  const withoutUser = normalized.startsWith('user_') ? normalized.slice(5) : normalized;
+  if (statusLabels[withoutUser]) {
+    return statusLabels[withoutUser];
+  }
+  return withoutUser
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part[0]?.toUpperCase() ?? '')
+    .join('');
+};
+const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> => {
+  const blocks: Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> = [];
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let paragraph: string[] = [];
+  let list: string[] = [];
+  let code: string[] | null = null;
+  const flushParagraph = () => {
+    if (paragraph.length) {
+      blocks.push({ kind: 'paragraph', text: paragraph.join(' ') });
+      paragraph = [];
+    }
+  };
+  const flushList = () => {
+    if (list.length) {
+      blocks.push({ kind: 'list', text: '', items: list });
+      list = [];
+    }
+  };
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    if (line.startsWith('```')) {
+      flushParagraph();
+      flushList();
+      if (code) {
+        blocks.push({ kind: 'code', text: code.join('\n') });
+        code = null;
+      } else {
+        code = [];
+      }
+      continue;
+    }
+    if (code) {
+      code.push(rawLine);
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = /^(#{1,4})\s+(.+)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      blocks.push({ kind: 'heading', level: heading[1].length, text: heading[2].trim() });
+      continue;
+    }
+    const listItem = /^[-*]\s+(.+)$/.exec(line.trim());
+    if (listItem) {
+      flushParagraph();
+      list.push(listItem[1].trim());
+      continue;
+    }
+    flushList();
+    paragraph.push(line.trim());
+  }
+  flushParagraph();
+  flushList();
+  if (code) {
+    blocks.push({ kind: 'code', text: code.join('\n') });
+  }
+  return blocks.slice(0, 80);
 };
 
 function StudioResearchInboxPage() {
@@ -143,6 +232,14 @@ function StudioResearchInboxPage() {
     () => selected?.sourceType === 'youtube' ? youtubeEmbedUrl(selected.url) : null,
     [selected]
   );
+  const selectedReadmeMarkdown = useMemo(() => {
+    const raw = selected?.source?.githubReadmeMarkdown;
+    return typeof raw === 'string' ? raw.trim() : '';
+  }, [selected]);
+  const selectedReadmeBlocks = useMemo(
+    () => selectedReadmeMarkdown ? markdownBlocks(selectedReadmeMarkdown) : [],
+    [selectedReadmeMarkdown]
+  );
 
   const loadSources = useCallback(async (page: number, append = false) => {
     if (append) {
@@ -206,6 +303,30 @@ function StudioResearchInboxPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!selected || selected.sourceType !== 'github' || selectedReadmeMarkdown) {
+      return;
+    }
+    let cancelled = false;
+    const loadSourceDetail = async () => {
+      try {
+        const result = await fetchResearchSource(selected.sourceId);
+        if (cancelled) {
+          return;
+        }
+        setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
+      } catch (nextError) {
+        if (!cancelled) {
+          setError(nextError instanceof Error ? nextError.message : 'Failed to load GitHub README.');
+        }
+      }
+    };
+    void loadSourceDetail();
+    return () => {
+      cancelled = true;
+    };
+  }, [selected, selectedReadmeMarkdown]);
 
   useEffect(() => {
     if (!feedback) {
@@ -591,9 +712,15 @@ function StudioResearchInboxPage() {
                     <div key={source.sourceId} className={source.sourceId === selected?.sourceId ? styles.selectedItem : styles.item}>
                       <button type="button" className={styles.itemMain} onClick={() => setSelectedId(source.sourceId)}>
                         <strong>{source.title}</strong>
-                        <span>{source.sourceType} · {source.processingStatus}</span>
                         <span>Imported {formatDateTime(source.collectedAt)}</span>
-                        <span>Score {scoreValue(source.latestEvaluation, 'overallScore')}</span>
+                        <span className={styles.sourcePill}>
+                          <SourceIcon sourceType={source.sourceType} />
+                          {source.sourceType}
+                        </span>
+                        <span className={styles.statusPill}>
+                          {statusBadgeText(source.processingStatus)}
+                          {scoreNumber(source.latestEvaluation, 'overallScore') ? <b>{scoreNumber(source.latestEvaluation, 'overallScore')}</b> : null}
+                        </span>
                       </button>
                       <button
                         type="button"
@@ -695,6 +822,34 @@ function StudioResearchInboxPage() {
                   <button type="button" onClick={() => setDuplicateModalOpen(true)}>Mark Duplicate</button>
                   <button type="button" onClick={() => setPresetModalOpen(true)}>Generate Preset</button>
                 </div>
+                {selected.sourceType === 'github' ? (
+                  <div className={styles.readmePanel}>
+                    <h4>README</h4>
+                    {selectedReadmeBlocks.length ? (
+                      <div className={styles.readmeContent}>
+                        {selectedReadmeBlocks.map((block, index) => {
+                          if (block.kind === 'heading') {
+                            const HeadingTag = (`h${Math.min(block.level ?? 3, 4)}` as 'h1' | 'h2' | 'h3' | 'h4');
+                            return <HeadingTag key={`${block.kind}-${index}`}>{block.text}</HeadingTag>;
+                          }
+                          if (block.kind === 'list') {
+                            return (
+                              <ul key={`${block.kind}-${index}`}>
+                                {(block.items ?? []).map((item, itemIndex) => <li key={`${item}-${itemIndex}`}>{item}</li>)}
+                              </ul>
+                            );
+                          }
+                          if (block.kind === 'code') {
+                            return <pre key={`${block.kind}-${index}`}>{block.text}</pre>;
+                          }
+                          return <p key={`${block.kind}-${index}`}>{block.text}</p>;
+                        })}
+                      </div>
+                    ) : (
+                      <div className={styles.empty}>README not available.</div>
+                    )}
+                  </div>
+                ) : null}
                 <pre>{jsonText({ evaluation: selected.latestEvaluation, action: selected.latestAction, source: selected.source })}</pre>
               </>
             ) : (
@@ -833,6 +988,20 @@ function StudioResearchInboxPage() {
       ) : null}
     </section>
   );
+}
+
+function SourceIcon({ sourceType }: { sourceType: string }) {
+  if (sourceType === 'github') {
+    return (
+      <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path
+          fill="currentColor"
+          d="M8 1.3a6.7 6.7 0 0 0-2.1 13c.3.1.4-.1.4-.3v-1.1c-1.8.4-2.1-.7-2.1-.7-.3-.7-.7-.9-.7-.9-.6-.4 0-.4 0-.4.6 0 1 .7 1 .7.6 1 1.6.7 1.9.5.1-.4.2-.7.4-.9-1.4-.2-2.9-.7-2.9-3.2 0-.7.2-1.3.7-1.8-.1-.2-.3-.9.1-1.8 0 0 .6-.2 1.9.7.5-.2 1.1-.2 1.7-.2s1.1.1 1.7.2c1.3-.9 1.9-.7 1.9-.7.4.9.2 1.6.1 1.8.4.5.7 1.1.7 1.8 0 2.5-1.5 3-2.9 3.2.2.2.4.6.4 1.2V14c0 .2.1.4.4.3A6.7 6.7 0 0 0 8 1.3Z"
+        />
+      </svg>
+    );
+  }
+  return <span aria-hidden="true">{sourceType.slice(0, 1).toUpperCase()}</span>;
 }
 
 export default StudioResearchInboxPage;

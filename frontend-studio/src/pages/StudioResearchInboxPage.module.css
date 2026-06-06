@@ -255,7 +255,7 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  padding: 10px 28px 20px 10px;
+  padding: 10px 54px 28px 10px;
   cursor: pointer;
   text-align: left;
 }
@@ -284,6 +284,51 @@
   padding: 2px 4px;
 }
 
+.sourcePill {
+  position: absolute;
+  left: 10px;
+  bottom: 7px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 72px);
+}
+
+.sourcePill svg {
+  width: 13px;
+  height: 13px;
+  color: #334155;
+}
+
+.sourcePill > span {
+  display: inline-grid;
+  width: 13px;
+  height: 13px;
+  place-items: center;
+  border-radius: 50%;
+  background: #e2e8f0;
+  color: #334155;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.statusPill {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #0f172a !important;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.statusPill b {
+  color: #475569;
+  font-size: 12px;
+}
+
 .deleteIdeaButton:hover {
   color: #dc2626;
 }
@@ -302,6 +347,58 @@
   background: #0f172a;
   color: #e2e8f0;
   padding: 12px;
+}
+
+.readmePanel {
+  display: grid;
+  gap: 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 10px 0;
+  background: #fff;
+}
+
+.readmePanel h4 {
+  margin: 0;
+}
+
+.readmeContent {
+  display: grid;
+  gap: 8px;
+  max-height: 420px;
+  overflow: auto;
+  color: #1f2937;
+  line-height: 1.5;
+}
+
+.readmeContent h1,
+.readmeContent h2,
+.readmeContent h3,
+.readmeContent h4,
+.readmeContent p,
+.readmeContent ul {
+  margin: 0;
+}
+
+.readmeContent h1,
+.readmeContent h2 {
+  font-size: 18px;
+}
+
+.readmeContent h3,
+.readmeContent h4 {
+  font-size: 15px;
+}
+
+.readmeContent ul {
+  padding-left: 20px;
+}
+
+.readmeContent pre {
+  max-height: none;
+  margin: 0;
+  white-space: pre-wrap;
 }
 
 .metaGrid {
