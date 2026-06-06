@@ -144,6 +144,35 @@ class PriceState:
             return account_price if account_ts > ticker_ts else ticker_price
         return ticker_price or account_price
 
+    def best_live_price(
+        self,
+        *,
+        now: datetime,
+        ticker_stale_seconds: float | None,
+        account_stale_seconds: float | None,
+    ) -> float | None:
+        ticker_price = self.best_price()
+        ticker_ts = self.timestamp
+        account_price = self.account_price
+        account_ts = self.account_timestamp
+        ticker_fresh = (
+            ticker_price is not None
+            and _is_fresh_timestamp(ticker_ts, now, ticker_stale_seconds)
+        )
+        account_fresh = (
+            account_price is not None
+            and _is_fresh_timestamp(account_ts, now, account_stale_seconds)
+        )
+        if ticker_fresh and account_fresh:
+            if ticker_ts is not None and account_ts is not None:
+                return account_price if account_ts > ticker_ts else ticker_price
+            return ticker_price if ticker_price is not None else account_price
+        if ticker_fresh:
+            return ticker_price
+        if account_fresh:
+            return account_price
+        return None
+
 
 def compute_unrealized_pnl(
     quantity: float,
