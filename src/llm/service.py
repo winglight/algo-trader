@@ -1280,6 +1280,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "\"weaknesses\":[\"\"],"
                 "\"recommendedRiskRules\":[\"\"],"
                 "\"recommendedExitRules\":[\"\"],"
+                "\"recommendedOrderRules\":[\"\"],"
+                "\"recommendedSimulationRules\":[\"\"],"
                 "\"reviewRisks\":[\"\"],"
                 "\"currentRuntime\":{\"riskMode\":\"\",\"eeMode\":\"\",\"orderEntryMode\":\"\",\"orderExitMode\":\"\",\"simulationEnabled\":false},"
                 "\"descriptionNote\":\"\"}\n"
@@ -1287,14 +1289,17 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "1. recommendedRiskType 必须说明建议采用的风控类型或组合，例如 pre-entry/order/position/account guardrails。\n"
                 "2. suggestedExitRule 必须说明推荐 EE 退出规则组合，例如 hard stop、take profit、break-even、trailing stop、time stop 或 state exit。\n"
                 "3. weaknesses 至少 2 条，必须针对当前 workflow 的实际配置弱点。\n"
-                "4. recommendedRiskRules、recommendedExitRules、reviewRisks 均至少 1 条。\n"
-                "5. descriptionNote 必须是可追加到 workflow.description 的中文段落，必须覆盖策略劣势、推荐风控类型、建议退出规则、人工复核风险点。\n"
-                "6. 不要声称已修改或已应用 workflow；本操作只生成评估和 description 修订草稿。\n"
+                "4. recommendedRiskRules、recommendedExitRules、recommendedOrderRules、recommendedSimulationRules、reviewRisks 均至少 1 条。\n"
+                "5. recommendedOrderRules 必须评估 Order Spec 的订单类型、TIF、滑点、报价新鲜度、无报价拒单、限价/市价保护、人工复核或 live 权限。\n"
+                "6. recommendedSimulationRules 必须评估 Simulation Spec 的 enabled/profile/dataSource/executionModel/slippage/commission/useRiskSpec/useEESpec/useOrderSpec 与仿真验收缺口。\n"
+                "7. descriptionNote 必须是可追加到 workflow.description 的中文段落，必须覆盖策略劣势、推荐风控类型、建议退出规则、订单执行建议、仿真验证建议、人工复核风险点。\n"
+                "8. 不要声称已修改或已应用 workflow；本操作只生成评估和 description 修订草稿。\n"
             ),
             output_schema_hint=(
                 "{\"summary\":\"\",\"recommendedRiskType\":\"\",\"suggestedExitRule\":\"\","
                 "\"weaknesses\":[\"\"],\"recommendedRiskRules\":[\"\"],"
-                "\"recommendedExitRules\":[\"\"],\"reviewRisks\":[\"\"],"
+                "\"recommendedExitRules\":[\"\"],\"recommendedOrderRules\":[\"\"],"
+                "\"recommendedSimulationRules\":[\"\"],\"reviewRisks\":[\"\"],"
                 "\"currentRuntime\":{},\"descriptionNote\":\"\"}"
             ),
             enabled=True,
