@@ -267,6 +267,8 @@ class AppSettings:
         channel_mappings.setdefault("strategy_studio.job", "strategy_studio.job")
         websocket_channels.add("strategy_studio.run")
         channel_mappings.setdefault("strategy_studio.run", "strategy_studio.run")
+        websocket_channels.add("strategy_studio.research")
+        channel_mappings.setdefault("strategy_studio.research", "strategy_studio.research")
 
         websocket_channels.add("services.status")
         channel_mappings.setdefault("services.status", "services.status")

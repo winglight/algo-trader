@@ -121,6 +121,6 @@ def test_url_template_source_defaults_to_fast_refresh_params() -> None:
     assert len(sources) == 1
     params = sources[0].params
     assert params["enable_browser_fallback"] is False
-    assert params["enable_rendered_detail_fallback"] is False
+    assert params["enable_rendered_detail_fallback"] is True
     assert params["rss_detail_enrichment_limit"] == 5
     assert params["refresh_timeout_seconds"] == 180

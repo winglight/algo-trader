@@ -271,7 +271,7 @@ def _build_source_settings_for_symbol(
                 "symbols_mapping": {alias: [symbol] for alias in symbol_aliases},
                 "max_detail_pages": max(20, source.limit_per_symbol * 3),
                 "enable_browser_fallback": False,
-                "enable_rendered_detail_fallback": False,
+                "enable_rendered_detail_fallback": True,
                 "rss_detail_enrichment_limit": min(source.limit_per_symbol, 5),
                 "refresh_timeout_seconds": 180,
             },
