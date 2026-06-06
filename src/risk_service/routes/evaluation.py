@@ -365,6 +365,7 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
             quantity=float(payload["quantity"]),
             avg_cost=float(payload["avgCost"]),
             market_price=float(payload["marketPrice"]),
+            atr=float(payload["atr"]) if payload.get("atr") is not None else None,
             side=str(payload.get("side") or "") or None,
             decision_trace_id=str(payload.get("decisionTraceId") or "") or None,
             state_store=getattr(request.app.state, "spec_ee_state_store", None),

@@ -59,6 +59,69 @@ class SpecRiskRuntimeRegistry:
             return None
         return self._records.get((workflow_id, strategy_id, spec_hash))
 
+    def records(self) -> tuple[SpecRuntimeRecord, ...]:
+        return tuple(self._records.values())
+
+    def records_for_symbol(self, symbol: str) -> tuple[SpecRuntimeRecord, ...]:
+        normalized = _normalize_token(symbol).upper()
+        if not normalized:
+            return tuple()
+        return tuple(
+            record
+            for record in self._records.values()
+            if _record_has_strategy_ee(record)
+            and _record_symbol(record).upper() == normalized
+        )
+
+    def resolve_by_strategy_identity(
+        self,
+        *,
+        symbol: str,
+        identities: Sequence[str],
+    ) -> SpecRuntimeRecord | None:
+        normalized_symbol = _normalize_token(symbol).upper()
+        identity_set = {
+            _normalize_token(identity).lower()
+            for identity in identities
+            if _normalize_token(identity)
+        }
+        if not normalized_symbol or not identity_set:
+            return None
+        for record in self.records_for_symbol(normalized_symbol):
+            candidates = {
+                _normalize_token(record.strategy_id).lower(),
+                _normalize_token(record.metadata.get("metricsOwnerId")).lower(),
+                _normalize_token(record.metadata.get("metrics_owner_id")).lower(),
+                _normalize_token(record.metadata.get("deploymentId")).lower(),
+                _normalize_token(record.metadata.get("deployment_id")).lower(),
+            }
+            deployment_id = _normalize_token(record.metadata.get("deploymentId"))
+            if deployment_id:
+                candidates.add(f"spec-deployment:{deployment_id}".lower())
+            if identity_set.intersection(candidate for candidate in candidates if candidate):
+                return record
+        return None
+
+
+def _normalize_token(value: Any) -> str:
+    return str(value or "").strip()
+
+
+def _record_symbol(record: SpecRuntimeRecord) -> str:
+    metadata = record.metadata if isinstance(record.metadata, Mapping) else {}
+    return _normalize_token(
+        metadata.get("symbolOverride")
+        or metadata.get("symbol_override")
+        or metadata.get("symbol")
+    )
+
+
+def _record_has_strategy_ee(record: SpecRuntimeRecord) -> bool:
+    ee_spec = record.exit_engine_spec
+    if ee_spec is None or not ee_spec.enabled:
+        return False
+    return ee_spec.strategy_ee_spec is not None
+
 
 class SpecEEStateStore:
     """In-memory EE state store scoped to a local Risk service runtime."""
@@ -272,6 +335,7 @@ def evaluate_exit_v2(
     quantity: float,
     avg_cost: float,
     market_price: float,
+    atr: float | None = None,
     side: str | None = None,
     decision_trace_id: str | None = None,
     state_store: SpecEEStateStore | None = None,
@@ -306,7 +370,11 @@ def evaluate_exit_v2(
                 currentPrice=float(market_price),
             )
         )
-        decision = evaluate_ee(ee_spec, context, EEMarketSnapshot(price=float(market_price)))
+        decision = evaluate_ee(
+            ee_spec,
+            context,
+            EEMarketSnapshot(price=float(market_price), atr=atr),
+        )
         payload = decision.model_dump(by_alias=True, mode="json")
         payload.update(
             {
@@ -351,7 +419,7 @@ def evaluate_exit_v2(
     decision = evaluate_ee(
         ee_spec,
         context,
-        EEMarketSnapshot(price=float(market_price)),
+        EEMarketSnapshot(price=float(market_price), atr=atr),
     )
     payload = decision.model_dump(by_alias=True, mode="json")
     payload.update(

@@ -55,6 +55,7 @@ from src.strategy.orders_client import (
 from src.common.audit import AuditEventReporter
 from .config import RiskServiceSettings
 from .sim_client import SimulationClient
+from .spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, evaluate_exit_v2
 from .state import PositionState, RiskStateStore, compute_unrealized_pnl
 
 LOGGER = logging.getLogger(__name__)
@@ -195,6 +196,15 @@ class StrategyTargetState:
 
 
 @dataclass(slots=True)
+class _SpecPositionManagementCacheEntry:
+    """Cached attribution used to arbitrate spec EE vs legacy asset EE."""
+
+    identities: tuple[str, ...]
+    refreshed_at: datetime
+    source: str
+
+
+@dataclass(slots=True)
 class _PendingExitAction:
     event: RiskEvent
     action: RiskAction
@@ -290,6 +300,8 @@ class RiskService:
         state_store: "RiskStateStore" | None = None,
         orders_client: OrdersClient | None = None,
         simulation_client: SimulationClientProtocol | None = None,
+        spec_runtime_registry: SpecRiskRuntimeRegistry | None = None,
+        spec_ee_state_store: SpecEEStateStore | None = None,
         redis_manager: RedisClientManager | None = None,
         audit_reporter: AuditEventReporter | None = None,
     ) -> None:
@@ -303,6 +315,8 @@ class RiskService:
         self._state_store = state_store
         self._orders_client = orders_client
         self._simulation_client = simulation_client
+        self._spec_runtime_registry = spec_runtime_registry
+        self._spec_ee_state_store = spec_ee_state_store
         self._redis_manager = redis_manager
         self._audit_reporter = audit_reporter
         self._tracker = RiskPerformanceTracker(
@@ -368,6 +382,11 @@ class RiskService:
         self._reduce_order_guards: dict[str, _ReduceOrderGuard] = {}
         self._close_order_guards: dict[str, _CloseOrderGuard] = {}
         self._market_closed_until: dict[str, datetime] = {}
+        self._spec_position_cache: dict[
+            tuple[str, str | None], _SpecPositionManagementCacheEntry
+        ] = {}
+        self._spec_position_refresh_tasks: dict[tuple[str, str | None], asyncio.Task[None]] = {}
+        self._spec_position_cache_ttl = timedelta(seconds=2)
 
     def set_publisher(self, publisher: Publisher | None) -> None:
         self._publisher = publisher
@@ -377,6 +396,12 @@ class RiskService:
 
     def set_orders_client(self, client: OrdersClient | None) -> None:
         self._orders_client = client
+
+    def set_spec_runtime_registry(self, registry: SpecRiskRuntimeRegistry | None) -> None:
+        self._spec_runtime_registry = registry
+
+    def set_spec_ee_state_store(self, store: SpecEEStateStore | None) -> None:
+        self._spec_ee_state_store = store
 
     def set_simulation_client(self, client: SimulationClient | None) -> None:
         self._simulation_client = client
@@ -2707,6 +2732,12 @@ class RiskService:
             refresh_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await refresh_task
+        for task in list(self._spec_position_refresh_tasks.values()):
+            task.cancel()
+        for task in list(self._spec_position_refresh_tasks.values()):
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._spec_position_refresh_tasks.clear()
         async with self._subscription_sync_lock:
             await self._release_all_market_data_subscriptions_locked()
         return None
@@ -4174,6 +4205,286 @@ class RiskService:
             stale_seconds=self.settings.price_ticker_stale_seconds,
         )
 
+    def request_spec_position_management_refresh(self, position: PositionState) -> None:
+        key = self._spec_position_cache_key(position.symbol, position.account)
+        existing = self._spec_position_cache.get(key)
+        if existing is not None and datetime.now(timezone.utc) - existing.refreshed_at < self._spec_position_cache_ttl:
+            return
+        current = self._spec_position_refresh_tasks.get(key)
+        if current is not None and not current.done():
+            return
+        task = asyncio.create_task(
+            self.refresh_spec_position_management(position),
+            name=f"risk-spec-position-refresh:{key[0]}",
+        )
+        self._spec_position_refresh_tasks[key] = task
+
+        def _cleanup(done: asyncio.Task[None]) -> None:
+            self._spec_position_refresh_tasks.pop(key, None)
+            with contextlib.suppress(BaseException):
+                done.result()
+
+        task.add_done_callback(_cleanup)
+
+    async def refresh_spec_position_management(self, position: PositionState) -> None:
+        registry = self._spec_runtime_registry
+        normalized_symbol = self._normalize_symbol(position.symbol)
+        key = self._spec_position_cache_key(position.symbol, position.account)
+        if registry is None or not normalized_symbol:
+            self._spec_position_cache.pop(key, None)
+            return
+        spec_records = registry.records_for_symbol(normalized_symbol)
+        if not spec_records:
+            self._spec_position_cache.pop(key, None)
+            return
+        identities = await self._load_open_position_strategy_identities(position)
+        self._spec_position_cache[key] = _SpecPositionManagementCacheEntry(
+            identities=tuple(sorted(identities)),
+            refreshed_at=datetime.now(timezone.utc),
+            source="orders",
+        )
+
+    async def _load_open_position_strategy_identities(self, position: PositionState) -> set[str]:
+        client = self._orders_client
+        if client is None:
+            return set()
+        list_orders = getattr(client, "list_orders", None)
+        if not callable(list_orders):
+            return set()
+        side = "BUY" if position.quantity > 0 else "SELL"
+        remaining = abs(float(position.quantity or 0.0))
+        if remaining <= self._exit_position_epsilon:
+            return set()
+        params: dict[str, Any] = {
+            "symbol": position.symbol,
+            "status": [OrderStatus.FILLED.value],
+            "page": 1,
+            "page_size": 100,
+            "include_deleted": False,
+        }
+        if position.account:
+            params["account"] = position.account
+        try:
+            payload = await list_orders(params)
+        except Exception:
+            LOGGER.warning(
+                "Failed to refresh spec position management cache for %s",
+                position.symbol,
+                exc_info=True,
+            )
+            return set()
+        items = payload.get("items") if isinstance(payload, Mapping) else None
+        if not isinstance(items, list):
+            return set()
+        identities: set[str] = set()
+        accumulated = 0.0
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            item_side = str(item.get("side") or item.get("action") or "").strip().upper()
+            if item_side != side:
+                continue
+            quantity = self._to_float(item.get("filled_quantity") or item.get("quantity"))
+            if quantity is None or quantity <= 0:
+                continue
+            for identity in self._order_strategy_identity_candidates(item):
+                identities.add(identity)
+            accumulated += abs(quantity)
+            if accumulated + self._exit_position_epsilon >= remaining:
+                break
+        return identities
+
+    def _order_strategy_identity_candidates(self, order: Mapping[str, Any]) -> tuple[str, ...]:
+        candidates: list[str] = []
+        for key in (
+            "metrics_owner_id",
+            "metricsOwnerId",
+            "strategy",
+            "strategy_id",
+            "strategyId",
+            "strategy_name",
+            "strategyName",
+            "workflow_id",
+            "workflowId",
+        ):
+            value = self._to_text(order.get(key))
+            if value:
+                candidates.append(value)
+        deployment_id = self._to_text(order.get("deployment_id") or order.get("deploymentId"))
+        if deployment_id:
+            candidates.append(deployment_id)
+            candidates.append(f"spec-deployment:{deployment_id}")
+        package_id = self._to_text(order.get("package_id") or order.get("packageId"))
+        if package_id:
+            candidates.append(f"spec-package:{package_id}")
+        return tuple(dict.fromkeys(candidates))
+
+    def _spec_position_cache_key(self, symbol: str | None, account: str | None) -> tuple[str, str | None]:
+        return (
+            self._normalize_symbol(symbol) or "",
+            self._normalize_account(account),
+        )
+
+    @staticmethod
+    def _normalize_account(account: str | None) -> str | None:
+        text = str(account or "").strip().upper()
+        return text or None
+
+    def _resolve_spec_exit_record_for_position(self, context: PositionRiskContext):
+        registry = self._spec_runtime_registry
+        normalized_symbol = self._normalize_symbol(context.symbol)
+        if registry is None or not normalized_symbol:
+            return None
+        records = registry.records_for_symbol(normalized_symbol)
+        if not records:
+            return None
+        cache_key = self._spec_position_cache_key(context.symbol, context.account)
+        cache_entry = self._spec_position_cache.get(cache_key)
+        if (
+            cache_entry is not None
+            and datetime.now(timezone.utc) - cache_entry.refreshed_at <= self._spec_position_cache_ttl
+            and cache_entry.identities
+        ):
+            matched = registry.resolve_by_strategy_identity(
+                symbol=normalized_symbol,
+                identities=cache_entry.identities,
+            )
+            if matched is not None:
+                return matched
+        if len(records) == 1:
+            return records[0]
+        return None
+
+    def _evaluate_spec_exit_event(self, context: PositionRiskContext) -> RiskEvent | None:
+        if context.market_price is None:
+            return None
+        record = self._resolve_spec_exit_record_for_position(context)
+        if record is None:
+            return None
+        side = "long" if context.quantity > 0 else "short"
+        decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
+        try:
+            decision = evaluate_exit_v2(
+                record=record,
+                symbol=context.symbol,
+                quantity=context.quantity,
+                avg_cost=context.avg_cost,
+                market_price=context.market_price,
+                atr=context.atr_value,
+                side=side,
+                decision_trace_id=decision_trace_id,
+                state_store=self._spec_ee_state_store,
+            )
+        except Exception:
+            LOGGER.exception(
+                "Strategy spec EE evaluation failed | symbol=%s strategy_id=%s",
+                context.symbol,
+                record.strategy_id,
+            )
+            return None
+        action = decision.get("action") if isinstance(decision, Mapping) else None
+        if not isinstance(action, Mapping):
+            return None
+        action_type = str(action.get("type") or "").strip().upper()
+        if action_type not in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+            return None
+        quantity = abs(float(context.quantity or 0.0))
+        if action_type == "PARTIAL_EXIT":
+            close_percent = self._to_float(action.get("closePercent") or action.get("close_percent"))
+            if close_percent is not None and close_percent > 0:
+                quantity = quantity * min(close_percent, 100.0) / 100.0
+        if quantity <= self._exit_position_epsilon:
+            return None
+        order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+        source = decision.get("source") if isinstance(decision.get("source"), Mapping) else {}
+        ee_rule_id = str(source.get("ruleId") or source.get("rule_id") or "strategy_ee").strip()
+        reason = str(action.get("reason") or decision.get("reason") or action_type).strip()
+        message = f"Strategy EE {ee_rule_id} requested {action_type}: {reason}"
+        metrics: dict[str, float | int | str | None] = {
+            "origin_strategy_id": record.strategy_id,
+            "origin_metrics_owner_id": self._to_text(record.metadata.get("metricsOwnerId"))
+            or self._to_text(record.metadata.get("metrics_owner_id"))
+            or self._to_text(record.metadata.get("deploymentId"))
+            or record.strategy_id,
+            "origin_strategy_name": self._to_text(record.metadata.get("strategyName"))
+            or self._to_text(record.metadata.get("strategy_name")),
+            "workflow_id": record.workflow_id,
+            "spec_hash": record.spec_hash,
+            "decision_trace_id": decision_trace_id,
+            "ee_rule_id": ee_rule_id,
+            "ee_action_type": action_type,
+            "ee_reason": reason,
+            "market_price": context.market_price,
+            "avg_cost": context.avg_cost,
+            "position": context.quantity,
+            "atr_value": context.atr_value,
+        }
+        deployment_id = self._to_int(record.metadata.get("deploymentId") or record.metadata.get("deployment_id"))
+        if deployment_id is not None:
+            metrics["deployment_id"] = deployment_id
+            metrics["origin_metrics_owner_id"] = f"spec-deployment:{deployment_id}"
+        return RiskEvent(
+            rule_id=f"spec-ee:{record.strategy_id}:{ee_rule_id}",
+            symbol=context.symbol,
+            message=message,
+            level=RiskEventLevel.CRITICAL,
+            created_at=datetime.now(timezone.utc),
+            metrics=metrics,
+            actions=(
+                RiskAction(
+                    action=(
+                        RiskActionType.CLOSE_POSITION
+                        if action_type == "EXIT_POSITION"
+                        else RiskActionType.REDUCE_POSITION
+                    ),
+                    symbol=context.symbol,
+                    side=order_side,
+                    quantity=quantity,
+                    description=message,
+                ),
+            ),
+        )
+
+    def _shadowed_strategy_exit_rule_ids(self, context: PositionRiskContext) -> tuple[str, ...]:
+        registry = self._spec_runtime_registry
+        normalized_symbol = self._normalize_symbol(context.symbol)
+        if registry is None or not normalized_symbol:
+            return tuple()
+        records = registry.records_for_symbol(normalized_symbol)
+        if not records:
+            return tuple()
+        matched_record = self._resolve_spec_exit_record_for_position(context)
+        shadow_all_strategy_exit = matched_record is not None
+        shadowed: list[str] = []
+        for rule in self.engine.iter_rules_for_symbol(normalized_symbol):
+            if (rule.rule_type or "").strip().lower() != "strategy_exit":
+                continue
+            if shadow_all_strategy_exit or self._strategy_exit_rule_is_anonymous_asset_rule(rule):
+                shadowed.append(rule.id)
+        if shadowed:
+            LOGGER.info(
+                "Shadowing legacy asset EE because strategy spec EE owns position | symbol=%s account=%s shadowed_rules=%s matched_strategy=%s",
+                normalized_symbol,
+                context.account,
+                shadowed,
+                matched_record.strategy_id if matched_record is not None else None,
+                extra={
+                    "event": "risk.ee.legacy_asset_shadowed",
+                    "symbol": normalized_symbol,
+                    "account": context.account,
+                    "shadowed_rule_ids": shadowed,
+                    "matched_strategy_id": matched_record.strategy_id if matched_record is not None else None,
+                },
+            )
+        return tuple(shadowed)
+
+    def _strategy_exit_rule_is_anonymous_asset_rule(self, rule: RiskRule) -> bool:
+        config = self._extract_exit_config_from_notes(rule.notes)
+        for key in ("strategy_id", "metrics_owner_id", "strategy_name"):
+            if self._to_text(config.get(key)):
+                return False
+        return self._strategy_id_from_rule(rule.id) is None
+
     async def deactivate_rules_for_symbols(
         self, symbols: Iterable[str]
     ) -> Sequence[RiskRule]:
@@ -4239,7 +4550,18 @@ class RiskService:
             matched_rules = tuple(
                 rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
             )
-            events = tuple(self.engine.evaluate_position(context))
+            spec_exit_event = self._evaluate_spec_exit_event(context)
+            shadowed_rule_ids = self._shadowed_strategy_exit_rule_ids(context)
+            legacy_events = tuple(
+                self.engine.evaluate_position(
+                    context,
+                    excluded_rule_ids=shadowed_rule_ids,
+                )
+            )
+            events = (
+                ((spec_exit_event,) if spec_exit_event is not None else tuple())
+                + legacy_events
+            )
 
         if events:
             for event in events:
@@ -4759,6 +5081,29 @@ class RiskService:
                 self._to_text(metrics.get("origin_metrics_owner_id"))
                 or strategy_id
             )
+        elif event.rule_id.startswith("spec-ee:"):
+            metrics = event.metrics or {}
+            strategy_id = self._to_text(metrics.get("origin_strategy_id"))
+            strategy_name = self._to_text(metrics.get("origin_strategy_name"))
+            metrics_owner_id = (
+                self._to_text(metrics.get("origin_metrics_owner_id"))
+                or strategy_id
+            )
+            workflow_id = self._to_text(metrics.get("workflow_id"))
+            spec_hash = self._to_text(metrics.get("spec_hash"))
+            decision_trace_id = self._to_text(metrics.get("decision_trace_id"))
+            ee_rule_id = self._to_text(metrics.get("ee_rule_id"))
+            deployment_id = self._to_int(metrics.get("deployment_id"))
+            if workflow_id:
+                extra_kwargs["workflow_id"] = workflow_id
+            if spec_hash:
+                extra_kwargs["spec_hash"] = spec_hash
+            if decision_trace_id:
+                extra_kwargs["decision_trace_id"] = decision_trace_id
+            if ee_rule_id:
+                extra_kwargs["ee_rule_id"] = ee_rule_id
+            if deployment_id is not None:
+                extra_kwargs["deployment_id"] = deployment_id
         if strategy_id:
             extra_kwargs["strategy"] = strategy_id
         if strategy_name:

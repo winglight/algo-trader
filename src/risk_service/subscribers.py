@@ -384,6 +384,7 @@ class RiskDataMonitor:
             symbol=position.symbol,
             quantity=position.quantity,
             avg_cost=position.avg_cost,
+            account=position.account,
             market_price=market_price,
             unrealized_pnl=unrealized,
             atr_value=atr_value,
@@ -411,6 +412,7 @@ class RiskDataMonitor:
                 price is not None,
             )
         try:
+            self._service.request_spec_position_management_refresh(position)
             await self._service.evaluate_position(context)
         except Exception:  # pragma: no cover - defensive logging
             LOGGER.exception("Risk evaluation failed for position %s", position.symbol)
