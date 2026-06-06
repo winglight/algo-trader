@@ -349,7 +349,9 @@ def create_app(
         audit_reporter=audit_reporter,
     )
     spec_runtime_registry = SpecRiskRuntimeRegistry()
+    risk_service.set_spec_runtime_registry(spec_runtime_registry)
     spec_ee_state_store = SpecEEStateStore()
+    risk_service.set_spec_ee_state_store(spec_ee_state_store)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

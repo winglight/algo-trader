@@ -69,6 +69,7 @@ class PositionRiskContext:
     bullish_fractal_count: int | None = None
     bearish_fractal_count: int | None = None
     session_progress: float | None = None
+    account: str | None = None
 
 
 @dataclass(slots=True)
@@ -196,9 +197,17 @@ class RiskEngine:
             return RiskDecision(permitted=False, reason=reason, events=tuple(events))
         return RiskDecision(permitted=True)
 
-    def evaluate_position(self, context: PositionRiskContext) -> Sequence[RiskEvent]:
+    def evaluate_position(
+        self,
+        context: PositionRiskContext,
+        *,
+        excluded_rule_ids: Iterable[str] = (),
+    ) -> Sequence[RiskEvent]:
+        excluded = {str(rule_id) for rule_id in excluded_rule_ids}
         events: list[RiskEvent] = []
         for rule in self._iter_rules(context.symbol):
+            if rule.id in excluded:
+                continue
             events.extend(self._check_position_rule(rule, context))
         return tuple(events)
 

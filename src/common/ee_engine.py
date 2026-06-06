@@ -165,7 +165,12 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
             return _decision(spec, context, "EXIT_POSITION", "risk", rule.rule_id, 90, "hard_stop_crossed", target_price=stop, order_type=params.get("orderType"))
         return _move_stop_if_tighter(spec, context, rule, stop, "risk", 60)
     if rule.rule_id == "hard_stop.atr_multiple" and market.atr is not None:
-        multiplier = float(params.get("atrMultiplier") or params.get("multiplier") or 0)
+        multiplier = float(
+            params.get("atrMultiplier")
+            or params.get("multiplier")
+            or params.get("value")
+            or 0
+        )
         if multiplier <= 0:
             return None
         risk_points = market.atr * multiplier
