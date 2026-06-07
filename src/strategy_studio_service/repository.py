@@ -711,6 +711,7 @@ class StrategyStudioPresetRepository(BaseRepository):
         if not rows:
             return None
         latest_by_preset: dict[str, StrategyStudioPreset] = {}
+        latest_marked_preset_ids: set[str] = set()
         version_items: list[dict[str, Any]] = []
         updated_at: str | None = None
         for row in rows:
@@ -719,8 +720,12 @@ class StrategyStudioPresetRepository(BaseRepository):
             row_updated_at = _normalize_timestamp(row.get("updated_at"))
             if row_updated_at and (updated_at is None or row_updated_at > updated_at):
                 updated_at = row_updated_at
-            latest = latest_by_preset.get(preset.preset_id)
-            if bool(row.get("is_latest")) or latest is None:
+            if bool(row.get("is_latest")):
+                if preset.preset_id not in latest_marked_preset_ids:
+                    latest_by_preset[preset.preset_id] = preset
+                    latest_marked_preset_ids.add(preset.preset_id)
+                continue
+            if preset.preset_id not in latest_by_preset:
                 latest_by_preset[preset.preset_id] = preset
         payload = {
             "items": [preset.model_dump(by_alias=True) for preset in latest_by_preset.values()],
