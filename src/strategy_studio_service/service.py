@@ -1335,6 +1335,7 @@ class StrategyStudioService:
             preset = self._preset_store.get_preset(preset_id)
         except KeyError as exc:
             raise KeyError(preset_id) from exc
+        expected_revision_number = int(preset.revision_number) + 1
         updated_preset = preset.model_copy(deep=True)
         updated_workflow = updated_preset.workflow.model_copy(deep=True)
 
@@ -1391,6 +1392,12 @@ class StrategyStudioService:
         updated_preset.workflow = self._normalize_workflow_definition(updated_workflow)
         updated_preset.updated_at = datetime.now(UTC).isoformat()
         updated_at = await self._preset_store.save_preset(updated_preset, force_new_version=True)
+        saved_preset = self._preset_store.get_preset(preset_id)
+        preset_updated = (
+            int(saved_preset.revision_number) == expected_revision_number
+            and saved_preset.workflow.metadata.get("sourceWorkflowId") == workflow.workflow_id
+            and saved_preset.workflow.metadata.get("sourceWorkflowVersion") == workflow_detail.version_number
+        )
         if self._workflow_store is not None:
             current_version, _, _, _ = await self._workflow_store.get_current_version_state(workflow_id)
             if current_version is not None:
@@ -1403,10 +1410,11 @@ class StrategyStudioService:
         return StrategyStudioWorkflowSyncPresetResponse(
             workflowId=workflow_id,
             presetId=preset_id,
-            syncedSections=synced_sections,
-            skippedSections=skipped_sections,
-            preset=updated_preset,
-            updatedAt=updated_at,
+            workflowVersion=workflow_detail.version_number,
+            presetUpdated=preset_updated,
+            presetRevisionNumber=saved_preset.revision_number,
+            presetVersion=saved_preset.version,
+            syncedAt=updated_at,
         )
 
     def _parse_preset_request(self, request: StrategyStudioPresetValidateRequest) -> StrategyStudioPreset:

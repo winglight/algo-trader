@@ -1000,10 +1000,11 @@ class StrategyStudioWorkflowSyncPresetResponse(BaseModel):
 
     workflow_id: str = Field(alias="workflowId")
     preset_id: str = Field(alias="presetId")
-    synced_sections: list[str] = Field(default_factory=list, alias="syncedSections")
-    skipped_sections: list[str] = Field(default_factory=list, alias="skippedSections")
-    preset: StrategyStudioPreset
-    updated_at: str | None = Field(default=None, alias="updatedAt")
+    workflow_version: int | None = Field(default=None, alias="workflowVersion")
+    preset_updated: bool = Field(alias="presetUpdated")
+    preset_revision_number: int | None = Field(default=None, alias="presetRevisionNumber")
+    preset_version: str | None = Field(default=None, alias="presetVersion")
+    synced_at: str | None = Field(default=None, alias="syncedAt")
 
 
 class StrategyStudioSpecTemplateListResponse(BaseModel):

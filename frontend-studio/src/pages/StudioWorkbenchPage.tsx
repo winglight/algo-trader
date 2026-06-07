@@ -2275,6 +2275,7 @@ function StudioWorkbenchPage() {
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
   const [syncingPreset, setSyncingPreset] = useState(false);
+  const [syncingPresetVersion, setSyncingPresetVersion] = useState<number | null>(null);
   const [agentBusy, setAgentBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -2526,10 +2527,7 @@ function StudioWorkbenchPage() {
     const effectiveWorkspace = workspaceResponse.workspace;
     const workspaceId = effectiveWorkspace.workspaceId || DEFAULT_WORKSPACE_ID;
     const scopedWorkflows = workflowResponse.items.filter((item) => item.sourceWorkspaceId === workspaceId);
-    const effectiveWorkflowId =
-      scopedWorkflows.find((item) => item.workflowId === preferredWorkflowId)?.workflowId ??
-      scopedWorkflows[0]?.workflowId ??
-      null;
+    const preferredExistingWorkflowId = scopedWorkflows.find((item) => item.workflowId === preferredWorkflowId)?.workflowId ?? null;
 
     setWorkspace({
       ...effectiveWorkspace,
@@ -2540,10 +2538,21 @@ function StudioWorkbenchPage() {
     setPresets(presetResponse.items);
     setNodeRegistry(registryResponse.items);
     nodeRegistryRef.current = registryResponse.items;
-    setSelectedPresetId((previous) =>
-      presetResponse.items.some((item) => item.presetId === previous) ? previous : presetResponse.items[0]?.presetId ?? null
-    );
-    setSelectedWorkflowId(effectiveWorkflowId);
+    setSelectedPresetId((previous) => {
+      if (presetResponse.items.some((item) => item.presetId === previous)) {
+        return previous;
+      }
+      return presetResponse.items[0]?.presetId ?? null;
+    });
+    setSelectedWorkflowId((previous) => {
+      if (preferredExistingWorkflowId) {
+        return preferredExistingWorkflowId;
+      }
+      if (scopedWorkflows.some((item) => item.workflowId === previous)) {
+        return previous;
+      }
+      return scopedWorkflows[0]?.workflowId ?? null;
+    });
   }, []);
 
   useEffect(() => {
@@ -3900,11 +3909,11 @@ function StudioWorkbenchPage() {
     setInstallingPresetId(presetId);
     setError(null);
     try {
-      await createWorkflowFromPreset({
+      const response = await createWorkflowFromPreset({
         presetId,
         workspaceId: workspace?.workspaceId ?? DEFAULT_WORKSPACE_ID
       });
-      await refreshBase();
+      await refreshBase(response.workflow.workflowId);
     } catch (installError) {
       setError(installError instanceof Error ? installError.message : 'Failed to install preset');
     } finally {
@@ -4077,24 +4086,41 @@ function StudioWorkbenchPage() {
     if (!selectedWorkflowId || !presetId) {
       return;
     }
+    const workflowId = selectedWorkflowId;
     setSyncingPreset(true);
+    setSyncingPresetVersion(workflowDetail?.versionNumber ?? null);
     setError(null);
     try {
-      const response = await syncWorkflowToPreset(selectedWorkflowId, { presetId });
-      const refreshedWorkflowDetail = await fetchWorkflowDetail(selectedWorkflowId);
-      await refreshBase();
+      const response = await syncWorkflowToPreset(workflowId, { presetId });
+      if (!response.presetUpdated) {
+        throw new Error('Preset sync finished, but the preset revision was not updated.');
+      }
+      const [refreshedWorkflowDetail, refreshedPresetDetail, refreshedWorkflowVersions] = await Promise.all([
+        fetchWorkflowDetail(workflowId),
+        fetchPresetDetail(response.presetId),
+        isWorkflowVersionsModalOpen
+          ? fetchWorkflowVersions(workflowId, {
+              page: workflowVersionPage,
+              pageSize: 10,
+              excludeSynced: false
+            })
+          : Promise.resolve(null)
+      ]);
+      await refreshBase(workflowId);
       setSelectedPresetId(response.presetId);
       setWorkflowDetail(refreshedWorkflowDetail);
       setWorkflowDraft(refreshedWorkflowDetail.workflow);
-      setPresetDetail({
-        preset: response.preset,
-        presetYaml: formatJson(response.preset),
-        updatedAt: response.updatedAt
-      });
+      setPresetDetail(refreshedPresetDetail);
+      if (refreshedWorkflowVersions) {
+        setWorkflowVersions(refreshedWorkflowVersions);
+      }
+      const versionLabel = response.presetVersion ? ` ${response.presetVersion}` : '';
+      setStatus(`Preset${versionLabel} synced from workflow version ${response.workflowVersion ?? refreshedWorkflowDetail.versionNumber}.`);
     } catch (syncError) {
       setError(syncError instanceof Error ? syncError.message : 'Failed to sync workflow to preset');
     } finally {
       setSyncingPreset(false);
+      setSyncingPresetVersion(null);
     }
   };
 
@@ -6014,7 +6040,7 @@ function StudioWorkbenchPage() {
                           )
                         }
                       >
-                        {syncingPreset && workflowDetail?.versionNumber === item.version ? 'Syncing...' : 'Sync To Preset'}
+                        {syncingPreset && syncingPresetVersion === item.version ? 'Syncing...' : 'Sync To Preset'}
                       </button>
                       {!item.isLatestVersion || !item.isActiveVersion ? (
                         <span className={styles.workflowVersionHint}>Only the active latest version can sync directly.</span>

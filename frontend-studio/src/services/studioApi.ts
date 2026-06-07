@@ -699,10 +699,11 @@ export interface StudioWorkflowFromPresetResponse {
 export interface StudioWorkflowSyncPresetResponse {
   workflowId: string;
   presetId: string;
-  syncedSections: string[];
-  skippedSections: string[];
-  preset: StudioPresetDefinition;
-  updatedAt?: string | null;
+  workflowVersion?: number | null;
+  presetUpdated: boolean;
+  presetRevisionNumber?: number | null;
+  presetVersion?: string | null;
+  syncedAt?: string | null;
 }
 
 class StudioApiError extends Error {
