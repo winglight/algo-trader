@@ -435,6 +435,11 @@
   font-size: 13px;
 }
 
+.breadcrumbPresetSource {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
 .tabButton,
 .nodePill,
 .secondaryButton,

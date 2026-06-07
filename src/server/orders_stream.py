@@ -210,6 +210,32 @@ class OrdersSnapshotBroadcaster:
         )
         await self._hub.broadcast("orders.snapshot", payload)
 
+    async def publish_snapshot_to_client(self, client_id: str) -> None:
+        """Send the current order snapshot to one WebSocket client on subscribe."""
+
+        filters = {
+            key: value
+            for key, value in self._default_params.items()
+            if key not in {"page", "page_size"}
+        }
+        params = dict(self._default_params)
+        timestamp = datetime.now(timezone.utc).isoformat()
+        try:
+            response = await self._order_client.list_orders(params)
+        except Exception as exc:
+            LOGGER.warning("Failed to send initial order snapshot to %s: %s", client_id, exc)
+            return
+        payload = self._snapshot_payload(response, filters, timestamp)
+        await self._hub.send_direct(
+            client_id,
+            {
+                "type": "event",
+                "event": "orders.snapshot",
+                "payload": payload,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+
     def _snapshot_payload(
         self,
         response: OrderListResponse,

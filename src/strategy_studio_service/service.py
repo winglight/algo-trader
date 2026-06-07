@@ -1328,9 +1328,12 @@ class StrategyStudioService:
             raise RuntimeError("preset store unavailable")
         workflow_detail = self.get_workflow(workflow_id)
         workflow = workflow_detail.workflow
-        preset_id = request.preset_id or workflow.origin.preset_id
-        if not preset_id:
+        linked_preset_id = workflow.origin.preset_id
+        if not linked_preset_id:
             raise ValueError("workflow is not linked to a preset")
+        preset_id = request.preset_id or linked_preset_id
+        if preset_id != linked_preset_id:
+            raise ValueError("workflow is linked to a different preset")
         try:
             preset = self._preset_store.get_preset(preset_id)
         except KeyError as exc:

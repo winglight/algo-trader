@@ -1511,6 +1511,18 @@ const getWorkflowSummaryPresetId = (workflow?: StudioWorkflowSummary | null): st
   return null;
 };
 
+const getWorkflowPresetName = (workflow?: StudioWorkflowDefinition | null): string | null => {
+  const originPresetName = workflow?.origin?.presetName;
+  if (typeof originPresetName === 'string' && originPresetName.trim()) {
+    return originPresetName.trim();
+  }
+  const metadataPresetName = workflow?.metadata?.presetName;
+  if (typeof metadataPresetName === 'string' && metadataPresetName.trim()) {
+    return metadataPresetName.trim();
+  }
+  return null;
+};
+
 const pickFirstNonEmpty = (...values: Array<string | null | undefined>): string | null => {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) {
@@ -2273,6 +2285,7 @@ function StudioWorkbenchPage() {
   const [deletingPresetId, setDeletingPresetId] = useState<string | null>(null);
   const [presetDeleteConfirm, setPresetDeleteConfirm] = useState<{ presetId: string; name: string } | null>(null);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
+  const [workflowDeleteConfirm, setWorkflowDeleteConfirm] = useState<{ workflowId: string; name: string } | null>(null);
   const [runningStageKey, setRunningStageKey] = useState<string | null>(null);
   const [syncingPreset, setSyncingPreset] = useState(false);
   const [syncingPresetVersion, setSyncingPresetVersion] = useState<number | null>(null);
@@ -3618,24 +3631,30 @@ function StudioWorkbenchPage() {
     }
   };
 
-  const handleDeleteWorkflow = async () => {
+  const openWorkflowDeleteConfirm = () => {
     if (!selectedWorkflowId || !workflowDraft) {
       return;
     }
-    const workflowLabel = workflowDraft.name || selectedWorkflowId;
-    const firstConfirmed = window.confirm(`确认删除 workflow "${workflowLabel}" 吗？此操作不可撤销。`);
-    if (!firstConfirmed) {
+    setWorkflowDeleteConfirm({ workflowId: selectedWorkflowId, name: workflowDraft.name || selectedWorkflowId });
+  };
+
+  const closeWorkflowDeleteConfirm = () => {
+    if (deletingWorkflowId) {
       return;
     }
-    const secondConfirmed = window.confirm(`请再次确认删除 workflow "${workflowLabel}"。删除后将无法恢复。`);
-    if (!secondConfirmed) {
+    setWorkflowDeleteConfirm(null);
+  };
+
+  const handleDeleteWorkflow = async () => {
+    if (!workflowDeleteConfirm) {
       return;
     }
-    setDeletingWorkflowId(selectedWorkflowId);
+    const { workflowId, name } = workflowDeleteConfirm;
+    setDeletingWorkflowId(workflowId);
     setError(null);
     setStatus(null);
     try {
-      const response = await deleteWorkflow(selectedWorkflowId);
+      const response = await deleteWorkflow(workflowId);
       if (!response.deleted) {
         throw new Error('Workflow was not deleted by the server.');
       }
@@ -3649,9 +3668,10 @@ function StudioWorkbenchPage() {
       setRunNodes([]);
       setSelectedRunNodeId(null);
       setSelectedEditorNodeId(null);
-      setSelectedWorkflowId(null);
+      setSelectedWorkflowId((current) => (current === workflowId ? null : current));
+      setWorkflowDeleteConfirm(null);
       await refreshBase();
-      setStatus(`Workflow "${workflowLabel}" deleted.`);
+      setStatus(`Workflow "${name}" deleted.`);
     } catch (deleteError) {
       setError(deleteError instanceof Error ? deleteError.message : 'Failed to delete workflow');
     } finally {
@@ -4079,11 +4099,13 @@ function StudioWorkbenchPage() {
   const handleSyncWorkflowToPreset = async () => {
     const presetId = pickFirstNonEmpty(
       getWorkflowPresetId(workflowDraft),
-      getWorkflowPresetId(workflowDetail?.workflow),
-      selectedPresetId,
-      selectedPreset?.presetId ?? null
+      getWorkflowPresetId(workflowDetail?.workflow)
     );
-    if (!selectedWorkflowId || !presetId) {
+    if (!selectedWorkflowId) {
+      return;
+    }
+    if (!presetId) {
+      setError('This workflow is not linked to a preset. Link it to a preset before syncing.');
       return;
     }
     const workflowId = selectedWorkflowId;
@@ -4153,6 +4175,7 @@ function StudioWorkbenchPage() {
   const workflowVersionsModalDismiss = useTopModalDismiss(isWorkflowVersionsModalOpen, closeWorkflowVersionsModal);
   const presetVersionsModalDismiss = useTopModalDismiss(isPresetVersionsModalOpen, closePresetVersionsModal);
   const presetDeleteConfirmModalDismiss = useTopModalDismiss(Boolean(presetDeleteConfirm), closePresetDeleteConfirm);
+  const workflowDeleteConfirmModalDismiss = useTopModalDismiss(Boolean(workflowDeleteConfirm), closeWorkflowDeleteConfirm);
   const workflowEvaluationReportDismiss = useTopModalDismiss(workflowEvaluationReport !== null, () => setWorkflowEvaluationReport(null));
   const agentHistoryDeleteConfirmDismiss = useTopModalDismiss(Boolean(agentHistoryDeleteConfirm), () => {
     if (!deletingAgentHistorySessionId) {
@@ -6034,9 +6057,7 @@ function StudioWorkbenchPage() {
                           !item.isActiveVersion ||
                           !pickFirstNonEmpty(
                             getWorkflowPresetId(workflowDetail?.workflow),
-                            getWorkflowPresetId(workflowDraft),
-                            selectedPresetId,
-                            selectedPreset?.presetId ?? null
+                            getWorkflowPresetId(workflowDraft)
                           )
                         }
                       >
@@ -6174,6 +6195,48 @@ function StudioWorkbenchPage() {
             disabled={deletingPresetId === presetDeleteConfirm.presetId}
           >
             {deletingPresetId === presetDeleteConfirm.presetId ? 'Deleting...' : 'Delete Preset'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const workflowDeleteConfirmModal = !workflowDeleteConfirm ? null : (
+    <div className={styles.modalOverlay} role="presentation" onClick={workflowDeleteConfirmModalDismiss.handleBackdropClick}>
+      <div
+        className={clsx(styles.modalCard, styles.confirmModalCard)}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="workflow-delete-confirm-title"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className={styles.sectionHeader}>
+          <div>
+            <div className={styles.sectionEyebrow}>Delete Workflow</div>
+            <h3 id="workflow-delete-confirm-title" className={styles.sectionTitle}>
+              Confirm workflow deletion
+            </h3>
+          </div>
+        </div>
+        <p className={styles.confirmText}>
+          Delete workflow <strong>{workflowDeleteConfirm.name}</strong>? This action cannot be undone.
+        </p>
+        <div className={styles.cardActions}>
+          <button
+            type="button"
+            className={styles.secondaryButton}
+            onClick={closeWorkflowDeleteConfirm}
+            disabled={deletingWorkflowId === workflowDeleteConfirm.workflowId}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className={clsx(styles.primaryButton, styles.dangerButton)}
+            onClick={() => void handleDeleteWorkflow()}
+            disabled={deletingWorkflowId === workflowDeleteConfirm.workflowId}
+          >
+            {deletingWorkflowId === workflowDeleteConfirm.workflowId ? 'Deleting...' : 'Delete Workflow'}
           </button>
         </div>
       </div>
@@ -6520,6 +6583,14 @@ function StudioWorkbenchPage() {
             <span>{workflowDraft?.name ?? 'workflow'}</span>
             <span>/</span>
             <span>{detailTab}</span>
+            {getWorkflowPresetName(workflowDraft) ?? getWorkflowPresetId(workflowDraft) ? (
+              <>
+                <span>/</span>
+                <span className={styles.breadcrumbPresetSource}>
+                  from {getWorkflowPresetName(workflowDraft) ?? getWorkflowPresetId(workflowDraft)}
+                </span>
+              </>
+            ) : null}
           </div>
         </div>
         <div className={styles.tabRow}>
@@ -6580,20 +6651,6 @@ function StudioWorkbenchPage() {
               <strong className={styles.compactMetaValue}>{String(workflowDraft?.workflowConfig?.simulationSupported ?? true)}</strong>
               <span className={styles.compactMetaLabel}>Notes</span>
               <strong className={styles.compactMetaValue}>{String(workflowDraft?.metadata?.notes ?? '—')}</strong>
-            </div>
-            <div className={styles.compactMetaLine}>
-              <span className={styles.compactMetaLabel}>Origin</span>
-              <strong className={styles.compactMetaValue}>
-                {workflowDraft?.origin?.sourceType ?? 'manual'}
-                {getWorkflowPresetId(workflowDraft) ? ` / ${getWorkflowPresetId(workflowDraft)}` : ''}
-              </strong>
-            </div>
-            <div className={styles.compactMetaLine}>
-              <span className={styles.compactMetaLabel}>Preset Sync</span>
-              <strong className={styles.compactMetaValue}>
-                {workflowDetail?.syncedToPreset ? 'synced' : 'unsynced'}
-                {workflowDetail?.syncedToPresetAt ? ` / ${formatTime(workflowDetail.syncedToPresetAt)}` : ''}
-              </strong>
             </div>
             <div className={styles.compactMetaLine}>
               <span className={styles.compactMetaLabel}>Package</span>
@@ -6896,7 +6953,7 @@ function StudioWorkbenchPage() {
           <button
             type="button"
             className={clsx(styles.secondaryButton, styles.deleteWorkflowButton)}
-            onClick={() => void handleDeleteWorkflow()}
+            onClick={openWorkflowDeleteConfirm}
             disabled={!workflowDraft || deletingWorkflowId === selectedWorkflowId}
           >
             {deletingWorkflowId === selectedWorkflowId ? 'Deleting...' : 'Delete'}
@@ -7614,6 +7671,7 @@ function StudioWorkbenchPage() {
       {workflowVersionsModal}
       {presetVersionsModal}
       {presetDeleteConfirmModal}
+      {workflowDeleteConfirmModal}
       {agentDialogModal}
       {workflowEvaluationReportModal}
       {agentHistoryDeleteConfirmModal}
