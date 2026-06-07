@@ -315,6 +315,13 @@ async def websocket_events(websocket: WebSocket) -> None:
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         },
                     )
+                if "orders.snapshot" in topics:
+                    broadcaster = getattr(app.state, "orders_snapshot_broadcaster", None)
+                    if broadcaster is not None:
+                        try:
+                            await broadcaster.publish_snapshot_to_client(client_id)
+                        except Exception:
+                            LOGGER.exception("Failed to push initial orders snapshot to %s", client_id)
             if strategy_market_topics:
                 snapshot = getattr(app.state, "strategy_market_data_snapshot", None)
                 if isinstance(snapshot, Mapping):
