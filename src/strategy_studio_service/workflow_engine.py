@@ -198,6 +198,20 @@ def _interval_seconds(timeframe: str) -> int:
     return magnitude * mapping.get(unit, 300)
 
 
+def _history_window_seconds_for_bars(lookback_bars: int, interval_seconds: int) -> int:
+    base_seconds = max(lookback_bars, 1) * max(interval_seconds, 1)
+    if interval_seconds < 3600:
+        multiplier = 4
+        minimum_seconds = 4 * 86400
+    elif interval_seconds < 86400:
+        multiplier = 3
+        minimum_seconds = 14 * 86400
+    else:
+        multiplier = 2
+        minimum_seconds = 120 * 86400
+    return max(base_seconds * multiplier, minimum_seconds)
+
+
 def _duration_seconds(value: Any) -> int | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         seconds = int(float(value))
@@ -1480,7 +1494,7 @@ class StrategyStudioWorkflowEngine:
             normalized_bars = [dict(item) for item in bars if isinstance(item, Mapping)]
             if not normalized_bars:
                 raise RuntimeError("Inline bars input is empty.")
-            if len(normalized_bars) >= required_lookback:
+            if len(normalized_bars) >= lookback_bars:
                 return {
                     "symbol": symbol,
                     "timeframe": timeframe,
@@ -1548,7 +1562,7 @@ class StrategyStudioWorkflowEngine:
             end=end,
             required_lookback=required_lookback,
             interval_seconds=interval_seconds,
-            source=None,
+            source="ib",
         )
         if len(api_result) < required_lookback:
             raise RuntimeError(
@@ -1611,7 +1625,10 @@ class StrategyStudioWorkflowEngine:
             config.get("historyLookback") or config.get("duration")
         )
         if explicit_window:
-            return max(explicit_window, lookback_bars * interval_seconds)
+            return max(
+                explicit_window,
+                _history_window_seconds_for_bars(lookback_bars, interval_seconds),
+            )
         for target in workflow.execution_profile.subscription_targets:
             if target.stream != "bars":
                 continue
@@ -1622,11 +1639,17 @@ class StrategyStudioWorkflowEngine:
                 continue
             target_window = _duration_seconds(target.history_lookback)
             if target_window:
-                return max(target_window, lookback_bars * interval_seconds)
+                return max(
+                    target_window,
+                    _history_window_seconds_for_bars(lookback_bars, interval_seconds),
+                )
         workflow_window = _duration_seconds(workflow.execution_profile.duration)
         if workflow_window:
-            return max(workflow_window, lookback_bars * interval_seconds)
-        return lookback_bars * interval_seconds
+            return max(
+                workflow_window,
+                _history_window_seconds_for_bars(lookback_bars, interval_seconds),
+            )
+        return _history_window_seconds_for_bars(lookback_bars, interval_seconds)
 
     async def _execute_source_market_bars(
         self,
@@ -2941,7 +2964,7 @@ class StrategyStudioWorkflowEngine:
     ) -> list[dict[str, Any]]:
         window_seconds = max(
             int((end - start).total_seconds()),
-            required_lookback * interval_seconds * 3,
+            _history_window_seconds_for_bars(required_lookback, interval_seconds),
         )
         merged = await self._load_bars_from_api(
             symbol=symbol,
@@ -2955,7 +2978,9 @@ class StrategyStudioWorkflowEngine:
 
         cursor_end = end
         interval_delta = timedelta(seconds=max(interval_seconds, 1))
-        for _ in range(6):
+        max_pages = max(12, min(48, int(required_lookback / 20) + 8))
+        empty_pages = 0
+        for _ in range(max_pages):
             timestamps = [_bar_timestamp(item) for item in merged]
             earliest = min((item for item in timestamps if item is not None), default=None)
             if earliest is not None:
@@ -2973,11 +2998,19 @@ class StrategyStudioWorkflowEngine:
                 source=source,
             )
             if previous:
+                before_count = len(merged)
                 merged = _merge_bars_by_timestamp(previous, merged)
                 if len(merged) >= required_lookback:
                     return merged
+                if len(merged) == before_count:
+                    empty_pages += 1
+                else:
+                    empty_pages = 0
             else:
+                empty_pages += 1
                 cursor_end = cursor_start
+            if empty_pages >= 10:
+                break
         return merged
 
     async def _load_bars_from_local_cache(

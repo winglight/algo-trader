@@ -1094,6 +1094,7 @@ async def test_fetch_ib_bars_coalesces_identical_inflight_requests() -> None:
     market_routes._IB_HISTORICAL_INFLIGHT.clear()
     market_routes._IB_HISTORICAL_RESULT_CACHE.clear()
     market_routes._IB_HISTORICAL_BACKOFFS.clear()
+    market_routes._IB_HISTORICAL_SYMBOL_TIMEFRAME_LOCKS.clear()
 
     calls = 0
 
@@ -1154,10 +1155,83 @@ async def test_fetch_ib_bars_coalesces_identical_inflight_requests() -> None:
 
 
 @pytest.mark.asyncio
+async def test_fetch_ib_bars_serializes_same_symbol_timeframe_requests() -> None:
+    market_routes._IB_HISTORICAL_INFLIGHT.clear()
+    market_routes._IB_HISTORICAL_RESULT_CACHE.clear()
+    market_routes._IB_HISTORICAL_BACKOFFS.clear()
+    market_routes._IB_HISTORICAL_SYMBOL_TIMEFRAME_LOCKS.clear()
+
+    active = 0
+    max_active = 0
+    calls: list[tuple[datetime | None, datetime | None]] = []
+
+    class _MarketService:
+        settings = SimpleNamespace(
+            ib_historical_timeout_seconds=30.0,
+            ib_connection_timeout=30.0,
+        )
+
+        async def fetch_direct_bars(
+            self,
+            symbol: str,
+            *,
+            timeframe: str,
+            start: datetime | None,
+            end: datetime | None,
+            timezone: str | None = None,
+            use_rth: bool = False,
+        ) -> list[dict[str, object]]:
+            nonlocal active, max_active
+            assert symbol == "MNQ"
+            assert timeframe == "bar_5m"
+            active += 1
+            max_active = max(max_active, active)
+            calls.append((start, end))
+            try:
+                await asyncio.sleep(0.05)
+                return [
+                    {
+                        "symbol": symbol,
+                        "timestamp": (end or datetime.now(timezone.utc)).isoformat(),
+                        "close": 1.0,
+                    }
+                ]
+            finally:
+                active -= 1
+
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(market_data_service=_MarketService())
+        )
+    )
+
+    await asyncio.gather(
+        market_routes._fetch_ib_bars(
+            request,
+            symbol="MNQ",
+            timeframe="bar_5m",
+            start=datetime(2026, 5, 8, 0, 0, tzinfo=timezone.utc),
+            end=datetime(2026, 5, 8, 1, 0, tzinfo=timezone.utc),
+        ),
+        market_routes._fetch_ib_bars(
+            request,
+            symbol="MNQ",
+            timeframe="bar_5m",
+            start=datetime(2026, 5, 7, 0, 0, tzinfo=timezone.utc),
+            end=datetime(2026, 5, 7, 1, 0, tzinfo=timezone.utc),
+        ),
+    )
+
+    assert len(calls) == 2
+    assert max_active == 1
+
+
+@pytest.mark.asyncio
 async def test_fetch_ib_bars_reuses_recent_result_cache() -> None:
     market_routes._IB_HISTORICAL_INFLIGHT.clear()
     market_routes._IB_HISTORICAL_RESULT_CACHE.clear()
     market_routes._IB_HISTORICAL_BACKOFFS.clear()
+    market_routes._IB_HISTORICAL_SYMBOL_TIMEFRAME_LOCKS.clear()
 
     calls = 0
 

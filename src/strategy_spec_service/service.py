@@ -1132,13 +1132,32 @@ class StrategySpecService:
         workflow: StrategyStudioWorkflowDefinition,
         workflow_run: Any,
     ) -> float | None:
+        workflow_nodes = list(getattr(workflow, "nodes", []) or [])
+        workflow_edges = list(getattr(workflow, "edges", []) or [])
+        if not workflow_nodes:
+            return None
+        nodes_by_id = {node.node_id: node for node in workflow_nodes}
+        primary_feature_ids = {
+            edge.from_node_id
+            for edge in workflow_edges
+            if edge.to_input_key == "features"
+            and nodes_by_id.get(edge.from_node_id) is not None
+            and nodes_by_id[edge.from_node_id].type == "feature.indicator_pack"
+        }
+        if primary_feature_ids:
+            resolved = StrategySpecService._resolve_atr_from_node_runs(
+                workflow_run,
+                primary_feature_ids,
+            )
+            if resolved is not None:
+                return resolved
+
         primary_timeframe = _normalize_runtime_timeframe(workflow.execution_profile.timeframe)
         if primary_timeframe is None:
             return None
-        nodes_by_id = {node.node_id: node for node in workflow.nodes}
         primary_source_ids = {
             node.node_id
-            for node in workflow.nodes
+            for node in workflow_nodes
             if node.type in {"input.market_bars", "source.market_bars"}
             and _normalize_runtime_timeframe(
                 dict(node.config or {}).get("timeframe")
@@ -1150,7 +1169,7 @@ class StrategySpecService:
             return None
         primary_feature_ids = {
             edge.to_node_id
-            for edge in workflow.edges
+            for edge in workflow_edges
             if edge.from_node_id in primary_source_ids
             and edge.to_input_key == "bars"
             and nodes_by_id.get(edge.to_node_id) is not None
@@ -1158,8 +1177,18 @@ class StrategySpecService:
         }
         if not primary_feature_ids:
             return None
+        return StrategySpecService._resolve_atr_from_node_runs(
+            workflow_run,
+            primary_feature_ids,
+        )
+
+    @staticmethod
+    def _resolve_atr_from_node_runs(
+        workflow_run: Any,
+        node_ids: set[str],
+    ) -> float | None:
         for node_run in list(getattr(workflow_run, "node_runs", []) or []):
-            if getattr(node_run, "node_id", None) not in primary_feature_ids:
+            if getattr(node_run, "node_id", None) not in node_ids:
                 continue
             if getattr(node_run, "status", None) != "completed":
                 continue
@@ -2074,7 +2103,10 @@ class StrategySpecService:
             interval = self._timeframe_interval_delta(timeframe)
             if interval is None:
                 continue
-            start = end - (interval * (lookback_bars + 8))
+            start = end - self._history_window_delta_for_bars(
+                lookback_bars=lookback_bars,
+                interval=interval,
+            )
             task = asyncio.create_task(
                 asyncio.wait_for(
                     self._history_bar_cache.read_bars(
@@ -2082,7 +2114,7 @@ class StrategySpecService:
                         timeframe=timeframe,
                         start=start,
                         end=end,
-                        limit=lookback_bars + 8,
+                        limit=lookback_bars,
                     ),
                     timeout=_WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS,
                 )
@@ -2111,6 +2143,25 @@ class StrategySpecService:
                 continue
             workflow_inputs[node_id] = bars[-lookback_bars:]
         return workflow_inputs
+
+    @staticmethod
+    def _history_window_delta_for_bars(
+        *,
+        lookback_bars: int,
+        interval: timedelta,
+    ) -> timedelta:
+        interval_seconds = max(int(interval.total_seconds()), 1)
+        base_seconds = max(lookback_bars, 1) * interval_seconds
+        if interval_seconds < 3600:
+            multiplier = 4
+            minimum_seconds = 4 * 86400
+        elif interval_seconds < 86400:
+            multiplier = 3
+            minimum_seconds = 14 * 86400
+        else:
+            multiplier = 2
+            minimum_seconds = 120 * 86400
+        return timedelta(seconds=max(base_seconds * multiplier, minimum_seconds))
 
     def _build_workflow_definition(
         self,
@@ -4725,9 +4776,13 @@ class StrategySpecService:
         deployment = await self.repository.get_deployment(deployment_id)
         if deployment is None:
             raise KeyError(deployment_id)
+        should_load_subscription_snapshots = (
+            str(deployment.get("status") or "") == "running"
+            and (recover_market_data or load_history_snapshots)
+        )
         loaded_subscription_snapshots = (
             await self._load_market_data_subscription_snapshots()
-            if str(deployment.get("status") or "") == "running"
+            if should_load_subscription_snapshots
             else {}
         )
         subscription_snapshots = loaded_subscription_snapshots or {}
@@ -5090,6 +5145,8 @@ class StrategySpecService:
                 package=None,
                 orders_page=1,
                 orders_page_size=1,
+                include_recent_orders=False,
+                include_position_groups=False,
             ),
             asyncio.sleep(0, result=self._build_effective_risk_ee_summary(deployment, bundle)),
         )
@@ -5184,6 +5241,7 @@ class StrategySpecService:
         orders_page: int = 1,
         orders_page_size: int = 20,
         include_recent_orders: bool = True,
+        include_position_groups: bool = True,
     ) -> StrategySpecPerformanceDetailResponse:
         package_id = int(package["id"]) if package is not None else int(deployment["package_id"])
         package_row = package or await self.repository.get_package(package_id)
@@ -5192,63 +5250,155 @@ class StrategySpecService:
         normalized_orders_page = max(1, int(orders_page))
         normalized_orders_page_size = max(1, min(int(orders_page_size), 200))
         page_offset = (normalized_orders_page - 1) * normalized_orders_page_size
-        orders = await self._list_all_orders_for_spec(
-            package_id=package_id,
-            version_id=version_id,
-            deployment_id=deployment_id,
-            start_time=start_time,
-            end_time=end_time,
+        supports_order_aggregates = all(
+            hasattr(self.repository, name)
+            for name in ("summarize_orders_for_spec", "list_order_performance_days")
         )
-        paged_orders = (
-            await self.repository.list_orders_for_spec(
+        if supports_order_aggregates:
+            summary, day_rows, paged_orders, filled_orders_total, position_groups = await asyncio.gather(
+                self.repository.summarize_orders_for_spec(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                ),
+                self.repository.list_order_performance_days(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                ),
+                self.repository.list_orders_for_spec(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    filled_only=True,
+                    limit=normalized_orders_page_size,
+                    offset=page_offset,
+                )
+                if include_recent_orders
+                else asyncio.sleep(0, result=[]),
+                self.repository.count_orders_for_spec(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    filled_only=True,
+                )
+                if include_recent_orders
+                else asyncio.sleep(0, result=0),
+                self.repository.list_position_groups(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    limit=200,
+                )
+                if include_position_groups
+                else asyncio.sleep(0, result=[]),
+            )
+            realized_pnl = float((summary or {}).get("realized_pnl") or 0.0)
+            unrealized_pnl = float((summary or {}).get("unrealized_pnl") or 0.0)
+            commission = float((summary or {}).get("commission") or 0.0)
+            trade_count = int((summary or {}).get("trade_count") or 0)
+            filled_order_count = int((summary or {}).get("filled_order_count") or 0)
+            winning_order_count = int((summary or {}).get("winning_order_count") or 0)
+            gross_profit = float((summary or {}).get("gross_profit") or 0.0)
+            gross_loss = float((summary or {}).get("gross_loss") or 0.0)
+            by_day_source = {
+                str(row.get("day_key") or "unknown"): {
+                    "realizedPnl": float(row.get("realized_pnl") or 0.0),
+                    "unrealizedPnl": float(row.get("unrealized_pnl") or 0.0),
+                    "commission": float(row.get("commission") or 0.0),
+                    "tradeCount": int(row.get("trade_count") or 0),
+                }
+                for row in day_rows
+            }
+        else:
+            orders = await self._list_all_orders_for_spec(
                 package_id=package_id,
                 version_id=version_id,
                 deployment_id=deployment_id,
                 start_time=start_time,
                 end_time=end_time,
-                filled_only=True,
-                limit=normalized_orders_page_size,
-                offset=page_offset,
             )
-            if include_recent_orders
-            else []
-        )
-        filled_orders_total = (
-            await self.repository.count_orders_for_spec(
-                package_id=package_id,
-                version_id=version_id,
-                deployment_id=deployment_id,
-                start_time=start_time,
-                end_time=end_time,
-                filled_only=True,
+            paged_orders = (
+                await self.repository.list_orders_for_spec(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    filled_only=True,
+                    limit=normalized_orders_page_size,
+                    offset=page_offset,
+                )
+                if include_recent_orders
+                else []
             )
-            if include_recent_orders
-            else 0
-        )
-        position_groups = await self.repository.list_position_groups(
-            package_id=package_id,
-            version_id=version_id,
-            deployment_id=deployment_id,
-            limit=200,
-        )
-        normalized_orders = [self._normalize_order_row(item) for item in orders]
-        realized_pnl = sum(item.get("realizedPnl") or 0.0 for item in normalized_orders)
-        unrealized_pnl = sum(item.get("unrealizedPnl") or 0.0 for item in normalized_orders)
-        commission = sum(item.get("commission") or 0.0 for item in normalized_orders)
-        trade_count = len([item for item in normalized_orders if (item.get("filledQuantity") or 0) > 0])
-        filled_order_count = len(
-            [
-                item
-                for item in normalized_orders
-                if str(item.get("status") or "").lower() in {"filled", "partially_filled", "inactive"}
-                or (item.get("filledQuantity") or 0) > 0
-            ]
-        )
-        winning_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) > 0]
-        losing_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) < 0]
-        gross_profit = sum(item.get("realizedPnl") or 0.0 for item in winning_orders)
-        gross_loss = sum(abs(item.get("realizedPnl") or 0.0) for item in losing_orders)
-        win_rate = (len(winning_orders) / trade_count) if trade_count > 0 else None
+            filled_orders_total = (
+                await self.repository.count_orders_for_spec(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    start_time=start_time,
+                    end_time=end_time,
+                    filled_only=True,
+                )
+                if include_recent_orders
+                else 0
+            )
+            position_groups = (
+                await self.repository.list_position_groups(
+                    package_id=package_id,
+                    version_id=version_id,
+                    deployment_id=deployment_id,
+                    limit=200,
+                )
+                if include_position_groups
+                else []
+            )
+            normalized_orders = [self._normalize_order_row(item) for item in orders]
+            realized_pnl = sum(item.get("realizedPnl") or 0.0 for item in normalized_orders)
+            unrealized_pnl = sum(item.get("unrealizedPnl") or 0.0 for item in normalized_orders)
+            commission = sum(item.get("commission") or 0.0 for item in normalized_orders)
+            trade_count = len([item for item in normalized_orders if (item.get("filledQuantity") or 0) > 0])
+            filled_order_count = len(
+                [
+                    item
+                    for item in normalized_orders
+                    if str(item.get("status") or "").lower() in {"filled", "partially_filled", "inactive"}
+                    or (item.get("filledQuantity") or 0) > 0
+                ]
+            )
+            winning_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) > 0]
+            losing_orders = [item for item in normalized_orders if (item.get("realizedPnl") or 0.0) < 0]
+            winning_order_count = len(winning_orders)
+            gross_profit = sum(item.get("realizedPnl") or 0.0 for item in winning_orders)
+            gross_loss = sum(abs(item.get("realizedPnl") or 0.0) for item in losing_orders)
+            by_day_source = {}
+            for item in normalized_orders:
+                ts = str(item.get("executedAt") or item.get("updatedAt") or "")
+                day_key = ts[:10] if len(ts) >= 10 else "unknown"
+                bucket = by_day_source.setdefault(
+                    day_key,
+                    {
+                        "realizedPnl": 0.0,
+                        "unrealizedPnl": 0.0,
+                        "commission": 0.0,
+                        "tradeCount": 0,
+                    },
+                )
+                bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(item.get("realizedPnl") or 0.0)
+                bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(item.get("unrealizedPnl") or 0.0)
+                bucket["commission"] = float(bucket.get("commission") or 0.0) + float(item.get("commission") or 0.0)
+                if (item.get("filledQuantity") or 0) > 0:
+                    bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
+        win_rate = (winning_order_count / trade_count) if trade_count > 0 else None
         profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else None
         by_day_map: dict[str, dict[str, float | int]] = defaultdict(
             lambda: {
@@ -5259,21 +5409,17 @@ class StrategySpecService:
                 "tradeCount": 0,
             }
         )
-        for item in normalized_orders:
-            ts = str(item.get("executedAt") or item.get("updatedAt") or "")
-            day_key = ts[:10] if len(ts) >= 10 else "unknown"
+        for day_key, source_bucket in by_day_source.items():
             bucket = by_day_map[day_key]
-            bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(item.get("realizedPnl") or 0.0)
-            bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(item.get("unrealizedPnl") or 0.0)
+            bucket["realizedPnl"] = float(bucket["realizedPnl"]) + float(source_bucket.get("realizedPnl") or 0.0)
+            bucket["unrealizedPnl"] = float(bucket["unrealizedPnl"]) + float(source_bucket.get("unrealizedPnl") or 0.0)
+            bucket["commission"] = float(bucket.get("commission") or 0.0) + float(source_bucket.get("commission") or 0.0)
+            bucket["tradeCount"] = int(bucket["tradeCount"]) + int(source_bucket.get("tradeCount") or 0)
             bucket["netPnl"] = (
                 float(bucket["realizedPnl"])
                 + float(bucket["unrealizedPnl"])
                 - float(bucket.get("commission") or 0.0)
-                - float(item.get("commission") or 0.0)
             )
-            bucket["commission"] = float(bucket.get("commission") or 0.0) + float(item.get("commission") or 0.0)
-            if (item.get("filledQuantity") or 0) > 0:
-                bucket["tradeCount"] = int(bucket["tradeCount"]) + 1
         for day_key in self._range_day_keys(start_time, end_time):
             _ = by_day_map[day_key]
         sorted_days = sorted(by_day_map.items(), key=lambda item: item[0])

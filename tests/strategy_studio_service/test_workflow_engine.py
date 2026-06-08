@@ -234,6 +234,47 @@ class _WorkflowPagedMarketDataClient:
         )()
 
 
+class _WorkflowSparsePagedMarketDataClient:
+    def __init__(
+        self,
+        *,
+        current_session_bars: list[dict[str, object]],
+        previous_session_bars: list[dict[str, object]],
+        empty_pages_before_previous: int,
+    ) -> None:
+        self.current_session_bars = list(current_session_bars)
+        self.previous_session_bars = list(previous_session_bars)
+        self.empty_pages_before_previous = empty_pages_before_previous
+        self.calls: list[dict[str, object]] = []
+        self._historical_pages = 0
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        if kwargs.get("source") == "cache":
+            rows: list[dict[str, object]] = []
+        else:
+            self._historical_pages += 1
+            if self._historical_pages == 1:
+                rows = self.current_session_bars
+            elif self._historical_pages <= self.empty_pages_before_previous + 1:
+                rows = []
+            else:
+                rows = self.previous_session_bars
+
+        class _Bar:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self._payload = payload
+
+            def model_dump(self, mode: str = "json") -> dict[str, object]:
+                return dict(self._payload)
+
+        return type(
+            "Response",
+            (),
+            {"items": [_Bar(item) for item in rows]},
+        )()
+
+
 @pytest.mark.asyncio
 async def test_market_bars_node_reads_market_data_history_cache() -> None:
     market_data_client = _WorkflowMarketDataClient()
@@ -254,10 +295,11 @@ async def test_market_bars_node_reads_market_data_history_cache() -> None:
 @pytest.mark.asyncio
 async def test_market_bars_node_refills_short_history_cache_from_historical_source() -> None:
     market_data_client = _WorkflowSourceAwareMarketDataClient(
-        cache_bars=_build_bars(45),
+        cache_bars=_build_bars(10),
         historical_bars=_build_bars(80),
     )
     engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    engine._get_local_bar_provider = lambda: None  # type: ignore[method-assign]
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-history-cache-refill",
         name="History Cache Refill",
@@ -302,7 +344,7 @@ async def test_market_bars_node_refills_short_history_cache_from_historical_sour
 
     bars_run = next(item for item in run.node_runs if item.node_id == "bars")
     assert run.status == "completed"
-    assert [call.get("source") for call in market_data_client.calls] == ["cache", None]
+    assert [call.get("source") for call in market_data_client.calls] == ["cache", "ib"]
     assert bars_run.output["source"] == "market_data_service"
     assert bars_run.output["stats"]["rows"] == 63
 
@@ -360,9 +402,32 @@ async def test_market_bars_node_pages_previous_sessions_until_required_bars() ->
 
     bars_run = next(item for item in run.node_runs if item.node_id == "bars")
     assert run.status == "completed"
-    assert [call.get("source") for call in market_data_client.calls] == ["cache", None, None]
+    assert [call.get("source") for call in market_data_client.calls] == ["cache", "ib", "ib"]
     assert bars_run.output["source"] == "market_data_service"
     assert bars_run.output["stats"]["rows"] == 150
+
+
+@pytest.mark.asyncio
+async def test_market_bars_node_keeps_paging_across_empty_historical_windows() -> None:
+    market_data_client = _WorkflowSparsePagedMarketDataClient(
+        current_session_bars=_build_bars_from(datetime(2026, 6, 7, 22, 0, tzinfo=UTC), 93),
+        previous_session_bars=_build_bars_from(datetime(2026, 6, 5, 13, 30, tzinfo=UTC), 90),
+        empty_pages_before_previous=6,
+    )
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    engine._get_local_bar_provider = lambda: None  # type: ignore[method-assign]
+    result = await engine._load_required_bars_from_api(
+        symbol="MNQ",
+        timeframe="5m",
+        start=datetime(2026, 6, 7, 18, 0, tzinfo=UTC),
+        end=datetime(2026, 6, 8, 5, 45, tzinfo=UTC),
+        required_lookback=150,
+        interval_seconds=300,
+        source="ib",
+    )
+
+    assert len(result) == 183
+    assert [call.get("source") for call in market_data_client.calls] == ["ib"] * 8
 
 
 @pytest.mark.asyncio

@@ -125,6 +125,7 @@ _IB_HISTORICAL_RESULT_CACHE: dict[
     tuple[float, "_IBHistoricalFetchResult"],
 ] = {}
 _IB_HISTORICAL_FETCH_LOCK = asyncio.Lock()
+_IB_HISTORICAL_SYMBOL_TIMEFRAME_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
 _IB_HISTORICAL_BACKFILL_MAX_ATTEMPTS = 3
 _IB_HISTORICAL_BACKFILL_BASE_DELAY_SECONDS = 5.0
 
@@ -140,6 +141,18 @@ def _historical_backoff_key(symbol: str, timeframe: str) -> tuple[str, str]:
         str(symbol or "").strip().upper(),
         str(timeframe or "").strip().lower(),
     )
+
+
+def _ib_historical_symbol_timeframe_lock(
+    symbol: str,
+    timeframe: str,
+) -> asyncio.Lock:
+    key = _historical_backoff_key(symbol, timeframe)
+    lock = _IB_HISTORICAL_SYMBOL_TIMEFRAME_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _IB_HISTORICAL_SYMBOL_TIMEFRAME_LOCKS[key] = lock
+    return lock
 
 
 def _ib_historical_request_key(
@@ -744,18 +757,30 @@ async def _fetch_ib_bars_uncached(
             "timeout_seconds": timeout_seconds,
         },
     )
-    try:
-        items = await asyncio.wait_for(
-            market_service.fetch_direct_bars(
-                symbol,
-                timeframe=timeframe,
-                start=start,
-                end=end,
-                timezone=timezone,
-                use_rth=False,
-            ),
-            timeout=timeout_seconds,
+    request_lock = _ib_historical_symbol_timeframe_lock(symbol, timeframe)
+    if request_lock.locked():
+        LOGGER.info(
+            "IB historical request waiting for symbol/timeframe lock",
+            extra={
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "start": start,
+                "end": end,
+            },
         )
+    try:
+        async with request_lock:
+            items = await asyncio.wait_for(
+                market_service.fetch_direct_bars(
+                    symbol,
+                    timeframe=timeframe,
+                    start=start,
+                    end=end,
+                    timezone=timezone,
+                    use_rth=False,
+                ),
+                timeout=timeout_seconds,
+            )
         _reset_historical_backoff(symbol, timeframe)
         LOGGER.info(
             "IB historical request completed",
@@ -770,16 +795,17 @@ async def _fetch_ib_bars_uncached(
         )
         return _IBHistoricalFetchResult(items=items)
     except TypeError:
-        items = await asyncio.wait_for(
-            market_service.fetch_direct_bars(
-                symbol,
-                timeframe=timeframe,
-                start=start,
-                end=end,
-                use_rth=False,
-            ),
-            timeout=timeout_seconds,
-        )
+        async with request_lock:
+            items = await asyncio.wait_for(
+                market_service.fetch_direct_bars(
+                    symbol,
+                    timeframe=timeframe,
+                    start=start,
+                    end=end,
+                    use_rth=False,
+                ),
+                timeout=timeout_seconds,
+            )
         _reset_historical_backoff(symbol, timeframe)
         LOGGER.info(
             "IB historical request completed",
