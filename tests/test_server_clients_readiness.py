@@ -85,6 +85,45 @@ async def test_orders_client_waits_until_health_ready_before_request() -> None:
 
 
 @pytest.mark.asyncio
+async def test_orders_client_pnl_calendar_overview_skips_readiness_probe() -> None:
+    health_attempts = 0
+    request_attempts = 0
+    resolver_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal health_attempts, request_attempts
+        if request.url.path == "/healthz":
+            health_attempts += 1
+            return httpx.Response(200, json={"status": "degraded"})
+        if request.url.path == "/orders/pnl-calendar/overview":
+            request_attempts += 1
+            return httpx.Response(200, json={"trades": [], "days": []})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = OrderServiceClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    async def _resolver() -> str:
+        nonlocal resolver_attempts
+        resolver_attempts += 1
+        return "http://orders-service:8101"
+
+    client.set_base_url_resolver(_resolver)
+
+    result = await client.get_pnl_calendar_overview({"month_anchor": "2026-06-01"})
+
+    assert result == {"trades": [], "days": []}
+    assert health_attempts == 0
+    assert request_attempts == 1
+    assert resolver_attempts == 0
+    await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_orders_client_is_ready_returns_true_when_health_ok() -> None:
     async def _handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/healthz":

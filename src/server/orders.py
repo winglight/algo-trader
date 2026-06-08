@@ -260,7 +260,13 @@ class OrderServiceClient:
     async def get_pnl_calendar_overview(self, params: Mapping[str, Any] | None = None) -> Any:
         """Fetch aggregated PnL calendar data from the downstream service."""
 
-        return await self._request("GET", "/orders/pnl-calendar/overview", params=dict(params or {}))
+        return await self._request(
+            "GET",
+            "/orders/pnl-calendar/overview",
+            params=dict(params or {}),
+            ensure_ready=False,
+            refresh_base_url=False,
+        )
 
     async def submit_order(self, order: Mapping[str, Any]) -> OrderRecordPayload:
         """Submit a new order and return the persisted record."""
@@ -514,9 +520,13 @@ class OrderServiceClient:
         json: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None,
         timeout: float | None = None,
+        ensure_ready: bool = True,
+        refresh_base_url: bool = True,
     ) -> Any:
-        await self._maybe_refresh_base_url()
-        await self._wait_until_ready()
+        if refresh_base_url:
+            await self._maybe_refresh_base_url()
+        if ensure_ready:
+            await self._wait_until_ready()
         request_kwargs: dict[str, Any] = {}
         if params:
             request_kwargs["params"] = params

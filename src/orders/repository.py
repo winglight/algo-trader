@@ -100,6 +100,42 @@ class OrderRepository(BaseRepository):
         "pricing_policy",
         "is_deleted",
     )
+    _PNL_CALENDAR_COLUMNS = (
+        "id",
+        "created_at",
+        "updated_at",
+        "command_id",
+        "parent_order_id",
+        "symbol",
+        "side",
+        "quantity",
+        "filled_quantity",
+        "status",
+        "price",
+        "limit_price",
+        "stop_price",
+        "avg_fill_price",
+        "fill_price",
+        "executed_at",
+        "order_timestamp",
+        "strategy",
+        "strategy_name",
+        "display_source_label",
+        "display_action_label",
+        "exchange",
+        "sec_type",
+        "local_symbol",
+        "trading_class",
+        "contract_fingerprint",
+        "position_side",
+        "position_opened_at",
+        "entry_strategy_ids",
+        "entry_strategy_names",
+        "pnl",
+        "realized_pnl",
+        "raw_payload",
+        "is_deleted",
+    )
 
     def __init__(
         self,
@@ -315,13 +351,16 @@ class OrderRepository(BaseRepository):
     async def list_for_pnl_calendar(self, query: OrderQuery) -> List[OrderRecord]:
         where_sql, params = await self._build_filters(query)
         available = await self._get_available_columns()
+        selected_columns = [column for column in self._PNL_CALENDAR_COLUMNS if column in available]
+        if not selected_columns:
+            selected_columns = ["*"]
         conditions: List[str] = []
         if where_sql:
             conditions.append(where_sql)
         metric_columns = [column for column in ("realized_pnl", "pnl") if column in available]
         if metric_columns:
             conditions.append("(" + " OR ".join(f"{column} IS NOT NULL" for column in metric_columns) + ")")
-        sql = "SELECT * FROM orders"
+        sql = f"SELECT {', '.join(selected_columns)} FROM orders"
         if conditions:
             sql += " WHERE " + " AND ".join(f"({condition})" for condition in conditions)
         sql += f" {self._DEFAULT_SORT}"
