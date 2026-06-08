@@ -169,6 +169,7 @@ class IBAsyncClient:
         self._pnl_listener: Callable[[Any], None] | None = None
         self._pnl_subscription_lock = asyncio.Lock()
         self._pnl_subscriptions: dict[tuple[str, str], tuple[str, str | None]] = {}
+        self._pnl_live_objects: dict[tuple[str, str], Any] = {}
         self._pnl_snapshots: dict[tuple[str, str], dict[str, float | None]] = {}
         self._pnl_waiters: defaultdict[
             tuple[str, str],
@@ -970,6 +971,16 @@ class IBAsyncClient:
                 if not future.done():
                     future.set_result(snapshot)
 
+    @staticmethod
+    def _snapshot_from_pnl_object(pnl_obj: Any) -> dict[str, float | None] | None:
+        snapshot = {
+            "RealizedPnL": _optional_float(getattr(pnl_obj, "realizedPnL", None)),
+            "UnrealizedPnL": _optional_float(getattr(pnl_obj, "unrealizedPnL", None)),
+        }
+        if snapshot["RealizedPnL"] is None and snapshot["UnrealizedPnL"] is None:
+            return None
+        return snapshot
+
     def _install_pnl_listener(self, ib: IB) -> bool:
         if self._pnl_listener is not None:
             return True
@@ -983,10 +994,10 @@ class IBAsyncClient:
             account_value = (getattr(pnl_obj, "account", "") or "").strip()
             model_value = (getattr(pnl_obj, "modelCode", "") or "").strip()
             key = (account_value, model_value)
-            snapshot = {
-                "RealizedPnL": _optional_float(getattr(pnl_obj, "realizedPnL", None)),
-                "UnrealizedPnL": _optional_float(getattr(pnl_obj, "unrealizedPnL", None)),
-            }
+            self._pnl_live_objects[key] = pnl_obj
+            snapshot = self._snapshot_from_pnl_object(pnl_obj)
+            if snapshot is None:
+                return
             loop = self._loop
             if loop is not None and loop.is_running():
                 loop.call_soon_threadsafe(self._publish_pnl_snapshot, key, snapshot)
@@ -1025,15 +1036,16 @@ class IBAsyncClient:
 
             try:
                 if model_code is not None:
-                    method(normalized_account, model_code.strip())
+                    pnl_obj = method(normalized_account, model_code.strip())
                 else:
-                    method(normalized_account)
+                    pnl_obj = method(normalized_account)
             except Exception:  # pragma: no cover - capability/runtime issues
                 LOGGER.exception("Failed to subscribe to PnL updates via reqPnL")
                 return False
 
             stored_model = model_code.strip() if isinstance(model_code, str) else None
             self._pnl_subscriptions[key] = (normalized_account, stored_model)
+            self._pnl_live_objects[key] = pnl_obj
             return True
 
     async def _reset_pnl_state(self, ib: IB) -> None:
@@ -1061,6 +1073,7 @@ class IBAsyncClient:
                         future.set_result(None)
 
             self._pnl_subscriptions.clear()
+            self._pnl_live_objects.clear()
             self._pnl_snapshots.clear()
             self._pnl_waiters = defaultdict(list)
 
@@ -1095,26 +1108,54 @@ class IBAsyncClient:
                 return None
 
             key = self._normalize_pnl_key(target, model_code)
+            live_snapshot = self._snapshot_from_pnl_object(
+                self._pnl_live_objects.get(key)
+            )
+            if live_snapshot is not None:
+                self._publish_pnl_snapshot(key, live_snapshot)
+                return live_snapshot
+
             snapshot = self._pnl_snapshots.get(key)
             if snapshot is not None:
                 return snapshot
 
             loop = asyncio.get_running_loop()
-            future: asyncio.Future[dict[str, float | None] | None] = loop.create_future()
-            self._pnl_waiters[key].append(future)
+            deadline = loop.time() + max(0.0, timeout)
+            while True:
+                live_snapshot = self._snapshot_from_pnl_object(
+                    self._pnl_live_objects.get(key)
+                )
+                if live_snapshot is not None:
+                    self._publish_pnl_snapshot(key, live_snapshot)
+                    return live_snapshot
 
-            try:
-                result = await asyncio.wait_for(future, timeout=timeout)
-                return result
-            except asyncio.TimeoutError:
-                LOGGER.warning("Timed out waiting for PnL snapshot from reqPnL")
-                return None
-            finally:
-                waiters = self._pnl_waiters.get(key)
-                if waiters and future in waiters:
-                    waiters.remove(future)
-                    if not waiters:
-                        self._pnl_waiters.pop(key, None)
+                snapshot = self._pnl_snapshots.get(key)
+                if snapshot is not None:
+                    return snapshot
+
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    LOGGER.warning("Timed out waiting for PnL snapshot from reqPnL")
+                    return None
+
+                future: asyncio.Future[dict[str, float | None] | None] = (
+                    loop.create_future()
+                )
+                self._pnl_waiters[key].append(future)
+                try:
+                    result = await asyncio.wait_for(
+                        future, timeout=min(0.25, remaining)
+                    )
+                    if result is not None:
+                        return result
+                except asyncio.TimeoutError:
+                    continue
+                finally:
+                    waiters = self._pnl_waiters.get(key)
+                    if waiters and future in waiters:
+                        waiters.remove(future)
+                        if not waiters:
+                            self._pnl_waiters.pop(key, None)
 
         return await self._run_with_ib_async(fetch)
 

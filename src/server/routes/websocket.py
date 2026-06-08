@@ -15,14 +15,25 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from starlette.websockets import WebSocketState
 
 from src.server.websocket import WebSocketHub
-from src.server.market_subscriptions import MarketSubscriptionCoordinator, SubscriptionDetails
+from src.server.market_subscriptions import (
+    MarketSubscriptionCoordinator,
+    SubscriptionDetails,
+)
 from src.server.market_stream import MarketSubscriptionStreamManager
-from src.server.market_data import MarketDataServiceError, MarketDataServiceResponseError
+from src.server.market_data import (
+    MarketDataServiceError,
+    MarketDataServiceResponseError,
+)
 from src.server.routes.license import publish_license_snapshot
 from src.server.routes.system import build_system_info_payload
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
+
+ACCOUNT_UPDATE_TOPICS = frozenset(
+    {"account.snapshot", "positions.update", "positions.pricing"}
+)
+
 
 @router.websocket("/ws")
 async def websocket_legacy(websocket: WebSocket) -> None:
@@ -30,8 +41,7 @@ async def websocket_legacy(websocket: WebSocket) -> None:
     # Accept the connection first, then immediately close with redirect message
     await websocket.accept()
     await websocket.close(
-        code=status.WS_1014_BAD_GATEWAY, 
-        reason="Please connect to /ws/events instead"
+        code=status.WS_1014_BAD_GATEWAY, reason="Please connect to /ws/events instead"
     )
 
 
@@ -49,7 +59,9 @@ async def websocket_events(websocket: WebSocket) -> None:
         app.state, "market_stream_manager", None
     )
     if settings is None or hub is None:
-        await websocket.close(code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready")
+        await websocket.close(
+            code=status.WS_1011_INTERNAL_ERROR, reason="Server not ready"
+        )
         return
 
     metadata: dict[str, Any] = {}
@@ -61,6 +73,7 @@ async def websocket_events(websocket: WebSocket) -> None:
     await websocket.accept()
     LOGGER.info("WebSocket client %s connected", client_id)
     await hub.register_client(client_id, websocket, user=metadata)
+    account_updates_subscribed = False
 
     try:
         await _send_json_safe(
@@ -77,7 +90,9 @@ async def websocket_events(websocket: WebSocket) -> None:
         while True:
             try:
                 payload = await websocket.receive_json()
-                LOGGER.info("Received WebSocket payload from %s: %s", client_id, payload)
+                LOGGER.info(
+                    "Received WebSocket payload from %s: %s", client_id, payload
+                )
             except RuntimeError as exc:
                 message = str(exc)
                 if "WebSocket is not connected" in message:
@@ -94,7 +109,9 @@ async def websocket_events(websocket: WebSocket) -> None:
                 )
                 continue
             if not isinstance(payload, dict):
-                LOGGER.warning("Non-object payload received from %s: %s", client_id, payload)
+                LOGGER.warning(
+                    "Non-object payload received from %s: %s", client_id, payload
+                )
                 await _send_json_safe(
                     websocket, {"type": "error", "message": "Payload must be an object"}
                 )
@@ -103,7 +120,9 @@ async def websocket_events(websocket: WebSocket) -> None:
             action = str(payload.get("action") or "").lower()
 
             if action == "services.refresh":
-                refresh_callback = getattr(app.state, "refresh_service_status_cache", None)
+                refresh_callback = getattr(
+                    app.state, "refresh_service_status_cache", None
+                )
                 if not callable(refresh_callback):
                     await _send_json_safe(
                         websocket,
@@ -208,9 +227,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                         continue
 
                     if details is not None:
-                        response.update(
-                            _build_subscription_ack(details)
-                        )
+                        response.update(_build_subscription_ack(details))
                         if stream_manager is not None:
                             try:
                                 await stream_manager.register_subscription(
@@ -230,6 +247,26 @@ async def websocket_events(websocket: WebSocket) -> None:
                     for topic in subscribed_topics
                     if topic.endswith("strategy.market_data")
                 ]
+                if ACCOUNT_UPDATE_TOPICS.intersection(subscribed_topics):
+                    account_updates_subscribed = await _subscribe_account_updates(
+                        app,
+                        client_id,
+                    )
+
+            unsubscribed_topics: list[str] = []
+            if action == "unsubscribe" and response.get("type") == "ack":
+                raw_topics = response.get("topics")
+                if isinstance(raw_topics, list):
+                    unsubscribed_topics = [
+                        topic for topic in raw_topics if isinstance(topic, str)
+                    ]
+                elif isinstance(raw_topics, str):
+                    unsubscribed_topics = [raw_topics]
+                if account_updates_subscribed and ACCOUNT_UPDATE_TOPICS.intersection(
+                    unsubscribed_topics
+                ):
+                    await _unsubscribe_account_updates(app, client_id)
+                    account_updates_subscribed = False
 
             if (
                 coordinator
@@ -237,15 +274,14 @@ async def websocket_events(websocket: WebSocket) -> None:
                 and response.get("type") == "ack"
                 and response.get("action") == "unsubscribe"
             ):
-                topics = response.get("topics") or []
                 LOGGER.info(
                     "Client %s unsubscribed from topics: %s",
                     client_id,
-                    ", ".join(topics) if topics else "<none>",
+                    ", ".join(unsubscribed_topics) if unsubscribed_topics else "<none>",
                 )
-                to_stop = await coordinator.unsubscribe(client_id, topics)
+                to_stop = await coordinator.unsubscribe(client_id, unsubscribed_topics)
                 if stream_manager is not None:
-                    await stream_manager.remove_topics(client_id, topics)
+                    await stream_manager.remove_topics(client_id, unsubscribed_topics)
                     if to_stop:
                         await stream_manager.stop_streams(to_stop)
 
@@ -290,7 +326,9 @@ async def websocket_events(websocket: WebSocket) -> None:
                     if isinstance(next_refresh_at, datetime):
                         next_refresh_in = max(
                             0.0,
-                            (next_refresh_at - datetime.now(timezone.utc)).total_seconds(),
+                            (
+                                next_refresh_at - datetime.now(timezone.utc)
+                            ).total_seconds(),
                         )
                     payload = {
                         "services": list(cache.get("services") or []),
@@ -344,12 +382,17 @@ async def websocket_events(websocket: WebSocket) -> None:
                                 },
                             )
                 if "orders.snapshot" in topics:
-                    broadcaster = getattr(app.state, "orders_snapshot_broadcaster", None)
+                    broadcaster = getattr(
+                        app.state, "orders_snapshot_broadcaster", None
+                    )
                     if broadcaster is not None:
                         try:
                             await broadcaster.publish_snapshot_to_client(client_id)
                         except Exception:
-                            LOGGER.exception("Failed to push initial orders snapshot to %s", client_id)
+                            LOGGER.exception(
+                                "Failed to push initial orders snapshot to %s",
+                                client_id,
+                            )
             if strategy_market_topics:
                 snapshot = getattr(app.state, "strategy_market_data_snapshot", None)
                 if isinstance(snapshot, Mapping):
@@ -373,11 +416,49 @@ async def websocket_events(websocket: WebSocket) -> None:
         raise
     finally:
         LOGGER.info("Cleaning up WebSocket client %s", client_id)
+        if account_updates_subscribed:
+            await _unsubscribe_account_updates(app, client_id)
         await hub.unregister_client(client_id)
         if stream_manager is not None:
             await stream_manager.release_client(client_id)
         if coordinator is not None:
             await coordinator.release_client(client_id)
+
+
+def _get_account_client(app: Any) -> Any | None:
+    client = getattr(app.state, "account_client", None)
+    if client is None:
+        LOGGER.warning(
+            "Account update subscription requested but account client is not configured"
+        )
+        return None
+    return client
+
+
+async def _subscribe_account_updates(app: Any, client_id: str) -> bool:
+    client = _get_account_client(app)
+    if client is None:
+        return False
+    try:
+        await client.subscribe(client_id=client_id)
+    except Exception:
+        LOGGER.exception(
+            "Failed to subscribe account updates for WebSocket client %s", client_id
+        )
+        return False
+    return True
+
+
+async def _unsubscribe_account_updates(app: Any, client_id: str) -> None:
+    client = _get_account_client(app)
+    if client is None:
+        return
+    try:
+        await client.unsubscribe(client_id=client_id)
+    except Exception:
+        LOGGER.exception(
+            "Failed to unsubscribe account updates for WebSocket client %s", client_id
+        )
 
 
 def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
@@ -402,14 +483,16 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
     for stream_name, enabled, collection in (
         ("dom", record.dom_stream_enabled, record.dom_subscribers),
         ("ticker", record.ticker_stream_enabled, record.ticker_subscribers),
-        ("latest_price", record.latest_price_stream_enabled, record.latest_price_subscribers),
+        (
+            "latest_price",
+            record.latest_price_stream_enabled,
+            record.latest_price_subscribers,
+        ),
         ("bars", record.bar_stream_enabled, record.bar_subscribers),
     ):
         stream_payload: dict[str, Any] = {"enabled": bool(enabled)}
         if collection:
-            stream_payload["subscribers"] = [
-                _json_safe(entry) for entry in collection
-            ]
+            stream_payload["subscribers"] = [_json_safe(entry) for entry in collection]
         stream_entries[stream_name] = stream_payload
     if stream_entries:
         payload["streams"] = stream_entries
@@ -442,6 +525,7 @@ def _build_subscription_ack(details: SubscriptionDetails) -> dict[str, object]:
         payload["topic_streams"] = topic_streams
 
     return payload
+
 
 async def _send_json_safe(websocket: WebSocket, data: Any) -> None:
     if websocket.application_state == WebSocketState.DISCONNECTED:

@@ -25,9 +25,10 @@ class _FakeHub:
 
     async def route_message(self, client_id, payload):  # noqa: ANN001
         topics = payload.get("topics") if isinstance(payload, dict) else None
+        action = payload.get("action") if isinstance(payload, dict) else None
         return {
             "type": "ack",
-            "action": "subscribe",
+            "action": action if isinstance(action, str) else "subscribe",
             "topics": topics if isinstance(topics, list) else [],
         }
 
@@ -44,7 +45,9 @@ class _FakeNotification:
 
 
 class _FakeNotificationManager:
-    async def list(self, *, limit: int = 100, unread_only: bool = False):  # noqa: ARG002
+    async def list(
+        self, *, limit: int = 100, unread_only: bool = False
+    ):  # noqa: ARG002
         return [
             _FakeNotification(
                 {
@@ -60,6 +63,20 @@ class _FakeNotificationManager:
 
     async def stats(self) -> tuple[int, int]:
         return (1, 1)
+
+
+class _FakeAccountClient:
+    def __init__(self) -> None:
+        self.subscribed: list[str] = []
+        self.unsubscribed: list[str] = []
+
+    async def subscribe(self, *, client_id: str):  # noqa: ANN201
+        self.subscribed.append(client_id)
+        return {"status": "subscribed", "client_id": client_id}
+
+    async def unsubscribe(self, *, client_id: str):  # noqa: ANN201
+        self.unsubscribed.append(client_id)
+        return {"status": "unsubscribed", "client_id": client_id}
 
 
 class _DisconnectedReceiveWebSocket:
@@ -101,6 +118,43 @@ class _SubscribeNotificationsWebSocket(_DisconnectedReceiveWebSocket):
         raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
 
 
+class _SubscribeAccountWebSocket(_DisconnectedReceiveWebSocket):
+    def __init__(self, hub: _FakeHub, account_client: _FakeAccountClient) -> None:
+        super().__init__(hub)
+        self.app.state.account_client = account_client
+        self._received = False
+
+    async def receive_json(self):  # noqa: ANN201
+        if not self._received:
+            self._received = True
+            return {
+                "action": "subscribe",
+                "topics": ["account.snapshot", "positions.update"],
+            }
+        raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+
+
+class _SubscribeThenUnsubscribeAccountWebSocket(_DisconnectedReceiveWebSocket):
+    def __init__(self, hub: _FakeHub, account_client: _FakeAccountClient) -> None:
+        super().__init__(hub)
+        self.app.state.account_client = account_client
+        self._received_count = 0
+
+    async def receive_json(self):  # noqa: ANN201
+        self._received_count += 1
+        if self._received_count == 1:
+            return {
+                "action": "subscribe",
+                "topics": ["account.snapshot", "positions.update"],
+            }
+        if self._received_count == 2:
+            return {
+                "action": "unsubscribe",
+                "topics": ["account.snapshot", "positions.update"],
+            }
+        raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
+
+
 @pytest.mark.asyncio
 async def test_websocket_receive_disconnected_runtime_error_is_cleanup_only() -> None:
     hub = _FakeHub()
@@ -136,3 +190,32 @@ async def test_websocket_notifications_subscribe_pushes_initial_snapshot() -> No
     assert payload["total"] == 1
     assert payload["unread"] == 1
     assert payload["items"][0]["id"] == "notification-1"
+
+
+@pytest.mark.asyncio
+async def test_websocket_account_subscribe_starts_downstream_updates() -> None:
+    hub = _FakeHub()
+    account_client = _FakeAccountClient()
+    websocket = _SubscribeAccountWebSocket(hub, account_client)
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert websocket.sent[1] == {
+        "type": "ack",
+        "action": "subscribe",
+        "topics": ["account.snapshot", "positions.update"],
+    }
+    assert account_client.subscribed == ["client-1"]
+    assert account_client.unsubscribed == ["client-1"]
+
+
+@pytest.mark.asyncio
+async def test_websocket_account_unsubscribe_stops_downstream_updates_once() -> None:
+    hub = _FakeHub()
+    account_client = _FakeAccountClient()
+    websocket = _SubscribeThenUnsubscribeAccountWebSocket(hub, account_client)
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert account_client.subscribed == ["client-1"]
+    assert account_client.unsubscribed == ["client-1"]
