@@ -1342,6 +1342,10 @@ async def test_request_service_restart_emits_system_notification(
         def pipeline(self):
             return _FakePipeline()
 
+        async def publish(self, channel, payload):
+            pushes.append((channel, payload))
+            return 1
+
     class _FakeRedisManager:
         async def get_client(self):
             return _FakeRedisClient()
@@ -1386,6 +1390,9 @@ async def test_request_service_restart_emits_system_notification(
     assert notification["title"] == "Market Data Recovery Escalated"
     assert notification["metadata"]["action"] == "service_restart"
     assert notification["metadata"]["stream"] == "latest_price"
+    channel, event_payload = pushes[1]
+    assert channel == "notifications"
+    assert json.loads(event_payload)["id"] == notification["id"]
 
 
 @pytest.mark.asyncio

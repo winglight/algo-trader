@@ -72,6 +72,26 @@ def _build_bars(count: int = 720) -> list[dict[str, object]]:
     return bars
 
 
+def _build_bars_from(start: datetime, count: int) -> list[dict[str, object]]:
+    bars: list[dict[str, object]] = []
+    price = 100.0
+    for index in range(count):
+        price += 0.1
+        timestamp = start + timedelta(minutes=5 * index)
+        bars.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "time": timestamp.isoformat(),
+                "open": price - 0.15,
+                "high": price + 0.25,
+                "low": price - 0.25,
+                "close": price,
+                "volume": 1000 + index,
+            }
+        )
+    return bars
+
+
 def _build_downtrend_bars(count: int = 720) -> list[dict[str, object]]:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     bars: list[dict[str, object]] = []
@@ -148,6 +168,72 @@ class _WorkflowBulkMarketDataClient:
         )()
 
 
+class _WorkflowSourceAwareMarketDataClient:
+    def __init__(
+        self,
+        *,
+        cache_bars: list[dict[str, object]],
+        historical_bars: list[dict[str, object]],
+    ) -> None:
+        self.cache_bars = list(cache_bars)
+        self.historical_bars = list(historical_bars)
+        self.calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        rows = self.cache_bars if kwargs.get("source") == "cache" else self.historical_bars
+
+        class _Bar:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self._payload = payload
+
+            def model_dump(self, mode: str = "json") -> dict[str, object]:
+                return dict(self._payload)
+
+        return type(
+            "Response",
+            (),
+            {"items": [_Bar(item) for item in rows]},
+        )()
+
+
+class _WorkflowPagedMarketDataClient:
+    def __init__(
+        self,
+        *,
+        current_session_bars: list[dict[str, object]],
+        previous_session_bars: list[dict[str, object]],
+        current_session_start: datetime,
+    ) -> None:
+        self.current_session_bars = list(current_session_bars)
+        self.previous_session_bars = list(previous_session_bars)
+        self.current_session_start = current_session_start
+        self.calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+        end = kwargs.get("end")
+        if kwargs.get("source") == "cache":
+            rows = self.current_session_bars
+        elif isinstance(end, datetime) and end < self.current_session_start:
+            rows = self.previous_session_bars
+        else:
+            rows = self.current_session_bars
+
+        class _Bar:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self._payload = payload
+
+            def model_dump(self, mode: str = "json") -> dict[str, object]:
+                return dict(self._payload)
+
+        return type(
+            "Response",
+            (),
+            {"items": [_Bar(item) for item in rows]},
+        )()
+
+
 @pytest.mark.asyncio
 async def test_market_bars_node_reads_market_data_history_cache() -> None:
     market_data_client = _WorkflowMarketDataClient()
@@ -163,6 +249,120 @@ async def test_market_bars_node_reads_market_data_history_cache() -> None:
     assert market_data_client.calls
     assert market_data_client.calls[0]["source"] == "cache"
     assert market_data_client.calls[0]["schedule_backfill"] is False
+
+
+@pytest.mark.asyncio
+async def test_market_bars_node_refills_short_history_cache_from_historical_source() -> None:
+    market_data_client = _WorkflowSourceAwareMarketDataClient(
+        cache_bars=_build_bars(45),
+        historical_bars=_build_bars(80),
+    )
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-history-cache-refill",
+        name="History Cache Refill",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 50},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={"hmaLen": 21, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config={"strategyType": "combined_rsi_pivot_reversal"},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars",
+                toNodeId="features",
+                toInputKey="bars",
+                fromPath="$.data.bars",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="features",
+                toNodeId="decision",
+                toInputKey="features",
+                fromPath="$",
+            ),
+        ],
+        outputNodeId="decision",
+    )
+
+    run = await engine.run(workflow)
+
+    bars_run = next(item for item in run.node_runs if item.node_id == "bars")
+    assert run.status == "completed"
+    assert [call.get("source") for call in market_data_client.calls] == ["cache", None]
+    assert bars_run.output["source"] == "market_data_service"
+    assert bars_run.output["stats"]["rows"] == 63
+
+
+@pytest.mark.asyncio
+async def test_market_bars_node_pages_previous_sessions_until_required_bars() -> None:
+    current_session_start = datetime(2026, 6, 7, 22, 0, tzinfo=UTC)
+    market_data_client = _WorkflowPagedMarketDataClient(
+        current_session_bars=_build_bars_from(current_session_start, 71),
+        previous_session_bars=_build_bars_from(datetime(2026, 6, 5, 13, 30, tzinfo=UTC), 90),
+        current_session_start=current_session_start,
+    )
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-previous-session-refill",
+        name="Previous Session Refill",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 75},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={"hmaLen": 50, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config={"strategyType": "combined_rsi_pivot_reversal"},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars",
+                toNodeId="features",
+                toInputKey="bars",
+                fromPath="$.data.bars",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="features",
+                toNodeId="decision",
+                toInputKey="features",
+                fromPath="$",
+            ),
+        ],
+        outputNodeId="decision",
+    )
+
+    run = await engine.run(workflow)
+
+    bars_run = next(item for item in run.node_runs if item.node_id == "bars")
+    assert run.status == "completed"
+    assert [call.get("source") for call in market_data_client.calls] == ["cache", None, None]
+    assert bars_run.output["source"] == "market_data_service"
+    assert bars_run.output["stats"]["rows"] == 150
 
 
 @pytest.mark.asyncio
