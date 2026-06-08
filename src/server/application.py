@@ -74,10 +74,20 @@ from .middleware import (
 )
 try:  # pragma: no cover - optional database dependency
     if find_spec("database") is not None:
-        from database import create_session_factory
+        from database import (
+            DatabaseSettings,
+            create_async_engine,
+            create_session_factory,
+        )
     else:  # pragma: no cover - fallback when executed as part of the src package
-        from src.database import create_session_factory
+        from src.database import (
+            DatabaseSettings,
+            create_async_engine,
+            create_session_factory,
+        )
 except Exception:  # pragma: no cover - database optional
+    DatabaseSettings = None  # type: ignore[assignment]
+    create_async_engine = None  # type: ignore[assignment]
     create_session_factory = None  # type: ignore[assignment]
 
 from .notifications import NotificationManager, NotificationRepository
@@ -435,6 +445,36 @@ def _auto_configure_redis_manager(resources: AppResources, env: Mapping[str, str
     )
 
 
+def _auto_configure_database_factory(
+    resources: AppResources, env: Mapping[str, str]
+) -> None:
+    """Populate ``resources.database_factory`` from ``MARIADB_URL`` when possible."""
+
+    if resources.database_factory is not None:
+        return
+    dsn = str(env.get("MARIADB_URL") or "").strip()
+    if not dsn:
+        return
+    if DatabaseSettings is None or create_async_engine is None:
+        LOGGER.warning(
+            "Skipping database auto-configuration because database dependencies are unavailable"
+        )
+        return
+    try:
+        database_settings = DatabaseSettings.from_env(env=env)
+    except Exception as exc:  # pragma: no cover - configuration failure
+        LOGGER.warning(
+            "Failed to load server database settings from environment: %s", exc
+        )
+        return
+
+    def factory():
+        return create_async_engine(database_settings)
+
+    resources.database_factory = factory
+    LOGGER.info("Configured database factory from MARIADB_URL for server application")
+
+
 def _collect_discovery_names(
     snapshot: Mapping[str, object], registry: ServiceRegistry | None
 ) -> set[str]:
@@ -613,6 +653,7 @@ def create_app(
     metrics: ObservabilityMetrics = resources.metrics or get_metrics()
     resources.metrics = metrics
     _auto_configure_redis_manager(resources, os.environ)
+    _auto_configure_database_factory(resources, os.environ)
 
     base_settings = settings if settings is not None else load_app_settings()
     discovery_enabled = base_settings.service_discovery_enabled

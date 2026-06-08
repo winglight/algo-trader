@@ -120,6 +120,24 @@ _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
 
 
+def _normalize_runtime_timeframe(value: Any) -> str | None:
+    token = str(value or "").strip().lower()
+    if not token:
+        return None
+    if token.startswith("bar_"):
+        token = token[4:]
+    aliases = {
+        "1min": "1m",
+        "5min": "5m",
+        "15min": "15m",
+        "60min": "1h",
+        "1hour": "1h",
+        "1day": "1d",
+        "daily": "1d",
+    }
+    return aliases.get(token, token)
+
+
 class StrategySpecService:
     """Provide bundle persistence and cloud update checks."""
 
@@ -1107,6 +1125,58 @@ class StrategySpecService:
                 continue
             if parsed > 0:
                 return parsed
+        return None
+
+    @staticmethod
+    def _resolve_workflow_primary_atr(
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_run: Any,
+    ) -> float | None:
+        primary_timeframe = _normalize_runtime_timeframe(workflow.execution_profile.timeframe)
+        if primary_timeframe is None:
+            return None
+        nodes_by_id = {node.node_id: node for node in workflow.nodes}
+        primary_source_ids = {
+            node.node_id
+            for node in workflow.nodes
+            if node.type in {"input.market_bars", "source.market_bars"}
+            and _normalize_runtime_timeframe(
+                dict(node.config or {}).get("timeframe")
+                or workflow.execution_profile.timeframe
+            )
+            == primary_timeframe
+        }
+        if not primary_source_ids:
+            return None
+        primary_feature_ids = {
+            edge.to_node_id
+            for edge in workflow.edges
+            if edge.from_node_id in primary_source_ids
+            and edge.to_input_key == "bars"
+            and nodes_by_id.get(edge.to_node_id) is not None
+            and nodes_by_id[edge.to_node_id].type == "feature.indicator_pack"
+        }
+        if not primary_feature_ids:
+            return None
+        for node_run in list(getattr(workflow_run, "node_runs", []) or []):
+            if getattr(node_run, "node_id", None) not in primary_feature_ids:
+                continue
+            if getattr(node_run, "status", None) != "completed":
+                continue
+            output = getattr(node_run, "output", None)
+            if not isinstance(output, Mapping):
+                continue
+            data = output.get("data")
+            latest = data.get("latest") if isinstance(data, Mapping) else None
+            if not isinstance(latest, Mapping):
+                continue
+            for key in ("atr", "ATR", "atr_14", "atr14"):
+                try:
+                    parsed = float(latest.get(key))
+                except (TypeError, ValueError):
+                    continue
+                if parsed > 0:
+                    return parsed
         return None
 
     async def _resolve_pending_bar_triggers(
@@ -2275,6 +2345,7 @@ class StrategySpecService:
             )
             return deployment
 
+        primary_workflow_atr = self._resolve_workflow_primary_atr(workflow, workflow_run)
         signal_node_id = self._resolve_signal_node_id(effective_bundle)
         risk_rule_id = next(
             (
@@ -2497,7 +2568,7 @@ class StrategySpecService:
                         quantity=quantity,
                         entryPrice=limit_price,
                         stopPrice=self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
-                        atr=self._resolve_signal_atr(signal, workflow_summary),
+                        atr=primary_workflow_atr,
                         workflowId=workflow_id,
                         strategyId=str(deployment["package_key"]),
                         specHash=spec_hash,
@@ -3825,6 +3896,14 @@ class StrategySpecService:
         if deployment is None:
             raise KeyError("deployment not found")
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        return self._build_effective_risk_ee_summary(deployment, bundle)
+
+    def _build_effective_risk_ee_summary(
+        self,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> StrategySpecRiskEESummaryResponse:
+        deployment_id = int(deployment["deployment_id"])
         base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
@@ -5012,7 +5091,7 @@ class StrategySpecService:
                 orders_page=1,
                 orders_page_size=1,
             ),
-            self.get_effective_risk_ee(deployment_id),
+            asyncio.sleep(0, result=self._build_effective_risk_ee_summary(deployment, bundle)),
         )
         return StrategySpecDeploymentDetailResponse(
             deployment=detail,

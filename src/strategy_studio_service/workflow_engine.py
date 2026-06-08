@@ -1452,19 +1452,23 @@ class StrategyStudioWorkflowEngine:
             )
             .strip()
         )
+        configured_lookback = max(_coerce_int(config.get("lookbackBars"), default=720), 50)
+        required_lookback = self._required_lookback_for_node(context.workflow, node.node_id)
+        lookback_bars = max(configured_lookback, required_lookback)
         if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
             normalized_bars = [dict(item) for item in bars if isinstance(item, Mapping)]
             if not normalized_bars:
                 raise RuntimeError("Inline bars input is empty.")
-            return {
-                "symbol": symbol,
-                "timeframe": timeframe,
-                "bars": normalized_bars,
-                "source": "inline",
-            }
-        configured_lookback = max(_coerce_int(config.get("lookbackBars"), default=720), 50)
-        required_lookback = self._required_lookback_for_node(context.workflow, node.node_id)
-        lookback_bars = max(configured_lookback, required_lookback)
+            if len(normalized_bars) >= required_lookback:
+                return {
+                    "symbol": symbol,
+                    "timeframe": timeframe,
+                    "bars": normalized_bars[-lookback_bars:],
+                    "source": "inline",
+                    "requestedBars": configured_lookback,
+                    "effectiveBars": lookback_bars,
+                    "minimumRequiredBars": required_lookback,
+                }
         prefer_local_threshold = max(_coerce_int(config.get("preferLocalAboveBars"), default=600), 1)
         end = datetime.now(UTC)
         interval_seconds = _interval_seconds(timeframe)
@@ -2268,6 +2272,7 @@ class StrategyStudioWorkflowEngine:
         accepted_signals: list[tuple[int, str]] = []
         latest_diagnostics: dict[str, Any] = {}
         latest_candidate_side: str | None = None
+        last_bar = bars[-1]
 
         for index in range(len(bars)):
             close = closes[index]
@@ -2322,12 +2327,18 @@ class StrategyStudioWorkflowEngine:
                 short_stars += 1
 
             if index == len(bars) - 1:
+                latest_timeframe = (
+                    latest.get("timeframe")
+                    or last_bar.get("timeframe")
+                    or last_bar.get("interval")
+                )
                 latest_diagnostics = {
                     "close": close,
                     "hma": hma_value,
                     "rsi": rsi_value,
                     "adx": adx_value,
                     "atr": atr_value,
+                    "timeframe": latest_timeframe,
                     "hmaSlopePct": hma_slope_pct,
                     "slopeThreshold": slope_threshold,
                     "longStars": long_stars,
@@ -2354,7 +2365,6 @@ class StrategyStudioWorkflowEngine:
             accepted_signals.append((index, candidate_side))
 
         merged_latest = dict(latest)
-        last_bar = bars[-1]
         merged_latest["close"] = closes[-1]
         merged_latest["timestamp"] = (
             _timestamp_to_iso(last_bar.get("time"))
@@ -2967,13 +2977,19 @@ class StrategyStudioWorkflowEngine:
         workflow: StrategyStudioWorkflowDefinition,
         node_id: str,
     ) -> int:
-        direct_targets = [edge.to_node_id for edge in workflow.edges if edge.from_node_id == node_id]
+        outgoing_by_source: dict[str, list[str]] = defaultdict(list)
+        for edge in workflow.edges:
+            outgoing_by_source[edge.from_node_id].append(edge.to_node_id)
         nodes_by_id = {node.node_id: node for node in workflow.nodes}
-        required = 0
-        for target_id in direct_targets:
+
+        def _required_for_target(target_id: str, visited: set[str]) -> int:
+            if target_id in visited:
+                return 0
+            visited = {*visited, target_id}
             target = nodes_by_id.get(target_id)
             if target is None:
-                continue
+                return 0
+            required = 0
             if target.type == "feature.indicator_pack":
                 config = dict(target.config)
                 hma_len = max(_coerce_int(config.get("hmaLen"), default=30), 1)
@@ -2992,6 +3008,13 @@ class StrategyStudioWorkflowEngine:
                     adx_len + adx_smooth + 20,
                     max(ema_periods, default=0),
                 )
+            if target.type == "decision.signal_rule_engine":
+                config = dict(target.config)
+                signal_type = str(
+                    config.get("strategyType") or config.get("strategy") or ""
+                ).strip().lower()
+                if signal_type == "trendtracker_2_pro":
+                    required = max(required, 80)
             if target.type == "strategy.trend_tracker":
                 config = dict(target.config)
                 auto_len = max(_coerce_int(config.get("autoLen"), default=600), 10)
@@ -3007,6 +3030,13 @@ class StrategyStudioWorkflowEngine:
                     adx_len + adx_smooth + 20,
                     atr_len_trade + 20,
                 )
+            for child_id in outgoing_by_source.get(target_id, []):
+                required = max(required, _required_for_target(child_id, visited))
+            return required
+
+        required = 0
+        for target_id in outgoing_by_source.get(node_id, []):
+            required = max(required, _required_for_target(target_id, {node_id}))
         return required
 
     async def _execute_trend_tracker(

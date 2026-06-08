@@ -12,6 +12,13 @@ from src.common.market_data.history_cache import history_cache_bar_key
 from src.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
 from src.strategy_spec_service.service import StrategySpecService
+from src.strategy_studio_service.schemas import (
+    StrategyStudioWorkflowDefinition,
+    StrategyStudioWorkflowEdge,
+    StrategyStudioWorkflowNode,
+    StrategyStudioWorkflowNodeRun,
+    StrategyStudioWorkflowRunState,
+)
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 
@@ -69,6 +76,115 @@ class _FakeOrdersClient:
             unrealized_pnl=None,
         )
         return SimpleNamespace(order=order)
+
+
+def test_resolve_workflow_primary_atr_uses_primary_timeframe_feature() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-primary-atr",
+        name="Primary ATR",
+        executionProfile={"symbol": "MNQ", "timeframe": "5m"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_5m",
+                type="source.market_bars",
+                title="5m Bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_5m",
+                type="feature.indicator_pack",
+                title="5m Features",
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1h",
+                type="source.market_bars",
+                title="1h Bars",
+                config={"symbol": "MNQ", "timeframe": "1h"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1h",
+                type="feature.indicator_pack",
+                title="1h Features",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars_5m",
+                toNodeId="features_5m",
+                toInputKey="bars",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars_1h",
+                toNodeId="features_1h",
+                toInputKey="bars",
+            ),
+        ],
+        outputNodeId="features_5m",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-primary-atr",
+        status="completed",
+        startedAt="2026-06-08T02:00:00Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1h",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 166.675}}},
+            ),
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_5m",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 58.19}}},
+            ),
+        ],
+    )
+
+    assert StrategySpecService._resolve_workflow_primary_atr(workflow, run) == pytest.approx(58.19)
+
+
+def test_resolve_workflow_primary_atr_ignores_non_primary_feature() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-primary-atr",
+        name="Primary ATR",
+        executionProfile={"symbol": "MNQ", "timeframe": "5m"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1h",
+                type="source.market_bars",
+                title="1h Bars",
+                config={"symbol": "MNQ", "timeframe": "1h"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1h",
+                type="feature.indicator_pack",
+                title="1h Features",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars_1h",
+                toNodeId="features_1h",
+                toInputKey="bars",
+            ),
+        ],
+        outputNodeId="features_1h",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-primary-atr",
+        status="completed",
+        startedAt="2026-06-08T02:00:00Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1h",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 166.675}}},
+            ),
+        ],
+    )
+
+    assert StrategySpecService._resolve_workflow_primary_atr(workflow, run) is None
 
 
 class _RuntimeTriggerRepository(_FakeRepository):
