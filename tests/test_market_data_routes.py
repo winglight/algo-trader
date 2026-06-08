@@ -551,7 +551,7 @@ def test_market_healthz_reports_disconnected_ib_as_degraded() -> None:
     with TestClient(app) as client:
         response = client.get("/healthz")
 
-    assert response.status_code == 503
+    assert response.status_code == 200
     payload = response.json()
     assert payload["status"] == "degraded"
     assert payload["dependencies"]["provider"] is True
@@ -581,7 +581,7 @@ def test_market_healthz_reports_stale_streams_as_degraded() -> None:
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload["status"] == "ok"
+    assert payload["status"] == "degraded"
     assert payload["dependencies"]["ib"] is True
     assert payload["dependencies"]["streams"] is False
     assert payload["stream_status"] == "degraded"

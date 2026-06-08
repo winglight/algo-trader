@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 import hashlib
 import json
 import os
@@ -148,6 +148,27 @@ def _normalize_symbol(value: Any) -> str | None:
 
 def _bars_to_dicts(items: Sequence[MarketDataBarPayload]) -> list[dict[str, Any]]:
     return [item.model_dump(mode="json") for item in items]
+
+
+def _bar_timestamp(bar: Mapping[str, Any]) -> datetime | None:
+    return _parse_timestamp(bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start"))
+
+
+def _merge_bars_by_timestamp(*groups: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    undated: list[dict[str, Any]] = []
+    for group in groups:
+        for item in group:
+            if not isinstance(item, Mapping):
+                continue
+            record = dict(item)
+            timestamp = _bar_timestamp(record)
+            if timestamp is None:
+                undated.append(record)
+                continue
+            merged[timestamp.astimezone(UTC).isoformat()] = record
+    dated = sorted(merged.values(), key=lambda item: _bar_timestamp(item) or datetime.min.replace(tzinfo=UTC))
+    return [*undated, *dated]
 
 
 def _timestamp_to_iso(value: Any) -> str | None:
@@ -1520,32 +1541,19 @@ class StrategyStudioWorkflowEngine:
 
         if context.market_data_client is None:
             raise RuntimeError("Market data client is not configured and local parquet data was insufficient.")
-        api_result = await self._load_bars_from_api(
+        api_result = await self._load_required_bars_from_api(
             symbol=symbol,
             timeframe=timeframe,
             start=start,
             end=end,
+            required_lookback=required_lookback,
+            interval_seconds=interval_seconds,
+            source=None,
         )
         if len(api_result) < required_lookback:
-            expanded_window_seconds = max(
-                requested_window_seconds * 2,
-                required_lookback * interval_seconds * 4,
+            raise RuntimeError(
+                f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
             )
-            if expanded_window_seconds > requested_window_seconds:
-                expanded_start = datetime.fromtimestamp(
-                    end.timestamp() - expanded_window_seconds,
-                    UTC,
-                )
-                api_result = await self._load_bars_from_api(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    start=expanded_start,
-                    end=end,
-                )
-            if len(api_result) < required_lookback:
-                raise RuntimeError(
-                    f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
-                )
         return {
             "symbol": symbol,
             "timeframe": timeframe,
@@ -2327,18 +2335,12 @@ class StrategyStudioWorkflowEngine:
                 short_stars += 1
 
             if index == len(bars) - 1:
-                latest_timeframe = (
-                    latest.get("timeframe")
-                    or last_bar.get("timeframe")
-                    or last_bar.get("interval")
-                )
                 latest_diagnostics = {
                     "close": close,
                     "hma": hma_value,
                     "rsi": rsi_value,
                     "adx": adx_value,
                     "atr": atr_value,
-                    "timeframe": latest_timeframe,
                     "hmaSlopePct": hma_slope_pct,
                     "slopeThreshold": slope_threshold,
                     "longStars": long_stars,
@@ -2912,6 +2914,7 @@ class StrategyStudioWorkflowEngine:
         timeframe: str,
         start: datetime,
         end: datetime,
+        source: str | None = "cache",
     ) -> list[dict[str, Any]]:
         if self._market_data_client is None:
             return []
@@ -2920,10 +2923,62 @@ class StrategyStudioWorkflowEngine:
             timeframe=timeframe,
             start=start,
             end=end,
-            source="cache",
+            source=source,
             schedule_backfill=False,
         )
         return _bars_to_dicts(response.items)
+
+    async def _load_required_bars_from_api(
+        self,
+        *,
+        symbol: str | None,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        required_lookback: int,
+        interval_seconds: int,
+        source: str | None = None,
+    ) -> list[dict[str, Any]]:
+        window_seconds = max(
+            int((end - start).total_seconds()),
+            required_lookback * interval_seconds * 3,
+        )
+        merged = await self._load_bars_from_api(
+            symbol=symbol,
+            timeframe=timeframe,
+            start=start,
+            end=end,
+            source=source,
+        )
+        if len(merged) >= required_lookback:
+            return merged
+
+        cursor_end = end
+        interval_delta = timedelta(seconds=max(interval_seconds, 1))
+        for _ in range(6):
+            timestamps = [_bar_timestamp(item) for item in merged]
+            earliest = min((item for item in timestamps if item is not None), default=None)
+            if earliest is not None:
+                cursor_end = earliest - interval_delta
+            else:
+                cursor_end = cursor_end - timedelta(seconds=window_seconds)
+            cursor_start = cursor_end - timedelta(seconds=window_seconds)
+            if cursor_start >= cursor_end:
+                break
+            previous = await self._load_bars_from_api(
+                symbol=symbol,
+                timeframe=timeframe,
+                start=cursor_start,
+                end=cursor_end,
+                source=source,
+            )
+            if previous:
+                merged = _merge_bars_by_timestamp(previous, merged)
+                if len(merged) >= required_lookback:
+                    return merged
+            else:
+                cursor_end = cursor_start
+        return merged
 
     async def _load_bars_from_local_cache(
         self,

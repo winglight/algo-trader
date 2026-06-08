@@ -180,6 +180,69 @@ def _forward_failure_metadata(exc: Exception, *, url: str, timeout: float) -> di
     }
 
 
+def _notification_endpoint_from_env(env: Mapping[str, str] | None = None) -> str:
+    values = env or os.environ
+    explicit = (values.get("SERVICE_WATCHDOG_NOTIFICATION_URL") or "").strip()
+    if explicit:
+        return explicit
+    base = (values.get("API_SERVICE_URL") or "").strip()
+    if not base:
+        return ""
+    return base.rstrip("/") + "/notifications"
+
+
+def _publish_watchdog_notification(
+    *,
+    title: str,
+    message: str,
+    level: str,
+    metadata: Mapping[str, Any],
+    timeout: float = 3.0,
+) -> None:
+    url = _notification_endpoint_from_env()
+    if not url:
+        return
+    payload = {
+        "title": title,
+        "message": message,
+        "level": level,
+        "category": "system",
+        "metadata": dict(metadata),
+    }
+    request = urllib_request.Request(
+        url,
+        method="POST",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib_request.urlopen(request, timeout=max(0.2, float(timeout))) as response:
+            response.read()
+            status_code = int(getattr(response, "status", response.getcode()))
+        if status_code >= 400:
+            _log(f"notification publish failed status={status_code} url={url}")
+    except Exception as exc:
+        _log(f"notification publish failed url={url}: {exc}")
+
+
+async def _publish_watchdog_notification_async(
+    *,
+    title: str,
+    message: str,
+    level: str,
+    metadata: Mapping[str, Any],
+    timeout: float = 3.0,
+) -> None:
+    await asyncio.to_thread(
+        _publish_watchdog_notification,
+        title=title,
+        message=message,
+        level=level,
+        metadata=metadata,
+        timeout=timeout,
+    )
+
+
 def _normalize_license_service_name(name: str) -> str:
     token = (name or "").strip().lower()
     return _LICENSE_SERVICE_NAME_MAP.get(token, token.replace("-", "_"))
@@ -400,10 +463,21 @@ class EventCollector:
                             {"detail": "ib gateway watchdog disabled"},
                         )
                         return
+                    payload = self._read_json_body()
+                    reason = "watchdog_api_request"
+                    source = "watchdog_api"
+                    if isinstance(payload, Mapping):
+                        raw_reason = str(payload.get("reason") or "").strip()
+                        raw_source = str(payload.get("source") or "").strip()
+                        if raw_reason:
+                            reason = raw_reason
+                        if raw_source:
+                            source = raw_source
                     result = asyncio.run(
                         _restart_ib_gateway(
                             watchdog_config,
-                            reason="watchdog_api_request",
+                            reason=reason,
+                            source=source,
                         )
                     )
                     status_code = 200 if result.get("succeeded") else 409 if result.get("blocked") else 503
@@ -789,10 +863,11 @@ async def _restart_ib_gateway(
     config: IBGatewayWatchdogConfig,
     *,
     reason: str,
+    source: str = "service-watchdog",
 ) -> dict[str, Any]:
     allowed, blocked_reason = _ib_gateway_restart_allowed(config)
     if not allowed:
-        return {
+        result = {
             "container": config.container,
             "action": "restart",
             "succeeded": False,
@@ -800,6 +875,22 @@ async def _restart_ib_gateway(
             "reason": blocked_reason,
             "detail": "美股开市期间禁止自动重启 IB Gateway",
         }
+        await _publish_watchdog_notification_async(
+            title="IB Gateway 重启被阻止",
+            message=f"IB Gateway 自动重启被阻止。原因：{blocked_reason}",
+            level="warning",
+            metadata={
+                "service": "ib_gateway",
+                "action": "restart",
+                "status": "blocked",
+                "reason": blocked_reason,
+                "requested_reason": reason,
+                "source": source,
+                "container": config.container,
+                "timestamp": _utc_now().isoformat(),
+            },
+        )
+        return result
 
     controller = DockerRuntimeController(
         host=config.docker_host,
@@ -807,6 +898,27 @@ async def _restart_ib_gateway(
     )
     result = await controller.container_action(config.container, "restart")
     result["reason"] = reason
+    succeeded = bool(result.get("succeeded"))
+    detail = str(result.get("detail") or "")
+    await _publish_watchdog_notification_async(
+        title="IB Gateway 重启通知",
+        message=(
+            f"IB Gateway 触发重启，结果：{'成功' if succeeded else '失败'}。"
+            f"原因：{reason}"
+            + (f"。详情：{detail}" if detail and not succeeded else "")
+        ),
+        level="info" if succeeded else "warning",
+        metadata={
+            "service": "ib_gateway",
+            "action": "restart",
+            "status": "succeeded" if succeeded else "failed",
+            "reason": reason,
+            "source": source,
+            "container": config.container,
+            "detail": detail or None,
+            "timestamp": _utc_now().isoformat(),
+        },
+    )
     return result
 
 
@@ -1431,6 +1543,24 @@ async def _run_once(
                 state.first_healthy_at = _utc_now()
                 state.prehealthy_failures = 0
                 state.prehealthy_next_check_at = None
+                await _publish_watchdog_notification_async(
+                    title="服务重启通知",
+                    message=(
+                        f"{target.name} 服务由 watchdog 触发重启，结果：成功。"
+                        f"原因：health_check_failed。"
+                    ),
+                    level="info",
+                    metadata={
+                        "service": target.name,
+                        "action": "restart",
+                        "status": "succeeded",
+                        "reason": "health_check_failed",
+                        "source": "service-watchdog",
+                        "restart_detail": restart_detail,
+                        "failure_count": state.restart_count,
+                        "timestamp": _utc_now().isoformat(),
+                    },
+                )
             else:
                 detail = (
                     f"post-restart health failed status={check_after_restart.status_code} "
@@ -1440,12 +1570,46 @@ async def _run_once(
                 state.last_restart_ok = False
                 state.last_restart_error = detail
                 state.last_error = detail
+                await _publish_watchdog_notification_async(
+                    title="服务重启通知",
+                    message=(
+                        f"{target.name} 服务由 watchdog 触发重启，结果：失败。"
+                        f"原因：health_check_failed。错误：{detail}"
+                    ),
+                    level="warning",
+                    metadata={
+                        "service": target.name,
+                        "action": "restart",
+                        "status": "failed",
+                        "reason": "health_check_failed",
+                        "source": "service-watchdog",
+                        "error": detail,
+                        "timestamp": _utc_now().isoformat(),
+                    },
+                )
         else:
             _log(
                 f"{target.name} restart failed: {reason or 'unknown error'}"
             )
             state.last_restart_ok = False
             state.last_restart_error = reason or "unknown error"
+            await _publish_watchdog_notification_async(
+                title="服务重启通知",
+                message=(
+                    f"{target.name} 服务由 watchdog 触发重启，结果：失败。"
+                    f"原因：health_check_failed。错误：{reason or 'unknown error'}"
+                ),
+                level="warning",
+                metadata={
+                    "service": target.name,
+                    "action": "restart",
+                    "status": "failed",
+                    "reason": "health_check_failed",
+                    "source": "service-watchdog",
+                    "error": reason or "unknown error",
+                    "timestamp": _utc_now().isoformat(),
+                },
+            )
 
 
 async def _enforce_license_targets(targets: Sequence[ServiceTarget]) -> None:

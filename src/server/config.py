@@ -140,6 +140,8 @@ class AppSettings:
             for mapping in self.websocket_channel_mappings
             if mapping.source and mapping.target
         }
+        websocket_channels.add("notifications")
+        channel_mappings.setdefault("notifications", "notifications")
 
         if self.account_service_url:
             base_url = self.account_service_url.rstrip("/")

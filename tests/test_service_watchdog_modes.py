@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from types import ModuleType
@@ -68,6 +69,100 @@ def test_restart_service_docker_requires_container() -> None:
 
     assert ok is False
     assert reason == "missing docker container"
+
+
+def test_notification_endpoint_uses_api_service_url() -> None:
+    endpoint = service_watchdog._notification_endpoint_from_env(
+        {"API_SERVICE_URL": "http://backend:8000"}
+    )
+
+    assert endpoint == "http://backend:8000/notifications"
+
+
+def test_publish_watchdog_notification_posts_to_backend(monkeypatch) -> None:
+    requests: list[object] = []
+
+    class _FakeResponse:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return b"{}"
+
+        def getcode(self):
+            return self.status
+
+    def _fake_urlopen(request, timeout):  # type: ignore[no-untyped-def]
+        requests.append(request)
+        assert timeout == 3.0
+        return _FakeResponse()
+
+    monkeypatch.setenv("API_SERVICE_URL", "http://backend:8000")
+    monkeypatch.setattr(service_watchdog.urllib_request, "urlopen", _fake_urlopen)
+
+    service_watchdog._publish_watchdog_notification(
+        title="服务重启通知",
+        message="market-data 服务触发重启，结果：成功。",
+        level="info",
+        metadata={"service": "market-data", "action": "restart"},
+    )
+
+    assert requests
+    request = requests[0]
+    assert request.full_url == "http://backend:8000/notifications"
+    payload = json.loads(request.data.decode("utf-8"))
+    assert payload["category"] == "system"
+    assert payload["metadata"]["service"] == "market-data"
+
+
+def test_ib_gateway_restart_notification_preserves_reason(monkeypatch) -> None:
+    notifications: list[dict[str, object]] = []
+
+    class _FakeController:
+        def __init__(self, *, host: str, timeout: float) -> None:
+            assert host == "unix:///var/run/docker.sock"
+            assert timeout == 5.0
+
+        async def container_action(self, container: str, action: str):
+            assert container == "ib-gateway"
+            assert action == "restart"
+            return {"succeeded": True, "status_code": 200, "detail": "restarted"}
+
+    async def _fake_notify(**kwargs):  # type: ignore[no-untyped-def]
+        notifications.append(kwargs)
+
+    monkeypatch.setattr(service_watchdog, "DockerRuntimeController", _FakeController)
+    monkeypatch.setattr(service_watchdog, "_publish_watchdog_notification_async", _fake_notify)
+
+    result = asyncio.run(
+        service_watchdog._restart_ib_gateway(
+            service_watchdog.IBGatewayWatchdogConfig(
+                enabled=True,
+                container="ib-gateway",
+                docker_host="unix:///var/run/docker.sock",
+                restart_timeout=5.0,
+                max_uptime_seconds=0.0,
+                restart_cooldown_seconds=0.0,
+                post_restart_grace_seconds=0.0,
+                skip_us_equity_market_hours=False,
+            ),
+            reason="ib_competing_live_session",
+            source="market-data:auto-recovery",
+        )
+    )
+
+    assert result["succeeded"] is True
+    assert result["reason"] == "ib_competing_live_session"
+    assert notifications
+    metadata = notifications[0]["metadata"]
+    assert metadata["service"] == "ib_gateway"
+    assert metadata["reason"] == "ib_competing_live_session"
+    assert metadata["source"] == "market-data:auto-recovery"
 
 
 def test_restore_states_resets_persisted_failures_by_default() -> None:

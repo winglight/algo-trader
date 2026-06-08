@@ -34,10 +34,8 @@ async def health(request: Request) -> JSONResponse:
     streams_healthy = upstream["stale_stream_count"] == 0
     dependencies["streams"] = streams_healthy
 
-    service_ready_dependencies = {
-        key: value for key, value in dependencies.items() if key != "streams"
-    }
-    status = "ok" if all(service_ready_dependencies.values()) else "degraded"
+    local_ready = bool(provider_ready and indexer_ready)
+    status = "ok" if local_ready and all(dependencies.values()) else "degraded"
     payload = {
         "status": status,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -48,7 +46,7 @@ async def health(request: Request) -> JSONResponse:
         payload["stream_status"] = "degraded"
         payload["warnings"] = ["stale_streams_detected"]
     return JSONResponse(
-        status_code=200 if status == "ok" else 503,
+        status_code=200 if local_ready else 503,
         content=jsonable_encoder(payload),
     )
 

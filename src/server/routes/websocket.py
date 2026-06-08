@@ -315,6 +315,34 @@ async def websocket_events(websocket: WebSocket) -> None:
                             "timestamp": datetime.now(timezone.utc).isoformat(),
                         },
                     )
+                if "notifications" in topics:
+                    manager = getattr(app.state, "notifications", None)
+                    if manager is not None:
+                        try:
+                            notifications = await manager.list(limit=100)
+                            total, unread = await manager.stats()
+                        except Exception:
+                            LOGGER.exception(
+                                "Failed to push initial notifications snapshot to %s",
+                                client_id,
+                            )
+                        else:
+                            await hub.send_direct(
+                                client_id,
+                                {
+                                    "type": "event",
+                                    "event": "notifications",
+                                    "payload": {
+                                        "items": [
+                                            item.to_dict() for item in notifications
+                                        ],
+                                        "total": total,
+                                        "unread": unread,
+                                        "snapshot": True,
+                                    },
+                                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                                },
+                            )
                 if "orders.snapshot" in topics:
                     broadcaster = getattr(app.state, "orders_snapshot_broadcaster", None)
                     if broadcaster is not None:

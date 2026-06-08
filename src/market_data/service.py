@@ -80,6 +80,7 @@ _FUTURE_SYMBOL_CODE_PATTERN = FUTURE_SYMBOL_CODE_PATTERN
 _DEFAULT_OWNER_ID = "__default__"
 _RECOVERY_STATE_PATH = Path("logs/market_data_service.recovery_state.json")
 _SYSTEM_NOTIFICATION_REDIS_KEY = "notifications:system"
+_SYSTEM_NOTIFICATION_EVENT_CHANNEL = "notifications"
 _SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
 _SYSTEM_NOTIFICATION_MAX_SIZE = 500
 
@@ -7159,6 +7160,10 @@ class MarketDataService:
             pipe.ltrim(_SYSTEM_NOTIFICATION_REDIS_KEY, 0, _SYSTEM_NOTIFICATION_MAX_SIZE - 1)
             pipe.expire(_SYSTEM_NOTIFICATION_REDIS_KEY, _SYSTEM_NOTIFICATION_TTL_SECONDS)
             await pipe.execute()
+            await client.publish(
+                _SYSTEM_NOTIFICATION_EVENT_CHANNEL,
+                json.dumps(payload, ensure_ascii=False),
+            )
             if dedupe_key:
                 self._last_recovery_notification_at[dedupe_key] = now
         except Exception:
@@ -7394,6 +7399,8 @@ class MarketDataService:
             elif docker_container:
                 controller = DockerRuntimeController(host=docker_host, timeout=timeout)
                 result = await controller.container_action(docker_container, "restart")
+                if result.get("succeeded"):
+                    await self._record_ib_restart_attempt(reason=reason)
             else:
                 raise RuntimeError("IB restart is not configured")
             if not result["succeeded"]:

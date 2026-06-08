@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from src.server.websocket import forward_redis_events
 from src.redis_client.pubsub import PubSubChannel
 from src.data_layer.redis_manager import _RedisEventBus
 
@@ -68,6 +69,64 @@ class _ListenManager:
         return False
 
 
+class _NotificationPubSub:
+    def __init__(self, payload: str) -> None:
+        self.payload = payload
+        self.patterns: tuple[str, ...] = tuple()
+
+    async def psubscribe(self, *channels: str) -> None:
+        self.patterns = tuple(channels)
+
+    async def punsubscribe(self, *channels: str) -> None:  # pragma: no cover - cleanup
+        return None
+
+    async def close(self) -> None:  # pragma: no cover - cleanup
+        return None
+
+    async def ping(self) -> None:  # pragma: no cover - no-op
+        return None
+
+    async def listen(self):
+        yield {
+            "type": "pmessage",
+            "pattern": b"notifications",
+            "channel": b"notifications",
+            "data": self.payload.encode("utf-8"),
+        }
+
+
+class _NotificationPubSubClient:
+    def __init__(self, pubsub: _NotificationPubSub) -> None:
+        self._pubsub = pubsub
+
+    def pubsub(self) -> _NotificationPubSub:
+        return self._pubsub
+
+
+class _NotificationListenManager:
+    def __init__(self, pubsub: _NotificationPubSub) -> None:
+        self._pubsub = pubsub
+
+    async def get_pubsub_client(self) -> _NotificationPubSubClient:
+        return _NotificationPubSubClient(self._pubsub)
+
+    async def close_pubsub_client(self, **_: object) -> None:  # pragma: no cover
+        return None
+
+    async def ensure_connected(self, **_: object) -> bool:
+        return True
+
+
+class _ForwardingHub:
+    def __init__(self, stop_event: asyncio.Event) -> None:
+        self.events: list[tuple[str, object]] = []
+        self._stop_event = stop_event
+
+    async def broadcast(self, topic: str, payload: object) -> None:
+        self.events.append((topic, payload))
+        self._stop_event.set()
+
+
 @pytest.mark.asyncio
 async def test_publish_reconnect_failure_does_not_raise_system_exit() -> None:
     channel = PubSubChannel(
@@ -96,6 +155,35 @@ async def test_listen_reconnect_failure_stays_in_retry_loop_without_system_exit(
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(listener.__anext__(), timeout=0.1)
     await listener.aclose()
+
+
+@pytest.mark.asyncio
+async def test_forward_redis_events_broadcasts_notifications_channel() -> None:
+    payload = '{"id":"sys:redis-forward","title":"Redis notification"}'
+    pubsub = _NotificationPubSub(payload)
+    manager = _NotificationListenManager(pubsub)
+    stop_event = asyncio.Event()
+    hub = _ForwardingHub(stop_event)
+
+    await asyncio.wait_for(
+        forward_redis_events(
+            manager,  # type: ignore[arg-type]
+            hub,  # type: ignore[arg-type]
+            ("notifications",),
+            stop_event=stop_event,
+            channel_mappings={"notifications": "notifications"},
+            heartbeat_interval=60.0,
+        ),
+        timeout=1.0,
+    )
+
+    assert pubsub.patterns == ("notifications",)
+    assert hub.events == [
+        (
+            "notifications",
+            {"id": "sys:redis-forward", "title": "Redis notification"},
+        )
+    ]
 
 
 class _SequenceListener:
