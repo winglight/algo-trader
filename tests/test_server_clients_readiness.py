@@ -119,7 +119,7 @@ async def test_orders_client_pnl_calendar_overview_skips_readiness_probe() -> No
     assert result == {"trades": [], "days": []}
     assert health_attempts == 0
     assert request_attempts == 1
-    assert resolver_attempts == 0
+    assert resolver_attempts == 1
     await client.aclose()
 
 

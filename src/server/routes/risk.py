@@ -388,11 +388,16 @@ async def get_exit_summary(
     request: Request,
     symbol: str | None = Query(None),
     limit: int | None = Query(100, ge=1, le=500),
+    include_details: bool = Query(False, alias="include_details"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> ExitSummaryResponse:
     client = _get_risk_client(request)
     try:
-        return await client.exit_summary(symbol=symbol, limit=limit)
+        return await client.exit_summary(
+            symbol=symbol,
+            limit=limit,
+            include_details=include_details,
+        )
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -482,46 +487,6 @@ async def activate_exit_rule(
     try:
         result = await client.activate_exit_rule(rule_id)
         return {"item": result}
-    except RiskServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except RiskServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-
-
-@router.get(
-    "/exit/migration",
-    summary="Get Exit Engine migration status",
-)
-async def get_exit_migration_status(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, object]:
-    client = _get_risk_client(request)
-    try:
-        return dict(await client.get_exit_migration_status())
-    except RiskServiceUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
-        ) from exc
-    except RiskServiceResponseError as exc:
-        raise _handle_response_error(exc) from exc
-
-
-@router.post(
-    "/exit/migration",
-    summary="Run Exit Engine migration/import",
-)
-async def run_exit_migration(
-    request: Request,
-    user: AuthenticatedUser = Depends(get_current_user),
-) -> dict[str, object]:
-    client = _get_risk_client(request)
-    try:
-        return dict(await client.run_exit_migration())
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

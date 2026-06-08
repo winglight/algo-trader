@@ -3,6 +3,7 @@
 
 from typing import Any, List, Mapping
 
+import asyncio
 from datetime import date, datetime, timezone, timedelta
 import logging
 import re
@@ -182,13 +183,9 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
         key: payload.get(key)
         for key in (
             "id",
-            "command_id",
             "order_id",
             "client_order_id",
             "ib_order_id",
-            "ib_perm_id",
-            "parent_order_id",
-            "account",
             "symbol",
             "side",
             "status",
@@ -203,14 +200,9 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "fill_price",
             "commission",
             "pnl",
-            "realized_pnl",
-            "unrealized_pnl",
             "pnl_estimated",
-            "rejection_reason",
             "created_at",
-            "updated_at",
             "executed_at",
-            "order_timestamp",
             "order_source",
             "source",
             "strategy",
@@ -218,43 +210,10 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "rule_id",
             "display_source_label",
             "display_action_label",
-            "decision_trace_id",
-            "sim_run_id",
-            "exec_plan_id",
-            "workflow_id",
-            "spec_hash",
-            "package_id",
-            "package_version_id",
-            "deployment_id",
-            "position_group_id",
             "execution_kind",
-            "intent_id",
-            "exit_id",
-            "metrics_owner_id",
-            "notes",
-            "exchange",
-            "sec_type",
-            "currency",
-            "local_symbol",
-            "primary_exchange",
-            "trading_class",
-            "contract_fingerprint",
-            "position_side",
-            "position_opened_at",
         )
         if payload.get(key) is not None
     }
-    notes = list_payload.get("notes")
-    if isinstance(notes, str):
-        note_parts = [
-            part.strip()
-            for part in notes.split("|")
-            if part.strip() and not part.strip().startswith("exit_config:")
-        ]
-        compact_notes = " | ".join(note_parts) if note_parts else notes
-        if len(compact_notes) > 240:
-            compact_notes = f"{compact_notes[:237].rstrip()}..."
-        list_payload["notes"] = compact_notes
     return list_payload
 
 
@@ -661,6 +620,687 @@ def _month_bounds(value: date) -> tuple[date, date]:
     else:
         next_month = date(value.year, value.month + 1, 1)
     return month_start, next_month - timedelta(days=1)
+
+
+def _pnl_number(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _pnl_nullable_number(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed
+
+
+def _pnl_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pnl_base_symbol_sql() -> str:
+    return (
+        "CASE "
+        "WHEN UPPER(symbol) REGEXP '^[A-Z]+[FGHJKMNQUVXZ][0-9]{1,4}$' "
+        "THEN REGEXP_REPLACE(UPPER(symbol), '[FGHJKMNQUVXZ][0-9]{1,4}$', '') "
+        "ELSE COALESCE(NULLIF(REGEXP_SUBSTR(UPPER(symbol), '^[A-Z]+'), ''), UPPER(symbol)) "
+        "END"
+    )
+
+
+def _pnl_trade_date_sql(raw_date_expr: str) -> str:
+    return (
+        f"CASE "
+        f"WHEN DAYOFWEEK({raw_date_expr}) = 1 THEN DATE_ADD({raw_date_expr}, INTERVAL 1 DAY) "
+        f"WHEN DAYOFWEEK({raw_date_expr}) = 7 THEN DATE_SUB({raw_date_expr}, INTERVAL 1 DAY) "
+        f"ELSE {raw_date_expr} "
+        f"END"
+    )
+
+
+def _pnl_base_params(query_start: datetime, query_end: datetime) -> list[datetime]:
+    return [query_start, query_end, query_start, query_end, query_start, query_end]
+
+
+def _pnl_base_cte() -> str:
+    trade_at = "COALESCE(executed_at, updated_at, created_at)"
+    market_time = f"CONVERT_TZ({trade_at}, '+00:00', 'America/New_York')"
+    raw_trade_date = f"DATE({market_time})"
+    trade_date = _pnl_trade_date_sql(raw_trade_date)
+    base_symbol = _pnl_base_symbol_sql()
+    amount = (
+        "ABS(COALESCE(filled_quantity, quantity, 0)) * "
+        "ABS(COALESCE(NULLIF(avg_fill_price, 0), NULLIF(fill_price, 0), NULLIF(price, 0), "
+        "NULLIF(limit_price, 0), NULLIF(stop_price, 0), 0))"
+    )
+    return (
+        "WITH pnl_base AS ("
+        "SELECT "
+        "id, symbol, "
+        f"{base_symbol} AS base_symbol, "
+        "COALESCE(NULLIF(sec_type, ''), NULLIF(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.secType')), ''), NULL) AS instrument, "
+        "CASE WHEN COALESCE(position_side, '') <> '' THEN position_side "
+        "WHEN LOWER(COALESCE(side, action, '')) = 'sell' THEN 'Short' ELSE 'Long' END AS side, "
+        "COALESCE(NULLIF(strategy_name, ''), NULLIF(strategy, '')) AS strategy_label, "
+        f"{trade_at} AS trade_at, "
+        f"{market_time} AS market_time, "
+        f"{trade_date} AS trade_date, "
+        "position_opened_at AS open_at, "
+        "COALESCE(realized_pnl, pnl, 0) AS pnl_value, "
+        f"{amount} AS trade_amount "
+        "FROM orders "
+        "WHERE is_deleted = 0 "
+        "AND (parent_order_id IS NULL OR parent_order_id = '') "
+        "AND ("
+        "(executed_at IS NOT NULL AND executed_at >= ? AND executed_at <= ?) "
+        "OR (executed_at IS NULL AND updated_at IS NOT NULL AND updated_at >= ? AND updated_at <= ?) "
+        "OR (executed_at IS NULL AND updated_at IS NULL AND created_at >= ? AND created_at <= ?)"
+        ") "
+        "AND (realized_pnl IS NOT NULL OR pnl IS NOT NULL)"
+        ")"
+    )
+
+
+def _pnl_filtered_sql(
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+) -> tuple[str, list[Any]]:
+    conditions: list[str] = ["trade_date IS NOT NULL"]
+    params: list[Any] = []
+    if start is not None:
+        conditions.append("trade_date >= ?")
+        params.append(start.isoformat())
+    if end is not None:
+        conditions.append("trade_date <= ?")
+        params.append(end.isoformat())
+    normalized_symbol = (symbol_filter or "").strip().upper()
+    if normalized_symbol:
+        if normalized_symbol.endswith("*"):
+            conditions.append("base_symbol LIKE ?")
+            params.append(f"{normalized_symbol[:-1]}%")
+        else:
+            conditions.append("base_symbol = ?")
+            params.append(normalized_symbol)
+    if strategy_filter and strategy_filter != "all":
+        conditions.append("strategy_label = ?")
+        params.append(strategy_filter)
+    return " AND ".join(conditions), params
+
+
+def _pnl_query_bounds(start: date | None, end: date | None, month_anchor: date) -> tuple[date, date]:
+    effective_start = start
+    effective_end = end
+    if effective_start is None and effective_end is None:
+        effective_start, effective_end = _month_bounds(month_anchor)
+    if effective_start is None:
+        effective_start = effective_end or month_anchor
+    if effective_end is None:
+        effective_end = effective_start
+    return effective_start, effective_end
+
+
+async def _fetch_pnl_calendar_calendar(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    base_params = _pnl_base_params(query_start, query_end)
+    day_rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        SELECT
+            DATE_FORMAT(trade_date, '%Y-%m-%d') AS date,
+            SUM(pnl_value) AS netPnl,
+            COUNT(*) AS tradeCount,
+            COUNT(DISTINCT base_symbol) AS symbolCount,
+            SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS winRate,
+            SUM(pnl_value) / NULLIF(SUM(trade_amount), 0) AS roi
+        FROM pnl_base
+        WHERE {where_sql}
+        GROUP BY trade_date
+        ORDER BY trade_date ASC
+        """,
+        [*base_params, *filter_params],
+    )
+    group_rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        SELECT
+            CONCAT(DATE_FORMAT(trade_date, '%Y-%m-%d'), '__', symbol) AS `key`,
+            DATE_FORMAT(trade_date, '%Y-%m-%d') AS date,
+            symbol,
+            MAX(instrument) AS instrument,
+            MAX(side) AS side,
+            COUNT(*) AS tradeTimes,
+            SUM(pnl_value) AS netPnl,
+            SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) AS winCount,
+            SUM(ABS(pnl_value)) AS absPnl,
+            SUM(pnl_value) / NULLIF(SUM(trade_amount), 0) AS roi,
+            MIN(open_at) AS openDateTime
+        FROM pnl_base
+        WHERE {where_sql}
+        GROUP BY trade_date, symbol
+        ORDER BY trade_date ASC, netPnl DESC
+        """,
+        [*base_params, *filter_params],
+    )
+    option_rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + """
+        SELECT DISTINCT strategy_label AS strategyLabel, NULL AS baseSymbol
+        FROM pnl_base
+        WHERE trade_date IS NOT NULL AND strategy_label IS NOT NULL AND strategy_label <> ''
+        UNION ALL
+        SELECT NULL AS strategyLabel, base_symbol AS baseSymbol
+        FROM pnl_base
+        WHERE trade_date IS NOT NULL AND base_symbol IS NOT NULL AND base_symbol <> ''
+        GROUP BY base_symbol
+        """,
+        base_params,
+    )
+    month_start, month_end = _month_bounds(month_anchor)
+    month_where = f"({where_sql}) AND trade_date >= ? AND trade_date <= ?"
+    month_rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        SELECT
+            COALESCE(SUM(pnl_value), 0) AS netPnl,
+            COUNT(*) AS tradeCount,
+            COUNT(DISTINCT base_symbol) AS symbolCount,
+            SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) AS winCount,
+            SUM(trade_amount) AS tradeAmount
+        FROM pnl_base
+        WHERE {month_where}
+        """,
+        [*base_params, *filter_params, month_start.isoformat(), month_end.isoformat()],
+    )
+
+    groups_by_day: dict[str, list[dict[str, Any]]] = {}
+    for row in group_rows:
+        date_key = str(row.get("date") or "")
+        if not date_key:
+            continue
+        group = {
+            "key": str(row.get("key") or ""),
+            "date": date_key,
+            "symbol": str(row.get("symbol") or ""),
+            "instrument": row.get("instrument"),
+            "side": "Short" if str(row.get("side") or "") == "Short" else "Long",
+            "tradeTimes": _pnl_int(row.get("tradeTimes")),
+            "netPnl": _pnl_number(row.get("netPnl")),
+            "netRoi": _pnl_nullable_number(row.get("roi")),
+            "winCount": _pnl_int(row.get("winCount")),
+            "absPnl": _pnl_number(row.get("absPnl")),
+            "roi": _pnl_nullable_number(row.get("roi")),
+            "openDateTime": _to_iso_string(_normalize_utc_datetime(row.get("openDateTime"))),
+            "trades": [],
+        }
+        groups_by_day.setdefault(date_key, []).append(group)
+
+    days: list[dict[str, Any]] = []
+    for row in day_rows:
+        date_key = str(row.get("date") or "")
+        if not date_key:
+            continue
+        days.append(
+            {
+                "date": date_key,
+                "netPnl": _pnl_number(row.get("netPnl")),
+                "tradeCount": _pnl_int(row.get("tradeCount")),
+                "symbolCount": _pnl_int(row.get("symbolCount")),
+                "winRate": _pnl_nullable_number(row.get("winRate")),
+                "roi": _pnl_nullable_number(row.get("roi")),
+                "trades": [],
+                "groups": groups_by_day.get(date_key, []),
+            }
+        )
+
+    month_row = month_rows[0] if month_rows else {}
+    month_trade_count = _pnl_int(month_row.get("tradeCount"))
+    month_net_pnl = _pnl_number(month_row.get("netPnl"))
+    month_symbol_count = _pnl_int(month_row.get("symbolCount"))
+    month_win_count = _pnl_int(month_row.get("winCount"))
+    month_amount = _pnl_number(month_row.get("tradeAmount"))
+    strategy_options = sorted({str(row.get("strategyLabel")) for row in option_rows if row.get("strategyLabel")})
+    base_symbol_options = sorted({str(row.get("baseSymbol")) for row in option_rows if row.get("baseSymbol")})
+    return {
+        "month_anchor": month_anchor.isoformat(),
+        "strategy_options": strategy_options,
+        "base_symbol_options": base_symbol_options,
+        "trade_dates": [str(day["date"]) for day in days],
+        "days": days,
+        "month_summary": {
+            "netPnl": month_net_pnl,
+            "tradeCount": month_trade_count,
+            "symbolCount": month_symbol_count,
+            "winRate": (month_win_count / month_trade_count) if month_trade_count else None,
+            "roi": (month_net_pnl / month_amount) if month_amount else None,
+        },
+    }
+
+
+async def _fetch_pnl_calendar_performance(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    summary_sql = (
+        _pnl_base_cte()
+        + f"""
+        SELECT
+            COALESCE(SUM(pnl_value), 0) AS netPnl,
+            COUNT(*) AS totalTrades,
+            SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) AS winCount,
+            SUM(CASE WHEN pnl_value < 0 THEN 1 ELSE 0 END) AS lossCount,
+            SUM(CASE WHEN pnl_value = 0 THEN 1 ELSE 0 END) AS flatCount,
+            SUM(CASE WHEN pnl_value > 0 THEN pnl_value ELSE 0 END) AS totalWin,
+            SUM(CASE WHEN pnl_value < 0 THEN pnl_value ELSE 0 END) AS totalLoss,
+            AVG(CASE WHEN open_at IS NOT NULL AND trade_at >= open_at THEN TIMESTAMPDIFF(MINUTE, open_at, trade_at) END) AS avgDurationMinutes
+        FROM pnl_base
+        WHERE {where_sql}
+        """
+    )
+    daily_sql = (
+        _pnl_base_cte()
+        + f"""
+        , daily AS (
+            SELECT trade_date, SUM(pnl_value) AS day_net
+            FROM pnl_base
+            WHERE {where_sql}
+            GROUP BY trade_date
+        ),
+        cumulative AS (
+            SELECT
+                trade_date,
+                day_net,
+                SUM(day_net) OVER (ORDER BY trade_date) AS cumulative
+            FROM daily
+        ),
+        drawdown AS (
+            SELECT
+                trade_date,
+                day_net,
+                cumulative - GREATEST(0, MAX(cumulative) OVER (ORDER BY trade_date ROWS UNBOUNDED PRECEDING)) AS drawdown
+            FROM cumulative
+        )
+        SELECT
+            COUNT(*) AS dayCount,
+            SUM(CASE WHEN day_net > 0 THEN 1 ELSE 0 END) AS dayWinCount,
+            SUM(CASE WHEN day_net < 0 THEN 1 ELSE 0 END) AS dayLossCount,
+            SUM(CASE WHEN day_net = 0 THEN 1 ELSE 0 END) AS dayFlatCount,
+            MIN(drawdown) AS maxDrawdown
+        FROM drawdown
+        """
+    )
+    summary_rows, daily_rows = await asyncio.gather(
+        repository.fetch_all(summary_sql, [*_pnl_base_params(query_start, query_end), *filter_params]),
+        repository.fetch_all(daily_sql, [*_pnl_base_params(query_start, query_end), *filter_params]),
+    )
+    row = summary_rows[0] if summary_rows else {}
+    daily_row = daily_rows[0] if daily_rows else {}
+    total_trades = _pnl_int(row.get("totalTrades"))
+    win_count = _pnl_int(row.get("winCount"))
+    loss_count = _pnl_int(row.get("lossCount"))
+    total_win = _pnl_number(row.get("totalWin"))
+    total_loss = _pnl_number(row.get("totalLoss"))
+    net_pnl = _pnl_number(row.get("netPnl"))
+    day_count = _pnl_int(daily_row.get("dayCount"))
+    avg_win = (total_win / win_count) if win_count else None
+    avg_loss = (abs(total_loss) / loss_count) if loss_count else None
+    return {
+        "netPnl": net_pnl,
+        "totalTrades": total_trades,
+        "winRate": (win_count / total_trades) if total_trades else None,
+        "avgTradePnl": (net_pnl / total_trades) if total_trades else None,
+        "profitFactor": (total_win / abs(total_loss)) if total_loss else None,
+        "avgWinLossRatio": (avg_win / avg_loss) if avg_win is not None and avg_loss else None,
+        "maxDrawdown": _pnl_nullable_number(daily_row.get("maxDrawdown")),
+        "avgDurationMinutes": _pnl_nullable_number(row.get("avgDurationMinutes")),
+        "avgDailyPnl": (net_pnl / day_count) if day_count else None,
+        "profitDayRate": (_pnl_int(daily_row.get("dayWinCount")) / day_count) if day_count else None,
+        "winCount": win_count,
+        "lossCount": loss_count,
+        "flatCount": _pnl_int(row.get("flatCount")),
+        "dayWinCount": _pnl_int(daily_row.get("dayWinCount")),
+        "dayLossCount": _pnl_int(daily_row.get("dayLossCount")),
+        "dayFlatCount": _pnl_int(daily_row.get("dayFlatCount")),
+    }
+
+
+async def _fetch_pnl_calendar_daily_chart(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        , daily AS (
+            SELECT trade_date, SUM(pnl_value) AS day_net
+            FROM pnl_base
+            WHERE {where_sql}
+            GROUP BY trade_date
+        ),
+        cumulative AS (
+            SELECT
+                trade_date,
+                day_net,
+                SUM(day_net) OVER (ORDER BY trade_date) AS cumulative_pnl
+            FROM daily
+        )
+        SELECT
+            DATE_FORMAT(trade_date, '%m-%d') AS label,
+            day_net,
+            cumulative_pnl,
+            cumulative_pnl - GREATEST(0, MAX(cumulative_pnl) OVER (ORDER BY trade_date ROWS UNBOUNDED PRECEDING)) AS drawdown
+        FROM cumulative
+        ORDER BY trade_date ASC
+        """,
+        [*_pnl_base_params(query_start, query_end), *filter_params],
+    )
+    labels = [str(row.get("label") or "") for row in rows]
+    return {
+        "dailyNet": {"labels": labels, "data": [_pnl_number(row.get("day_net")) for row in rows]},
+        "dailyCumulative": {"labels": labels, "data": [_pnl_number(row.get("cumulative_pnl")) for row in rows]},
+        "drawdown": {"labels": labels, "data": [_pnl_number(row.get("drawdown")) for row in rows]},
+    }
+
+
+async def _fetch_pnl_calendar_duration_chart(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        , bucketed AS (
+            SELECT
+                CASE
+                    WHEN open_at IS NULL OR trade_at < open_at THEN NULL
+                    WHEN TIMESTAMPDIFF(MINUTE, open_at, trade_at) < 15 THEN '0-15m'
+                    WHEN TIMESTAMPDIFF(MINUTE, open_at, trade_at) < 30 THEN '15-30m'
+                    WHEN TIMESTAMPDIFF(MINUTE, open_at, trade_at) < 60 THEN '30-60m'
+                    WHEN TIMESTAMPDIFF(MINUTE, open_at, trade_at) < 120 THEN '1-2h'
+                    WHEN TIMESTAMPDIFF(MINUTE, open_at, trade_at) < 240 THEN '2-4h'
+                    ELSE '4h+'
+                END AS bucket,
+                pnl_value
+            FROM pnl_base
+            WHERE {where_sql}
+        )
+        SELECT bucket, SUM(pnl_value) AS net, COUNT(*) AS trades,
+               SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS winRate
+        FROM bucketed
+        WHERE bucket IS NOT NULL
+        GROUP BY bucket
+        """,
+        [*_pnl_base_params(query_start, query_end), *filter_params],
+    )
+    row_map = {str(row.get("bucket") or ""): row for row in rows}
+    labels = ["0-15m", "15-30m", "30-60m", "1-2h", "2-4h", "4h+"]
+    return {
+        "labels": labels,
+        "net": [_pnl_number(row_map.get(label, {}).get("net")) for label in labels],
+        "winRate": [_pnl_number(row_map.get(label, {}).get("winRate")) for label in labels],
+    }
+
+
+async def _fetch_pnl_calendar_time_chart(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        SELECT HOUR(market_time) AS hour, SUM(pnl_value) AS net, COUNT(*) AS trades,
+               SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS winRate
+        FROM pnl_base
+        WHERE {where_sql}
+        GROUP BY HOUR(market_time)
+        ORDER BY hour ASC
+        """,
+        [*_pnl_base_params(query_start, query_end), *filter_params],
+    )
+    row_map = {_pnl_int(row.get("hour")): row for row in rows}
+    labels = [f"{hour:02d}:00" for hour in range(24)]
+    return {
+        "labels": labels,
+        "net": [_pnl_number(row_map.get(hour, {}).get("net")) for hour in range(24)],
+        "winRate": [_pnl_number(row_map.get(hour, {}).get("winRate")) for hour in range(24)],
+    }
+
+
+async def _fetch_pnl_calendar_symbols_chart(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    chart_rows, top_profit_rows, top_loss_rows = await asyncio.gather(
+        repository.fetch_all(
+            _pnl_base_cte()
+            + f"""
+            , symbol_stats AS (
+                SELECT
+                    base_symbol AS symbol,
+                    SUM(pnl_value) AS net,
+                    SUM(CASE WHEN pnl_value > 0 THEN pnl_value ELSE 0 END) AS profit,
+                    SUM(CASE WHEN pnl_value < 0 THEN pnl_value ELSE 0 END) AS loss,
+                    COUNT(*) AS trades
+                FROM pnl_base
+                WHERE {where_sql}
+                GROUP BY base_symbol
+            ),
+            ranked AS (
+                SELECT symbol, net, profit, loss, trades, ROW_NUMBER() OVER (ORDER BY net DESC) AS rank_order
+                FROM symbol_stats
+                WHERE net > 0
+                UNION ALL
+                SELECT symbol, net, profit, loss, trades, 1000 + ROW_NUMBER() OVER (ORDER BY net ASC) AS rank_order
+                FROM symbol_stats
+                WHERE net < 0
+            )
+            SELECT symbol, net, profit, loss, trades
+            FROM ranked
+            WHERE rank_order <= 5 OR rank_order BETWEEN 1001 AND 1005
+            ORDER BY rank_order ASC
+            """,
+            [*_pnl_base_params(query_start, query_end), *filter_params],
+        ),
+        repository.fetch_all(
+            _pnl_base_cte()
+            + f"""
+            SELECT
+                base_symbol AS symbol,
+                SUM(pnl_value) AS net,
+                SUM(CASE WHEN pnl_value > 0 THEN pnl_value ELSE 0 END) AS profit,
+                SUM(CASE WHEN pnl_value < 0 THEN pnl_value ELSE 0 END) AS loss,
+                COUNT(*) AS trades
+            FROM pnl_base
+            WHERE {where_sql}
+            GROUP BY base_symbol
+            HAVING profit > 0
+            ORDER BY profit DESC
+            LIMIT 5
+            """,
+            [*_pnl_base_params(query_start, query_end), *filter_params],
+        ),
+        repository.fetch_all(
+            _pnl_base_cte()
+            + f"""
+            SELECT
+                base_symbol AS symbol,
+                SUM(pnl_value) AS net,
+                SUM(CASE WHEN pnl_value > 0 THEN pnl_value ELSE 0 END) AS profit,
+                SUM(CASE WHEN pnl_value < 0 THEN pnl_value ELSE 0 END) AS loss,
+                COUNT(*) AS trades
+            FROM pnl_base
+            WHERE {where_sql}
+            GROUP BY base_symbol
+            HAVING loss < 0
+            ORDER BY loss ASC
+            LIMIT 5
+            """,
+            [*_pnl_base_params(query_start, query_end), *filter_params],
+        ),
+    )
+
+    def symbol_stat(row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "symbol": str(row.get("symbol") or ""),
+            "net": _pnl_number(row.get("net")),
+            "profit": _pnl_number(row.get("profit")),
+            "loss": _pnl_number(row.get("loss")),
+            "trades": _pnl_int(row.get("trades")),
+        }
+
+    performance_rows = [symbol_stat(row) for row in chart_rows if row.get("symbol")]
+    return {
+        "symbolPerformance": {
+            "labels": [row["symbol"] for row in performance_rows],
+            "data": [row["net"] for row in performance_rows],
+        },
+        "topProfitableSymbols": [symbol_stat(row) for row in top_profit_rows if row.get("symbol")],
+        "mostLossSymbols": [symbol_stat(row) for row in top_loss_rows if row.get("symbol")],
+    }
+
+
+async def _fetch_pnl_calendar_weekly_chart(
+    repository: OrderRepository,
+    *,
+    start: date | None,
+    end: date | None,
+    symbol_filter: str | None,
+    strategy_filter: str | None,
+    month_anchor: date,
+) -> dict[str, Any]:
+    effective_start, effective_end = _pnl_query_bounds(start, end, month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol_filter,
+        strategy_filter=strategy_filter,
+    )
+    rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        SELECT
+            DATE_SUB(trade_date, INTERVAL WEEKDAY(trade_date) DAY) AS weekStart,
+            SUM(pnl_value) AS net,
+            COUNT(*) AS tradeCount,
+            SUM(CASE WHEN pnl_value > 0 THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS winRate,
+            SUM(CASE WHEN pnl_value > 0 THEN pnl_value ELSE 0 END) AS profitAmount,
+            SUM(CASE WHEN pnl_value < 0 THEN ABS(pnl_value) ELSE 0 END) AS lossAmount,
+            AVG(CASE WHEN pnl_value > 0 THEN pnl_value END)
+                / NULLIF(ABS(AVG(CASE WHEN pnl_value < 0 THEN pnl_value END)), 0) AS avgWinLossRatio
+        FROM pnl_base
+        WHERE {where_sql}
+        GROUP BY weekStart
+        ORDER BY weekStart ASC
+        """,
+        [*_pnl_base_params(query_start, query_end), *filter_params],
+    )
+    return {
+        "labels": [str(row.get("weekStart") or "")[5:10] for row in rows],
+        "net": [_pnl_number(row.get("net")) for row in rows],
+        "tradeCount": [_pnl_int(row.get("tradeCount")) for row in rows],
+        "winRate": [_pnl_number(row.get("winRate")) for row in rows],
+        "profitAmount": [_pnl_number(row.get("profitAmount")) for row in rows],
+        "lossAmount": [_pnl_number(row.get("lossAmount")) for row in rows],
+        "avgWinLossRatio": [_pnl_nullable_number(row.get("avgWinLossRatio")) for row in rows],
+    }
 
 
 def _build_pnl_calendar_overview(
@@ -1085,7 +1725,155 @@ async def list_orders(
     }
 
 
-@router.get("/orders/pnl-calendar/overview", summary="Retrieve aggregated PnL calendar overview")
+@router.get("/orders/{order_id:int}", summary="Retrieve a single order")
+async def get_order(order_id: int, request: Request) -> dict[str, Any]:
+    repository = _get_repository(request)
+    record = await repository.get_by_id(order_id)
+    if record is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"order {order_id} not found")
+    return {"order": _record_payload(record)}
+
+
+def _resolve_pnl_month_anchor(month_anchor: date | None) -> date:
+    today_market = datetime.now(_MARKET_TZ).date()
+    resolved_month_anchor = month_anchor or date(today_market.year, today_market.month, 1)
+    return date(resolved_month_anchor.year, resolved_month_anchor.month, 1)
+
+
+@router.get("/orders/pnl-calendar/calendar", summary="Retrieve PnL calendar day aggregates")
+async def get_pnl_calendar_calendar(
+    request: Request,
+    start: date | None = Query(None, description="Filter by business trade start date"),
+    end: date | None = Query(None, description="Filter by business trade end date"),
+    symbol: str | None = Query(None, description="Filter by base symbol or prefix"),
+    strategy: str | None = Query(None, description="Filter by strategy label"),
+    month_anchor: date | None = Query(None, description="Anchor month used by the calendar header"),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_calendar(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/performance", summary="Retrieve PnL performance statistics")
+async def get_pnl_calendar_performance(
+    request: Request,
+    start: date | None = Query(None, description="Filter by business trade start date"),
+    end: date | None = Query(None, description="Filter by business trade end date"),
+    symbol: str | None = Query(None, description="Filter by base symbol or prefix"),
+    strategy: str | None = Query(None, description="Filter by strategy label"),
+    month_anchor: date | None = Query(None, description="Anchor month used by the calendar header"),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_performance(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/charts/daily", summary="Retrieve PnL daily chart series")
+async def get_pnl_calendar_daily_chart(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_daily_chart(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/charts/duration", summary="Retrieve PnL duration chart series")
+async def get_pnl_calendar_duration_chart(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_duration_chart(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/charts/time", summary="Retrieve PnL time-of-day chart series")
+async def get_pnl_calendar_time_chart(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_time_chart(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/charts/symbols", summary="Retrieve PnL symbol chart series")
+async def get_pnl_calendar_symbols_chart(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_symbols_chart(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/charts/weekly", summary="Retrieve PnL weekly chart series")
+async def get_pnl_calendar_weekly_chart(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_weekly_chart(
+        _get_repository(request),
+        start=start,
+        end=end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/overview", summary="Retrieve lightweight PnL calendar overview")
 async def get_pnl_calendar_overview(
     request: Request,
     start: date | None = Query(None, description="Filter by business trade start date"),
@@ -1095,32 +1883,49 @@ async def get_pnl_calendar_overview(
     month_anchor: date | None = Query(None, description="Anchor month used by the calendar header"),
 ) -> dict[str, Any]:
     repository = _get_repository(request)
-    today_market = datetime.now(_MARKET_TZ).date()
-    resolved_month_anchor = month_anchor or date(today_market.year, today_market.month, 1)
-    resolved_month_anchor = date(resolved_month_anchor.year, resolved_month_anchor.month, 1)
-    effective_start = start
-    effective_end = end
-    if effective_start is None and effective_end is None:
-        effective_start, effective_end = _month_bounds(resolved_month_anchor)
-
-    query_start = _to_day_start_utc(effective_start - timedelta(days=2)) if effective_start is not None else None
-    query_end = _to_day_start_utc(effective_end + timedelta(days=3)) if effective_end is not None else None
-    records = await repository.list_for_pnl_calendar(
-        OrderQuery(
-            created_from=query_start,
-            created_to=query_end,
-            include_deleted=False,
-            include_child_orders=False,
-        )
+    resolved_month_anchor = _resolve_pnl_month_anchor(month_anchor)
+    calendar, performance = await asyncio.gather(
+        _fetch_pnl_calendar_calendar(
+            repository,
+            start=start,
+            end=end,
+            symbol_filter=symbol,
+            strategy_filter=strategy,
+            month_anchor=resolved_month_anchor,
+        ),
+        _fetch_pnl_calendar_performance(
+            repository,
+            start=start,
+            end=end,
+            symbol_filter=symbol,
+            strategy_filter=strategy,
+            month_anchor=resolved_month_anchor,
+        ),
     )
-    return _build_pnl_calendar_overview(
-        records,
-        start=effective_start,
-        end=effective_end,
-        symbol_filter=symbol,
-        strategy_filter=strategy,
-        month_anchor=resolved_month_anchor,
-    )
+    return {
+        **calendar,
+        "trades": [],
+        "stats": performance,
+        "charts": {
+            "dailyNet": {"labels": [], "data": []},
+            "dailyCumulative": {"labels": [], "data": []},
+            "drawdown": {"labels": [], "data": []},
+            "durationPerformance": {"labels": [], "net": [], "winRate": []},
+            "timePerformance": {"labels": [], "net": [], "winRate": []},
+            "symbolPerformance": {"labels": [], "data": []},
+            "topProfitableSymbols": [],
+            "mostLossSymbols": [],
+            "weeklyStats": {
+                "labels": [],
+                "net": [],
+                "tradeCount": [],
+                "winRate": [],
+                "profitAmount": [],
+                "lossAmount": [],
+                "avgWinLossRatio": [],
+            },
+        },
+    }
 
 
 @router.post(

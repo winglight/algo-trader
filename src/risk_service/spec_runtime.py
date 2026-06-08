@@ -129,6 +129,42 @@ class SpecEEStateStore:
     def __init__(self) -> None:
         self._states: dict[tuple[str, str, str, str], EEContext] = {}
 
+    @staticmethod
+    def _position_side(quantity: float, side: str | None) -> str:
+        position_side = side or ("long" if quantity >= 0 else "short")
+        return "long" if str(position_side).lower() != "short" else "short"
+
+    @staticmethod
+    def _same_position(
+        existing: EEContext,
+        *,
+        quantity: float,
+        avg_cost: float,
+        side: str,
+    ) -> bool:
+        return (
+            existing.position.side == side
+            and abs(existing.position.quantity - abs(float(quantity))) <= 1e-9
+            and abs(existing.position.entry_price - float(avg_cost)) <= 1e-9
+        )
+
+    @staticmethod
+    def _build_context(
+        *,
+        symbol: str,
+        quantity: float,
+        avg_cost: float,
+        side: str,
+    ) -> EEContext:
+        return EEContext(
+            position=EEPosition(
+                symbol=symbol,
+                side=side,
+                quantity=abs(float(quantity)),
+                entryPrice=float(avg_cost),
+            )
+        )
+
     def get_or_create(
         self,
         *,
@@ -139,17 +175,20 @@ class SpecEEStateStore:
         side: str | None,
     ) -> EEContext:
         key = (record.workflow_id, record.strategy_id, record.spec_hash, symbol.upper())
+        position_side = self._position_side(quantity, side)
         existing = self._states.get(key)
-        if existing is not None:
+        if existing is not None and self._same_position(
+            existing,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=position_side,
+        ):
             return existing
-        position_side = side or ("long" if quantity >= 0 else "short")
-        context = EEContext(
-            position=EEPosition(
-                symbol=symbol,
-                side="long" if str(position_side).lower() != "short" else "short",
-                quantity=abs(float(quantity)),
-                entryPrice=float(avg_cost),
-            )
+        context = self._build_context(
+            symbol=symbol,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=position_side,
         )
         self._states[key] = context
         return context

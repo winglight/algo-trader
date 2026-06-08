@@ -430,6 +430,19 @@ def create_app(
                 )
                 app.state.strategy_spec_runtime_evaluation_scheduler.start()
         if repository is not None:
+            async def _warm_package_list_cache() -> None:
+                try:
+                    await app.state.strategy_spec_service.list_packages()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Failed to warm Strategy Spec package list cache")
+
+            app.state.strategy_spec_package_cache_warm_task = asyncio.create_task(
+                _warm_package_list_cache(),
+                name="strategy-spec-package-cache-warm",
+            )
+
             async def _resume_running_deployments() -> None:
                 try:
                     await app.state.strategy_spec_service.resume_running_deployments()
@@ -474,6 +487,14 @@ def create_app(
 
         yield
 
+        warm_task = getattr(app.state, "strategy_spec_package_cache_warm_task", None)
+        if isinstance(warm_task, asyncio.Task):
+            if not warm_task.done():
+                warm_task.cancel()
+            try:
+                await warm_task
+            except asyncio.CancelledError:
+                pass
         resume_task = getattr(app.state, "resume_running_deployments_task", None)
         if isinstance(resume_task, asyncio.Task):
             if not resume_task.done():

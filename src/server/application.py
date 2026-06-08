@@ -1022,6 +1022,8 @@ def create_app(
         redis_forward_status: RedisForwarderStatus | None = None
         strategy_push_task: asyncio.Task | None = None
         strategy_push_stop: asyncio.Event | None = None
+        strategy_list_warm_task: asyncio.Task | None = None
+        strategy_spec_proxy_warm_task: asyncio.Task | None = None
         orders_snapshot_broadcaster = None
         predictive_listeners: list[Any] = []
         predictive_listener_tasks: list[asyncio.Task] = []
@@ -1270,6 +1272,38 @@ def create_app(
         app.state.service_discovery_snapshot = discovery_snapshot
         _ensure_runtime_dependencies()
 
+        async def _warm_strategy_spec_proxy_cache() -> None:
+            try:
+                await asyncio.sleep(2.0)
+                from src.server.routes.strategy_spec import warm_strategy_spec_package_proxy_cache
+
+                await warm_strategy_spec_package_proxy_cache(app)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.debug("Failed to warm Strategy Spec proxy cache", exc_info=True)
+
+        strategy_spec_proxy_warm_task = asyncio.create_task(
+            _warm_strategy_spec_proxy_cache(),
+            name="strategy-spec-proxy-cache-warm",
+        )
+
+        async def _warm_strategy_list_cache() -> None:
+            try:
+                await asyncio.sleep(2.0)
+                from src.server.routes.strategy import warm_strategy_list_cache
+
+                await warm_strategy_list_cache(app)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                LOGGER.debug("Failed to warm strategy list cache", exc_info=True)
+
+        strategy_list_warm_task = asyncio.create_task(
+            _warm_strategy_list_cache(),
+            name="strategy-list-cache-warm",
+        )
+
         if resources.redis_manager is not None:
             predictive_repo = resources.predictive_model_repository
             if predictive_repo is None:
@@ -1381,6 +1415,14 @@ def create_app(
                 queue_metrics_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await queue_metrics_task
+            if strategy_spec_proxy_warm_task is not None:
+                strategy_spec_proxy_warm_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await strategy_spec_proxy_warm_task
+            if strategy_list_warm_task is not None:
+                strategy_list_warm_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await strategy_list_warm_task
             if database_engine is not None:
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
@@ -1727,6 +1769,11 @@ def create_app(
 
     async def _service_status_cache_worker() -> None:
         try:
+            try:
+                await asyncio.wait_for(service_status_cache_stop.wait(), timeout=5.0)
+                return
+            except asyncio.TimeoutError:
+                pass
             while not service_status_cache_stop.is_set():
                 await _refresh_service_status_cache()
                 try:
@@ -1742,7 +1789,6 @@ def create_app(
     @app.on_event("startup")
     async def _start_service_status_cache() -> None:
         nonlocal service_status_cache_task
-        await _refresh_service_status_cache()
         service_status_cache_task = asyncio.create_task(_service_status_cache_worker())
 
     @app.on_event("shutdown")

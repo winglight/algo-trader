@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from src.risk_service.spec_runtime import build_spec_runtime_record, evaluate_exit_v2
+from src.risk_service.spec_runtime import SpecEEStateStore, build_spec_runtime_record, evaluate_exit_v2
 
 
 def _record(exit_engine_spec: dict):
@@ -73,3 +73,62 @@ def test_exit_v2_rejects_missing_strategy_ee_without_explicit_legacy_fallback() 
     assert response["permitted"] is False
     assert response["reason"] == "strategy exit engine spec is missing or disabled"
 
+
+def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.trail",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"value": 1.0},
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {"activateAtRR": 0.0, "atrMultiplier": 1.0},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+
+    first = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=29179.36,
+        market_price=29179.36,
+        atr=39.0,
+        side="long",
+        state_store=state_store,
+    )
+    second = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=29085.5,
+        market_price=29085.75,
+        atr=39.0,
+        side="long",
+        state_store=state_store,
+    )
+
+    assert first["action"]["type"] in {"PLACE_STOP", "MOVE_STOP"}
+    assert second["action"]["type"] != "EXIT_POSITION"
+    assert second["explanation"]["entryPrice"] == 29085.5

@@ -905,12 +905,15 @@ class RiskServiceClient:
         *,
         symbol: str | None = None,
         limit: int | None = None,
+        include_details: bool = False,
     ) -> ExitSummaryResponse:
         params: dict[str, object] = {}
         if symbol:
             params["symbol"] = symbol
         if limit is not None:
             params["limit"] = limit
+        if include_details:
+            params["include_details"] = "true"
         payload = await self._request("GET", "/risk/exit/summary", params=params or None)
         return ExitSummaryResponse.model_validate(payload or {})
 
@@ -954,18 +957,6 @@ class RiskServiceClient:
 
     async def activate_exit_rule(self, rule_id: str) -> Mapping[str, Any]:
         payload = await self._request("POST", f"/risk/exit/rules/{rule_id}/activate")
-        if isinstance(payload, Mapping):
-            return dict(payload)
-        return {}
-
-    async def get_exit_migration_status(self) -> Mapping[str, Any]:
-        payload = await self._request("GET", "/risk/exit/migration")
-        if isinstance(payload, Mapping):
-            return dict(payload)
-        return {}
-
-    async def run_exit_migration(self) -> Mapping[str, Any]:
-        payload = await self._request("POST", "/risk/exit/migration")
         if isinstance(payload, Mapping):
             return dict(payload)
         return {}

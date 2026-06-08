@@ -229,6 +229,12 @@ class WebSocketHub:
             topics = [topic for topic, subscribers in self._subscriptions.items() if client_id in subscribers]
         return sorted(topics)
 
+    def has_subscribers(self, event_type: str) -> bool:
+        """Return whether at least one client is subscribed to an event topic."""
+
+        subscribers = self._subscriptions.get(event_type)
+        return bool(subscribers)
+
     async def broadcast(self, event_type: str, payload: Any, *, include_metadata: bool = False) -> None:
         """Broadcast an event payload to all subscribers of ``event_type``."""
 
@@ -244,7 +250,7 @@ class WebSocketHub:
             "payload": payload,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        LOGGER.info(
+        LOGGER.debug(
             "Broadcasting event %s to %d recipients", event_type, len(recipients)
         )
         LOGGER.debug("Broadcast payload for %s: %s", event_type, payload)
@@ -619,6 +625,9 @@ async def forward_redis_events(
                         raw_event_type,
                         channel_mappings,
                     )
+                    targets = _filter_unsubscribed_market_targets(hub, targets)
+                    if not targets:
+                        continue
 
                     payload = _decode_payload(data_raw)
                     if event_store is not None:
@@ -629,7 +638,7 @@ async def forward_redis_events(
                                 "Failed to persist job event for channel %s", raw_event_type
                             )
                     for target in targets:
-                        LOGGER.info(
+                        LOGGER.debug(
                             "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
                             raw_event_type,
                             _decode_channel(pattern_raw),
@@ -682,6 +691,9 @@ async def forward_redis_events(
                         raw_event_type,
                         channel_mappings,
                     )
+                    targets = _filter_unsubscribed_market_targets(hub, targets)
+                    if not targets:
+                        continue
 
                     payload = _decode_payload(data_raw)
                     if event_store is not None:
@@ -692,7 +704,7 @@ async def forward_redis_events(
                                 "Failed to persist job event for channel %s", raw_event_type
                             )
                     for target in targets:
-                        LOGGER.info(
+                        LOGGER.debug(
                             "Forwarding Redis event %s (pattern %s) to WebSocket topic %s",
                             raw_event_type,
                             _decode_channel(pattern_raw),
@@ -1122,6 +1134,20 @@ def _resolve_event_targets(
     if raw_event_type and raw_event_type != event_type:
         targets.append(raw_event_type)
     return tuple(targets)
+
+
+def _filter_unsubscribed_market_targets(
+    hub: WebSocketHub,
+    targets: Iterable[str],
+) -> tuple[str, ...]:
+    filtered: list[str] = []
+    for target in targets:
+        parsed = parse_market_topic(target)
+        if parsed is not None and parsed.base in MARKET_SYMBOL_TOPICS:
+            if not hub.has_subscribers(target):
+                continue
+        filtered.append(target)
+    return tuple(filtered)
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking
     if find_spec("redis_client") is not None:

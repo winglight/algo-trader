@@ -257,6 +257,18 @@ class OrderServiceClient:
         payload = await self._request("GET", "/orders", params=dict(params))
         return OrderListResponse.model_validate(payload)
 
+    async def get_order(self, order_id: int) -> OrderRecordPayload:
+        """Fetch a single order from the downstream service."""
+
+        payload = await self._request("GET", f"/orders/{order_id}")
+        record = payload.get("order") if isinstance(payload, dict) else None
+        if not isinstance(record, Mapping):
+            raise OrderServiceResponseError(
+                502,
+                "Orders service returned an unexpected payload",
+            )
+        return OrderRecordPayload.model_validate(record)
+
     async def get_pnl_calendar_overview(self, params: Mapping[str, Any] | None = None) -> Any:
         """Fetch aggregated PnL calendar data from the downstream service."""
 
@@ -265,7 +277,41 @@ class OrderServiceClient:
             "/orders/pnl-calendar/overview",
             params=dict(params or {}),
             ensure_ready=False,
-            refresh_base_url=False,
+            retry_attempts=0,
+        )
+
+    async def get_pnl_calendar_calendar(self, params: Mapping[str, Any] | None = None) -> Any:
+        """Fetch PnL calendar day aggregates from the downstream service."""
+
+        return await self._request(
+            "GET",
+            "/orders/pnl-calendar/calendar",
+            params=dict(params or {}),
+            ensure_ready=False,
+            retry_attempts=0,
+        )
+
+    async def get_pnl_calendar_performance(self, params: Mapping[str, Any] | None = None) -> Any:
+        """Fetch PnL performance statistics from the downstream service."""
+
+        return await self._request(
+            "GET",
+            "/orders/pnl-calendar/performance",
+            params=dict(params or {}),
+            ensure_ready=False,
+            retry_attempts=0,
+        )
+
+    async def get_pnl_calendar_chart(self, chart: str, params: Mapping[str, Any] | None = None) -> Any:
+        """Fetch one PnL chart series from the downstream service."""
+
+        normalized = chart.strip().strip("/")
+        return await self._request(
+            "GET",
+            f"/orders/pnl-calendar/charts/{normalized}",
+            params=dict(params or {}),
+            ensure_ready=False,
+            retry_attempts=0,
         )
 
     async def submit_order(self, order: Mapping[str, Any]) -> OrderRecordPayload:
@@ -522,6 +568,7 @@ class OrderServiceClient:
         timeout: float | None = None,
         ensure_ready: bool = True,
         refresh_base_url: bool = True,
+        retry_attempts: int | None = None,
     ) -> Any:
         if refresh_base_url:
             await self._maybe_refresh_base_url()
@@ -550,6 +597,8 @@ class OrderServiceClient:
             # Order submission/cancellation endpoints are not safe to replay
             # automatically after a transport error.
             effective_retries = 0
+        if retry_attempts is not None:
+            effective_retries = max(0, int(retry_attempts))
         try:
             response = await request_with_retry(
                 send_request=lambda: self._send_request(method, path, request_kwargs),

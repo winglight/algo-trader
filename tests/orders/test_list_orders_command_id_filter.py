@@ -33,7 +33,7 @@ def test_list_orders_accepts_command_id_filter(monkeypatch) -> None:
     assert response.status_code == 200
     assert repository.last_query is not None
     assert repository.last_query.command_id == "req-submit-1"
-    assert response.json()["items"][0]["command_id"] == "req-submit-1"
+    assert "command_id" not in response.json()["items"][0]
 
 
 def test_list_orders_omits_raw_payload(monkeypatch) -> None:
@@ -68,10 +68,10 @@ def test_list_orders_omits_raw_payload(monkeypatch) -> None:
     item = response.json()["items"][0]
     assert "raw_payload" not in item
     assert item["execution_kind"] == "exit"
-    assert item["intent_id"] == "intent-1"
+    assert "intent_id" not in item
 
 
-def test_list_orders_truncates_large_notes(monkeypatch) -> None:
+def test_list_orders_omits_large_notes(monkeypatch) -> None:
     app = FastAPI()
     app.include_router(orders_routes.router)
 
@@ -93,9 +93,7 @@ def test_list_orders_truncates_large_notes(monkeypatch) -> None:
     response = client.get("/orders")
 
     assert response.status_code == 200
-    notes = response.json()["items"][0]["notes"]
-    assert len(notes) <= 240
-    assert notes.endswith("...")
+    assert "notes" not in response.json()["items"][0]
 
 
 def test_list_orders_removes_embedded_exit_config_from_notes(monkeypatch) -> None:
@@ -120,6 +118,31 @@ def test_list_orders_removes_embedded_exit_config_from_notes(monkeypatch) -> Non
     response = client.get("/orders")
 
     assert response.status_code == 200
-    notes = response.json()["items"][0]["notes"]
-    assert "exit_config" not in notes
-    assert notes == "Exit Rule: Trail Atr | strategy_exit_take_profit"
+    assert "notes" not in response.json()["items"][0]
+
+
+def test_get_order_returns_detail_payload(monkeypatch) -> None:
+    app = FastAPI()
+    app.include_router(orders_routes.router)
+
+    class _RepositoryWithDetail(_CaptureRepository):
+        async def get_by_id(self, order_id: int):
+            return OrderRecord(
+                id=order_id,
+                symbol="MNQ",
+                notes="detail notes",
+                raw_payload={"metadata": {"large_blob": "x" * 10_000}},
+                decision_trace_id="trace-1",
+            )
+
+    repository = _RepositoryWithDetail()
+    monkeypatch.setattr(orders_routes, "_get_repository", lambda _request: repository)
+
+    client = TestClient(app)
+    response = client.get("/orders/15")
+
+    assert response.status_code == 200
+    item = response.json()["order"]
+    assert item["notes"] == "detail notes"
+    assert item["raw_payload"]["metadata"]["large_blob"].startswith("xxx")
+    assert item["decision_trace_id"] == "trace-1"

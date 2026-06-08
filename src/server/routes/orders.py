@@ -449,6 +449,30 @@ async def list_orders(
         raise _handle_response_error(exc) from exc
 
 
+@router.get(
+    "/{order_id:int}",
+    response_model=OrderResponse,
+    response_model_exclude_none=True,
+    summary="Get order detail",
+)
+async def get_order(
+    order_id: int,
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderResponse:
+    client = _get_orders_client(request)
+    try:
+        record = await client.get_order(order_id)
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    return OrderResponse(order=record)
+
+
 @router.get("/pnl-calendar/overview", summary="Retrieve aggregated PnL calendar overview")
 async def get_pnl_calendar_overview(
     request: Request,
@@ -478,6 +502,95 @@ async def get_pnl_calendar_overview(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=str(exc),
         ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+def _pnl_calendar_params(
+    *,
+    start: date | None,
+    end: date | None,
+    symbol: str | None,
+    strategy: str | None,
+    month_anchor: date | None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    if start is not None:
+        params["start"] = start.isoformat()
+    if end is not None:
+        params["end"] = end.isoformat()
+    if symbol:
+        params["symbol"] = symbol
+    if strategy:
+        params["strategy"] = strategy
+    if month_anchor is not None:
+        params["month_anchor"] = month_anchor.isoformat()
+    return params
+
+
+@router.get("/pnl-calendar/calendar", summary="Retrieve PnL calendar day aggregates")
+async def get_pnl_calendar_calendar(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_orders_client(request)
+    try:
+        return await client.get_pnl_calendar_calendar(
+            _pnl_calendar_params(start=start, end=end, symbol=symbol, strategy=strategy, month_anchor=month_anchor)
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/pnl-calendar/performance", summary="Retrieve PnL performance statistics")
+async def get_pnl_calendar_performance(
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_orders_client(request)
+    try:
+        return await client.get_pnl_calendar_performance(
+            _pnl_calendar_params(start=start, end=end, symbol=symbol, strategy=strategy, month_anchor=month_anchor)
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get("/pnl-calendar/charts/{chart}", summary="Retrieve a PnL chart series")
+async def get_pnl_calendar_chart(
+    chart: str,
+    request: Request,
+    start: date | None = Query(None),
+    end: date | None = Query(None),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    month_anchor: date | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    if chart not in {"daily", "duration", "time", "symbols", "weekly"}:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Unknown PnL chart '{chart}'")
+    client = _get_orders_client(request)
+    try:
+        return await client.get_pnl_calendar_chart(
+            chart,
+            _pnl_calendar_params(start=start, end=end, symbol=symbol, strategy=strategy, month_anchor=month_anchor),
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
