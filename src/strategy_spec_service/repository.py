@@ -19,6 +19,11 @@ _RUNTIME_EVENT_PRUNE_INTERVAL = 200
 class StrategySpecRepository(BaseRepository):
     """Persist imported strategy packages and versions."""
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._table_exists_cache: dict[str, bool] = {}
+        self._column_cache: dict[str, set[str]] = {}
+
     async def _build_spec_order_filters(
         self,
         *,
@@ -218,13 +223,21 @@ class StrategySpecRepository(BaseRepository):
         await self._ensure_indexes()
 
     async def _table_exists(self, table_name: str) -> bool:
+        if table_name in self._table_exists_cache:
+            return self._table_exists_cache[table_name]
         try:
             row = await self.fetch_one(f"SHOW TABLES LIKE '{table_name}'")
         except Exception:
+            self._table_exists_cache[table_name] = False
             return False
-        return row is not None
+        exists = row is not None
+        self._table_exists_cache[table_name] = exists
+        return exists
 
     async def _list_columns(self, table_name: str) -> set[str]:
+        cached = self._column_cache.get(table_name)
+        if cached is not None:
+            return set(cached)
         try:
             rows = await self.fetch_all(f"SHOW COLUMNS FROM {table_name}")
         except Exception:
@@ -234,6 +247,7 @@ class StrategySpecRepository(BaseRepository):
             field = row.get("Field") or row.get("field")
             if isinstance(field, str) and field:
                 columns.add(field)
+        self._column_cache[table_name] = set(columns)
         return columns
 
     async def _ensure_table_columns(
@@ -251,6 +265,8 @@ class StrategySpecRepository(BaseRepository):
                 await self.execute(
                     f"ALTER TABLE {table_name} ADD COLUMN {column_name} {definition}"
                 )
+                available.add(column_name)
+                self._column_cache[table_name] = set(available)
             except Exception:
                 continue
 
@@ -1373,6 +1389,121 @@ class StrategySpecRepository(BaseRepository):
             tuple(params),
         )
         return int((row or {}).get("total") or 0)
+
+    def _order_numeric_expr(self, available: set[str], column_name: str, *json_keys: str) -> str:
+        expressions: list[str] = []
+        if column_name in available:
+            expressions.append(column_name)
+        if "raw_payload" in available:
+            expressions.extend(
+                f"CAST(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.{json_key}')) AS DECIMAL(24,8))"
+                for json_key in json_keys
+            )
+        return f"COALESCE({', '.join(expressions)}, 0)" if expressions else "0"
+
+    def _order_text_expr(self, available: set[str], column_name: str, *json_keys: str) -> str:
+        expressions: list[str] = []
+        if column_name in available:
+            expressions.append(column_name)
+        if "raw_payload" in available:
+            expressions.extend(
+                f"JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.{json_key}'))"
+                for json_key in json_keys
+            )
+        return f"COALESCE({', '.join(expressions)}, '')" if expressions else "''"
+
+    async def summarize_orders_for_spec(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        position_group_id: int | None = None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+    ) -> dict[str, Any]:
+        if not await self._table_exists("orders"):
+            return {}
+        available, conditions, params = await self._build_spec_order_filters(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            position_group_id=position_group_id,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        realized_expr = self._order_numeric_expr(available, "realized_pnl", "realized_pnl", "pnl")
+        unrealized_expr = self._order_numeric_expr(available, "unrealized_pnl", "unrealized_pnl")
+        commission_expr = self._order_numeric_expr(available, "commission", "commission")
+        filled_quantity_expr = self._order_numeric_expr(available, "filled_quantity", "filled_quantity", "filledQuantity")
+        status_expr = f"LOWER({self._order_text_expr(available, 'status', 'status')})"
+        filled_condition = (
+            f"({status_expr} IN ('filled', 'partially_filled', 'inactive') "
+            f"OR {filled_quantity_expr} > 0)"
+        )
+        row = await self.fetch_one(
+            f"""
+            SELECT
+                COUNT(*) AS total,
+                COALESCE(SUM({realized_expr}), 0) AS realized_pnl,
+                COALESCE(SUM({unrealized_expr}), 0) AS unrealized_pnl,
+                COALESCE(SUM({commission_expr}), 0) AS commission,
+                COALESCE(SUM(CASE WHEN {filled_quantity_expr} > 0 THEN 1 ELSE 0 END), 0) AS trade_count,
+                COALESCE(SUM(CASE WHEN {filled_condition} THEN 1 ELSE 0 END), 0) AS filled_order_count,
+                COALESCE(SUM(CASE WHEN {realized_expr} > 0 THEN 1 ELSE 0 END), 0) AS winning_order_count,
+                COALESCE(SUM(CASE WHEN {realized_expr} < 0 THEN 1 ELSE 0 END), 0) AS losing_order_count,
+                COALESCE(SUM(CASE WHEN {realized_expr} > 0 THEN {realized_expr} ELSE 0 END), 0) AS gross_profit,
+                COALESCE(SUM(CASE WHEN {realized_expr} < 0 THEN ABS({realized_expr}) ELSE 0 END), 0) AS gross_loss
+            FROM orders
+            {where_sql}
+            """,
+            tuple(params),
+        )
+        return dict(row or {})
+
+    async def list_order_performance_days(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        position_group_id: int | None = None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not await self._table_exists("orders"):
+            return []
+        available, conditions, params = await self._build_spec_order_filters(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            position_group_id=position_group_id,
+            start_time=start_time,
+            end_time=end_time,
+        )
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        realized_expr = self._order_numeric_expr(available, "realized_pnl", "realized_pnl", "pnl")
+        unrealized_expr = self._order_numeric_expr(available, "unrealized_pnl", "unrealized_pnl")
+        commission_expr = self._order_numeric_expr(available, "commission", "commission")
+        filled_quantity_expr = self._order_numeric_expr(available, "filled_quantity", "filled_quantity", "filledQuantity")
+        order_time_expr = "COALESCE(executed_at, updated_at, created_at)"
+        rows = await self.fetch_all(
+            f"""
+            SELECT
+                DATE({order_time_expr}) AS day_key,
+                COALESCE(SUM({realized_expr}), 0) AS realized_pnl,
+                COALESCE(SUM({unrealized_expr}), 0) AS unrealized_pnl,
+                COALESCE(SUM({commission_expr}), 0) AS commission,
+                COALESCE(SUM(CASE WHEN {filled_quantity_expr} > 0 THEN 1 ELSE 0 END), 0) AS trade_count
+            FROM orders
+            {where_sql}
+            GROUP BY DATE({order_time_expr})
+            ORDER BY DATE({order_time_expr}) ASC
+            """,
+            tuple(params),
+        )
+        return [dict(row) for row in rows]
 
     async def list_position_groups(
         self,

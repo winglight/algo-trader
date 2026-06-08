@@ -143,6 +143,70 @@ def test_resolve_workflow_primary_atr_uses_primary_timeframe_feature() -> None:
     assert StrategySpecService._resolve_workflow_primary_atr(workflow, run) == pytest.approx(58.19)
 
 
+def test_resolve_workflow_primary_atr_prefers_features_input_over_subscription_order() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-primary-atr",
+        name="Primary ATR",
+        executionProfile={"symbol": "MNQ", "timeframe": "1d"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1d",
+                type="source.market_bars",
+                title="1d Bars",
+                config={"symbol": "MNQ", "timeframe": "1d"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1d",
+                type="feature.indicator_pack",
+                title="1d Features",
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="bars_5m",
+                type="source.market_bars",
+                title="5m Bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_5m",
+                type="feature.indicator_pack",
+                title="5m Features",
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="risk",
+                type="risk.trend_guardrails",
+                title="Risk",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1d", toNodeId="features_1d", toInputKey="bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars_5m", toNodeId="features_5m", toInputKey="bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="features_5m", toNodeId="risk", toInputKey="features"),
+            StrategyStudioWorkflowEdge(fromNodeId="features_1d", toNodeId="risk", toInputKey="trendFeatures"),
+        ],
+        outputNodeId="risk",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-primary-atr",
+        status="completed",
+        startedAt="2026-06-08T02:00:00Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1d",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 92.735}}},
+            ),
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_5m",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 11.25}}},
+            ),
+        ],
+    )
+
+    assert StrategySpecService._resolve_workflow_primary_atr(workflow, run) == pytest.approx(11.25)
+
+
 def test_resolve_workflow_primary_atr_ignores_non_primary_feature() -> None:
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-primary-atr",
