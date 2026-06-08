@@ -26,7 +26,7 @@ from typing import (
 
 from src.common.market_data.aggregation import normalize_interval_token
 from src.common.market_hours import is_market_open, next_market_open
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError
 
 from src.common.orders import OrderSide
 from src.common.market_data.bootstrap import (
@@ -61,7 +61,6 @@ from .state import PositionState, RiskStateStore, compute_unrealized_pnl
 LOGGER = logging.getLogger(__name__)
 
 _DEFAULT_MARKET_DATA_RETRY_INTERVAL = 5.0
-_EXIT_ENGINE_MIGRATION_REDIS_KEY = "risk:exit_engine:migration:scheme_a"
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
 _AUTO_INACTIVE_ZOMBIE_REASON = "Auto-inactive: zombie order"
 
@@ -372,8 +371,6 @@ class RiskService:
             maxlen=max(100, self.settings.event_history_limit * 4)
         )
         self._strategy_targets: dict[tuple[str, str], StrategyTargetState] = {}
-        self._exit_engine_migration_completed = False
-        self._exit_engine_migration_completed_at: str | None = None
         self._exit_summary_last_published_at: datetime | None = None
         self._intent_confirm_cache: dict[str, tuple[int, datetime]] = {}
         self._intent_window_cache: dict[str, deque[datetime]] = {}
@@ -2225,26 +2222,6 @@ class RiskService:
         intents.reverse()
         return tuple(intents)
 
-    async def get_exit_engine_migration_status(self) -> Mapping[str, Any]:
-        completed = self._exit_engine_migration_completed
-        completed_at = self._exit_engine_migration_completed_at
-        redis_manager = self._redis_manager
-        if redis_manager is not None:
-            try:
-                client = await redis_manager.get_client()
-                raw = await client.get(_EXIT_ENGINE_MIGRATION_REDIS_KEY)
-                if isinstance(raw, bytes):
-                    raw = raw.decode("utf-8", errors="ignore")
-                if isinstance(raw, str) and raw.strip():
-                    completed = True
-                    completed_at = raw.strip()
-            except Exception:
-                pass
-        return {
-            "completed": bool(completed),
-            "completed_at": completed_at,
-        }
-
     async def publish_exit_summary_snapshot(
         self,
         *,
@@ -2259,153 +2236,23 @@ class RiskService:
         if not force and self._exit_summary_last_published_at is not None:
             if (now - self._exit_summary_last_published_at).total_seconds() < 0.5:
                 return
-        payload = await self.exit_engine_summary(symbol=symbol, limit=limit)
+        payload = await self.exit_engine_summary(
+            symbol=symbol,
+            limit=limit,
+            include_details=False,
+        )
         await publisher.publish(
             self.settings.exit_summary_channel,
             payload,
         )
         self._exit_summary_last_published_at = now
 
-    async def run_exit_engine_migration(
-        self,
-        *,
-        actor: str | None = None,
-    ) -> Mapping[str, Any]:
-        migrated_symbols: list[str] = []
-        non_persisted_symbols: list[str] = []
-        now_iso = datetime.now(timezone.utc).isoformat()
-        async with self._lock:
-            existing_rules = list(self.engine.list_rules())
-            existing_symbols = {
-                self._normalize_symbol(rule.symbol) or ""
-                for rule in existing_rules
-                if (rule.rule_type or "").strip().lower() == "strategy_exit"
-                and self._normalize_symbol(rule.symbol)
-            }
-            candidates = set(existing_symbols)
-            candidates.update(
-                {
-                    symbol
-                    for (symbol, _strategy_id) in self._strategy_targets.keys()
-                    if symbol
-                }
-            )
-            candidates.update({key for key in self._exit_symbol_stats.keys() if key})
-
-            store = self._state_store
-            if store is not None:
-                for position in await store.list_positions():
-                    normalized = self._normalize_symbol(position.symbol)
-                    if normalized:
-                        candidates.add(normalized)
-                for price in await store.list_prices():
-                    normalized = self._normalize_symbol(price.symbol)
-                    if normalized:
-                        candidates.add(normalized)
-
-            for raw_symbol in sorted(candidates):
-                symbol = self._normalize_symbol(raw_symbol)
-                if not symbol or symbol in existing_symbols:
-                    continue
-                try:
-                    migrated = RiskRule(
-                        id=f"{symbol}:strategy_exit",
-                        symbol=symbol,
-                        enabled=True,
-                        rule_type="strategy_exit",
-                        notes="exit_engine_migrated_default",
-                    )
-                    if self._repository is not None:
-                        try:
-                            migrated = await self._repository.upsert_rule(migrated)
-                        except IntegrityError:
-                            continue
-                        except OperationalError as exc:
-                            repaired = await self._repair_risk_rules_schema_for_legacy_insert(exc)
-                            if repaired:
-                                migrated = await self._repository.upsert_rule(migrated)
-                            else:
-                                if "Unknown column" in str(exc):
-                                    non_persisted_symbols.append(symbol)
-                                    LOGGER.warning(
-                                        "Exit migration fallback to in-memory rule due to repository schema drift",
-                                        extra={
-                                            "event": "exit.migration.schema_drift",
-                                            "symbol": symbol,
-                                            "error": str(exc),
-                                        },
-                                    )
-                                else:
-                                    raise
-                    self.engine.upsert_rule(migrated)
-                    migrated_symbols.append(symbol)
-                    existing_symbols.add(symbol)
-                except Exception:
-                    LOGGER.exception(
-                        "Exit Engine migration skipped symbol due to error",
-                        extra={"event": "exit.migration.symbol_failed", "symbol": symbol},
-                    )
-                    continue
-
-            self._exit_engine_migration_completed = True
-            self._exit_engine_migration_completed_at = now_iso
-            self._append_exit_log(
-                symbol=None,
-                event="exit.migration.completed",
-                details={
-                    "actor": actor,
-                    "migrated_symbols": list(migrated_symbols),
-                    "migrated_count": len(migrated_symbols),
-                    "non_persisted_symbols": list(non_persisted_symbols),
-                },
-            )
-        self._request_market_data_refresh()
-        await self.publish_exit_summary_snapshot(force=True)
-        redis_manager = self._redis_manager
-        if redis_manager is not None:
-            with contextlib.suppress(Exception):
-                client = await redis_manager.get_client()
-                await client.set(_EXIT_ENGINE_MIGRATION_REDIS_KEY, now_iso)
-        return {
-            "completed": True,
-            "completed_at": now_iso,
-            "migrated_symbols": migrated_symbols,
-            "migrated_count": len(migrated_symbols),
-            "non_persisted_symbols": non_persisted_symbols,
-        }
-
-    async def _repair_risk_rules_schema_for_legacy_insert(self, error: Exception) -> bool:
-        repository = self._repository
-        if repository is None:
-            return False
-        message = str(error)
-        repairs: list[str] = []
-        if "Unknown column 'atr_day_percentage'" in message:
-            repairs.append(
-                "ALTER TABLE risk_rules ADD COLUMN IF NOT EXISTS atr_day_percentage DOUBLE NULL"
-            )
-        if "Unknown column 'session_decay'" in message:
-            repairs.append(
-                "ALTER TABLE risk_rules ADD COLUMN IF NOT EXISTS session_decay DOUBLE NULL"
-            )
-        if not repairs:
-            return False
-        for sql in repairs:
-            try:
-                await repository.execute(sql)
-            except Exception:
-                LOGGER.exception(
-                    "Failed to apply risk_rules schema repair during exit migration",
-                    extra={"event": "exit.migration.schema_repair_failed", "sql": sql},
-                )
-                return False
-        return True
-
     async def exit_engine_summary(
         self,
         *,
         symbol: str | None = None,
         limit: int = 100,
+        include_details: bool = True,
     ) -> Mapping[str, Any]:
         normalized_symbol = self._normalize_symbol(symbol)
         async with self._lock:
@@ -2709,20 +2556,24 @@ class RiskService:
                 }
             )
 
-        if limit <= 0:
-            limit = 100
-        recent_logs = log_items[-limit:]
-        recent_logs.reverse()
-        recent_orders = list(self._exit_orders)[-limit:]
-        recent_orders.reverse()
-        recent_intents = await self.list_strategy_intents(
-            symbol=normalized_symbol, limit=limit
-        )
+        recent_logs: list[Mapping[str, Any]] = []
+        recent_orders: list[Mapping[str, Any]] = []
+        recent_intents: list[Any] = []
+        if include_details:
+            if limit <= 0:
+                limit = 100
+            recent_logs = log_items[-limit:]
+            recent_logs.reverse()
+            recent_orders = list(self._exit_orders)[-limit:]
+            recent_orders.reverse()
+            recent_intents = list(
+                await self.list_strategy_intents(symbol=normalized_symbol, limit=limit)
+            )
         return {
             "items": items,
             "logs": recent_logs,
             "orders": recent_orders,
-            "intents": list(recent_intents),
+            "intents": recent_intents,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 

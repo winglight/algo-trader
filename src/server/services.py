@@ -405,7 +405,10 @@ class ServiceHealthChecker:
         self._timeout = timeout
 
     async def check_all(self) -> list[ServiceStatus]:
-        return [await self.check(service) for service in self._registry.list()]
+        services = self._registry.list()
+        if not services:
+            return []
+        return list(await asyncio.gather(*(self.check(service) for service in services)))
 
     async def check(self, service: ServiceDefinition) -> ServiceStatus:
         now = datetime.now(timezone.utc)

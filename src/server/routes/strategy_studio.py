@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time as time_module
 from typing import Mapping
 from urllib.parse import urlparse
 
@@ -15,6 +16,8 @@ router = APIRouter(tags=["strategy-studio"])
 compat_router = APIRouter(prefix="/api", tags=["strategy-studio"], include_in_schema=False)
 
 LOGGER = logging.getLogger(__name__)
+_GET_CACHE_TTL_SECONDS = 30.0
+_GET_CACHE: dict[tuple[str, str], tuple[float, int, bytes, str | None]] = {}
 
 
 def _normalize_base_url(value: str | None) -> str | None:
@@ -121,6 +124,17 @@ async def _proxy_request(request: Request, path: str) -> Response:
         upstream_path = "/strategy-studio/workspace"
     payload = await request.body()
     headers = _filter_headers(request.headers)
+    cache_key = (upstream_path, str(request.query_params))
+    cacheable_get = request.method.upper() == "GET" and upstream_path == "/strategy-studio/spec/summary"
+    if cacheable_get:
+        cached = _GET_CACHE.get(cache_key)
+        now = time_module.monotonic()
+        if cached is not None and cached[0] > now:
+            _, status_code, content, content_type = cached
+            response_headers = {"content-type": content_type} if content_type else None
+            return Response(content=content, status_code=status_code, headers=response_headers)
+    elif request.method.upper() != "GET":
+        _GET_CACHE.clear()
 
     try:
         async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
@@ -141,6 +155,13 @@ async def _proxy_request(request: Request, path: str) -> Response:
         ) from exc
 
     content_type = response.headers.get("content-type")
+    if cacheable_get and response.status_code == 200:
+        _GET_CACHE[cache_key] = (
+            time_module.monotonic() + _GET_CACHE_TTL_SECONDS,
+            response.status_code,
+            response.content,
+            content_type,
+        )
     response_headers = {"content-type": content_type} if content_type else None
     return Response(
         content=response.content,

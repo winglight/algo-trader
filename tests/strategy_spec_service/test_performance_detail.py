@@ -2,6 +2,13 @@ from __future__ import annotations
 
 import pytest
 
+from src.common.schemas import (
+    StrategyPackageBundle,
+    StrategyPackageManifest,
+    StrategySpecDocument,
+    StrategySpecMetadata,
+    StrategySpecReleaseMetadata,
+)
 from src.strategy_spec_service.service import StrategySpecService
 
 
@@ -137,3 +144,62 @@ async def test_get_deployment_performance_fills_requested_calendar_days() -> Non
     assert detail.by_day[0].net_pnl == 0.0
     assert detail.by_day[1].trade_count == 1
     assert detail.by_day[1].net_pnl == 124.25
+
+
+def test_deployment_detail_bundle_omits_internal_package_payload() -> None:
+    service = StrategySpecService(repository=_PerformanceRepository())
+    bundle = StrategyPackageBundle(
+        manifest=StrategyPackageManifest(
+            deploymentDefaults={"runtimeProfileKey": "paper"},
+            workflowConfig={"large": "x" * 1000},
+        ),
+        normalizedSpec=StrategySpecDocument(
+            metadata=StrategySpecMetadata(
+                workflowId="wf-1",
+                name="Alpha",
+            ),
+            stageGraphSpec={
+                "nodes": [
+                    {
+                        "nodeId": f"node-{index}",
+                        "type": "signal",
+                        "title": f"Node {index}",
+                        "config": {"payload": "x" * 1000},
+                    }
+                    for index in range(20)
+                ]
+            },
+        ),
+        compiledSpec={
+            "runtimeOverrideDefaults": {"cooldownSeconds": 30},
+            "executionPlan": {"large": "x" * 1000},
+        },
+        uiLayout={
+            "deploymentDefaults": {"symbolOverride": "MNQ"},
+            "canvas": {"large": "x" * 1000},
+        },
+        compileDiagnostics={"large": "x" * 1000},
+        simulationSummary={"large": "x" * 1000},
+        releaseMetadata=StrategySpecReleaseMetadata(
+            packageKey="alpha",
+            versionLabel="v1",
+            specHash="hash-1",
+            compilerVersion="test",
+            exportedAt="2026-06-08T00:00:00+00:00",
+            exportedBy="test",
+        ),
+        compatibilityReports=[],
+    )
+
+    compact = service._build_deployment_detail_bundle(bundle).model_dump(by_alias=True)
+
+    assert compact["manifest"]["deploymentDefaults"] == {"runtimeProfileKey": "paper"}
+    assert compact["normalizedSpec"]["metadata"]["workflowId"] == "wf-1"
+    assert compact["compiledSpec"] == {"runtimeOverrideDefaults": {"cooldownSeconds": 30}}
+    assert compact["uiLayout"] == {"deploymentDefaults": {"symbolOverride": "MNQ"}}
+    assert compact["compileDiagnostics"] == {}
+    assert compact["simulationSummary"] == {}
+    assert compact["compatibilityReports"] == []
+    assert "stageGraphSpec" not in compact["normalizedSpec"]
+    assert "workflowConfig" not in compact["manifest"]
+    assert "executionPlan" not in compact["compiledSpec"]

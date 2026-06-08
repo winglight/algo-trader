@@ -87,10 +87,10 @@ def test_build_pnl_calendar_overview_populates_group_roi_from_backend() -> None:
 async def test_pnl_calendar_overview_defaults_to_anchor_month_window() -> None:
     class Repository:
         def __init__(self) -> None:
-            self.query = None
+            self.calls = []
 
-        async def list_for_pnl_calendar(self, query):
-            self.query = query
+        async def fetch_all(self, sql, params):
+            self.calls.append((sql, params))
             return []
 
     repository = Repository()
@@ -106,6 +106,9 @@ async def test_pnl_calendar_overview_defaults_to_anchor_month_window() -> None:
     )
 
     assert overview["month_anchor"] == "2026-06-01"
-    assert repository.query is not None
-    assert repository.query.created_from == datetime(2026, 5, 30, 4, 0, tzinfo=timezone.utc)
-    assert repository.query.created_to == datetime(2026, 7, 3, 4, 0, tzinfo=timezone.utc)
+    assert overview["trades"] == []
+    assert overview["days"] == []
+    assert repository.calls
+    first_params = repository.calls[0][1]
+    assert first_params[0] == datetime(2026, 5, 30, 4, 0, tzinfo=timezone.utc)
+    assert first_params[1] == datetime(2026, 7, 3, 4, 0, tzinfo=timezone.utc)

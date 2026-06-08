@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from contextlib import suppress
 from datetime import date, datetime, timezone
 import heapq
@@ -100,6 +101,14 @@ _PARAMETER_DEFINITION_CACHE: dict[tuple[int, str], list[dict[str, Any]]] = {}
 _REGISTRY_REFRESH_INTERVAL_SECONDS = 60.0
 _REGISTRY_REFRESHED_AT: float | None = None
 _RUNTIME_FETCH_TIMEOUT_SECONDS = 2.5
+_STRATEGY_LIST_CACHE_TTL_SECONDS = 5.0
+_STRATEGY_LIST_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_STRATEGY_LIST_INFLIGHT: dict[str, asyncio.Task[dict[str, Any]]] = {}
+_STRATEGY_LIST_CACHE_LOCK = asyncio.Lock()
+
+
+def _invalidate_strategy_list_cache() -> None:
+    _STRATEGY_LIST_CACHE.clear()
 
 
 def _is_metadata_serializable(metadata: Mapping[str, Any]) -> bool:
@@ -1218,6 +1227,105 @@ def _serialize_strategy_record(
         }
     )
     return payload
+
+
+_COMPACT_PARAMETER_NAMES = {
+    "interval",
+    "intervals",
+    "timeframe",
+    "bar_timeframe",
+    "bar_minutes",
+    "barminutes",
+    "intervalseconds",
+    "interval_seconds",
+}
+
+
+def _compact_parameters(value: Any) -> list[dict[str, Any]] | None:
+    if not isinstance(value, list):
+        return None
+    compact: list[dict[str, Any]] = []
+    for item in value:
+        if not isinstance(item, Mapping):
+            continue
+        raw_name = item.get("name") or item.get("key") or item.get("id")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            continue
+        name = raw_name.strip()
+        normalized = name.replace("-", "_").lower()
+        if normalized not in _COMPACT_PARAMETER_NAMES:
+            continue
+        entry: dict[str, Any] = {"name": name}
+        for key in ("value", "current", "default", "label", "type"):
+            if key in item:
+                entry[key] = item.get(key)
+        compact.append(entry)
+    return compact or None
+
+
+def _compact_scalar_mapping(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    compact: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            continue
+        if item is None or isinstance(item, (str, int, float, bool)):
+            compact[key] = item
+    return compact or None
+
+
+def _compact_strategy_payload(payload: Mapping[str, Any], *, sections: set[str]) -> dict[str, Any]:
+    keys = (
+        "id",
+        "db_id",
+        "strategy_id",
+        "name",
+        "title",
+        "enabled",
+        "active",
+        "state",
+        "mode",
+        "strategy_type",
+        "template",
+        "symbol",
+        "primary_symbol",
+        "secondary_symbol",
+        "instrument",
+        "data_source",
+        "data_feed_mode",
+        "is_kline_strategy",
+        "strategy_origin",
+        "updated_at",
+        "metrics_updated_at",
+        "trigger_count",
+        "last_triggered_at",
+        "spec_deployment_id",
+        "spec_package_key",
+        "spec_version_label",
+    )
+    compact = {key: payload.get(key) for key in keys if key in payload}
+    parameters = _compact_parameters(payload.get("parameters"))
+    if parameters is not None:
+        compact["parameters"] = parameters
+    if "metrics" in sections:
+        metrics = _compact_scalar_mapping(payload.get("metrics"))
+        if metrics is not None:
+            compact["metrics"] = metrics
+    if "summary" in sections:
+        performance = payload.get("performance")
+        if isinstance(performance, Mapping):
+            summary = _compact_scalar_mapping(performance.get("summary"))
+            if summary is not None:
+                compact["performance"] = {
+                    "period": performance.get("period") or "day",
+                    "summary": summary,
+                }
+    if payload.get("screener_profile") is not None:
+        compact["screener_profile"] = {"enabled": True}
+    if payload.get("screener_schedule") is not None:
+        compact["screener_schedule"] = {"enabled": True}
+    return compact
 
 
 def _serialize_screener_result(
@@ -2781,8 +2889,12 @@ async def list_strategy_files(request: Request) -> dict[str, Any]:
     return {"files": files}
 
 
-@router.get("", summary="List registered strategies")
-async def list_strategies(request: Request) -> dict[str, Any]:
+async def _build_strategy_list_payload(
+    request: Request,
+    *,
+    compact: bool,
+    sections: set[str],
+) -> dict[str, Any]:
     manager = _get_manager(request)
     repository = _get_repository(request)
     if repository is None:
@@ -2823,6 +2935,8 @@ async def list_strategies(request: Request) -> dict[str, Any]:
             except Exception:
                 pass
             payload = dict(description)
+            if compact:
+                payload = _compact_strategy_payload(payload, sections=sections)
             strategies.append(payload)
             continue
 
@@ -2852,15 +2966,70 @@ async def list_strategies(request: Request) -> dict[str, Any]:
                         payload.setdefault("is_kline_strategy", False)
         except StrategyRegistrationError:
             pass
+        if compact:
+            payload = _compact_strategy_payload(payload, sections=sections)
         strategies.append(payload)
         seen_ids.add(record.id)
 
     for record in records:
         if record.id in seen_ids:
             continue
-        strategies.append(_serialize_strategy_record(record, registry))
+        payload = _serialize_strategy_record(record, registry)
+        if compact:
+            payload = _compact_strategy_payload(payload, sections=sections)
+        strategies.append(payload)
 
     return {"strategies": strategies}
+
+
+@router.get("", summary="List registered strategies")
+async def list_strategies(
+    request: Request,
+    compact: bool = Query(False, description="Return compact strategy records"),
+    sections: str = Query("", description="Optional comma-separated sections to include"),
+) -> dict[str, Any]:
+    cache_key = str(request.query_params)
+    requested_sections = {
+        part.strip().lower()
+        for part in sections.split(",")
+        if part.strip()
+    }
+    now = time.monotonic()
+    cached = _STRATEGY_LIST_CACHE.get(cache_key)
+    if cached is not None and cached[0] > now:
+        return copy.deepcopy(cached[1])
+
+    created_task = False
+    async with _STRATEGY_LIST_CACHE_LOCK:
+        cached = _STRATEGY_LIST_CACHE.get(cache_key)
+        now = time.monotonic()
+        if cached is not None and cached[0] > now:
+            return copy.deepcopy(cached[1])
+        task = _STRATEGY_LIST_INFLIGHT.get(cache_key)
+        if task is None:
+            task = asyncio.create_task(
+                _build_strategy_list_payload(
+                    request,
+                    compact=compact,
+                    sections=requested_sections,
+                )
+            )
+            _STRATEGY_LIST_INFLIGHT[cache_key] = task
+            created_task = True
+
+    try:
+        payload = await task
+    finally:
+        if created_task:
+            async with _STRATEGY_LIST_CACHE_LOCK:
+                if _STRATEGY_LIST_INFLIGHT.get(cache_key) is task:
+                    _STRATEGY_LIST_INFLIGHT.pop(cache_key, None)
+
+    _STRATEGY_LIST_CACHE[cache_key] = (
+        time.monotonic() + _STRATEGY_LIST_CACHE_TTL_SECONDS,
+        copy.deepcopy(payload),
+    )
+    return copy.deepcopy(payload)
 
 
 @router.get("/watchlist", summary="List watchlist groups and symbols")
@@ -3156,6 +3325,7 @@ async def _create_strategy_internal(
 
 @router.post("", status_code=status.HTTP_201_CREATED, summary="Create a new strategy")
 async def create_strategy(request: Request, payload: StrategyCreatePayload) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     try:
         return await _create_strategy_internal(request, payload)
     except HTTPException:
@@ -3258,6 +3428,7 @@ async def _update_strategy_internal(
 async def update_strategy(
     strategy_id: int, request: Request, payload: StrategyCreatePayload
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     try:
         return await _update_strategy_internal(strategy_id, request, payload)
     except HTTPException:
@@ -3328,6 +3499,7 @@ async def get_screener_result(
 async def start_strategy(
     strategy_id: int, request: Request, ignore_schedule: bool = False
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
     resources = _get_resources(request)
@@ -3417,6 +3589,7 @@ async def start_strategy(
 
 @router.post("/{strategy_id:int}/stop", summary="Stop a running strategy")
 async def stop_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
     resources = _get_resources(request)
@@ -3506,6 +3679,7 @@ async def execute_strategy_intent(
 async def resync_strategy_subscription(
     strategy_id: int, request: Request
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     repository = _get_repository(request)
     resources = _get_resources(request)
 
@@ -3684,6 +3858,7 @@ async def resync_strategy_subscription(
 
 @router.delete("/{strategy_id:int}", summary="Delete a strategy")
 async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
     screener_service = _get_screener_service(request)
@@ -3726,6 +3901,7 @@ async def delete_strategy(strategy_id: int, request: Request) -> dict[str, Any]:
 async def update_parameters(
     strategy_id: int, request: Request, payload: ParameterUpdatePayload
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
 
@@ -3867,6 +4043,7 @@ async def update_parameters(
 async def update_schedule(
     strategy_id: int, request: Request, payload: ScheduleUpdatePayload
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     manager = _get_manager(request)
     repository = _get_repository(request)
     registry = _resolve_registry(request)
@@ -3913,6 +4090,7 @@ async def update_schedule(
 async def update_strategy_summary(
     strategy_id: int, request: Request, payload: StrategySummaryUpdatePayload
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     repository = _get_repository(request)
     registry = _resolve_registry(request)
 
@@ -4619,6 +4797,7 @@ class StrategyRiskLogsResponse(BaseModel):
 async def save_strategy_risk_settings(
     strategy_id: int, request: Request, payload: StrategyRiskSettingsPayload
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     repository = _get_repository(request)
     risk_repository = _get_risk_repository(request, required=True)
 

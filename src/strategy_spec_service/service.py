@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import re
+import time as time_module
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -67,12 +68,14 @@ from .schemas import (
     StrategySpecCloudWorkflowSummary,
     StrategySpecCreateFromSpecRequest,
     StrategySpecDeploymentCreateRequest,
+    StrategySpecDeploymentListItem,
     StrategySpecDeploymentListResponse,
     StrategySpecDeploymentPerformanceListResponse,
     StrategySpecDeploymentPerformanceRangeSummary,
     StrategySpecDeploymentPerformanceSummary,
     StrategySpecDeploymentSummary,
     StrategySpecDeploymentUpdateRequest,
+    StrategySpecDeploymentDetailBundle,
     StrategySpecDeploymentDetailResponse,
     StrategySpecImportIssue,
     StrategySpecImportRequest,
@@ -178,7 +181,14 @@ class StrategySpecService:
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
+        self._package_list_cache: StrategySpecPackageListResponse | None = None
+        self._package_list_cache_expires_at = 0.0
+        self._package_list_cache_lock = asyncio.Lock()
         self._task_lock = asyncio.Lock()
+
+    def _invalidate_package_list_cache(self) -> None:
+        self._package_list_cache = None
+        self._package_list_cache_expires_at = 0.0
 
     @property
     def repository(self) -> StrategySpecRepository:
@@ -478,6 +488,54 @@ class StrategySpecService:
         if bundle is None:
             raise KeyError("version not found")
         return bundle
+
+    @staticmethod
+    def _pick_deployment_default_fields(payload: Mapping[str, Any] | None) -> dict[str, Any]:
+        if not payload:
+            return {}
+        result: dict[str, Any] = {}
+        for key in ("deploymentDefaults", "runtimeOverrideDefaults"):
+            value = payload.get(key)
+            if isinstance(value, Mapping):
+                result[key] = dict(value)
+        return result
+
+    def _build_deployment_detail_bundle(self, bundle: StrategyPackageBundle) -> StrategySpecDeploymentDetailBundle:
+        manifest = bundle.manifest.model_dump(by_alias=True, exclude_none=True)
+        release_metadata = bundle.release_metadata.model_dump(by_alias=True, exclude_none=True)
+        normalized_spec = bundle.normalized_spec.model_dump(by_alias=True, exclude_none=True)
+        metadata = normalized_spec.get("metadata") if isinstance(normalized_spec.get("metadata"), Mapping) else {}
+        compact_normalized_spec = {
+            "apiVersion": normalized_spec.get("apiVersion"),
+            "kind": normalized_spec.get("kind"),
+            "metadata": metadata,
+            "specHash": normalized_spec.get("specHash"),
+        }
+        return StrategySpecDeploymentDetailBundle(
+            manifest={
+                "schemaVersion": manifest.get("schemaVersion"),
+                "packageType": manifest.get("packageType"),
+                **self._pick_deployment_default_fields(manifest),
+            },
+            normalizedSpec={key: value for key, value in compact_normalized_spec.items() if value is not None},
+            compiledSpec=self._pick_deployment_default_fields(bundle.compiled_spec),
+            uiLayout=self._pick_deployment_default_fields(bundle.ui_layout),
+            compileDiagnostics={},
+            simulationSummary={},
+            releaseMetadata={
+                key: value
+                for key, value in {
+                    "bundleVersion": release_metadata.get("bundleVersion"),
+                    "schemaVersion": release_metadata.get("schemaVersion"),
+                    "packageKey": release_metadata.get("packageKey"),
+                    "versionLabel": release_metadata.get("versionLabel"),
+                    "specHash": release_metadata.get("specHash"),
+                    **self._pick_deployment_default_fields(release_metadata),
+                }.items()
+                if value is not None
+            },
+            compatibilityReports=[],
+        )
 
     def _resolve_deployment_symbol(
         self,
@@ -1865,6 +1923,15 @@ class StrategySpecService:
             return deployment
         snapshots = await self._load_market_data_subscription_snapshots()
         if snapshots is None:
+            if force:
+                return await self._start_market_data_subscriptions(
+                    deployment=deployment,
+                    subscription_bindings=subscription_bindings,
+                    bindings_to_start=subscription_bindings,
+                    raise_on_failure=raise_on_failure,
+                    collect_history_snapshot=collect_history_snapshot,
+                    force_restart=True,
+                )
             if raise_on_failure:
                 raise MarketDataServiceUnavailable(
                     "Unable to verify Strategy Spec market-data subscriptions"
@@ -3176,13 +3243,27 @@ class StrategySpecService:
             remote_version_label=remote_version_label,
             import_diagnostics=response.model_dump(by_alias=True, mode="json"),
         )
+        self._invalidate_package_list_cache()
         return response
 
     async def list_packages(self) -> StrategySpecPackageListResponse:
-        rows = await self.repository.list_packages()
-        return StrategySpecPackageListResponse(
-            items=[StrategySpecPackageSummary.model_validate(row) for row in rows]
-        )
+        now = time_module.monotonic()
+        cached = self._package_list_cache
+        if cached is not None and now < self._package_list_cache_expires_at:
+            return cached.model_copy(deep=True)
+
+        async with self._package_list_cache_lock:
+            now = time_module.monotonic()
+            cached = self._package_list_cache
+            if cached is not None and now < self._package_list_cache_expires_at:
+                return cached.model_copy(deep=True)
+            rows = await self.repository.list_packages()
+            response = StrategySpecPackageListResponse(
+                items=[StrategySpecPackageSummary.model_validate(row) for row in rows]
+            )
+            self._package_list_cache = response
+            self._package_list_cache_expires_at = now + 30.0
+            return response.model_copy(deep=True)
 
     async def get_package(self, package_id: int) -> StrategySpecPackageDetailResponse | None:
         package = await self.repository.get_package(package_id)
@@ -3198,6 +3279,7 @@ class StrategySpecService:
         deleted = await self.repository.delete_package(package_id)
         if not deleted:
             raise KeyError("package not found")
+        self._invalidate_package_list_cache()
 
     async def get_version(self, version_id: int) -> StrategySpecVersionSummary | None:
         row = await self.repository.get_version(version_id)
@@ -3588,13 +3670,15 @@ class StrategySpecService:
         normalized_rows: list[dict[str, Any]] = []
         for row in rows:
             if str(row["status"]) == "running":
-                normalized_rows.append(
-                    await self._ensure_runtime_projection(row, project_events=False)
-                )
+                projected = await self._ensure_runtime_projection(row, project_events=False)
             else:
-                normalized_rows.append(row)
+                projected = row
+            if hasattr(projected, "model_dump"):
+                normalized_rows.append(projected.model_dump(by_alias=True))
+            else:
+                normalized_rows.append(dict(projected))
         return StrategySpecDeploymentListResponse(
-            items=[StrategySpecDeploymentSummary.model_validate(row) for row in normalized_rows]
+            items=[StrategySpecDeploymentListItem.model_validate(row) for row in normalized_rows]
         )
 
     async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:
@@ -4256,7 +4340,7 @@ class StrategySpecService:
         except (asyncio.TimeoutError, MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
             LOGGER.warning(
                 "Unable to load market-data subscription snapshots: %s",
-                exc,
+                repr(exc),
             )
             return None
         except Exception:
@@ -4734,8 +4818,14 @@ class StrategySpecService:
             snapshots = await self._load_market_data_subscription_snapshots()
             if snapshots is None:
                 LOGGER.warning(
-                    "Skipping Strategy Spec market-data subscription recovery because snapshots are unavailable",
+                    "Recovering Strategy Spec market-data subscriptions without snapshots because snapshot loading is unavailable",
                     extra={"deployment_id": deployment_id},
+                )
+                await self._ensure_market_data_subscriptions(
+                    deployment,
+                    raise_on_failure=True,
+                    collect_history_snapshot=False,
+                    force=True,
                 )
                 return
             subscription_bindings = list(deployment.get("subscription_bindings") or [])
@@ -5156,7 +5246,7 @@ class StrategySpecService:
             performance=performance,
             byDayPerformance=by_day_performance,
             riskEESummary=risk_ee_summary,
-            bundle=bundle,
+            bundle=self._build_deployment_detail_bundle(bundle),
         )
 
     def _normalize_order_row(self, row: dict[str, Any]) -> dict[str, Any]:

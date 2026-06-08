@@ -476,29 +476,15 @@ async def summary(
     request: Request,
     symbol: str | None = Query(None, description="Optional symbol filter"),
     limit: int = Query(100, ge=1, le=500),
+    include_details: bool = Query(False, alias="include_details"),
 ) -> ExitEngineSummaryResponse:
     service = _get_service(request)
-    payload = await service.exit_engine_summary(symbol=symbol, limit=limit)
+    payload = await service.exit_engine_summary(
+        symbol=symbol,
+        limit=limit,
+        include_details=include_details,
+    )
     return ExitEngineSummaryResponse.model_validate(payload)
-
-
-@router.get("/migration", summary="Get Exit Engine migration status")
-async def migration_status(request: Request) -> dict[str, object]:
-    service = _get_service(request)
-    return dict(await service.get_exit_engine_migration_status())
-
-
-@router.post("/migration", summary="Run Exit Engine migration/import")
-async def run_migration(request: Request) -> dict[str, object]:
-    service = _get_service(request)
-    try:
-        return dict(await service.run_exit_engine_migration(actor="ui"))
-    except Exception as exc:
-        LOGGER.exception("Exit Engine migration failed")
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Exit migration failed: {exc}",
-        ) from exc
 
 
 @router.get("/templates", summary="List exit templates")

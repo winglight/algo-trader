@@ -160,6 +160,19 @@ class StrategySpecBundleResponse(BaseModel):
     bundle: StrategyPackageBundle
 
 
+class StrategySpecDeploymentDetailBundle(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    manifest: dict[str, Any] = Field(default_factory=dict)
+    normalized_spec: dict[str, Any] = Field(default_factory=dict, alias="normalizedSpec")
+    compiled_spec: dict[str, Any] = Field(default_factory=dict, alias="compiledSpec")
+    ui_layout: dict[str, Any] = Field(default_factory=dict, alias="uiLayout")
+    compile_diagnostics: dict[str, Any] = Field(default_factory=dict, alias="compileDiagnostics")
+    simulation_summary: dict[str, Any] = Field(default_factory=dict, alias="simulationSummary")
+    release_metadata: dict[str, Any] = Field(default_factory=dict, alias="releaseMetadata")
+    compatibility_reports: list[dict[str, Any]] = Field(default_factory=list, alias="compatibilityReports")
+
+
 class StrategySpecBundleSaveRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
@@ -290,10 +303,38 @@ class StrategySpecDeploymentSummary(BaseModel):
     last_heartbeat_at: str | None = Field(default=None, alias="lastHeartbeatAt")
 
 
+class StrategySpecDeploymentListItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    deployment_id: int = Field(alias="deploymentId")
+    package_id: int = Field(alias="packageId")
+    version_id: int = Field(alias="versionId")
+    package_key: str = Field(alias="packageKey")
+    package_name: str = Field(alias="packageName")
+    deployment_version: int = Field(alias="deploymentVersion")
+    version_no: int = Field(alias="versionNo")
+    version_label: str = Field(alias="versionLabel")
+    runtime_profile_key: str = Field(alias="runtimeProfileKey")
+    status: str
+    run_id: str | None = Field(default=None, alias="runId")
+    symbol_override: str | None = Field(default=None, alias="symbolOverride")
+    runtime_override: dict[str, object] = Field(default_factory=dict, alias="runtimeOverride")
+    subscription_bindings: list[dict[str, object]] = Field(
+        default_factory=list,
+        alias="subscriptionBindings",
+    )
+    deployment_validation: dict[str, object] = Field(default_factory=dict, alias="deploymentValidation")
+    created_at: str | None = Field(default=None, alias="createdAt")
+    updated_at: str | None = Field(default=None, alias="updatedAt")
+    started_at: str | None = Field(default=None, alias="startedAt")
+    stopped_at: str | None = Field(default=None, alias="stoppedAt")
+    last_heartbeat_at: str | None = Field(default=None, alias="lastHeartbeatAt")
+
+
 class StrategySpecDeploymentListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    items: list[StrategySpecDeploymentSummary] = Field(default_factory=list)
+    items: list[StrategySpecDeploymentListItem] = Field(default_factory=list)
 
 
 class StrategySpecRuntimeEventSummary(BaseModel):
@@ -553,4 +594,4 @@ class StrategySpecDeploymentDetailResponse(BaseModel):
     performance: StrategySpecPerformanceDetailResponse
     by_day_performance: StrategySpecPerformanceDetailResponse = Field(alias="byDayPerformance")
     risk_ee_summary: StrategySpecRiskEESummaryResponse = Field(alias="riskEESummary")
-    bundle: StrategyPackageBundle
+    bundle: StrategySpecDeploymentDetailBundle

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
+import time
 from datetime import datetime, timezone, tzinfo
 from typing import Any, Literal, Mapping, Iterable
 from zoneinfo import ZoneInfo
 
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.server.license import require_service_license
@@ -47,10 +49,47 @@ __all__ = ["router", "compat_router"]
 
 LOGGER = logging.getLogger(__name__)
 _LOCAL_TIMEZONE: tzinfo | None = None
+_STRATEGY_LIST_CACHE_TTL_SECONDS = 30.0
+_STRATEGY_LIST_CACHE: dict[
+    tuple[bool, str, str, bool], tuple[float, dict[str, Any]]
+] = {}
+_STRATEGY_LIST_INFLIGHT: dict[tuple[bool, str, str, bool], asyncio.Task[dict[str, Any]]] = {}
+_STRATEGY_LIST_CACHE_LOCK = asyncio.Lock()
 
 
 router = APIRouter(prefix="/strategies", tags=["strategy"])
 compat_router = APIRouter(prefix="/api", tags=["strategy"], include_in_schema=False)
+
+
+def _invalidate_strategy_list_cache() -> None:
+    _STRATEGY_LIST_CACHE.clear()
+
+
+def _strategy_list_payload(response: StrategyListResponse) -> dict[str, Any]:
+    model_dump = getattr(response, "model_dump", None)
+    if callable(model_dump):
+        return model_dump(mode="json")
+    dict_method = getattr(response, "dict", None)
+    if callable(dict_method):
+        return dict_method()
+    return copy.deepcopy(response)  # type: ignore[return-value]
+
+
+def _finish_strategy_list_refresh(
+    cache_key: tuple[bool, str, str, bool],
+    task: asyncio.Task[dict[str, Any]],
+) -> None:
+    if _STRATEGY_LIST_INFLIGHT.get(cache_key) is task:
+        _STRATEGY_LIST_INFLIGHT.pop(cache_key, None)
+    try:
+        payload = task.result()
+    except Exception:
+        LOGGER.debug("Failed to refresh strategy list cache", exc_info=True)
+        return
+    _STRATEGY_LIST_CACHE[cache_key] = (
+        time.monotonic() + _STRATEGY_LIST_CACHE_TTL_SECONDS,
+        payload,
+    )
 
 
 def _string_or_none(value: Any) -> str | None:
@@ -1093,6 +1132,7 @@ async def _execute_strategy_command(
     action: Literal["start", "stop"],
     ignore_schedule: bool = False,
 ) -> StrategyDetailResponse:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         if action == "start":
@@ -1788,15 +1828,43 @@ async def list_strategies(
     period: str = Query("day", description="Performance period for summary and metrics"),
     refresh: bool = Query(False, description="Force realtime recomputation for summary/metrics (bypass caches)"),
     user: AuthenticatedUser = Depends(get_current_user),
-) -> StrategyListResponse:
+) -> JSONResponse:
+    normalized_sections = sections or ""
+    normalized_period = period or ""
+    cache_key = (compact, normalized_sections, normalized_period, refresh)
+    cached = _STRATEGY_LIST_CACHE.get(cache_key)
+    if cached is not None:
+        return JSONResponse(content=cached[1])
+
     client = _get_strategy_client(request)
-    try:
-        return await client.list_strategies(
+
+    async def _fetch_payload() -> dict[str, Any]:
+        response = await client.list_strategies(
             compact=compact,
-            sections=sections or None,
-            period=period or None,
+            sections=normalized_sections or None,
+            period=normalized_period or None,
             refresh=refresh,
         )
+        return _strategy_list_payload(response)
+
+    created_task = False
+    async with _STRATEGY_LIST_CACHE_LOCK:
+        cached = _STRATEGY_LIST_CACHE.get(cache_key)
+        if cached is not None:
+            return JSONResponse(content=cached[1])
+        task = _STRATEGY_LIST_INFLIGHT.get(cache_key)
+        if task is None:
+            task = asyncio.create_task(_fetch_payload())
+            _STRATEGY_LIST_INFLIGHT[cache_key] = task
+            created_task = True
+        if cached is not None:
+            if created_task:
+                task.add_done_callback(
+                    lambda completed, key=cache_key: _finish_strategy_list_refresh(key, completed)
+                )
+            return JSONResponse(content=cached[1])
+    try:
+        payload = await task
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1804,6 +1872,65 @@ async def list_strategies(
         ) from exc
     except StrategyServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+    finally:
+        if created_task:
+            async with _STRATEGY_LIST_CACHE_LOCK:
+                if _STRATEGY_LIST_INFLIGHT.get(cache_key) is task:
+                    _STRATEGY_LIST_INFLIGHT.pop(cache_key, None)
+
+    _STRATEGY_LIST_CACHE[cache_key] = (
+        time.monotonic() + _STRATEGY_LIST_CACHE_TTL_SECONDS,
+        payload,
+    )
+    return JSONResponse(content=payload)
+
+
+async def warm_strategy_list_cache(app: object) -> None:
+    client = None
+    temporary_client = None
+    for _ in range(10):
+        ensure = getattr(app.state, "ensure_runtime_dependencies", None)
+        if callable(ensure):
+            ensure()
+        client = getattr(app.state, "strategy_client", None)
+        if client is not None:
+            break
+        settings = getattr(app.state, "settings", None)
+        base_url = getattr(app.state, "strategy_client_url", None)
+        if not isinstance(base_url, str) or not base_url.strip():
+            base_url = getattr(settings, "strategy_service_url", None)
+        if isinstance(base_url, str) and base_url.strip():
+            temporary_client = StrategyServiceClient(
+                base_url.rstrip("/"),
+                timeout=getattr(app.state, "strategy_client_timeout", None)
+                or getattr(settings, "strategy_request_timeout", 5.0),
+                long_request_timeout=getattr(app.state, "strategy_client_long_timeout", None)
+                or getattr(settings, "strategy_long_request_timeout", 5.0),
+            )
+            client = temporary_client
+            break
+        await asyncio.sleep(1.0)
+    if client is None:
+        return
+
+    async def _warm(refresh: bool) -> None:
+        cache_key = (True, "summary,metrics", "day", refresh)
+        response = await client.list_strategies(
+            compact=True,
+            sections="summary,metrics",
+            period="day",
+            refresh=refresh,
+        )
+        _STRATEGY_LIST_CACHE[cache_key] = (
+            time.monotonic() + _STRATEGY_LIST_CACHE_TTL_SECONDS,
+            _strategy_list_payload(response),
+        )
+
+    try:
+        await asyncio.gather(_warm(False), _warm(True))
+    finally:
+        if temporary_client is not None:
+            await temporary_client.aclose()
 
 
 @router.get(
@@ -1980,6 +2107,7 @@ async def create_strategy(
     payload: StrategyCreateRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         record = await client.create_strategy(payload.to_payload())
@@ -2019,6 +2147,7 @@ async def update_strategy(
     payload: StrategyCreateRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         record = await client.update_strategy(strategy_id, payload.to_payload())
@@ -2057,6 +2186,7 @@ async def update_strategy_summary(
     payload: StrategySummaryUpdateRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         body = payload.to_payload()
@@ -2102,6 +2232,7 @@ async def resync_strategy_subscription(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         return await client.resync_subscription(strategy_id)
@@ -2179,6 +2310,7 @@ async def delete_strategy(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDeleteResponse:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         payload = await client.delete_strategy(strategy_id)
@@ -2217,6 +2349,7 @@ async def update_strategy_parameters(
     payload: StrategyParameterUpdateRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyParametersResponse:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         return await client.update_parameters(strategy_id, payload.model_dump())
@@ -2252,6 +2385,7 @@ async def update_strategy_schedule(
     payload: StrategyScheduleUpdateRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> StrategyDetailResponse:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     body = payload.to_payload()
     try:
@@ -2985,6 +3119,7 @@ async def update_strategy_risk_settings(
     payload: StrategyRiskSettingsRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
+    _invalidate_strategy_list_cache()
     client = _get_strategy_client(request)
     try:
         body = payload.to_payload()

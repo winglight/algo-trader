@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import time as time_module
+from types import SimpleNamespace
 from typing import Mapping
 from urllib.parse import urlparse
 
@@ -15,6 +17,8 @@ router = APIRouter(tags=["strategy-spec"])
 compat_router = APIRouter(prefix="/api", tags=["strategy-spec"], include_in_schema=False)
 
 LOGGER = logging.getLogger(__name__)
+_GET_CACHE_TTL_SECONDS = 30.0
+_GET_CACHE: dict[tuple[str, str], tuple[float, int, bytes, str | None]] = {}
 
 
 def _normalize_base_url(value: str | None) -> str | None:
@@ -123,6 +127,16 @@ async def _proxy_request(request: Request, path: str) -> Response:
     upstream_path = _strategy_spec_upstream_path(path)
     payload = await request.body()
     headers = _filter_headers(request.headers)
+    cache_key = (upstream_path, str(request.query_params))
+    if request.method.upper() == "GET" and upstream_path == "/spec/packages":
+        cached = _GET_CACHE.get(cache_key)
+        now = time_module.monotonic()
+        if cached is not None and cached[0] > now:
+            _, status_code, content, content_type = cached
+            response_headers = {"content-type": content_type} if content_type else None
+            return Response(content=content, status_code=status_code, headers=response_headers)
+    elif request.method.upper() != "GET":
+        _GET_CACHE.clear()
 
     try:
         async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
@@ -138,8 +152,39 @@ async def _proxy_request(request: Request, path: str) -> Response:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail) from exc
 
     content_type = response.headers.get("content-type")
+    if request.method.upper() == "GET" and upstream_path == "/spec/packages" and response.status_code == 200:
+        _GET_CACHE[cache_key] = (
+            time_module.monotonic() + _GET_CACHE_TTL_SECONDS,
+            response.status_code,
+            response.content,
+            content_type,
+        )
     response_headers = {"content-type": content_type} if content_type else None
     return Response(content=response.content, status_code=response.status_code, headers=response_headers)
+
+
+async def warm_strategy_spec_package_proxy_cache(app: object) -> None:
+    request = SimpleNamespace(app=app)
+    base_url, timeout, warning = await _resolve_service_url(request)  # type: ignore[arg-type]
+    if not base_url:
+        LOGGER.debug("Skipping Strategy Spec package proxy cache warm: %s", warning)
+        return
+    upstream_path = "/spec/packages"
+    cache_key = (upstream_path, "")
+    try:
+        async with httpx.AsyncClient(base_url=base_url, timeout=timeout) as client:
+            response = await client.get(upstream_path)
+    except httpx.RequestError:
+        LOGGER.debug("Failed to warm Strategy Spec package proxy cache", exc_info=True)
+        return
+    if response.status_code != 200:
+        return
+    _GET_CACHE[cache_key] = (
+        time_module.monotonic() + _GET_CACHE_TTL_SECONDS,
+        response.status_code,
+        response.content,
+        response.headers.get("content-type"),
+    )
 
 
 @router.api_route(

@@ -27,7 +27,7 @@
 | 已确认 | `/risk/exit/summary?limit=80`、`/risk/exit/summary?limit=120` | 这是目前最严重的后端慢接口。带 token 通过 `8000` 网关首次顺序实测分别约 61.97s、56.06s，响应体只有约 10.7KB，慢点不是传输体积，而是服务端处理路径。按 symbol 拆分后：M2K 约 6.49s、MES 约 1.10s、MNQ 约 1.79s、SPY 约 1.86s；随后再次全量请求降到约 0.325s。结论：GET summary 首次会同步补 ATR/历史行情或相关缓存，缓存命中后才快。 | 优先改为 summary 只读已有缓存；ATR/history seed 放到后台任务或启动/订阅流程，不在首屏 GET 中同步执行。 |
 | 已确认 | 多个 `/orders?page_size=300` 重复请求 | 单次带 token 通过 `8000` 网关实测约 0.41s，响应体约 886KB；截图中 9-17s 更像被页面并发、慢接口和浏览器/网关队列拖慢。前端至少在 `ExitEnginePage` 加载历史平仓订单时请求 300 条。 | 继续定位其它重复触发点，确认是否同一页面多个组件各自请求 300 条订单；评估后端增加轻量字段投影/专用 exit-orders 接口。 |
 | 已确认 | `/risk/exit/templates` | 单次约 0.26s，响应体约 2KB；接口本身不慢，但截图中多次重复。 | 查清由 `ExitEnginePage`、`ExitEngineCompactPanel`、`ExitSimulationWorkspacePage` 等组件重复加载造成的数量问题。 |
-| 已确认 | `/risk/exit/migration` | 单次约 0.34s，响应体很小；接口本身不慢，但在多个页面/面板初始化中重复请求。 | 合并到 Exit Engine 初始化聚合数据或前端共享缓存。 |
+| 已移除 | `/risk/exit/migration` | 该 Exit Engine 迁移接口已废弃，前端初始化不再请求。 | 无。 |
 | 已确认 | `/risk/sim-settings` | 单次约 0.11s，响应体很小；接口本身不慢。 | 检查是否被不同 Tab 初始化重复加载；优先做请求去重/按 Tab 懒加载。 |
 | 已确认 | `/sim/templates` | 单次约 0.62s；可接受但有重复加载现象。 | 检查 `ExitSimulationWorkspacePage` 的 Tab 初始化逻辑，避免非当前 Tab 预加载。 |
 | 已确认 | `/sim/analytics/audit?limit=20` | 单次约 0.49s；接口本身不属于最高慢点。截图里的 `audit?limit=20` 高概率就是该路径在 Network 名称列里的尾部显示。 | 与其它 simulation analytics 接口合并或按 Tab 懒加载。 |
@@ -48,10 +48,8 @@
   - `/risk/exit/summary?limit=200`
   - `/risk/exit/templates`
   - `/orders?page_size=300`
-  - `/risk/exit/migration`
 - `frontend/src/features/dashboard/components/ExitEngineCompactPanel.tsx` 初始化会并行请求：
   - `/risk/exit/summary?limit=80`
-  - `/risk/exit/migration`
   - `/risk/exit/templates`
 - `frontend/src/pages/ExitSimulationWorkspacePage.tsx` 的不同 Tab 初始化会请求 Exit Summary、Exit Templates、Simulation Templates、Risk Sim Settings、Audit Analytics 等。
 - `frontend/src/services/simulationApi.ts` 中 `fetchSimulationAuditAnalytics(token, 20)` 请求 `/sim/analytics/audit?limit=20`，对应截图中尾部显示的 `audit?limit=20`。

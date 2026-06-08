@@ -11,6 +11,7 @@ from src.common.market_data.api import MarketDataServiceResponseError
 from src.common.market_data.history_cache import history_cache_bar_key
 from src.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
+from src.strategy_spec_service.schemas import StrategySpecDeploymentSummary
 from src.strategy_spec_service.service import StrategySpecService
 from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowDefinition,
@@ -76,6 +77,61 @@ class _FakeOrdersClient:
             unrealized_pnl=None,
         )
         return SimpleNamespace(order=order)
+
+
+class _DeploymentListRepository(_FakeRepository):
+    def __init__(self, deployments: list[dict]) -> None:
+        super().__init__()
+        self.deployments = deployments
+
+    async def list_deployments(self):
+        return list(self.deployments)
+
+
+def _deployment_row(**overrides) -> dict:
+    row = {
+        "deployment_id": 8,
+        "package_id": 4,
+        "version_id": 7,
+        "package_key": "pkg-key",
+        "package_name": "Spec Package",
+        "deployment_version": 1,
+        "version_no": 3,
+        "version_label": "v3",
+        "runtime_profile_key": "algo-trader-local-default",
+        "status": "running",
+        "run_id": "spec-deployment-8",
+        "symbol_override": "MNQ",
+        "runtime_override": {},
+        "runtime_state": {},
+        "subscription_bindings": [],
+        "compatibility_snapshot": {},
+        "deployment_validation": {},
+        "created_at": "2026-06-08T00:00:00+00:00",
+        "updated_at": "2026-06-08T00:00:00+00:00",
+        "started_at": "2026-06-08T00:00:00+00:00",
+        "stopped_at": None,
+        "last_heartbeat_at": "2026-06-08T00:00:00+00:00",
+    }
+    row.update(overrides)
+    return row
+
+
+@pytest.mark.asyncio
+async def test_list_deployments_accepts_runtime_projection_model() -> None:
+    deployment = _deployment_row()
+    service = StrategySpecService(repository=_DeploymentListRepository([deployment]))
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        return StrategySpecDeploymentSummary.model_validate(current)
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+
+    response = await service.list_deployments()
+
+    assert len(response.items) == 1
+    assert response.items[0].deployment_id == 8
+    assert response.items[0].status == "running"
 
 
 def test_resolve_workflow_primary_atr_uses_primary_timeframe_feature() -> None:
@@ -472,7 +528,16 @@ class _UnavailableSubscriptionSnapshotClient:
 
     async def start_subscription(self, request):
         self.started.append(request)
-        return SimpleNamespace()
+        return SimpleNamespace(
+            subscription_id=request.subscription_id,
+            status="attached",
+            subscribers=[],
+            bar_subscribers=[],
+            ticker_subscribers=[],
+            latest_price_subscribers=[],
+            dom_subscribers=[],
+            historical_bars=[],
+        )
 
 
 def _bundle_stub() -> SimpleNamespace:
@@ -1702,6 +1767,54 @@ async def test_ensure_market_data_subscriptions_does_not_start_when_snapshots_un
 
     assert updated is deployment
     assert subscription_client.started == []
+
+
+@pytest.mark.asyncio
+async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unavailable() -> None:
+    deployment = {
+        "deployment_id": 43,
+        "package_id": 4,
+        "version_id": 4,
+        "runtime_state": {},
+        "run_id": "spec-deployment-43",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+            }
+        ],
+    }
+    subscription_client = _UnavailableSubscriptionSnapshotClient()
+    service = StrategySpecService(
+        repository=_RuntimeTriggerRepository(deployment),
+        market_data_client=subscription_client,
+    )
+
+    async def _bundle(_version_id: int):
+        return _bundle_stub()
+
+    async def _sync_history_cache_targets(*_args, **_kwargs):
+        return None
+
+    service._get_version_bundle_or_raise = _bundle  # type: ignore[method-assign]
+    service._sync_history_cache_targets = _sync_history_cache_targets  # type: ignore[method-assign]
+
+    updated = await service._ensure_market_data_subscriptions(
+        deployment,
+        raise_on_failure=True,
+        collect_history_snapshot=False,
+        force=True,
+    )
+
+    assert len(subscription_client.started) == 1
+    request = subscription_client.started[0]
+    assert request.subscription_id == "MNQ|bar_5m"
+    assert request.bar_timeframe == "5m"
+    assert request.force_restart is True
+    assert updated["runtime_state"]["subscriptionsEnsuredAt"]
 
 
 @pytest.mark.asyncio
