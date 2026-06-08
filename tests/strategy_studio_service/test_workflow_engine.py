@@ -126,6 +126,28 @@ class _WorkflowMarketDataClient:
         )()
 
 
+class _WorkflowBulkMarketDataClient:
+    def __init__(self, bars: list[dict[str, object]]) -> None:
+        self.bars = list(bars)
+        self.calls: list[dict[str, object]] = []
+
+    async def fetch_historical(self, **kwargs):
+        self.calls.append(dict(kwargs))
+
+        class _Bar:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self._payload = payload
+
+            def model_dump(self, mode: str = "json") -> dict[str, object]:
+                return dict(self._payload)
+
+        return type(
+            "Response",
+            (),
+            {"items": [_Bar(item) for item in self.bars]},
+        )()
+
+
 @pytest.mark.asyncio
 async def test_market_bars_node_reads_market_data_history_cache() -> None:
     market_data_client = _WorkflowMarketDataClient()
@@ -141,6 +163,61 @@ async def test_market_bars_node_reads_market_data_history_cache() -> None:
     assert market_data_client.calls
     assert market_data_client.calls[0]["source"] == "cache"
     assert market_data_client.calls[0]["schedule_backfill"] is False
+
+
+@pytest.mark.asyncio
+async def test_market_bars_node_refills_insufficient_inline_bars_for_trendtracker() -> None:
+    market_data_client = _WorkflowBulkMarketDataClient(_build_bars(100))
+    engine = StrategyStudioWorkflowEngine(market_data_client=market_data_client)
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-trendtracker-inline-refill",
+        name="TrendTracker Inline Refill",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 50},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={"hmaLen": 30, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config={"strategyType": "trendtracker_2_pro"},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(
+                fromNodeId="bars",
+                toNodeId="features",
+                toInputKey="bars",
+                fromPath="$.data.bars",
+            ),
+            StrategyStudioWorkflowEdge(
+                fromNodeId="features",
+                toNodeId="decision",
+                toInputKey="features",
+                fromPath="$",
+            ),
+        ],
+        outputNodeId="decision",
+    )
+
+    run = await engine.run(workflow, inputs={"bars": _build_bars(13)})
+
+    bars_run = next(item for item in run.node_runs if item.node_id == "bars")
+    decision_run = next(item for item in run.node_runs if item.node_id == "decision")
+    assert run.status == "completed"
+    assert market_data_client.calls
+    assert bars_run.output["source"] == "market_data_service"
+    assert bars_run.output["stats"]["rows"] == 90
+    assert decision_run.output["data"]["reason"] != "trendtracker_insufficient_bars"
 
 
 @pytest.mark.asyncio
