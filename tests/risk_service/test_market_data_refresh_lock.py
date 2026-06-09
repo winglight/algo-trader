@@ -9,6 +9,7 @@ import pytest
 from src.risk.models import RiskRule
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
+from src.risk_service.state import RiskStateStore
 
 
 class _BlockingMarketDataHelper:
@@ -89,7 +90,7 @@ async def test_startup_does_not_block_on_market_data_subscription_sync() -> None
 
 
 @pytest.mark.asyncio
-async def test_refresh_subscribes_fixed_rules_for_latest_price() -> None:
+async def test_refresh_subscribes_positions_for_latest_price() -> None:
     class _MarketDataHelper:
         def __init__(self) -> None:
             self.ensure_calls: list[tuple[str, str | None, frozenset[str]]] = []
@@ -121,7 +122,11 @@ async def test_refresh_subscribes_fixed_rules_for_latest_price() -> None:
                 bar_subscribers=[],
             )
 
-    service = RiskService(RiskServiceSettings())
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "MNQ", "position": 1, "avg_cost": 24400.0}]}
+    )
+    service = RiskService(RiskServiceSettings(), state_store=store)
     service.engine.upsert_rule(
         RiskRule(
             id="spy:strategy_exit:1",
@@ -136,14 +141,48 @@ async def test_refresh_subscribes_fixed_rules_for_latest_price() -> None:
     service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
 
     assert await service.refresh_market_data_subscriptions() is True
-    assert helper.ensure_calls == [("SPY", None, frozenset({"latest_price"}))]
+    assert helper.ensure_calls == [("MNQ", None, frozenset({"latest_price"}))]
 
     next_open = datetime(2026, 6, 1, 13, 30, tzinfo=timezone.utc)
     service._market_data_subscription_open = lambda _symbol, _now=None: (False, next_open)  # type: ignore[method-assign]
 
     assert await service.refresh_market_data_subscriptions() is True
-    assert helper.ensure_calls == [("SPY", None, frozenset({"latest_price"}))]
-    assert helper.release_calls == [("SPY", None)]
+    assert helper.ensure_calls == [("MNQ", None, frozenset({"latest_price"}))]
+    assert helper.release_calls == [("MNQ", None)]
+
+
+@pytest.mark.asyncio
+async def test_refresh_does_not_subscribe_rule_symbol_without_position_for_latest_price() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls: list[tuple[str, str | None, frozenset[str]]] = []
+
+        async def list_subscriptions(self):
+            return []
+
+        async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.ensure_calls.append((symbol, timeframe, frozenset(kwargs.get("streams") or ())))
+            return SimpleNamespace(success=True, enabled_streams=frozenset(kwargs.get("streams") or ()))
+
+        async def release_subscription(self, *_args, **_kwargs):
+            return SimpleNamespace(success=True, error=None)
+
+    service = RiskService(RiskServiceSettings(), state_store=RiskStateStore())
+    service.engine.upsert_rule(
+        RiskRule(
+            id="spy:strategy_exit:1",
+            symbol="SPY",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"template_id":"t1","exit_mode":"fixed"}',
+        )
+    )
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.ensure_calls == []
 
 
 @pytest.mark.asyncio

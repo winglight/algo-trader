@@ -3410,8 +3410,6 @@ class RiskService:
             symbol = self._normalize_symbol(rule.symbol)
             if not symbol:
                 continue
-            price_key = (symbol, None)
-            targets.setdefault(price_key, set()).add(rule.id)
             timeframe = None
             target_timeframe = self._rule_atr_timeframe(rule)
             if target_timeframe is not None:
@@ -3425,6 +3423,40 @@ class RiskService:
             key = (symbol, timeframe)
             bucket = targets.setdefault(key, set())
             bucket.add(rule.id)
+        return targets
+
+    async def _collect_position_latest_price_subscription_targets(
+        self,
+    ) -> dict[tuple[str, str | None], set[str]]:
+        store = self._state_store
+        if store is None:
+            return {}
+        try:
+            positions = await store.list_positions()
+        except Exception:
+            LOGGER.exception(
+                "Failed to list positions for risk market data subscription sync",
+                extra={
+                    "event": "risk.market_data.subscription_failure",
+                    "reason": "position_target_list_failed",
+                },
+            )
+            return {}
+        targets: dict[tuple[str, str | None], set[str]] = {}
+        epsilon = max(
+            float(getattr(self.settings, "exit_position_epsilon", 1e-4) or 0.0),
+            0.0,
+        )
+        for position in positions:
+            symbol = self._normalize_symbol(getattr(position, "symbol", None))
+            if not symbol:
+                continue
+            quantity = getattr(position, "quantity", None)
+            if not isinstance(quantity, (int, float)) or not math.isfinite(float(quantity)):
+                continue
+            if abs(float(quantity)) < epsilon:
+                continue
+            targets[(symbol, None)] = {"position"}
         return targets
 
     def _update_subscription_cache(
@@ -3593,6 +3625,9 @@ class RiskService:
             return True
 
         desired = self._collect_rule_subscription_targets()
+        position_price_targets = await self._collect_position_latest_price_subscription_targets()
+        for key, target_ids in position_price_targets.items():
+            desired.setdefault(key, set()).update(target_ids)
         open_desired: dict[tuple[str, str | None], set[str]] = {}
         closed_desired: set[tuple[str, str | None]] = set()
         now = datetime.now(timezone.utc)
@@ -3792,10 +3827,17 @@ class RiskService:
         async with self._subscription_sync_lock:
             return await self._sync_market_data_subscriptions_locked()
 
+    def request_market_data_refresh(self) -> None:
+        self._request_market_data_refresh()
+
     def _request_market_data_refresh(self) -> None:
         if self._market_data_helper is None or not self._market_data_owner_id:
             return
-        if not self._collect_rule_subscription_targets() and not self._active_rule_subscriptions:
+        if (
+            not self._collect_rule_subscription_targets()
+            and not self._active_rule_subscriptions
+            and self._state_store is None
+        ):
             return
         self._subscription_refresh_requested = True
         task = self._subscription_refresh_task

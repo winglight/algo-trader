@@ -155,6 +155,7 @@ class RiskDataMonitor:
                 except Exception:  # pragma: no cover - defensive logging
                     LOGGER.exception("Failed to update position cache for payload: %s", payload)
                     continue
+                self._service.request_market_data_refresh()
                 if not positions:
                     continue
                 await self._evaluate_positions(positions)

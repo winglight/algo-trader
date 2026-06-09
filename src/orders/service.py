@@ -1438,14 +1438,22 @@ class OrderExecutionService:
             )
 
     async def backfill_missing_trade_attributions(self, *, refresh_all: bool = False) -> int:
-        records = await self._repository.list_filled_orders_for_attribution(
+        target_records = await self._repository.list_filled_orders_for_attribution(
             only_missing=not refresh_all
         )
+        if not target_records:
+            return 0
+        if refresh_all:
+            records = target_records
+        else:
+            records = await self._repository.list_filled_orders_for_attribution(
+                only_missing=False
+            )
         attributions = build_close_order_attributions(
             [self._to_filled_order_snapshot(record) for record in records]
         )
         updated = 0
-        for record in records:
+        for record in target_records:
             if record.id is None:
                 continue
             attribution = attributions.get(str(record.id))
@@ -2639,6 +2647,7 @@ class OrderExecutionService:
         )
         preview_attribution = await self._preview_exit_trade_attribution(record)
         if preview_attribution is not None:
+            self._apply_trade_attribution_owner(record, preview_attribution)
             record.position_side = preview_attribution.position_side
             record.position_opened_at = preview_attribution.opened_at
             record.entry_order_links = [
@@ -4772,6 +4781,7 @@ class OrderExecutionService:
             }
         else:
             payload = attribution.as_persistence_payload()
+            payload.update(self._resolve_trade_attribution_owner_payload(order, attribution))
         current_links = list(order.entry_order_links or [])
         current_strategy_ids = list(order.entry_strategy_ids or [])
         current_strategy_names = list(order.entry_strategy_names or [])
@@ -4786,10 +4796,93 @@ class OrderExecutionService:
             and current_links == target_links
             and current_strategy_ids == target_strategy_ids
             and current_strategy_names == target_strategy_names
+            and order.strategy == payload.get("strategy", order.strategy)
+            and order.strategy_name == payload.get("strategy_name", order.strategy_name)
+            and order.metrics_owner_id
+            == payload.get("metrics_owner_id", order.metrics_owner_id)
         ):
             return False
-        await self._repository.update_fields(order.id, payload)
+        updated = await self._repository.update_fields(order.id, payload)
+        if updated is not None:
+            order.position_side = updated.position_side
+            order.position_opened_at = updated.position_opened_at
+            order.entry_order_links = updated.entry_order_links
+            order.entry_strategy_ids = updated.entry_strategy_ids
+            order.entry_strategy_names = updated.entry_strategy_names
+            order.strategy = updated.strategy
+            order.strategy_name = updated.strategy_name
+            order.metrics_owner_id = updated.metrics_owner_id
         return True
+
+    def _apply_trade_attribution_owner(
+        self,
+        order: OrderRecord,
+        attribution: CloseOrderAttribution,
+    ) -> None:
+        payload = self._resolve_trade_attribution_owner_payload(order, attribution)
+        if "strategy" in payload:
+            order.strategy = payload["strategy"]
+        if "strategy_name" in payload:
+            order.strategy_name = payload["strategy_name"]
+        if "metrics_owner_id" in payload:
+            order.metrics_owner_id = payload["metrics_owner_id"]
+
+    def _resolve_trade_attribution_owner_payload(
+        self,
+        order: OrderRecord,
+        attribution: CloseOrderAttribution,
+    ) -> dict[str, str]:
+        if not self._order_is_exit_submission(order):
+            return {}
+        owner, strategy_name = self._primary_attribution_owner(attribution)
+        if owner is None:
+            return {}
+        payload = {
+            "strategy": _truncate_varchar(owner),
+            "metrics_owner_id": _truncate_varchar(owner),
+        }
+        if strategy_name is not None:
+            payload["strategy_name"] = _truncate_varchar(strategy_name)
+        return {key: value for key, value in payload.items() if value is not None}
+
+    def _primary_attribution_owner(
+        self,
+        attribution: CloseOrderAttribution,
+    ) -> tuple[str | None, str | None]:
+        ranked: dict[str, dict[str, Any]] = {}
+        for link in attribution.entry_links:
+            owner = self._normalise_identifier(link.strategy_id)
+            if owner is None:
+                continue
+            item = ranked.setdefault(
+                owner,
+                {
+                    "quantity": 0.0,
+                    "opened_at": None,
+                    "strategy_name": None,
+                },
+            )
+            item["quantity"] = float(item["quantity"]) + max(float(link.quantity), 0.0)
+            opened_at = self._ensure_aware_datetime(link.opened_at)
+            current_opened_at = self._ensure_aware_datetime(item.get("opened_at"))
+            if opened_at is not None and (
+                current_opened_at is None or opened_at > current_opened_at
+            ):
+                item["opened_at"] = opened_at
+                item["strategy_name"] = self._normalise_identifier(link.strategy_name)
+            elif item.get("strategy_name") is None:
+                item["strategy_name"] = self._normalise_identifier(link.strategy_name)
+        if not ranked:
+            return None, None
+        owner, item = max(
+            ranked.items(),
+            key=lambda pair: (
+                float(pair[1].get("quantity") or 0.0),
+                self._ensure_aware_datetime(pair[1].get("opened_at")) or datetime.min.replace(tzinfo=timezone.utc),
+                pair[0],
+            ),
+        )
+        return owner, self._normalise_identifier(item.get("strategy_name"))
 
     def _log_missing_trade_attribution(
         self,

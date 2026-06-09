@@ -435,6 +435,25 @@ class LlmProviderConfigStore:
         ).normalized()
 
 
+_STALE_ATTACHMENT_TEMPLATE_MARKERS = (
+    "生成 Preset 时只依据附件 `strategy_intent.json`、`preset_schema.md`、",
+    "请只依据附件 `current_preset.json`、`node_registry.json`、`preset_schema.md`、`preset_authoring_guide.md`、`strategy_studio_upgrade3.md` 和需求描述工作。",
+    "请只依据附件 `current_workflow.json`、`node_registry.json`、`strategy_studio_upgrade3.md` 和需求描述工作。",
+    "请只依据附件 `current_workflow.json`、`risk_ee_v2_operation_guide.md` 和 `strategy_studio_upgrade3.md` 工作。",
+)
+
+
+def _should_refresh_builtin_prompt_template(
+    template: LlmPromptTemplate,
+    default: LlmPromptTemplate | None,
+) -> bool:
+    if default is None:
+        return False
+    if template.template == default.template:
+        return False
+    return any(marker in template.template for marker in _STALE_ATTACHMENT_TEMPLATE_MARKERS)
+
+
 class LlmPromptTemplateStore:
     def __init__(
         self,
@@ -506,6 +525,13 @@ class LlmPromptTemplateStore:
 
     def _merge_defaults(self, templates: list[LlmPromptTemplate]) -> list[LlmPromptTemplate]:
         merged = self._normalize_templates(templates)
+        default_by_key = {(item.module, item.id): item for item in self._defaults}
+        merged = [
+            default_by_key.get((item.module, item.id), item)
+            if _should_refresh_builtin_prompt_template(item, default_by_key.get((item.module, item.id)))
+            else item
+            for item in merged
+        ]
         modules_with_enabled = {item.module for item in merged if item.enabled}
         modules_with_any = {item.module for item in merged}
         existing_keys = {(item.module, item.id) for item in merged}
@@ -1045,9 +1071,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "不要返回 YAML，也不要输出 Markdown。\n"
                 "你必须严格输出一个 JSON 对象，格式如下："
                 "{\"preset\": {\"id\":\"\",\"version\":\"1.0.0\",\"name\":\"\",\"lifecycle\":{\"status\":\"draft\",\"requires_review\":true},\"workflow\":{}},\"summary\":\"<一句话说明>\"}\n"
-                "生成 Preset 时只依据附件 `strategy_intent.json`、`preset_schema.md`、"
-                "`preset_authoring_guide.md`、`node_registry.json`，不要复述之前的对话内容，"
-                "也不要把原始策略描述或 strategy intent JSON 再次内嵌到正文。\n"
+                "附件说明: {{attachment_context_hint}}\n"
+                "生成 Preset 时只依据附件说明中列出的附件与补充要求工作；不要复述之前的对话内容，"
+                "也不要把原始策略描述或 strategy intent JSON 再次内嵌到正文，不要输出与附件说明矛盾的上下文描述。\n"
                 "补充要求: {{preset_generation_hint}}\n"
                 "生成要求:\n"
                 "1. 顶层必须是 preset:\n"
@@ -1203,9 +1229,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "不要返回 YAML，也不要输出 Markdown。\n"
                 "目标 preset: {{target_preset_id}}\n"
                 "最近一轮用户修改需求: {{latest_user_request}}\n"
-                "上下文说明: {{request_context_hint}}\n"
+                "附件说明: {{attachment_context_hint}}\n"
                 "补充要求: {{revision_generation_hint}}\n"
-                "请只依据附件 `current_preset.json`、`node_registry.json`、`preset_schema.md`、`preset_authoring_guide.md`、`strategy_studio_upgrade3.md` 和需求描述工作。\n"
+                "请只依据附件说明中列出的附件和需求描述工作，不要引用未列出的附件，不要输出与附件说明矛盾的上下文描述。\n"
                 "输出必须是一个 JSON 对象，格式如下："
                 "{\"preset\": { ...完整修订后的 preset 对象... },\"summary\":\"<一句话说明修改内容>\",\"changeSummary\":[\"<变更1>\",\"<变更2>\"]}\n"
                 "要求:\n"
@@ -1236,9 +1262,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "不要输出 Markdown。\n"
                 "目标 workflow: {{target_workflow_id}}\n"
                 "最近一轮用户修改需求: {{latest_user_request}}\n"
-                "上下文说明: {{request_context_hint}}\n"
+                "附件说明: {{attachment_context_hint}}\n"
                 "补充要求: {{revision_generation_hint}}\n"
-                "请只依据附件 `current_workflow.json`、`node_registry.json`、`strategy_studio_upgrade3.md` 和需求描述工作。\n"
+                "请只依据附件说明中列出的附件和需求描述工作，不要引用未列出的附件，不要输出与附件说明矛盾的上下文描述。\n"
                 "输出必须是一个 JSON 对象，格式如下："
                 "{\"workflow\": { ...完整修订后的 workflow 对象... },\"summary\":\"<一句话说明修改内容>\",\"changeSummary\":[\"<变更1>\",\"<变更2>\"]}\n"
                 "要求:\n"
@@ -1270,9 +1296,9 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "不要输出 Markdown，不要输出自然语言外壳，只返回严格 JSON 对象。\n"
                 "目标 workflow: {{target_workflow_id}}\n"
                 "最近一轮用户评估需求: {{latest_user_request}}\n"
-                "上下文说明: {{request_context_hint}}\n"
+                "附件说明: {{attachment_context_hint}}\n"
                 "补充要求: {{evaluation_generation_hint}}\n"
-                "请只依据附件 `current_workflow.json`、`risk_ee_v2_operation_guide.md` 和 `strategy_studio_upgrade3.md` 工作。\n"
+                "请只依据附件说明中列出的附件工作，不要引用未列出的附件，不要输出与附件说明矛盾的上下文描述。\n"
                 "输出 JSON 结构必须是："
                 "{\"summary\":\"\","
                 "\"recommendedRiskType\":\"\","

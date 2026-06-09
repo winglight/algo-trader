@@ -28,7 +28,6 @@ def test_strategy_exit_atr_rules_request_default_5m_bar_subscription() -> None:
     targets = service._collect_rule_subscription_targets()
 
     assert targets == {
-        ("MNQ", None): {"mnq:strategy_exit"},
         ("MNQ", "bar_1m"): {"mnq:strategy_exit"},
     }
 
@@ -339,6 +338,9 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
 
     helper = _FakeMarketDataHelper(bars)
     store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "MNQ", "position": 1, "avg_cost": 24400.0}]}
+    )
     await store.update_price({"symbol": "MNQ", "last": 24500.0})
     service = RiskService(RiskServiceSettings(), state_store=store)
     service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
@@ -431,6 +433,9 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
 
     helper = _FakeMarketDataHelper(bars)
     store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {"positions": [{"symbol": "MNQ", "position": 1, "avg_cost": 24400.0}]}
+    )
     await store.update_price({"symbol": "MNQ", "last": 24500.0})
     service = RiskService(RiskServiceSettings(), state_store=store)
     service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
