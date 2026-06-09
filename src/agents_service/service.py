@@ -65,6 +65,22 @@ def _mapping_name(value: Any) -> str | None:
             return candidate.strip()
     return None
 
+
+def _build_attachment_context_hint(files: list[dict[str, Any]]) -> str:
+    names = [
+        str(item.get("name") or item.get("filename") or "").strip()
+        for item in files
+        if isinstance(item, Mapping) and str(item.get("name") or item.get("filename") or "").strip()
+    ]
+    if not names:
+        return "本次请求没有附件；仅依据正文需求和会话上下文工作。"
+    formatted_names = "、".join(f"`{name}`" for name in names)
+    return (
+        f"本次请求包含 {len(names)} 个附件：{formatted_names}。"
+        " 附件是本次任务的权威上下文；不得声称没有附件，也不要引用未在清单中的附件。"
+    )
+
+
 _STRATEGY_STUDIO_V2_INTENT_MODULE = "agents_strategy_studio_v2_intent"
 _STRATEGY_STUDIO_V2_PRESET_MODULE = "agents_strategy_studio_v2_preset"
 _STRATEGY_STUDIO_V2_PRESET_REVISION_MODULE = "agents_strategy_studio_v2_preset_revision"
@@ -744,6 +760,9 @@ class AgentsService:
         variables["preset_generation_hint"] = "\n".join(
             part for part in [base_hint, repair_hint] if part
         )
+        files = variables.get("files")
+        if isinstance(files, list):
+            variables["attachment_context_hint"] = _build_attachment_context_hint(files)
         return variables
 
     def _build_preset_repair_hint(
@@ -753,7 +772,7 @@ class AgentsService:
         validation: Mapping[str, Any],
     ) -> str:
         return (
-            "Preset 首次校验失败。请继续只依据既有 4 个附件生成修正版，不要新增附件引用。\n"
+            "Preset 首次校验失败。请继续只依据既有附件清单生成修正版，不要新增附件引用。\n"
             "你必须修复以下校验问题：\n"
             f"{self._format_preset_validation_report(validation)}\n"
             "上一次失败的 preset JSON 如下，请在此基础上修正并返回完整新对象：\n"
@@ -1563,7 +1582,6 @@ class AgentsService:
         latest_request = self._latest_user_request(session)
         files: list[dict[str, Any]] = []
         latest_request_summary = latest_request
-        request_context_hint = "本次请求没有附件，直接依据正文需求。"
         if self._should_attach_request(latest_request):
             files.append(
                 {
@@ -1573,11 +1591,12 @@ class AgentsService:
                 }
             )
             latest_request_summary = "完整需求见附件 `strategy_request.md`。"
-            request_context_hint = "本次请求包含需求附件，请优先依据附件中的完整需求。"
+        request_context_hint = _build_attachment_context_hint(files)
         return {
             "latest_user_request": latest_request_summary,
             "conversation": self._render_conversation(session),
             "request_context_hint": request_context_hint,
+            "attachment_context_hint": request_context_hint,
             "files": files,
         }
 
@@ -1639,6 +1658,7 @@ class AgentsService:
                 }
             )
         variables["files"] = files
+        variables["attachment_context_hint"] = _build_attachment_context_hint(files)
         return variables
 
     def _build_preset_llm_variables_with_registry(
@@ -1656,6 +1676,7 @@ class AgentsService:
             }
         )
         variables["files"] = files
+        variables["attachment_context_hint"] = _build_attachment_context_hint(files)
         return variables
 
     def _build_preset_revision_llm_variables(
@@ -1692,10 +1713,13 @@ class AgentsService:
             files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
             files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
+        attachment_context_hint = _build_attachment_context_hint(files)
         return {
             **variables,
             "target_preset_id": preset_id,
             "files": files,
+            "request_context_hint": attachment_context_hint,
+            "attachment_context_hint": attachment_context_hint,
             "revision_generation_hint": (
                 "这是对现有 SPEC V2 preset 的定向修改，不是从零生成。"
                 " 必须保留未被用户明确修改的结构与字段，不能切回 V1 语义。"
@@ -1741,10 +1765,13 @@ class AgentsService:
             files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
             files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
+        attachment_context_hint = _build_attachment_context_hint(files)
         return {
             **variables,
             "target_workflow_id": workflow_id,
             "files": files,
+            "request_context_hint": attachment_context_hint,
+            "attachment_context_hint": attachment_context_hint,
             "revision_generation_hint": (
                 "这是对现有 SPEC V2 workflow 的定向修改，不是重建整个 workflow。"
                 " 必须尽量保留现有节点、边、runtime specs、simulation specs 和 metadata，"
@@ -1780,10 +1807,13 @@ class AgentsService:
             files.append({"name": "risk_ee_v2_operation_guide.md", "content": self._risk_ee_operation_guide, "mime_type": "text/markdown"})
         if self._upgrade3_doc.strip():
             files.append({"name": "strategy_studio_upgrade3.md", "content": self._upgrade3_doc, "mime_type": "text/markdown"})
+        attachment_context_hint = _build_attachment_context_hint(files)
         return {
             **variables,
             "target_workflow_id": workflow_id,
             "files": files,
+            "request_context_hint": attachment_context_hint,
+            "attachment_context_hint": attachment_context_hint,
             "evaluation_generation_hint": (
                 "只评估当前 SPEC V2 workflow，不要修改节点、边、runtimeSpecs、simulationSpec 或其他业务配置。"
                 " 必须基于附件 current_workflow.json 输出结构化评估结论，覆盖 Risk Policy、Exit Engine、Order Spec、Simulation 四类配置。"

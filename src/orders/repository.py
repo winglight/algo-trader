@@ -1367,6 +1367,23 @@ class OrderRepository(BaseRepository):
                 missing_conditions.append(
                     "(entry_strategy_names IS NULL OR entry_strategy_names = '' OR entry_strategy_names = '[]')"
                 )
+            owner_columns = [
+                column
+                for column in ("strategy", "strategy_name", "metrics_owner_id")
+                if column in available
+            ]
+            if "entry_strategy_ids" in available and owner_columns:
+                owner_missing = " OR ".join(
+                    f"{column} IS NULL OR {column} = ''" for column in owner_columns
+                )
+                missing_conditions.append(
+                    "("
+                    "entry_strategy_ids IS NOT NULL "
+                    "AND entry_strategy_ids <> '' "
+                    "AND entry_strategy_ids <> '[]' "
+                    f"AND ({owner_missing})"
+                    ")"
+                )
             if missing_conditions:
                 conditions.append("(" + " OR ".join(missing_conditions) + ")")
 

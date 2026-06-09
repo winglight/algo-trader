@@ -176,6 +176,24 @@ const getAgentSessionArtifacts = (session: StudioAgentSession | null): StudioAge
   Array.isArray(session?.artifacts) ? session.artifacts : []
 );
 
+const getWorkflowIdFromAgentSession = (session: StudioAgentSession | null): string | null => {
+  const artifacts = [...getAgentSessionArtifacts(session)].reverse();
+  for (const type of ['workflow_apply_result', 'workflow_revision']) {
+    const artifact = artifacts.find((item) => item.type === type);
+    const metadataId = stringValue(artifact?.metadata?.workflowId);
+    if (metadataId) {
+      return metadataId;
+    }
+    const content = asPlainRecord(artifact?.content);
+    const workflow = asPlainRecord(content?.workflow);
+    const contentId = stringValue(workflow?.workflowId) || stringValue(content?.workflowId);
+    if (contentId) {
+      return contentId;
+    }
+  }
+  return null;
+};
+
 const normalizeAgentSessionTitlePart = (value: string | null | undefined, fallback: string): string => {
   const normalized = (value ?? '').replace(/\s+/g, ' ').trim();
   return (normalized || fallback).slice(0, 96);
@@ -4162,11 +4180,48 @@ function StudioWorkbenchPage() {
     setAgentDialogError(null);
   };
 
-  const closeAgentDialog = () => {
+  const closeAgentDialog = useCallback(() => {
     setAgentDialogMode(null);
     setAgentBusy(false);
     setAgentDialogError(null);
-  };
+  }, []);
+
+  const openAppliedWorkflowInDesigner = useCallback(
+    async (session: StudioAgentSession, options: { closeDialog?: boolean } = {}) => {
+      const workflowId = getWorkflowIdFromAgentSession(session);
+      if (!workflowId) {
+        return false;
+      }
+      const response = await fetchWorkflowDetail(workflowId);
+      setWorkflowDetail(response);
+      setWorkflowDraft(response.workflow);
+      setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+      setSelectedEditorNodeId((previous) =>
+        response.workflow.nodes.some((item) => item.nodeId === previous)
+          ? previous
+          : response.workflow.nodes[0]?.nodeId ?? null
+      );
+      setValidationResult(null);
+      setBindingResolution(null);
+      setNodeDebugResult(null);
+      setWorkflowRun(null);
+      setWorkflowRuns([]);
+      setRunNodes([]);
+      setSelectedRunNodeId(null);
+      setSelectedWorkflowId(workflowId);
+      setDetailTab('designer');
+      startTransition(() => {
+        dispatch(setActiveView('workspace'));
+      });
+      if (options.closeDialog) {
+        closeAgentDialog();
+      }
+      setStatus(`Workflow ${workflowId} updated from agent revision.`);
+      await refreshBase(workflowId);
+      return true;
+    },
+    [closeAgentDialog, dispatch, refreshBase]
+  );
 
   const agentDialogDismiss = useTopModalDismiss(agentDialogMode !== null, closeAgentDialog);
   const workflowMetadataModalDismiss = useTopModalDismiss(isWorkflowMetadataModalOpen, closeWorkflowMetadataModal);
@@ -4304,7 +4359,12 @@ function StudioWorkbenchPage() {
     try {
       const refreshed = await runAgentSessionAction(agentSession.sessionId, action);
       updateAgentSessionSnapshot(refreshed);
-      await refreshBase();
+      const appliedWorkflow = action.actionId === 'apply_workflow_revision'
+        ? await openAppliedWorkflowInDesigner(refreshed, { closeDialog: true })
+        : false;
+      if (!appliedWorkflow) {
+        await refreshBase();
+      }
     } catch (agentError) {
       setAgentDialogError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
     } finally {
@@ -4370,7 +4430,12 @@ function StudioWorkbenchPage() {
     try {
       const session = await runAgentSessionAction(selectedAgentHistorySession.sessionId, action);
       updateAgentSessionSnapshot(session);
-      await refreshBase();
+      const appliedWorkflow = action.actionId === 'apply_workflow_revision'
+        ? await openAppliedWorkflowInDesigner(session)
+        : false;
+      if (!appliedWorkflow) {
+        await refreshBase();
+      }
     } catch (agentError) {
       setAgentHistoryError(agentError instanceof Error ? agentError.message : 'Failed to run agent action');
     } finally {

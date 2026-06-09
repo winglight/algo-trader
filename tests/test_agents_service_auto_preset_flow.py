@@ -9,7 +9,7 @@ import pytest
 from src.agents_service.config import AgentsServiceSettings
 from src.agents_service.repository import AgentChatSessionStore, AgentRunStore, AgentsRegistryStore
 from src.agents_service.service import AgentsService
-from src.llm.service import LlmRunResult, default_prompt_templates
+from src.llm.service import LlmPromptTemplate, LlmRunResult, default_prompt_templates
 
 
 class FakeLlmService:
@@ -91,10 +91,14 @@ async def _build_service(tmp_path: Path, llm_results: list[LlmRunResult]) -> Age
     async def fake_validate_workflow_content(workflow_id: str, workflow: object) -> dict[str, object]:
         return {"ok": True, "issues": [], "workflowId": workflow_id, "normalizedWorkflow": workflow}
 
+    async def fake_validate_workflow_risk_ee(workflow_id: str, workflow: object) -> dict[str, object]:
+        return {"ok": True, "issues": [], "workflowId": workflow_id, "normalizedWorkflow": workflow}
+
     service._fetch_strategy_studio_node_registry = fake_fetch_node_registry  # type: ignore[method-assign]
     service._validate_preset_content = fake_validate_preset_content  # type: ignore[method-assign]
     service._fetch_workflow_detail = fake_fetch_workflow_detail  # type: ignore[method-assign]
     service._validate_workflow_content = fake_validate_workflow_content  # type: ignore[method-assign]
+    service._validate_workflow_risk_ee = fake_validate_workflow_risk_ee  # type: ignore[method-assign]
     return service
 
 
@@ -355,7 +359,77 @@ def test_preset_prompt_template_uses_json_wrapper_and_attachment_only_context() 
     assert "{{preset_schema_doc}}" not in template.template
     assert "{{preset_authoring_guide}}" not in template.template
     assert "{{node_registry}}" not in template.template
-    assert "preset_schema.md" in template.template
+    assert "{{attachment_context_hint}}" in template.template
+    assert "只依据附件 `strategy_intent.json`" not in template.template
+
+
+@pytest.mark.asyncio
+async def test_workflow_revision_attachment_hint_matches_actual_files(tmp_path: Path) -> None:
+    service = await _build_service(tmp_path, [])
+    workflow = {
+        "workflowId": "wf-attachments",
+        "name": "Attachment Workflow",
+        "nodes": [{"nodeId": "source", "type": "source.market_bars", "title": "Bars", "config": {}}],
+        "edges": [],
+    }
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {
+                "agent_id": "strategy_studio_agent",
+                "title": "Strategy Studio V2 Revision",
+                "initial_message": None,
+                "context": {"agentMode": "modify-workflow", "workflow": workflow},
+            },
+        )()
+    )
+    session = await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": "增加 1h 趋势过滤。"})(),
+    )
+
+    variables = service._build_workflow_revision_llm_variables(  # type: ignore[attr-defined]
+        session,
+        current_workflow=workflow,
+        workflow_id="wf-attachments",
+        node_registry=[{"nodeType": "source.market_bars", "title": "Market Bars"}],
+    )
+
+    file_names = [item["name"] for item in variables["files"]]
+    assert file_names == [
+        "current_workflow.json",
+        "node_registry.json",
+        "preset_schema.md",
+        "preset_authoring_guide.md",
+        "ai_preset_generation_guide.md",
+        "risk_ee_v2_operation_guide.md",
+        "strategy_studio_upgrade3.md",
+    ]
+    assert "本次请求包含 7 个附件" in variables["attachment_context_hint"]
+    assert "本次请求没有附件" not in variables["attachment_context_hint"]
+    for name in file_names:
+        assert f"`{name}`" in variables["attachment_context_hint"]
+
+
+def test_stale_builtin_prompt_template_is_refreshable() -> None:
+    from src.llm.service import _should_refresh_builtin_prompt_template
+
+    default_template = next(
+        item for item in default_prompt_templates() if item.id == "agents-strategy-studio-v2-workflow-revision-default"
+    )
+    stale_template = LlmPromptTemplate(
+        id=default_template.id,
+        module=default_template.module,
+        group=default_template.group,
+        name=default_template.name,
+        template=(
+            "请只依据附件 `current_workflow.json`、`node_registry.json`、"
+            "`strategy_studio_upgrade3.md` 和需求描述工作。"
+        ),
+    )
+
+    assert _should_refresh_builtin_prompt_template(stale_template, default_template)
 
 
 def test_extract_preset_content_prefers_json_wrapped_preset_object() -> None:
@@ -411,6 +485,7 @@ async def test_failed_preset_validation_triggers_single_llm_repair_pass(
     validations = [
         {"ok": False, "issues": [{"severity": "error", "path": "preset.workflow.nodes", "message": "missing nodes"}]},
         {"ok": True, "issues": [], "normalizedPreset": {"id": "fixed", "workflow": {"workflowId": "fixed", "name": "Fixed", "nodes": [], "edges": []}}},
+        {"ok": True, "issues": [], "normalizedPreset": {"id": "fixed", "workflow": {"workflowId": "fixed", "name": "Fixed", "nodes": [], "edges": []}}},
     ]
 
     async def fake_validate_preset_content(content: object, *, content_type: str) -> dict[str, object]:
@@ -447,10 +522,13 @@ async def test_failed_preset_validation_triggers_single_llm_repair_pass(
         "preset_schema.md",
         "preset_authoring_guide.md",
         "ai_preset_generation_guide.md",
+        "risk_ee_v2_operation_guide.md",
         "node_registry.json",
     ]
     repair_hint = repair_variables["preset_generation_hint"]
     assert "不要新增附件引用" in repair_hint
+    assert "既有 4 个附件" not in repair_hint
+    assert "本次请求包含 6 个附件" in repair_variables["attachment_context_hint"]
     assert "preset_validation_errors.txt" not in repair_hint
     assert "failed_preset.json" not in repair_hint
     assert json.dumps({"id": "broken"}, ensure_ascii=False)[1:-1] in repair_hint

@@ -882,7 +882,7 @@ class MarketDataSubscriptionConfig(BaseModel):
                 for key, value in subscribers_value.items():
                     normalized_key = _normalize_stream_key(key) or key
                     normalized_collection = _normalize_subscriber_collection(value)
-                    if normalized_key in {"dom", "ticker", "bars"}:
+                    if normalized_key in {"dom", "ticker", "latest_price", "bars"}:
                         subscriber_map[normalized_key] = normalized_collection
                     else:
                         combined_subscribers.extend(normalized_collection)
@@ -896,6 +896,9 @@ class MarketDataSubscriptionConfig(BaseModel):
             dom_subscribers = _normalize_subscriber_collection(data.get("dom_subscribers"))
             ticker_subscribers = _normalize_subscriber_collection(
                 data.get("ticker_subscribers")
+            )
+            latest_price_subscribers = _normalize_subscriber_collection(
+                data.get("latest_price_subscribers")
             )
             bar_subscribers = _normalize_subscriber_collection(data.get("bar_subscribers"))
 
@@ -966,6 +969,8 @@ class MarketDataSubscriptionConfig(BaseModel):
                 dom_subscribers = subscriber_map.get("dom", [])
             if not ticker_subscribers:
                 ticker_subscribers = subscriber_map.get("ticker", [])
+            if not latest_price_subscribers:
+                latest_price_subscribers = subscriber_map.get("latest_price", [])
             if not bar_subscribers:
                 bar_subscribers = subscriber_map.get("bars", [])
 
@@ -973,17 +978,25 @@ class MarketDataSubscriptionConfig(BaseModel):
                 dom_subscribers = _filter_by_stream(combined_subscribers, "dom")
             if not ticker_subscribers and combined_subscribers:
                 ticker_subscribers = _filter_by_stream(combined_subscribers, "ticker")
+            if not latest_price_subscribers and combined_subscribers:
+                latest_price_subscribers = _filter_by_stream(
+                    combined_subscribers, "latest_price"
+                )
             if not bar_subscribers and combined_subscribers:
                 bar_subscribers = _filter_by_stream(combined_subscribers, "bars")
 
             dom_subscribers = _finalize_subscribers(dom_subscribers, "dom")
             ticker_subscribers = _finalize_subscribers(ticker_subscribers, "ticker")
+            latest_price_subscribers = _finalize_subscribers(
+                latest_price_subscribers, "latest_price"
+            )
             bar_subscribers = _finalize_subscribers(bar_subscribers, "bars")
 
             if not combined_subscribers:
                 combined_subscribers = (
                     list(dom_subscribers)
                     + list(ticker_subscribers)
+                    + list(latest_price_subscribers)
                     + list(bar_subscribers)
                 )
                 data["subscribers"] = combined_subscribers
@@ -994,6 +1007,7 @@ class MarketDataSubscriptionConfig(BaseModel):
 
             data["dom_subscribers"] = dom_subscribers
             data["ticker_subscribers"] = ticker_subscribers
+            data["latest_price_subscribers"] = latest_price_subscribers
             data["bar_subscribers"] = bar_subscribers
 
             if not data.get("timeframe"):

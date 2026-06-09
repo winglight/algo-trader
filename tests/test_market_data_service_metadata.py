@@ -4,7 +4,11 @@ import asyncio
 
 from src.common.discovery import ServiceInstance
 from src.market_data.application import _build_registration_metadata
-from src.market_data.config import MarketDataApiSettings, MarketDataServiceSettings
+from src.market_data.config import (
+    MarketDataApiSettings,
+    MarketDataServiceSettings,
+    MarketDataSubscription,
+)
 from src.shared.service_config import ServiceConfigResolver
 
 
@@ -24,6 +28,31 @@ def test_market_data_registration_exposes_symbol_channel_patterns() -> None:
 
 def test_service_config_resolver_preserves_redis_channel_patterns() -> None:
     asyncio.run(_assert_service_config_resolver_preserves_redis_channel_patterns())
+
+
+def test_subscription_resolves_bar_timeframe_from_nested_bar_subscriber_metadata() -> None:
+    subscription = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        metadata={
+            "bars": {
+                "subscribers": [
+                    {
+                        "owner_id": "risk-service",
+                        "source": "risk-service",
+                        "timeframe": "bar_5m",
+                    }
+                ]
+            }
+        },
+    )
+
+    assert subscription.resolved_bar_timeframe(MarketDataServiceSettings()) == "bar_5m"
+    assert subscription.bar_timeframe == "bar_5m"
 
 
 async def _assert_service_config_resolver_preserves_redis_channel_patterns() -> None:

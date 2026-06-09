@@ -8,7 +8,7 @@ from functools import lru_cache
 import math
 from pathlib import Path
 import re
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from src.common.env_shared import parse_env_file
 
@@ -1548,6 +1548,8 @@ class MarketDataSubscription:
             raw_metadata_timeframe = metadata.get("bar_timeframe") or metadata.get("timeframe")
             if isinstance(raw_metadata_timeframe, str) and raw_metadata_timeframe.strip():
                 timeframe_hint = raw_metadata_timeframe
+        if not timeframe_hint:
+            timeframe_hint = _resolve_metadata_bar_timeframe(metadata)
         if self.enable_bars and not timeframe_hint:
             raise ValueError("bar_timeframe must be provided when enable_bars=True")
         if timeframe_hint:
@@ -1727,6 +1729,9 @@ class MarketDataSubscription:
                     return normalized
             except ValueError:
                 pass
+        nested_timeframe = _resolve_metadata_bar_timeframe(metadata)
+        if nested_timeframe:
+            return nested_timeframe
         if self.enable_bars:
             raise ValueError("bar_timeframe must be explicit for bar subscriptions")
         return "bar_1m"
@@ -1744,6 +1749,39 @@ def _coerce_supported_bar_timeframe(value: str | None) -> str | None:
         return _normalise_bar_timeframe(value)
     except ValueError:
         return None
+
+
+def _resolve_metadata_bar_timeframe(metadata: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(metadata, Mapping):
+        return None
+    candidates: list[str] = []
+    for stream_key in ("bars", "bar"):
+        block = metadata.get(stream_key)
+        if not isinstance(block, Mapping):
+            continue
+        for key in ("bar_timeframe", "timeframe", "barTimeframe"):
+            value = block.get(key)
+            if isinstance(value, str) and value.strip():
+                candidates.append(value)
+        subscribers = block.get("subscribers")
+        if isinstance(subscribers, Iterable) and not isinstance(
+            subscribers, (str, bytes, bytearray)
+        ):
+            for subscriber in subscribers:
+                if not isinstance(subscriber, Mapping):
+                    continue
+                for key in ("bar_timeframe", "timeframe", "barTimeframe"):
+                    value = subscriber.get(key)
+                    if isinstance(value, str) and value.strip():
+                        candidates.append(value)
+    normalized: set[str] = set()
+    for candidate in candidates:
+        value = _coerce_supported_bar_timeframe(candidate)
+        if value:
+            normalized.add(value)
+    if len(normalized) == 1:
+        return next(iter(normalized))
+    return None
 
 
 def _bar_channel_interval_token(timeframe: str | None) -> str:

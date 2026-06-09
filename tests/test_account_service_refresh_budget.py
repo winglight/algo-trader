@@ -155,9 +155,11 @@ class _AlwaysReadyMarketDataHelper:
     def __init__(self) -> None:
         self.ensure_calls = 0
         self.release_calls = 0
+        self.ensure_requests: list[tuple[tuple[object, ...], dict[str, object]]] = []
 
     async def ensure_subscription(self, *args, **kwargs) -> SubscriptionEnsureResult:
         self.ensure_calls += 1
+        self.ensure_requests.append((args, dict(kwargs)))
         return SubscriptionEnsureResult(
             success=True,
             subscription_id="latest-price-spy",
@@ -330,6 +332,7 @@ def test_account_releases_latest_price_subscription_when_market_closes() -> None
 
         await service._sync_market_data_subscriptions({"SPY": (position,)})
         assert helper.ensure_calls == 1
+        assert helper.ensure_requests[-1][1]["streams"] == ("latest_price",)
         assert service.get_market_data_subscriptions()["count"] == 1
 
         service._market_data_subscription_open = lambda *_args, **_kwargs: (False, None)  # type: ignore[method-assign]

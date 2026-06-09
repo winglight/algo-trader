@@ -382,6 +382,53 @@ class _DummyRepository:
     pass
 
 
+class _UpdatingRepository:
+    def __init__(self) -> None:
+        self.updated_fields: dict[str, object] | None = None
+
+    async def update_fields(self, order_id: int, fields: dict[str, object]):
+        self.updated_fields = dict(fields)
+        return OrderRecord(id=order_id, **fields)
+
+
+class _BackfillRepository:
+    def __init__(self) -> None:
+        self.calls: list[bool] = []
+        self.updated_fields: dict[str, object] | None = None
+
+    async def list_filled_orders_for_attribution(self, *, only_missing: bool, **kwargs):
+        self.calls.append(only_missing)
+        close_order = OrderRecord(
+            id=402,
+            symbol="MNQ",
+            side=OrderSide.BUY,
+            quantity=1.0,
+            status=OrderStatus.FILLED,
+            executed_at=_dt(9, 5),
+            realized_pnl=-20.0,
+            raw_payload={"metadata": {"close_position": True}},
+        )
+        if only_missing:
+            return [close_order]
+        return [
+            OrderRecord(
+                id=401,
+                symbol="MNQ",
+                side=OrderSide.SELL,
+                quantity=1.0,
+                status=OrderStatus.FILLED,
+                executed_at=_dt(9, 0),
+                strategy="spec-deployment:8",
+                strategy_name="TrendTracker 2.1 Pro v2",
+            ),
+            close_order,
+        ]
+
+    async def update_fields(self, order_id: int, fields: dict[str, object]):
+        self.updated_fields = dict(fields)
+        return OrderRecord(id=order_id, **fields)
+
+
 def _service() -> OrderExecutionService:
     return OrderExecutionService(
         repository=_DummyRepository(),
@@ -434,6 +481,134 @@ def test_missing_trade_attribution_logs_audit_friendly_warning(caplog) -> None:
     )
     assert record.reason == "no_prior_filled_orders_before_close"
     assert record.order_id == 101
+
+
+@pytest.mark.asyncio
+async def test_persist_trade_attribution_backfills_exit_order_owner() -> None:
+    repository = _UpdatingRepository()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        id=202,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        status=OrderStatus.FILLED,
+        order_source=OrderSource.RISK,
+        raw_payload={"metadata": {"close_position": True, "reduce_only": True}},
+    )
+    attribution = build_close_order_attributions(
+        [
+            FilledOrderSnapshot(
+                order_id=201,
+                symbol="MNQ",
+                account=None,
+                side="SELL",
+                quantity=1.0,
+                executed_at=_dt(9, 0),
+                strategy_id="spec-deployment:8",
+                strategy_name="TrendTracker 2.1 Pro v2",
+            ),
+            FilledOrderSnapshot(
+                order_id=202,
+                symbol="MNQ",
+                account=None,
+                side="BUY",
+                quantity=1.0,
+                executed_at=_dt(9, 5),
+                realized_pnl=-40.0,
+                close_only=True,
+            ),
+        ]
+    )["202"]
+
+    changed = await service._persist_trade_attribution(order, attribution)
+
+    assert changed is True
+    assert repository.updated_fields is not None
+    assert repository.updated_fields["strategy"] == "spec-deployment:8"
+    assert repository.updated_fields["metrics_owner_id"] == "spec-deployment:8"
+    assert repository.updated_fields["strategy_name"] == "TrendTracker 2.1 Pro v2"
+    assert order.strategy == "spec-deployment:8"
+    assert order.metrics_owner_id == "spec-deployment:8"
+    assert order.strategy_name == "TrendTracker 2.1 Pro v2"
+
+
+@pytest.mark.asyncio
+async def test_backfill_uses_full_ledger_for_missing_owner_candidates() -> None:
+    repository = _BackfillRepository()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )
+
+    updated = await service.backfill_missing_trade_attributions()
+
+    assert updated == 1
+    assert repository.calls == [True, False]
+    assert repository.updated_fields is not None
+    assert repository.updated_fields["strategy"] == "spec-deployment:8"
+    assert repository.updated_fields["metrics_owner_id"] == "spec-deployment:8"
+
+
+@pytest.mark.asyncio
+async def test_persist_trade_attribution_uses_latest_owner_for_mixed_strategy_tie() -> None:
+    repository = _UpdatingRepository()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )
+    order = OrderRecord(
+        id=303,
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        status=OrderStatus.FILLED,
+        order_source=OrderSource.RISK,
+        raw_payload={"metadata": {"close_position": True}},
+    )
+    attribution = build_close_order_attributions(
+        [
+            FilledOrderSnapshot(
+                order_id=301,
+                symbol="MNQ",
+                account=None,
+                side="BUY",
+                quantity=1.0,
+                executed_at=_dt(10, 0),
+                strategy_id="spec-deployment:8",
+                strategy_name="TrendTracker",
+            ),
+            FilledOrderSnapshot(
+                order_id=302,
+                symbol="MNQ",
+                account=None,
+                side="BUY",
+                quantity=1.0,
+                executed_at=_dt(10, 1),
+                strategy_id="spec-deployment:9",
+                strategy_name="Other Strategy",
+            ),
+            FilledOrderSnapshot(
+                order_id=303,
+                symbol="MNQ",
+                account=None,
+                side="SELL",
+                quantity=2.0,
+                executed_at=_dt(10, 5),
+                realized_pnl=10.0,
+                close_only=True,
+            ),
+        ]
+    )["303"]
+
+    changed = await service._persist_trade_attribution(order, attribution)
+
+    assert changed is True
+    assert repository.updated_fields is not None
+    assert repository.updated_fields["strategy"] == "spec-deployment:9"
+    assert repository.updated_fields["metrics_owner_id"] == "spec-deployment:9"
+    assert repository.updated_fields["strategy_name"] == "Other Strategy"
 
 
 @pytest.mark.asyncio
