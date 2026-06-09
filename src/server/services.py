@@ -9,7 +9,6 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Awaitable, Callable, Iterable, Mapping
-from urllib import request as urllib_request
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -425,17 +424,18 @@ class ServiceHealthChecker:
             )
 
         async def _fetch() -> tuple[int, float]:
-            def _request() -> tuple[int, float]:
-                inner_start = time.monotonic()
-                with urllib_request.urlopen(service.health_url, timeout=self._timeout) as response:
-                    status_code = getattr(response, "status", None)
-                    if status_code is None:
-                        status_code = response.getcode()
-                    response.read()
-                latency = (time.monotonic() - inner_start) * 1000
-                return int(status_code), latency
-
-            return await asyncio.to_thread(_request)
+            timeout = httpx.Timeout(
+                connect=self._timeout,
+                read=self._timeout,
+                write=self._timeout,
+                pool=self._timeout,
+            )
+            inner_start = time.monotonic()
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.get(service.health_url)
+                await response.aread()
+            latency = (time.monotonic() - inner_start) * 1000
+            return int(response.status_code), latency
 
         last_error: str | None = None
         for attempt in range(2):
@@ -445,7 +445,9 @@ class ServiceHealthChecker:
                 )
             except asyncio.TimeoutError:
                 last_error = "Health check timed out"
-            except Exception as exc:  # pragma: no cover - network failures hard to deterministically test
+            except httpx.RequestError as exc:
+                last_error = str(exc)
+            except Exception as exc:  # pragma: no cover - defensive
                 last_error = str(exc)
             else:
                 healthy = 200 <= status_code < 400

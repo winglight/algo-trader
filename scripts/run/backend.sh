@@ -1646,7 +1646,7 @@ start_service_watchdog() {
 
   local delay="${SERVICE_WATCHDOG_STARTUP_DELAY:-20}"
   local startup_max_wait="${SERVICE_WATCHDOG_STARTUP_MAX_WAIT:-300}"
-  local interval="${SERVICE_WATCHDOG_INTERVAL:-20}"
+  local interval="${SERVICE_WATCHDOG_INTERVAL:-60}"
   local timeout="${SERVICE_WATCHDOG_TIMEOUT:-5}"
   local max_failures="${SERVICE_WATCHDOG_MAX_FAILURES:-6}"
   local restart_timeout="${SERVICE_WATCHDOG_RESTART_TIMEOUT:-90}"

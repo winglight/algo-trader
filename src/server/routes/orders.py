@@ -570,6 +570,29 @@ async def get_pnl_calendar_performance(
         raise _handle_response_error(exc) from exc
 
 
+@router.get("/pnl-calendar/trades", summary="Retrieve PnL calendar trade details")
+async def get_pnl_calendar_trades(
+    request: Request,
+    trade_date: date = Query(..., alias="date"),
+    symbol: str = Query(..., min_length=1),
+    strategy: str | None = Query(None),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Any:
+    client = _get_orders_client(request)
+    params: dict[str, Any] = {
+        "date": trade_date.isoformat(),
+        "symbol": symbol,
+    }
+    if strategy:
+        params["strategy"] = strategy
+    try:
+        return await client.get_pnl_calendar_trades(params)
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
 @router.get("/pnl-calendar/charts/{chart}", summary="Retrieve a PnL chart series")
 async def get_pnl_calendar_chart(
     chart: str,

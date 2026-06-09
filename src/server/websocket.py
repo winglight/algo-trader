@@ -141,7 +141,7 @@ class WebSocketHub:
             self._metadata[client_id] = dict(user or {})
         if replaced:
             await self._notify_disconnect(client_id)
-        LOGGER.info("Registered WebSocket client %s with topics %s", client_id, await self.list_subscriptions(client_id))
+        LOGGER.debug("Registered WebSocket client %s with topics %s", client_id, await self.list_subscriptions(client_id))
 
     async def unregister_client(self, client_id: str) -> None:
         """Remove a WebSocket client from the hub."""
@@ -188,7 +188,7 @@ class WebSocketHub:
             for topic in normalized:
                 self._subscriptions.setdefault(topic, set()).add(client_id)
         if normalized:
-            LOGGER.info("Client %s subscribed to topics: %s", client_id, ", ".join(sorted(normalized)))
+            LOGGER.debug("Client %s subscribed to topics: %s", client_id, ", ".join(sorted(normalized)))
         return normalized
 
     async def unsubscribe(self, client_id: str, topics: Iterable[str] | None = None) -> list[str]:
@@ -198,7 +198,7 @@ class WebSocketHub:
             async with self._lock:
                 removed = list(self._collect_and_remove(client_id))
             if removed:
-                LOGGER.info("Client %s unsubscribed from all topics: %s", client_id, ", ".join(sorted(removed)))
+                LOGGER.debug("Client %s unsubscribed from all topics: %s", client_id, ", ".join(sorted(removed)))
             return removed
 
         normalized, _ = self._filter_topics(topics)
@@ -211,7 +211,7 @@ class WebSocketHub:
                 if not subscribers:
                     self._subscriptions.pop(topic, None)
         if normalized:
-            LOGGER.info("Client %s unsubscribed from topics: %s", client_id, ", ".join(sorted(normalized)))
+            LOGGER.debug("Client %s unsubscribed from topics: %s", client_id, ", ".join(sorted(normalized)))
         return normalized
 
     def _collect_and_remove(self, client_id: str) -> Iterable[str]:

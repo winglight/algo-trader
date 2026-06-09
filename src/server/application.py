@@ -951,6 +951,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         nonlocal settings, discovered_services, pending_discovery_task, deferred_managed_refresh
+        nonlocal service_status_cache_task, orders_registry_monitor_task
         register_asyncio_loop(asyncio.get_running_loop())
         logger = None
         queue_metrics_task: asyncio.Task | None = None
@@ -1400,12 +1401,34 @@ def create_app(
 
         # Start analytics telemetry
         asyncio.create_task(track_server_start())
+        service_status_cache_stop.clear()
+        orders_registry_monitor_stop.clear()
+        service_status_cache_task = asyncio.create_task(
+            _service_status_cache_worker(),
+            name="service-status-cache-refresh",
+        )
+        orders_registry_monitor_task = asyncio.create_task(
+            _orders_registry_monitor(),
+            name="orders-registry-monitor",
+        )
 
         try:
             yield
         except asyncio.CancelledError:
             LOGGER.info("API service lifespan cancelled; shutting down")
         finally:
+            service_status_cache_stop.set()
+            if service_status_cache_task is not None:
+                service_status_cache_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await service_status_cache_task
+                service_status_cache_task = None
+            orders_registry_monitor_stop.set()
+            if orders_registry_monitor_task is not None:
+                orders_registry_monitor_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await orders_registry_monitor_task
+                orders_registry_monitor_task = None
             if redis_ready_task is not None:
                 redis_ready_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -1664,6 +1687,12 @@ def create_app(
     async def _refresh_service_status_cache() -> bool:
         nonlocal settings, discovered_services, resolve_required_fn
 
+        async with service_status_cache_lock:
+            if service_status_cache.get("status") == "refreshing":
+                return False
+            service_status_cache["status"] = "refreshing"
+            service_status_cache["error"] = None
+
         if resolve_required_fn is not None:
             try:
                 required_discovered = await resolve_required_fn()
@@ -1676,12 +1705,24 @@ def create_app(
                 resources.discovered_services = dict(discovered_services)
                 discovery_snapshot["timestamp"] = datetime.now(timezone.utc).isoformat()
 
-        merged_dynamic, dynamic_discovered = await _resolve_discovered_managed_services(
-            settings=settings,
-            service_discovery=service_discovery,
-            discovery_snapshot=discovery_snapshot,
-            registry=service_registry,
-        )
+        try:
+            merged_dynamic, dynamic_discovered = await _resolve_discovered_managed_services(
+                settings=settings,
+                service_discovery=service_discovery,
+                discovery_snapshot=discovery_snapshot,
+                registry=service_registry,
+            )
+        except Exception as exc:  # pragma: no cover - defensive logging
+            LOGGER.exception("Failed to resolve managed services during refresh: %s", exc)
+            now = datetime.now(timezone.utc)
+            next_refresh_at = now + timedelta(seconds=service_status_refresh_interval)
+            async with service_status_cache_lock:
+                service_status_cache["updated_at"] = now
+                service_status_cache["next_refresh_at"] = next_refresh_at
+                service_status_cache["status"] = "error"
+                service_status_cache["error"] = str(exc)
+                service_status_cache["refresh_interval"] = service_status_refresh_interval
+            return False
         settings_changed = False
         if dynamic_discovered:
             discovered_services.update(dynamic_discovered)
@@ -1716,10 +1757,6 @@ def create_app(
             ensure_runtime = getattr(app.state, "ensure_runtime_dependencies", None)
             if callable(ensure_runtime):
                 ensure_runtime()
-
-        async with service_status_cache_lock:
-            service_status_cache["status"] = "refreshing"
-            service_status_cache["error"] = None
 
         success = False
         error_message: str | None = None
@@ -1786,19 +1823,6 @@ def create_app(
         except asyncio.CancelledError:  # pragma: no cover - cooperative cancellation
             raise
 
-    @app.on_event("startup")
-    async def _start_service_status_cache() -> None:
-        nonlocal service_status_cache_task
-        service_status_cache_task = asyncio.create_task(_service_status_cache_worker())
-
-    @app.on_event("shutdown")
-    async def _stop_service_status_cache() -> None:
-        service_status_cache_stop.set()
-        if service_status_cache_task is not None:
-            service_status_cache_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await service_status_cache_task
-
     async def _orders_registry_monitor() -> None:
         retry_delay = 3.0
         normal_delay = max(
@@ -1834,21 +1858,6 @@ def create_app(
                 )
             except asyncio.TimeoutError:
                 continue
-
-    @app.on_event("startup")
-    async def _start_orders_registry_monitor() -> None:
-        nonlocal orders_registry_monitor_task
-        orders_registry_monitor_task = asyncio.create_task(
-            _orders_registry_monitor()
-        )
-
-    @app.on_event("shutdown")
-    async def _stop_orders_registry_monitor() -> None:
-        orders_registry_monitor_stop.set()
-        if orders_registry_monitor_task is not None:
-            orders_registry_monitor_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await orders_registry_monitor_task
 
     service_controller = resources.service_controller or ServiceController(
         service_registry,

@@ -1,8 +1,9 @@
 import asyncio
 import pytest
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 from src.orders.repository import OrderRepository
-from src.orders.models import OrderRecord, OrderStatus, OrderSide, OrderType
+from src.orders.models import OrderFillRecord, OrderRecord, OrderStatus, OrderSide, OrderType
 from src.database.settings import RetryPolicy
 
 @pytest.fixture
@@ -87,3 +88,65 @@ async def test_update_fields_retry_success(repository, mock_session):
     assert updated.id == 123
     assert updated.status == OrderStatus.FILLED
     assert mock_session.execute.call_count == 3
+
+
+@pytest.mark.asyncio
+async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
+    class _Repository(OrderRepository):
+        def __init__(self):
+            super().__init__(session_factory=lambda: None)
+            self.row = {
+                "id": 9,
+                "order_id": 101,
+                "exec_id": "exec-late-commission",
+                "fill_time": "2026-06-09 02:24:42",
+                "quantity": 1.0,
+                "price": 29480.25,
+                "commission": None,
+                "realized_pnl": None,
+                "currency": None,
+                "commission_currency": None,
+                "pnl_currency": None,
+                "price_multiplier": 2.0,
+                "source_hash": "old-hash",
+                "created_at": "2026-06-09 02:24:43",
+            }
+
+        async def _get_fill_table_columns(self):
+            return set(OrderFillRecord._COLUMN_MAP.values())
+
+        async def execute(self, sql, params=None):
+            if str(sql).startswith("INSERT"):
+                raise Exception("Duplicate entry for key exec_id")
+            if str(sql).startswith("UPDATE order_fills"):
+                assignments = str(sql).split(" SET ", 1)[1].split(" WHERE ", 1)[0].split(", ")
+                for assignment, value in zip(assignments, params or []):
+                    self.row[assignment.split(" = ", 1)[0]] = value
+            return None
+
+        async def fetch_one(self, sql, params=None):
+            if "source_hash" in str(sql):
+                return None
+            return dict(self.row)
+
+    repository = _Repository()
+    fill = OrderFillRecord(
+        order_id=101,
+        exec_id="exec-late-commission",
+        fill_time=datetime(2026, 6, 9, 2, 24, 42, tzinfo=timezone.utc),
+        quantity=1.0,
+        price=29480.25,
+        commission=0.62,
+        realized_pnl=1.25,
+        currency="USD",
+        commission_currency="USD",
+        price_multiplier=2.0,
+        source_hash=None,
+    )
+
+    stored, inserted = await repository.insert_fill(fill)
+
+    assert inserted is False
+    assert stored.commission == 0.62
+    assert stored.realized_pnl == 1.25
+    assert stored.currency == "USD"

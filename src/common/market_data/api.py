@@ -1621,15 +1621,35 @@ class MarketDataServiceClient:
         )
 
     async def list_subscriptions(
-        self, *, include_historical: bool = True
+        self,
+        *,
+        include_historical: bool = True,
+        subscription_ids: Sequence[str] | None = None,
+        symbols: Sequence[str] | None = None,
+        streams: Sequence[str] | None = None,
+        owner_ids: Sequence[str] | None = None,
+        fields: Sequence[str] | None = None,
+        cache_ttl_seconds: float | None = None,
     ) -> list[MarketDataSubscriptionConfig]:
-        params = None
+        params: dict[str, Any] = {}
         if not include_historical:
-            params = {"include_historical": "false"}
+            params["include_historical"] = "false"
+        for key, values in (
+            ("subscription_id", subscription_ids),
+            ("symbol", symbols),
+            ("stream", streams),
+            ("owner_id", owner_ids),
+            ("fields", fields),
+        ):
+            tokens = [str(item).strip() for item in (values or []) if str(item).strip()]
+            if tokens:
+                params[key] = ",".join(tokens)
+        if cache_ttl_seconds is not None and cache_ttl_seconds > 0:
+            params["cache_ttl_seconds"] = str(float(cache_ttl_seconds))
         response = await self._request(
             "GET",
             "/market/subscription",
-            params=params,
+            params=params or None,
             expect_mapping=False,
         )
         if not isinstance(response, Sequence):

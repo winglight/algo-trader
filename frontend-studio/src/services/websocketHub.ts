@@ -123,16 +123,30 @@ class ManagedWebSocket {
   private removeSubscriber(id: number) {
     this.subscribers.delete(id);
     if (this.subscribers.size === 0) {
-      this.shouldReconnect = false;
-      if (this.reconnectTimer !== null) {
-        window.clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = null;
-      }
-      if (this.socket && (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING)) {
-        this.socket.close();
-      }
-      this.teardownSocket();
+      this.close();
     }
+  }
+
+  close() {
+    this.shouldReconnect = false;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    const socket = this.socket;
+    if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CLOSING)) {
+      socket.close();
+    }
+    this.teardownSocket();
+  }
+
+  hasSubscribers(): boolean {
+    return this.subscribers.size > 0;
+  }
+
+  disposeAll(): void {
+    this.subscribers.clear();
+    this.close();
   }
 
   private teardownSocket() {
@@ -152,7 +166,7 @@ class WebSocketHub {
 
   subscribe(options: SubscribeOptions): WebSocketSubscription {
     const path = options.path ?? '/ws/events';
-    const key = `${options.name}:${path}`;
+    const key = path;
     let connection = this.connections.get(key);
     if (!connection) {
       connection = new ManagedWebSocket(options.name, path);
@@ -171,11 +185,30 @@ class WebSocketHub {
       isOpen: subscription.isOpen,
       dispose: () => {
         subscription.dispose();
+        if (!connection?.hasSubscribers()) {
+          this.connections.delete(key);
+        }
       }
     };
+  }
+
+  disposeAll(): void {
+    for (const connection of this.connections.values()) {
+      connection.disposeAll();
+    }
+    this.connections.clear();
   }
 }
 
 const hub = new WebSocketHub();
 
 export const subscribeWebSocket = (options: SubscribeOptions): WebSocketSubscription => hub.subscribe(options);
+
+const disposeManagedWebSockets = () => {
+  hub.disposeAll();
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', disposeManagedWebSockets);
+  window.addEventListener('beforeunload', disposeManagedWebSockets);
+}

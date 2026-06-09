@@ -22,6 +22,7 @@ from src.market_data.service import ActiveSubscriptionSnapshot, SubscriptionUpse
 class _FakeSubscriptionService:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.list_calls: list[dict[str, object]] = []
         self.stop_calls: list[dict[str, object]] = []
         self.historical_calls: list[str] = []
         self._snapshot = ActiveSubscriptionSnapshot(
@@ -65,7 +66,8 @@ class _FakeSubscriptionService:
         )
         return SubscriptionUpsertResult(subscription_id="MNQ", created_new_stream=False)
 
-    async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
+    async def list_active(self, **kwargs) -> list[ActiveSubscriptionSnapshot]:
+        self.list_calls.append(dict(kwargs))
         return [self._snapshot]
 
     async def get_historical_bars(self, subscription_id: str) -> list[dict[str, object]]:
@@ -359,6 +361,93 @@ def test_subscription_list_can_omit_historical_bars_for_lightweight_snapshots() 
     payload = response.json()
     assert payload[0]["historical_bars"] is None
     assert service.historical_calls == []
+
+
+def test_subscription_list_filters_and_caches_lightweight_snapshots() -> None:
+    class _FilteredSubscriptionService(_FakeSubscriptionService):
+        def __init__(self) -> None:
+            super().__init__()
+            self._snapshots = [
+                ActiveSubscriptionSnapshot(
+                    config=MarketDataSubscription(
+                        symbol="MNQ",
+                        sec_type="FUT",
+                        enable_bars=True,
+                        bar_timeframe="bar_5m",
+                    ),
+                    streams={
+                        "bars": {
+                            "subscribers": [
+                                {
+                                    "owner_id": "spec-deployment:8",
+                                    "source": "strategy_spec_runtime",
+                                    "timeframe": "5m",
+                                    "subscribed_at": "2026-06-08T14:00:00+00:00",
+                                    "pushed_at": "2026-06-08T14:05:00+00:00",
+                                },
+                                {
+                                    "owner_id": "frontend",
+                                    "source": "frontend",
+                                    "timeframe": "5m",
+                                },
+                            ],
+                            "diagnostics": {"active": True},
+                        }
+                    },
+                ),
+                ActiveSubscriptionSnapshot(
+                    config=MarketDataSubscription(
+                        symbol="MES",
+                        sec_type="FUT",
+                        enable_bars=True,
+                        bar_timeframe="bar_5m",
+                    ),
+                    streams={"bars": {"subscribers": []}},
+                ),
+            ]
+
+        async def list_active(self, **kwargs) -> list[ActiveSubscriptionSnapshot]:
+            self.list_calls.append(dict(kwargs))
+            requested_ids = set(kwargs.get("subscription_ids") or [])
+            return [
+                snapshot
+                for snapshot in self._snapshots
+                if not requested_ids or snapshot.config.subscription_id in requested_ids
+            ]
+
+    service = _FilteredSubscriptionService()
+    app = _build_subscription_app(service)
+
+    url = (
+        "/market/subscription?include_historical=false"
+        "&subscription_id=MNQ%7Cbar_5m"
+        "&stream=bars"
+        "&owner_id=spec-deployment%3A8"
+        "&fields=subscribers,diagnostics"
+        "&cache_ttl_seconds=60"
+    )
+    with TestClient(app) as client:
+        first = client.get(url)
+        second = client.get(url)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert len(service.list_calls) == 1
+    assert service.list_calls[0]["subscription_ids"] == ["MNQ|bar_5m"]
+    payload = first.json()
+    assert [item["subscription_id"] for item in payload] == ["MNQ|bar_5m"]
+    assert payload[0]["bar_subscribers"] == [
+        {
+            "owner_id": "spec-deployment:8",
+            "source": "strategy_spec_runtime",
+            "name": None,
+            "timeframe": "5m",
+            "subscribed_at": "2026-06-08T14:00:00+00:00",
+            "pushed_at": "2026-06-08T14:05:00+00:00",
+        }
+    ]
+    assert payload[0]["stream_diagnostics"]["bars"]["active"] is True
+    assert second.json() == payload
 
 
 def test_subscription_stop_passes_bar_timeframe_to_service() -> None:

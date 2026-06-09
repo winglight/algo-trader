@@ -26,6 +26,11 @@ from src.server.market_data import (
 )
 from src.server.routes.license import publish_license_snapshot
 from src.server.routes.system import build_system_info_payload
+from src.server.security import (
+    InvalidTokenError,
+    TokenExpiredError,
+    verify_token,
+)
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
@@ -64,14 +69,21 @@ async def websocket_events(websocket: WebSocket) -> None:
         )
         return
 
-    metadata: dict[str, Any] = {}
+    metadata = _authenticate_websocket(websocket)
+    if metadata is None:
+        await websocket.accept()
+        await websocket.close(
+            code=status.WS_1008_POLICY_VIOLATION,
+            reason="token invalid",
+        )
+        return
 
     client_id = websocket.query_params.get("client_id")
     if not isinstance(client_id, str) or not client_id:
         client_id = uuid.uuid4().hex
 
     await websocket.accept()
-    LOGGER.info("WebSocket client %s connected", client_id)
+    LOGGER.debug("WebSocket client %s connected", client_id)
     await hub.register_client(client_id, websocket, user=metadata)
     account_updates_subscribed = False
 
@@ -90,13 +102,13 @@ async def websocket_events(websocket: WebSocket) -> None:
         while True:
             try:
                 payload = await websocket.receive_json()
-                LOGGER.info(
+                LOGGER.debug(
                     "Received WebSocket payload from %s: %s", client_id, payload
                 )
             except RuntimeError as exc:
                 message = str(exc)
                 if "WebSocket is not connected" in message:
-                    LOGGER.info(
+                    LOGGER.debug(
                         "WebSocket client %s disconnected before next payload",
                         client_id,
                     )
@@ -274,7 +286,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                 and response.get("type") == "ack"
                 and response.get("action") == "unsubscribe"
             ):
-                LOGGER.info(
+                LOGGER.debug(
                     "Client %s unsubscribed from topics: %s",
                     client_id,
                     ", ".join(unsubscribed_topics) if unsubscribed_topics else "<none>",
@@ -285,7 +297,7 @@ async def websocket_events(websocket: WebSocket) -> None:
                     if to_stop:
                         await stream_manager.stop_streams(to_stop)
 
-            LOGGER.info("Sending WebSocket response to %s: %s", client_id, response)
+            LOGGER.debug("Sending WebSocket response to %s: %s", client_id, response)
             await _send_json_safe(websocket, response)
             if action == "subscribe" and response.get("type") == "ack":
                 topics = response.get("topics") or []
@@ -409,20 +421,68 @@ async def websocket_events(websocket: WebSocket) -> None:
                             },
                         )
     except WebSocketDisconnect:
-        LOGGER.info("WebSocket client %s disconnected", client_id)
+        LOGGER.debug("WebSocket client %s disconnected", client_id)
         pass
     except Exception:
         LOGGER.exception("WebSocket client %s handler failed", client_id)
         raise
     finally:
-        LOGGER.info("Cleaning up WebSocket client %s", client_id)
+        LOGGER.debug("Cleaning up WebSocket client %s", client_id)
         if account_updates_subscribed:
-            await _unsubscribe_account_updates(app, client_id)
-        await hub.unregister_client(client_id)
+            try:
+                await _unsubscribe_account_updates(app, client_id)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to cleanup account subscription for WebSocket client %s",
+                    client_id,
+                )
+        try:
+            await hub.unregister_client(client_id)
+        except Exception:
+            LOGGER.exception("Failed to unregister WebSocket client %s", client_id)
         if stream_manager is not None:
-            await stream_manager.release_client(client_id)
+            try:
+                await stream_manager.release_client(client_id)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to release market stream resources for WebSocket client %s",
+                    client_id,
+                )
         if coordinator is not None:
-            await coordinator.release_client(client_id)
+            try:
+                await coordinator.release_client(client_id)
+            except Exception:
+                LOGGER.exception(
+                    "Failed to release market subscriptions for WebSocket client %s",
+                    client_id,
+                )
+
+
+def _authenticate_websocket(websocket: WebSocket) -> dict[str, Any] | None:
+    app = websocket.app
+    settings = getattr(app.state, "settings", None)
+    auth_optional = bool(getattr(app.state, "auth_optional", False))
+    token = str(websocket.query_params.get("token") or "").strip()
+    if auth_optional and (not token or token == "anonymous"):
+        username = getattr(app.state, "anonymous_username", "guest")
+        roles = tuple(getattr(app.state, "anonymous_roles", tuple()))
+        return {"username": username, "roles": list(roles), "anonymous": True}
+    if not token or settings is None:
+        return None
+    try:
+        payload = verify_token(token, getattr(settings, "jwt_secret", "change-me"))
+    except TokenExpiredError:
+        LOGGER.debug("Rejected WebSocket connection with expired token")
+        return None
+    except InvalidTokenError:
+        LOGGER.debug("Rejected WebSocket connection with invalid token")
+        return None
+    username = str(payload.get("sub") or "").strip()
+    if not username:
+        return None
+    raw_roles = payload.get("roles")
+    roles = [str(role) for role in raw_roles if role] if isinstance(raw_roles, list) else []
+    return {"username": username, "roles": roles, "anonymous": False}
 
 
 def _get_account_client(app: Any) -> Any | None:

@@ -3720,7 +3720,22 @@ class MarketDataService:
             snapshot=snapshot,
         )
 
-    async def list_active(self) -> list[ActiveSubscriptionSnapshot]:
+    async def list_active(
+        self,
+        *,
+        subscription_ids: Iterable[str] | None = None,
+        symbols: Iterable[str] | None = None,
+    ) -> list[ActiveSubscriptionSnapshot]:
+        requested_subscription_ids = {
+            str(item or "").strip()
+            for item in (subscription_ids or [])
+            if str(item or "").strip()
+        }
+        requested_symbols = {
+            str(item or "").strip().upper()
+            for item in (symbols or [])
+            if str(item or "").strip()
+        }
         async with self._subscriptions_lock:
             snapshots: list[ActiveSubscriptionSnapshot] = []
             push_snapshot = {
@@ -3745,6 +3760,12 @@ class MarketDataService:
                 for subscription_id, payload in self._latest_price.items()
             }
             for handle in self._subscriptions.values():
+                handle_subscription_id = handle.config.subscription_id
+                handle_symbol = str(handle.config.symbol or "").strip().upper()
+                if requested_subscription_ids and handle_subscription_id not in requested_subscription_ids:
+                    continue
+                if requested_symbols and handle_symbol not in requested_symbols:
+                    continue
                 config_copy = replace(handle.config)
                 owners: dict[str, dict[str, Any]] = {}
                 raw_owners = self._subscription_owners.get(

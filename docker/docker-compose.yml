@@ -247,7 +247,6 @@ services:
     environment:
       PORT: "5173"
       VITE_DEV_PROXY_TARGET: http://backend:8000
-      VITE_ORDERS_PROXY_TARGET: http://orders-service:8101
     ports:
       - "5173:5173"
     volumes:
@@ -291,7 +290,7 @@ services:
         "python3",
         "tools/service_watchdog.py",
         "--interval",
-        "20",
+        "60",
         "--startup-delay",
         "20",
         "--timeout",

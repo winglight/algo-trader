@@ -245,6 +245,39 @@ def test_reuse_reason_rejects_terminal_recycle_for_medium_stale_active_target_wi
     assert reason is None
 
 
+def test_reuse_reason_allows_old_same_symbol_terminal_owner_when_new_perm_confirms_recycle() -> None:
+    service = _service()
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=7347,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        ib_order_id="5544",
+        ib_perm_id="old-perm-7347",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(hours=9),
+        executed_at=now - timedelta(hours=9),
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+    )
+    target = _order(
+        id=7376,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        ib_perm_id="new-perm-7376",
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+
+    reason = service._reuse_reassignment_reason(
+        existing=existing,
+        target=target,
+        identifier="5544",
+    )
+
+    assert reason == "terminal_order_id_recycled_active_target_perm_mismatch"
+
+
 def test_reuse_reason_allows_cross_symbol_recycle_for_stale_unfilled_terminal_owner() -> None:
     service = _service()
     now = datetime.now(timezone.utc)
