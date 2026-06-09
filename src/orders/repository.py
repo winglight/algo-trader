@@ -1,5 +1,6 @@
 
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, List, Mapping, Sequence
 
@@ -349,7 +350,10 @@ class OrderRepository(BaseRepository):
         return int(total or 0)
 
     async def list_for_pnl_calendar(self, query: OrderQuery) -> List[OrderRecord]:
-        where_sql, params = await self._build_filters(query)
+        window_start = query.created_from
+        window_end = query.created_to
+        filter_query = replace(query, created_from=None, created_to=None)
+        where_sql, params = await self._build_filters(filter_query)
         available = await self._get_available_columns()
         selected_columns = [column for column in self._PNL_CALENDAR_COLUMNS if column in available]
         if not selected_columns:
@@ -357,6 +361,19 @@ class OrderRepository(BaseRepository):
         conditions: List[str] = []
         if where_sql:
             conditions.append(where_sql)
+        timestamp_expr = None
+        if {"executed_at", "updated_at", "created_at"}.issubset(available):
+            timestamp_expr = "COALESCE(executed_at, updated_at, created_at)"
+        elif {"executed_at", "created_at"}.issubset(available):
+            timestamp_expr = "COALESCE(executed_at, created_at)"
+        elif "created_at" in available:
+            timestamp_expr = "created_at"
+        if timestamp_expr and window_start is not None:
+            conditions.append(f"{timestamp_expr} >= ?")
+            params.append(self._format_datetime(window_start))
+        if timestamp_expr and window_end is not None:
+            conditions.append(f"{timestamp_expr} <= ?")
+            params.append(self._format_datetime(window_end))
         metric_columns = [column for column in ("realized_pnl", "pnl") if column in available]
         if metric_columns:
             conditions.append("(" + " OR ".join(f"{column} IS NOT NULL" for column in metric_columns) + ")")
