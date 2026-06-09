@@ -441,6 +441,39 @@ class NotificationManager:
             items = items[: limit or 0] if limit == 0 else items[:limit]
         return items
 
+    async def list_with_stats(
+        self,
+        *,
+        limit: int | None = None,
+        unread_only: bool = False,
+    ) -> tuple[list[Notification], int, int]:
+        """Return a notification page and counts from a single snapshot."""
+
+        await self._ensure_loaded()
+        async with self._lock:
+            items = list(self._notifications)
+            if self._use_redis_system_storage():
+                items.extend(await self._load_system_notifications_locked())
+        if items:
+            items.sort(key=lambda item: item.created_at, reverse=True)
+            unique: dict[str, Notification] = {}
+            deduped: list[Notification] = []
+            for item in items:
+                identifier = item.id or ""
+                if identifier and identifier in unique:
+                    continue
+                if identifier:
+                    unique[identifier] = item
+                deduped.append(item)
+            items = deduped
+        total = len(items)
+        unread = sum(1 for item in items if not item.read)
+        if unread_only:
+            items = [item for item in items if not item.read]
+        if limit is not None and limit >= 0:
+            items = items[: limit or 0] if limit == 0 else items[:limit]
+        return items, total, unread
+
     async def stats(self) -> tuple[int, int]:
         """Return the total and unread notification counts."""
 

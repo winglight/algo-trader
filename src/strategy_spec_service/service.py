@@ -274,7 +274,10 @@ class StrategySpecService:
             subscription_id = self._canonical_market_data_subscription_id(binding)
             if not subscription_id:
                 continue
-            snapshot = snapshots.get(subscription_id)
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             if not isinstance(snapshot, Mapping):
                 return False
             subscriber = self._extract_market_data_subscriber(
@@ -310,7 +313,10 @@ class StrategySpecService:
             subscription_id = self._canonical_market_data_subscription_id(binding)
             if not subscription_id:
                 continue
-            snapshot = snapshots.get(subscription_id)
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             subscriber = self._extract_market_data_subscriber(
                 snapshot,
                 stream="bars",
@@ -347,7 +353,10 @@ class StrategySpecService:
             subscription_id = self._canonical_market_data_subscription_id(binding)
             if not stream or not subscription_id:
                 continue
-            snapshot = snapshots.get(subscription_id)
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             if not isinstance(snapshot, Mapping):
                 missing.append(dict(binding))
                 continue
@@ -380,7 +389,10 @@ class StrategySpecService:
             subscription_id = self._canonical_market_data_subscription_id(binding)
             if not stream or not subscription_id:
                 continue
-            snapshot = snapshots.get(subscription_id)
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             if not isinstance(snapshot, Mapping):
                 recoverable.append(dict(binding))
                 continue
@@ -1243,6 +1255,66 @@ class StrategySpecService:
         )
 
     @staticmethod
+    def _resolve_workflow_risk_atr(
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_run: Any,
+        effective_spec: Any,
+    ) -> float | None:
+        risk_timeframe = StrategySpecService._resolve_exit_engine_runtime_timeframe(effective_spec)
+        if risk_timeframe is not None:
+            return StrategySpecService._resolve_workflow_atr_for_timeframe(
+                workflow,
+                workflow_run,
+                risk_timeframe,
+            )
+        return StrategySpecService._resolve_workflow_primary_atr(workflow, workflow_run)
+
+    @staticmethod
+    def _resolve_exit_engine_runtime_timeframe(effective_spec: Any) -> str | None:
+        exit_engine_spec = StrategySpecService._mapping_or_attr(effective_spec, "exit_engine_spec", "exitEngineSpec")
+        strategy_ee_spec = StrategySpecService._mapping_or_attr(exit_engine_spec, "strategy_ee_spec", "strategyEESpec")
+        runtime = StrategySpecService._mapping_or_attr(strategy_ee_spec, "runtime")
+        timeframe = StrategySpecService._mapping_or_attr(runtime, "timeframe")
+        return _normalize_runtime_timeframe(timeframe)
+
+    @staticmethod
+    def _resolve_workflow_atr_for_timeframe(
+        workflow: StrategyStudioWorkflowDefinition,
+        workflow_run: Any,
+        timeframe: str,
+    ) -> float | None:
+        normalized_timeframe = _normalize_runtime_timeframe(timeframe)
+        if normalized_timeframe is None:
+            return None
+        workflow_nodes = list(getattr(workflow, "nodes", []) or [])
+        workflow_edges = list(getattr(workflow, "edges", []) or [])
+        nodes_by_id = {node.node_id: node for node in workflow_nodes}
+        source_ids = {
+            node.node_id
+            for node in workflow_nodes
+            if node.type in {"input.market_bars", "source.market_bars"}
+            and _normalize_runtime_timeframe(
+                dict(node.config or {}).get("timeframe")
+                or workflow.execution_profile.timeframe
+            )
+            == normalized_timeframe
+        }
+        if not source_ids:
+            return None
+        atr_node_ids = {
+            edge.to_node_id
+            for edge in workflow_edges
+            if edge.from_node_id in source_ids
+            and edge.to_input_key == "bars"
+            and nodes_by_id.get(edge.to_node_id) is not None
+            and nodes_by_id[edge.to_node_id].type
+            in {"feature.indicator_pack", "strategy.trend_tracker"}
+        }
+        if not atr_node_ids:
+            return None
+        return StrategySpecService._resolve_atr_from_node_runs(workflow_run, atr_node_ids)
+
+    @staticmethod
     def _resolve_atr_from_node_runs(
         workflow_run: Any,
         node_ids: set[str],
@@ -1255,17 +1327,51 @@ class StrategySpecService:
             output = getattr(node_run, "output", None)
             if not isinstance(output, Mapping):
                 continue
-            data = output.get("data")
-            latest = data.get("latest") if isinstance(data, Mapping) else None
-            if not isinstance(latest, Mapping):
-                continue
+            parsed = StrategySpecService._resolve_atr_from_output(output)
+            if parsed is not None:
+                return parsed
+        return None
+
+    @staticmethod
+    def _resolve_atr_from_output(output: Mapping[str, Any]) -> float | None:
+        candidates: list[Mapping[str, Any]] = []
+        data = output.get("data")
+        latest = data.get("latest") if isinstance(data, Mapping) else None
+        if isinstance(latest, Mapping):
+            candidates.append(latest)
+        output_latest = output.get("latest")
+        if isinstance(output_latest, Mapping):
+            candidates.append(output_latest)
+        trace = output.get("trace")
+        trace_latest = trace.get("latest") if isinstance(trace, Mapping) else None
+        if isinstance(trace_latest, Mapping):
+            candidates.append(trace_latest)
+        summary = output.get("summary")
+        rule_trace = summary.get("ruleTrace") if isinstance(summary, Mapping) else None
+        input_trace = rule_trace.get("inputRuleTrace") if isinstance(rule_trace, Mapping) else None
+        summary_latest = input_trace.get("latest") if isinstance(input_trace, Mapping) else None
+        if isinstance(summary_latest, Mapping):
+            candidates.append(summary_latest)
+        for candidate in candidates:
             for key in ("atr", "ATR", "atr_14", "atr14"):
                 try:
-                    parsed = float(latest.get(key))
+                    parsed = float(candidate.get(key))
                 except (TypeError, ValueError):
                     continue
                 if parsed > 0:
                     return parsed
+        return None
+
+    @staticmethod
+    def _mapping_or_attr(source: Any, *keys: str) -> Any:
+        if source is None:
+            return None
+        for key in keys:
+            if isinstance(source, Mapping) and key in source:
+                return source.get(key)
+            value = getattr(source, key, None)
+            if value is not None:
+                return value
         return None
 
     async def _resolve_pending_bar_triggers(
@@ -1612,7 +1718,10 @@ class StrategySpecService:
         subscription_id = self._canonical_market_data_subscription_id(binding)
         if not subscription_id:
             return False
-        snapshot = snapshots.get(subscription_id)
+        snapshot = self._market_data_snapshot_for_binding(
+            binding,
+            snapshots=snapshots,
+        )
         subscriber = self._extract_market_data_subscriber(
             snapshot,
             stream="bars",
@@ -1639,6 +1748,121 @@ class StrategySpecService:
         if not timeframe or timeframe == "1m":
             return symbol
         return f"{symbol}|bar_{timeframe}"
+
+    @classmethod
+    def _candidate_market_data_subscription_ids(
+        cls,
+        binding: Mapping[str, Any],
+    ) -> list[str]:
+        candidates: list[str] = []
+
+        def _add(value: Any) -> None:
+            text = str(value or "").strip()
+            if text and text not in candidates:
+                candidates.append(text)
+
+        _add(binding.get("subscriptionId"))
+        _add(binding.get("requestedSubscriptionId"))
+        _add(cls._canonical_market_data_subscription_id(binding))
+
+        stream = str(binding.get("stream") or "").strip().lower()
+        symbol = str(binding.get("symbol") or "").strip().upper()
+        timeframe = str(binding.get("timeframe") or "").strip().lower().removeprefix("bar_")
+        if not symbol:
+            return candidates
+        if stream == "bars":
+            _add(build_subscription_item_id("bars", symbol, timeframe or None))
+            if timeframe:
+                _add(f"{symbol}|bar_{timeframe}")
+            _add(symbol)
+        elif stream:
+            stream_key = "latest_price" if stream == "ticker" else stream
+            _add(build_subscription_item_id(stream_key, symbol))
+            _add(symbol)
+        return candidates
+
+    @classmethod
+    def _market_data_snapshot_for_binding(
+        cls,
+        binding: Mapping[str, Any],
+        *,
+        snapshots: Mapping[str, Mapping[str, Any]],
+    ) -> Mapping[str, Any] | None:
+        candidate_id_list = cls._candidate_market_data_subscription_ids(binding)
+        candidate_ids = set(candidate_id_list)
+        symbol = str(binding.get("symbol") or "").strip().upper()
+        stream = str(binding.get("stream") or "").strip().lower()
+        timeframe = str(binding.get("timeframe") or "").strip().lower().removeprefix("bar_")
+        broad_symbol_fallback = bool(
+            symbol and (stream != "bars" or (timeframe and timeframe != "1m"))
+        )
+        exact_candidate_ids = (
+            candidate_ids - {symbol}
+            if broad_symbol_fallback
+            else candidate_ids
+        )
+        for subscription_id in candidate_id_list:
+            if broad_symbol_fallback and subscription_id == symbol:
+                continue
+            snapshot = snapshots.get(subscription_id)
+            if isinstance(snapshot, Mapping):
+                return snapshot
+
+        if not symbol or not stream:
+            return None
+
+        for snapshot in snapshots.values():
+            if not isinstance(snapshot, Mapping):
+                continue
+            snapshot_ids = {
+                str(
+                    snapshot.get(key)
+                    or ""
+                ).strip()
+                for key in (
+                    "subscription_id",
+                    "subscriptionId",
+                    "downstream_subscription_id",
+                    "downstreamSubscriptionId",
+                    "request_id",
+                    "requestId",
+                )
+            }
+            if exact_candidate_ids & {value for value in snapshot_ids if value}:
+                return snapshot
+            snapshot_symbol = str(snapshot.get("symbol") or "").strip().upper()
+            if snapshot_symbol != symbol:
+                continue
+            if stream != "bars":
+                if bool(snapshot.get(f"enable_{stream}")) or bool(snapshot.get(f"{stream}_subscribers")):
+                    return snapshot
+                continue
+            snapshot_timeframe = (
+                str(snapshot.get("timeframe") or "").strip().lower().removeprefix("bar_")
+            )
+            if not snapshot_timeframe:
+                request_id = str(snapshot.get("request_id") or "").strip().lower()
+                if request_id.startswith("bar_"):
+                    snapshot_timeframe = request_id[4:]
+            if not snapshot_timeframe:
+                for subscriber in list(snapshot.get("bar_subscribers") or []):
+                    if not isinstance(subscriber, Mapping):
+                        continue
+                    snapshot_timeframe = (
+                        str(subscriber.get("timeframe") or "")
+                        .strip()
+                        .lower()
+                        .removeprefix("bar_")
+                    )
+                    if snapshot_timeframe:
+                        break
+            if timeframe and snapshot_timeframe and snapshot_timeframe != timeframe:
+                continue
+            if timeframe and not snapshot_timeframe:
+                continue
+            if bool(snapshot.get("enable_bars")) or bool(snapshot.get("bar_subscribers")):
+                return snapshot
+        return None
 
     async def _persist_subscription_binding_updates(
         self,
@@ -2569,7 +2793,11 @@ class StrategySpecService:
             )
             return deployment
 
-        primary_workflow_atr = self._resolve_workflow_primary_atr(workflow, workflow_run)
+        risk_workflow_atr = self._resolve_workflow_risk_atr(
+            workflow,
+            workflow_run,
+            effective_spec,
+        )
         signal_node_id = self._resolve_signal_node_id(effective_bundle)
         risk_rule_id = next(
             (
@@ -2903,7 +3131,7 @@ class StrategySpecService:
                         quantity=quantity,
                         entryPrice=limit_price,
                         stopPrice=self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
-                        atr=primary_workflow_atr,
+                        atr=risk_workflow_atr,
                         workflowId=workflow_id,
                         strategyId=str(deployment["package_key"]),
                         specHash=spec_hash,
@@ -4563,10 +4791,10 @@ class StrategySpecService:
         for binding in bindings or []:
             if not isinstance(binding, Mapping):
                 continue
-            subscription_id = self._canonical_market_data_subscription_id(binding)
-            if subscription_id and subscription_id not in seen_subscription_ids:
-                seen_subscription_ids.add(subscription_id)
-                subscription_ids.append(subscription_id)
+            for subscription_id in self._candidate_market_data_subscription_ids(binding):
+                if subscription_id and subscription_id not in seen_subscription_ids:
+                    seen_subscription_ids.add(subscription_id)
+                    subscription_ids.append(subscription_id)
             stream = str(binding.get("stream") or "").strip().lower()
             if stream:
                 streams.add(stream)
@@ -4602,6 +4830,13 @@ class StrategySpecService:
             ).strip()
             if subscription_id:
                 snapshots[subscription_id] = payload
+            downstream_subscription_id = str(
+                payload.get("downstream_subscription_id")
+                or payload.get("downstreamSubscriptionId")
+                or ""
+            ).strip()
+            if downstream_subscription_id and downstream_subscription_id not in snapshots:
+                snapshots[downstream_subscription_id] = payload
         return snapshots
 
     @staticmethod
@@ -4699,7 +4934,10 @@ class StrategySpecService:
             canonical_id = self._canonical_market_data_subscription_id(binding)
             if not canonical_id:
                 continue
-            snapshot = snapshots.get(canonical_id)
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             if not isinstance(snapshot, Mapping):
                 continue
             symbol = str(binding.get("symbol") or "").strip().upper()
@@ -4722,7 +4960,10 @@ class StrategySpecService:
                 binding.get("requestedSubscriptionId") or binding.get("subscriptionId") or ""
             ).strip() or None
             canonical_id = self._canonical_market_data_subscription_id(binding)
-            snapshot = snapshots.get(canonical_id or "")
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             subscriber = self._extract_market_data_subscriber(
                 snapshot,
                 stream=stream,
@@ -4962,7 +5203,10 @@ class StrategySpecService:
             subscription_id = self._canonical_market_data_subscription_id(binding)
             if not subscription_id:
                 continue
-            snapshot = snapshots.get(subscription_id)
+            snapshot = self._market_data_snapshot_for_binding(
+                binding,
+                snapshots=snapshots,
+            )
             subscriber = self._extract_market_data_subscriber(
                 snapshot,
                 stream="bars",

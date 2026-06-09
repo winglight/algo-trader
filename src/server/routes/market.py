@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 
@@ -48,6 +49,42 @@ LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/market", tags=["market-data"])
 compat_router = APIRouter(prefix="/api", tags=["market-data"], include_in_schema=False)
+
+
+async def _ensure_availability_backfill_job(
+    manager: BackfillManager,
+    availability: MarketDataAvailability,
+) -> None:
+    try:
+        job = await manager.find_job(
+            availability.symbol,
+            availability.data_type,
+            availability.suggested_start,
+            availability.suggested_end,
+        )
+        if job is None:
+            await manager.enqueue_backfill(
+                availability.symbol,
+                availability.data_type,
+                availability.suggested_start,
+                availability.suggested_end,
+                metadata={"source": "market-availability"},
+            )
+    except ValueError as exc:
+        LOGGER.warning(
+            "Failed to enqueue backfill for %s (%s): %s",
+            availability.symbol,
+            availability.data_type,
+            exc,
+        )
+    except Exception:
+        LOGGER.exception(
+            "Unexpected availability backfill enqueue failure",
+            extra={
+                "symbol": availability.symbol,
+                "data_type": availability.data_type,
+            },
+        )
 
 
 def _get_market_client(request: Request) -> MarketDataServiceClient:
@@ -1624,35 +1661,13 @@ async def get_market_availability(
     if needs_backfill:
         manager = _get_backfill_manager(request)
         if manager is not None:
-            try:
-                job = await manager.find_job(
-                    symbol,
-                    availability.data_type,
-                    availability.suggested_start,
-                    availability.suggested_end,
-                )
-                if job is None:
-                    job = await manager.enqueue_backfill(
-                        symbol,
-                        availability.data_type,
-                        availability.suggested_start,
-                        availability.suggested_end,
-                        metadata={"source": "market-availability"},
-                    )
-            except ValueError as exc:
-                LOGGER.warning(
-                    "Failed to enqueue backfill for %s (%s): %s",
-                    symbol,
-                    availability.data_type,
-                    exc,
-                )
-            else:
-                availability = availability.model_copy(
-                    update={
-                        "pending_backfill": True,
-                        "backfill_job_id": job.id,
-                    }
-                )
+            task = asyncio.create_task(
+                _ensure_availability_backfill_job(manager, availability),
+                name=f"market-availability-backfill-{symbol}-{availability.data_type}",
+            )
+            task.add_done_callback(
+                lambda completed: completed.exception() if not completed.cancelled() else None
+            )
 
     return availability
 

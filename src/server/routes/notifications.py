@@ -104,8 +104,15 @@ async def list_notifications(
     unread_only: bool = Query(False, description="Return only unread notifications"),
 ) -> dict[str, Any]:
     manager = _get_manager(request)
-    notifications = await manager.list(limit=limit, unread_only=unread_only)
-    total, unread = await manager.stats()
+    list_with_stats = getattr(manager, "list_with_stats", None)
+    if list_with_stats is not None:
+        notifications, total, unread = await list_with_stats(
+            limit=limit,
+            unread_only=unread_only,
+        )
+    else:
+        notifications = await manager.list(limit=limit, unread_only=unread_only)
+        total, unread = await manager.stats()
     return {
         "items": [item.to_dict() for item in notifications],
         "total": total,
