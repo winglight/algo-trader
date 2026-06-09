@@ -1695,6 +1695,18 @@ def _build_pnl_calendar_overview(
     }
 
 
+def _strip_pnl_calendar_overview_trades(overview: dict[str, Any]) -> dict[str, Any]:
+    overview["trades"] = []
+    for day in overview.get("days") or []:
+        if not isinstance(day, dict):
+            continue
+        day["trades"] = []
+        for group in day.get("groups") or []:
+            if isinstance(group, dict):
+                group["trades"] = []
+    return overview
+
+
 @router.get("/orders", summary="List orders with optional filters")
 async def list_orders(
     request: Request,
@@ -1944,48 +1956,25 @@ async def get_pnl_calendar_overview(
 ) -> dict[str, Any]:
     repository = _get_repository(request)
     resolved_month_anchor = _resolve_pnl_month_anchor(month_anchor)
-    calendar, performance = await asyncio.gather(
-        _fetch_pnl_calendar_calendar(
-            repository,
-            start=start,
-            end=end,
-            symbol_filter=symbol,
-            strategy_filter=strategy,
-            month_anchor=resolved_month_anchor,
-        ),
-        _fetch_pnl_calendar_performance(
-            repository,
-            start=start,
-            end=end,
-            symbol_filter=symbol,
-            strategy_filter=strategy,
-            month_anchor=resolved_month_anchor,
-        ),
+    effective_start, effective_end = _pnl_query_bounds(start, end, resolved_month_anchor)
+    query_start = _to_day_start_utc(effective_start - timedelta(days=2))
+    query_end = _to_day_start_utc(effective_end + timedelta(days=3))
+    records = await repository.list_for_pnl_calendar(
+        OrderQuery(
+            created_from=query_start,
+            created_to=query_end,
+            include_child_orders=False,
+        )
     )
-    return {
-        **calendar,
-        "trades": [],
-        "stats": performance,
-        "charts": {
-            "dailyNet": {"labels": [], "data": []},
-            "dailyCumulative": {"labels": [], "data": []},
-            "drawdown": {"labels": [], "data": []},
-            "durationPerformance": {"labels": [], "net": [], "winRate": []},
-            "timePerformance": {"labels": [], "net": [], "winRate": []},
-            "symbolPerformance": {"labels": [], "data": []},
-            "topProfitableSymbols": [],
-            "mostLossSymbols": [],
-            "weeklyStats": {
-                "labels": [],
-                "net": [],
-                "tradeCount": [],
-                "winRate": [],
-                "profitAmount": [],
-                "lossAmount": [],
-                "avgWinLossRatio": [],
-            },
-        },
-    }
+    overview = _build_pnl_calendar_overview(
+        records,
+        start=effective_start,
+        end=effective_end,
+        symbol_filter=symbol,
+        strategy_filter=strategy,
+        month_anchor=resolved_month_anchor,
+    )
+    return _strip_pnl_calendar_overview_trades(overview)
 
 
 @router.post(

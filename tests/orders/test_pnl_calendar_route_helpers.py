@@ -89,8 +89,8 @@ async def test_pnl_calendar_overview_defaults_to_anchor_month_window() -> None:
         def __init__(self) -> None:
             self.calls = []
 
-        async def fetch_all(self, sql, params):
-            self.calls.append((sql, params))
+        async def list_for_pnl_calendar(self, query):
+            self.calls.append(query)
             return []
 
     repository = Repository()
@@ -109,6 +109,6 @@ async def test_pnl_calendar_overview_defaults_to_anchor_month_window() -> None:
     assert overview["trades"] == []
     assert overview["days"] == []
     assert repository.calls
-    first_params = repository.calls[0][1]
-    assert first_params[0] == datetime(2026, 5, 30, 4, 0, tzinfo=timezone.utc)
-    assert first_params[1] == datetime(2026, 7, 3, 4, 0, tzinfo=timezone.utc)
+    query = repository.calls[0]
+    assert query.created_from == datetime(2026, 5, 30, 4, 0, tzinfo=timezone.utc)
+    assert query.created_to == datetime(2026, 7, 3, 4, 0, tzinfo=timezone.utc)
