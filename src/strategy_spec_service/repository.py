@@ -1390,6 +1390,62 @@ class StrategySpecRepository(BaseRepository):
         )
         return int((row or {}).get("total") or 0)
 
+    async def count_entry_orders_for_spec(
+        self,
+        *,
+        package_id: int | None = None,
+        version_id: int | None = None,
+        deployment_id: int | None = None,
+        position_group_id: int | None = None,
+        start_time: str | None = None,
+        end_time: str | None = None,
+        filled_only: bool = True,
+    ) -> int:
+        if not await self._table_exists("orders"):
+            return 0
+        available, conditions, params = await self._build_spec_order_filters(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            position_group_id=position_group_id,
+            start_time=start_time,
+            end_time=end_time,
+            filled_only=filled_only,
+        )
+        entry_matches: list[str] = []
+        if "intent_type" in available:
+            entry_matches.append("UPPER(COALESCE(intent_type, '')) = 'ENTRY'")
+        if "raw_payload" in available:
+            entry_matches.append(
+                "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.intentType')), '')) = 'ENTRY'"
+            )
+            entry_matches.append(
+                "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.metadata.intentType')), '')) = 'ENTRY'"
+            )
+        if entry_matches:
+            conditions.append(f"({' OR '.join(entry_matches)})")
+        source_matches: list[str] = []
+        if "order_source" in available:
+            source_matches.append("LOWER(COALESCE(order_source, '')) = 'strategy'")
+        if "source" in available:
+            source_matches.append("LOWER(COALESCE(source, '')) = 'studio'")
+        if "raw_payload" in available:
+            source_matches.append(
+                "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.source')), '')) = 'studio'"
+            )
+        if source_matches:
+            conditions.append(f"({' OR '.join(source_matches)})")
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        row = await self.fetch_one(
+            f"""
+            SELECT COUNT(*) AS total
+            FROM orders
+            {where_sql}
+            """,
+            tuple(params),
+        )
+        return int((row or {}).get("total") or 0)
+
     def _order_numeric_expr(self, available: set[str], column_name: str, *json_keys: str) -> str:
         expressions: list[str] = []
         if column_name in available:

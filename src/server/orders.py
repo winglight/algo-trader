@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping
@@ -213,6 +214,8 @@ class OrderServiceClient:
         self._client: httpx.AsyncClient | None = None
         self._base_url_resolver: Any | None = None
         self._base_url_lock = asyncio.Lock()
+        self._base_url_resolved_until = 0.0
+        self._base_url_resolver_ttl = 2.0
         self._request_id_manager = ContextRequestIdManager()
         self._retry_attempts = max(0, int(retry_attempts))
         self._retry_backoff = max(0.0, float(retry_backoff))
@@ -226,23 +229,35 @@ class OrderServiceClient:
     def set_base_url_resolver(self, resolver: Any | None) -> None:
         """Set a dynamic resolver callback for the base URL."""
         self._base_url_resolver = resolver
+        self._base_url_resolved_until = 0.0
 
     async def _maybe_refresh_base_url(self) -> None:
         resolver = self._base_url_resolver
         if resolver is None:
             return
+        now = time.monotonic()
+        if now < self._base_url_resolved_until:
+            return
         async with self._base_url_lock:
             resolver = self._base_url_resolver
             if resolver is None:
                 return
+            now = time.monotonic()
+            if now < self._base_url_resolved_until:
+                return
             try:
                 resolved = await resolver()
             except Exception:
+                self._base_url_resolved_until = time.monotonic() + 0.5
                 return
             text = (resolved or "").strip().rstrip("/")
             if text and text != self._base_url:
                 await self.aclose()
                 self._base_url = text
+            if text:
+                self._base_url_resolved_until = (
+                    time.monotonic() + self._base_url_resolver_ttl
+                )
 
     async def aclose(self) -> None:
         """Close the underlying HTTP client if it exists."""
@@ -297,6 +312,17 @@ class OrderServiceClient:
         return await self._request(
             "GET",
             "/orders/pnl-calendar/performance",
+            params=dict(params or {}),
+            ensure_ready=False,
+            retry_attempts=0,
+        )
+
+    async def get_pnl_calendar_trades(self, params: Mapping[str, Any] | None = None) -> Any:
+        """Fetch PnL calendar trade details from the downstream service."""
+
+        return await self._request(
+            "GET",
+            "/orders/pnl-calendar/trades",
             params=dict(params or {}),
             ensure_ready=False,
             retry_attempts=0,

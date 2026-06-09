@@ -82,7 +82,7 @@ class AppSettings:
     )
     managed_services: Tuple[ManagedServiceConfig, ...] = field(default_factory=tuple)
     service_health_timeout: float = 2.0
-    service_status_refresh_interval: float = 30.0
+    service_status_refresh_interval: float = 60.0
     metrics_queue_poll_interval: float = 5.0
     service_restart_timeout: float = 120.0
     ib_gateway_docker_container: str | None = None

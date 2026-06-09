@@ -34,6 +34,7 @@ class OrdersSnapshotBroadcaster:
         channels: Sequence[str] = ("orders.status", "orders.fill"),
         debounce_seconds: float = 0.25,
         listen_timeout: float = 0.5,
+        min_refresh_interval: float = 1.5,
         default_params: Mapping[str, Any] | None = None,
         pubsub_factory: Callable[[Any], Any] | None = None,
     ) -> None:
@@ -43,6 +44,7 @@ class OrdersSnapshotBroadcaster:
         self._channels = tuple({channel for channel in channels if channel})
         self._debounce_seconds = max(0.0, debounce_seconds)
         self._listen_timeout = max(0.05, listen_timeout)
+        self._min_refresh_interval = max(0.0, min_refresh_interval)
         self._default_params = dict(default_params or {
             "page": 1,
             "page_size": 50,
@@ -55,6 +57,9 @@ class OrdersSnapshotBroadcaster:
         self._refresh_trigger = asyncio.Event()
         self._failure_attempts = 0
         self._suppress_until = 0.0
+        self._snapshot_lock = asyncio.Lock()
+        self._snapshot_cache: Mapping[str, Any] | None = None
+        self._snapshot_cached_at = 0.0
 
     async def start(self) -> None:
         """Start listening to Redis and scheduling snapshot refreshes."""
@@ -62,7 +67,6 @@ class OrdersSnapshotBroadcaster:
         if self._listener_task is not None or self._refresh_task is not None:
             return
         self._stop_event.clear()
-        self._refresh_trigger.set()  # trigger an initial fetch
         self._listener_task = asyncio.create_task(
             self._listen_for_events(), name="orders-snapshot-listener"
         )
@@ -188,13 +192,18 @@ class OrdersSnapshotBroadcaster:
         return not self._stop_event.is_set()
 
     async def _publish_snapshot(self, filters: Mapping[str, Any]) -> None:
-        params = dict(self._default_params)
-        timestamp = datetime.now(timezone.utc).isoformat()
+        if not self._hub.has_subscribers("orders.snapshot"):
+            return
         now = time.monotonic()
         if now < self._suppress_until:
             return
+        if (
+            self._snapshot_cache is not None
+            and now - self._snapshot_cached_at < self._min_refresh_interval
+        ):
+            return
         try:
-            response = await self._order_client.list_orders(params)
+            payload = await self._get_snapshot_payload(filters)
         except Exception as exc:
             LOGGER.warning("Failed to refresh order snapshot: %s", exc)
             self._failure_attempts = min(self._failure_attempts + 1, 10)
@@ -204,7 +213,6 @@ class OrdersSnapshotBroadcaster:
         self._failure_attempts = 0
         self._suppress_until = 0.0
 
-        payload = self._snapshot_payload(response, filters, timestamp)
         LOGGER.debug(
             "Broadcasting orders snapshot with %d entries", len(payload["orders"]) 
         )
@@ -218,14 +226,11 @@ class OrdersSnapshotBroadcaster:
             for key, value in self._default_params.items()
             if key not in {"page", "page_size"}
         }
-        params = dict(self._default_params)
-        timestamp = datetime.now(timezone.utc).isoformat()
         try:
-            response = await self._order_client.list_orders(params)
+            payload = await self._get_snapshot_payload(filters)
         except Exception as exc:
             LOGGER.warning("Failed to send initial order snapshot to %s: %s", client_id, exc)
             return
-        payload = self._snapshot_payload(response, filters, timestamp)
         await self._hub.send_direct(
             client_id,
             {
@@ -235,6 +240,31 @@ class OrdersSnapshotBroadcaster:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             },
         )
+
+    async def _get_snapshot_payload(
+        self,
+        filters: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        now = time.monotonic()
+        if (
+            self._snapshot_cache is not None
+            and now - self._snapshot_cached_at < self._min_refresh_interval
+        ):
+            return self._snapshot_cache
+        async with self._snapshot_lock:
+            now = time.monotonic()
+            if (
+                self._snapshot_cache is not None
+                and now - self._snapshot_cached_at < self._min_refresh_interval
+            ):
+                return self._snapshot_cache
+            params = dict(self._default_params)
+            timestamp = datetime.now(timezone.utc).isoformat()
+            response = await self._order_client.list_orders(params)
+            payload = self._snapshot_payload(response, filters, timestamp)
+            self._snapshot_cache = payload
+            self._snapshot_cached_at = time.monotonic()
+            return payload
 
     def _snapshot_payload(
         self,

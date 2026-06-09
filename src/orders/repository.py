@@ -663,7 +663,41 @@ class OrderRepository(BaseRepository):
         row = await self.fetch_one("SELECT * FROM order_fills WHERE exec_id = ?", (fill.exec_id,))
         if row is None:
             raise RuntimeError("Failed to fetch persisted order fill")
-        return OrderFillRecord.from_row(row), inserted
+        stored = OrderFillRecord.from_row(row)
+        if not inserted:
+            merge_updates: dict[str, Any] = {}
+            for field_name in (
+                "fill_time",
+                "quantity",
+                "price",
+                "commission",
+                "realized_pnl",
+                "currency",
+                "commission_currency",
+                "pnl_currency",
+                "price_multiplier",
+            ):
+                incoming = getattr(fill, field_name, None)
+                if incoming is None:
+                    continue
+                current = getattr(stored, field_name, None)
+                if current is None:
+                    merge_updates[field_name] = incoming
+                    continue
+                if field_name in {"commission", "realized_pnl", "quantity", "price", "price_multiplier"}:
+                    try:
+                        if abs(float(current) - float(incoming)) > 1e-9:
+                            merge_updates[field_name] = incoming
+                    except (TypeError, ValueError):
+                        continue
+                elif field_name in {"currency", "commission_currency", "pnl_currency"}:
+                    if str(current).strip().upper() != str(incoming).strip().upper():
+                        merge_updates[field_name] = incoming
+            if merge_updates:
+                refreshed = await self.update_fill_fields(fill.exec_id, **merge_updates)
+                if refreshed is not None:
+                    stored = refreshed
+        return stored, inserted
 
     async def aggregate_fill_metrics(self, order_id: int) -> dict[str, Any] | None:
         rows = await self.fetch_all(

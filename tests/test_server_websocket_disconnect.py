@@ -79,6 +79,20 @@ class _FakeAccountClient:
         return {"status": "unsubscribed", "client_id": client_id}
 
 
+class _FailingUnregisterHub(_FakeHub):
+    async def unregister_client(self, client_id):  # noqa: ANN001
+        self.unregistered.append(client_id)
+        raise RuntimeError("unregister failed")
+
+
+class _FakeReleaseManager:
+    def __init__(self) -> None:
+        self.released: list[str] = []
+
+    async def release_client(self, client_id: str) -> None:
+        self.released.append(client_id)
+
+
 class _DisconnectedReceiveWebSocket:
     query_params = {"client_id": "client-1"}
     application_state = WebSocketState.CONNECTED
@@ -90,13 +104,20 @@ class _DisconnectedReceiveWebSocket:
                 websocket_hub=hub,
                 market_subscription_coordinator=None,
                 market_stream_manager=None,
+                auth_optional=True,
+                anonymous_username="guest",
+                anonymous_roles=(),
             )
         )
         self.accepted = False
+        self.closed: tuple[int | None, str | None] | None = None
         self.sent: list[object] = []
 
     async def accept(self) -> None:
         self.accepted = True
+
+    async def close(self, *, code=None, reason=None) -> None:  # noqa: ANN001
+        self.closed = (code, reason)
 
     async def receive_json(self):  # noqa: ANN201
         raise RuntimeError('WebSocket is not connected. Need to call "accept" first.')
@@ -166,6 +187,36 @@ async def test_websocket_receive_disconnected_runtime_error_is_cleanup_only() ->
     assert hub.registered == ["client-1"]
     assert hub.unregistered == ["client-1"]
     assert websocket.sent[0]["type"] == "welcome"
+
+
+@pytest.mark.asyncio
+async def test_websocket_disconnect_releases_market_resources_when_hub_cleanup_fails() -> None:
+    hub = _FailingUnregisterHub()
+    stream_manager = _FakeReleaseManager()
+    coordinator = _FakeReleaseManager()
+    websocket = _DisconnectedReceiveWebSocket(hub)
+    websocket.app.state.market_stream_manager = stream_manager
+    websocket.app.state.market_subscription_coordinator = coordinator
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert hub.unregistered == ["client-1"]
+    assert stream_manager.released == ["client-1"]
+    assert coordinator.released == ["client-1"]
+
+
+@pytest.mark.asyncio
+async def test_websocket_rejects_invalid_token_before_accept() -> None:
+    hub = _FakeHub()
+    websocket = _DisconnectedReceiveWebSocket(hub)
+    websocket.query_params = {"client_id": "client-1", "token": "invalid"}
+    websocket.app.state.auth_optional = False
+
+    await websocket_events(websocket)  # type: ignore[arg-type]
+
+    assert websocket.accepted is True
+    assert websocket.closed == (1008, "token invalid")
+    assert hub.registered == []
 
 
 @pytest.mark.asyncio

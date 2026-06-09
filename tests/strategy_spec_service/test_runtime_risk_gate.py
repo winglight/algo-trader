@@ -51,6 +51,9 @@ class _FakeRepository:
     async def list_runtime_events(self, **_kwargs):
         return []
 
+    async def count_entry_orders_for_spec(self, **_kwargs):
+        return 0
+
 
 class _FakeRiskClient:
     def __init__(self, permitted: bool, reason: str | None = None) -> None:
@@ -446,8 +449,9 @@ class _SubscriptionSnapshotClient:
     def __init__(self, snapshots: list[dict]) -> None:
         self.snapshots = snapshots
 
-    async def list_subscriptions(self, *, include_historical: bool = True):
+    async def list_subscriptions(self, *, include_historical: bool = True, **kwargs):
         self.include_historical = include_historical
+        self.list_kwargs = dict(kwargs)
         return [
             SimpleNamespace(model_dump=lambda mode="python", payload=payload, exclude_none=True: payload)
             for payload in self.snapshots
@@ -460,8 +464,9 @@ class _RecoveringSubscriptionClient:
         self.started: list[object] = []
         self.snapshots: list[dict] = []
 
-    async def list_subscriptions(self, *, include_historical: bool = True):
+    async def list_subscriptions(self, *, include_historical: bool = True, **kwargs):
         self.include_historical = include_historical
+        self.list_kwargs = dict(kwargs)
         return [
             SimpleNamespace(model_dump=lambda mode="python", payload=payload, exclude_none=True: payload)
             for payload in self.snapshots
@@ -519,7 +524,8 @@ class _UnavailableSubscriptionSnapshotClient:
         self.started: list[object] = []
         self.historical_calls: list[dict[str, object]] = []
 
-    async def list_subscriptions(self, *, include_historical: bool = True):
+    async def list_subscriptions(self, *, include_historical: bool = True, **kwargs):
+        self.list_kwargs = dict(kwargs)
         raise asyncio.TimeoutError()
 
     async def fetch_historical(self, **kwargs):
@@ -750,6 +756,71 @@ async def test_runtime_order_is_blocked_when_risk_service_rejects() -> None:
     assert len(risk_client.requests) == 1
     assert orders_client.intents == []
     assert any(event["event_name"] == "order.submit_blocked" for event in repository.events)
+
+
+@pytest.mark.asyncio
+async def test_runtime_order_is_blocked_when_daily_trade_limit_reached() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _FakeOrdersClient()
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={"signals": [{"action": "buy", "symbol": "MNQ", "timestamp": "2026-06-08T14:00:00Z"}]},
+        )
+
+    async def _daily_limit_reached(**_kwargs):
+        return {
+            "ruleId": "daily_trade_limit.default",
+            "maxTradesPerDay": 5,
+            "currentTrades": 5,
+            "tradingDate": "2026-06-08",
+            "dayStartUtc": "2026-06-08T04:00:00+00:00",
+            "dayEndUtc": "2026-06-09T04:00:00+00:00",
+            "blocked": True,
+            "reason": "daily trade limit reached: 5 filled entries >= max 5",
+        }
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._evaluate_daily_trade_limit = _daily_limit_reached  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert risk_client.requests == []
+    assert orders_client.intents == []
+    risk_event = next(event for event in repository.events if event["event_name"] == "risk.checked")
+    assert risk_event["payload"]["riskDecision"] == "BLOCK"
+    assert risk_event["payload"]["ruleId"] == "daily_trade_limit.default"
+    assert risk_event["payload"]["events"][0]["metrics"]["currentTrades"] == 5
+    blocked_event = next(event for event in repository.events if event["event_name"] == "order.submit_blocked")
+    assert "daily trade limit reached" in blocked_event["payload"]["reason"]
 
 
 @pytest.mark.asyncio
@@ -1809,6 +1880,10 @@ async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unav
         force=True,
     )
 
+    assert subscription_client.list_kwargs["subscription_ids"] == ["MNQ|bar_5m"]
+    assert subscription_client.list_kwargs["streams"] == ["bars"]
+    assert subscription_client.list_kwargs["owner_ids"] == ["spec-deployment:43"]
+    assert subscription_client.list_kwargs["cache_ttl_seconds"] == 60.0
     assert len(subscription_client.started) == 1
     request = subscription_client.started[0]
     assert request.subscription_id == "MNQ|bar_5m"
@@ -1973,7 +2048,7 @@ async def test_runtime_log_groups_uses_cached_history_when_live_push_is_missing(
 
 
 @pytest.mark.asyncio
-async def test_runtime_log_groups_does_not_recover_when_subscription_snapshot_times_out() -> None:
+async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out() -> None:
     deployment = {
         "deployment_id": 36,
         "package_id": 4,
@@ -2006,12 +2081,21 @@ async def test_runtime_log_groups_does_not_recover_when_subscription_snapshot_ti
         market_data_client=market_data_client,
     )
     queued_recoveries: list[int] = []
-    service._queue_market_data_subscription_recovery = lambda deployment_id: queued_recoveries.append(deployment_id) or True  # type: ignore[method-assign]
+
+    def _queue_recovery(current: dict) -> bool:
+        queued_recoveries.append(int(current["deployment_id"]))
+        return True
+
+    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
 
     response = await service.get_runtime_log_groups(36, limit=4)
 
-    assert response.subscription == []
-    assert queued_recoveries == []
+    assert queued_recoveries == [36]
+    assert len(response.subscription) == 1
+    assert response.subscription[0].event_name == "subscription.snapshot_unavailable"
+    assert response.subscription[0].payload["status"] == "unknown"
+    assert "未找到当前订阅" not in response.subscription[0].payload["reason"]
+    assert "快照暂时不可用" in response.subscription[0].payload["reason"]
     assert market_data_client.started == []
     assert market_data_client.historical_calls == []
 
@@ -2060,8 +2144,8 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
     response = await service.get_runtime_log_groups(41, limit=4)
 
     assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
-    assert response.subscription[0].payload["status"] in {"idle", "active", "stale"}
-    if response.subscription[0].payload["status"] in {"idle", "stale"}:
+    assert response.subscription[0].payload["status"] in {"missing", "idle", "active", "stale"}
+    if response.subscription[0].payload["status"] in {"missing", "idle", "stale"}:
         assert response.subscription[0].payload["reason"] == (
             "market-data 中未找到当前订阅 MNQ|bar_5m，系统已触发自动恢复；"
             "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"

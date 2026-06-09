@@ -697,6 +697,13 @@ class OrderExecutionService:
                 if not existing_has_execution_history and delta_seconds <= 300:
                     return "stale_unfilled_reuse"
                 if existing_has_execution_history:
+                    if (
+                        target_perm is not None
+                        and existing_perm is not None
+                        and existing_perm != target_perm
+                        and delta_seconds >= 1800
+                    ):
+                        return "terminal_order_id_recycled_active_target_perm_mismatch"
                     return None
                 # Broker order ids can be recycled quickly after reconnect.
                 # For older terminal orders, allow rebinding to the newer

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from time import monotonic
 from typing import Any, Iterable, Mapping, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -29,6 +30,8 @@ __all__ = ["router"]
 LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/market", tags=["market-data-subscriptions"])
+_SUBSCRIPTION_LIST_CACHE_MAX_TTL_SECONDS = 60.0
+_subscription_list_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
 
 
 def _get_service(request: Request) -> MarketDataService:
@@ -39,6 +42,98 @@ def _get_service(request: Request) -> MarketDataService:
             detail="Market data streaming service unavailable",
         )
     return service
+
+
+def _split_query_tokens(values: Sequence[str] | None) -> list[str]:
+    tokens: list[str] = []
+    for value in values or []:
+        for token in str(value or "").split(","):
+            normalized = token.strip()
+            if normalized:
+                tokens.append(normalized)
+    return tokens
+
+
+def _normalise_stream_filter(values: Sequence[str] | None) -> set[str]:
+    streams: set[str] = set()
+    for value in _split_query_tokens(values):
+        token = value.strip().lower().replace("-", "_")
+        if token in {"bar", "bars", "market_bar", "market_bars"}:
+            streams.add("bars")
+        elif token in {"latest", "latest_price", "market_price_latest"}:
+            streams.add("latest_price")
+        elif token in {"ticker", "tickers"}:
+            streams.add("ticker")
+        elif token in {"dom", "book", "orderbook"}:
+            streams.add("dom")
+    return streams
+
+
+def _subscription_matches_stream(status_payload: "SubscriptionStatus", streams: set[str]) -> bool:
+    if not streams:
+        return True
+    return any(
+        (
+            stream == "bars" and status_payload.enable_bars,
+            stream == "dom" and status_payload.enable_dom,
+            stream == "ticker" and status_payload.enable_ticker,
+            stream == "latest_price" and status_payload.enable_latest_price,
+        )
+        for stream in streams
+    )
+
+
+def _filter_status_payload(
+    status_payload: "SubscriptionStatus",
+    *,
+    owner_ids: set[str],
+    streams: set[str],
+    fields: set[str],
+) -> "SubscriptionStatus":
+    include_subscribers = not fields or "subscribers" in fields
+    include_diagnostics = not fields or "diagnostics" in fields
+
+    def _subscriber_allowed(item: Any, stream: str) -> bool:
+        if streams and stream not in streams:
+            return False
+        if not owner_ids:
+            return True
+        if isinstance(item, Mapping):
+            owner_id = item.get("owner_id")
+        else:
+            owner_id = getattr(item, "owner_id", None)
+        return str(owner_id or "").strip() in owner_ids
+
+    if not include_subscribers:
+        status_payload.subscribers = []
+        status_payload.dom_subscribers = []
+        status_payload.ticker_subscribers = []
+        status_payload.latest_price_subscribers = []
+        status_payload.bar_subscribers = []
+    else:
+        status_payload.dom_subscribers = [
+            item for item in status_payload.dom_subscribers if _subscriber_allowed(item, "dom")
+        ]
+        status_payload.ticker_subscribers = [
+            item for item in status_payload.ticker_subscribers if _subscriber_allowed(item, "ticker")
+        ]
+        status_payload.latest_price_subscribers = [
+            item
+            for item in status_payload.latest_price_subscribers
+            if _subscriber_allowed(item, "latest_price")
+        ]
+        status_payload.bar_subscribers = [
+            item for item in status_payload.bar_subscribers if _subscriber_allowed(item, "bars")
+        ]
+        status_payload.subscribers = [
+            *status_payload.dom_subscribers,
+            *status_payload.ticker_subscribers,
+            *status_payload.latest_price_subscribers,
+            *status_payload.bar_subscribers,
+        ]
+    if not include_diagnostics:
+        status_payload.stream_diagnostics = {}
+    return status_payload
 
 
 def _parse_subscription_components(subscription_id: str) -> dict[str, str | None]:
@@ -1050,9 +1145,56 @@ async def list_subscriptions(
         False,
         description="Include cached historical bars for bar subscriptions.",
     ),
+    subscription_id: list[str] | None = Query(
+        None,
+        description="Filter to one or more exact subscription identifiers. Repeat the parameter or pass comma-separated values.",
+    ),
+    symbol: list[str] | None = Query(
+        None,
+        description="Filter to one or more symbols. Repeat the parameter or pass comma-separated values.",
+    ),
+    stream: list[str] | None = Query(
+        None,
+        description="Filter or trim subscriber state to one or more streams: bars, ticker, latest_price, dom.",
+    ),
+    owner_id: list[str] | None = Query(
+        None,
+        description="Return only subscriber entries for the given owner ids.",
+    ),
+    fields: list[str] | None = Query(
+        None,
+        description="Optional response groups to include: subscribers, diagnostics. Omit for full payload.",
+    ),
+    cache_ttl_seconds: float = Query(
+        0.0,
+        ge=0.0,
+        le=_SUBSCRIPTION_LIST_CACHE_MAX_TTL_SECONDS,
+        description="Serve this filtered lightweight snapshot from an in-process TTL cache.",
+    ),
     service: MarketDataService = Depends(_get_service),
 ) -> list[SubscriptionStatus]:
-    snapshots = await service.list_active()
+    subscription_ids = _split_query_tokens(subscription_id)
+    symbols = [item.upper() for item in _split_query_tokens(symbol)]
+    streams = _normalise_stream_filter(stream)
+    owner_ids = set(_split_query_tokens(owner_id))
+    field_set = {item.strip().lower() for item in _split_query_tokens(fields)}
+    cache_key = (
+        tuple(sorted(subscription_ids)),
+        tuple(sorted(symbols)),
+        tuple(sorted(streams)),
+        tuple(sorted(owner_ids)),
+        tuple(sorted(field_set)),
+        bool(include_historical),
+    )
+    now_mono = monotonic()
+    if cache_ttl_seconds > 0:
+        cached = _subscription_list_cache.get(cache_key)
+        if cached is not None and cached[0] > now_mono:
+            return [SubscriptionStatus.model_validate(item) for item in cached[1]]
+    snapshots = await service.list_active(
+        subscription_ids=subscription_ids,
+        symbols=symbols,
+    )
     states: list[SubscriptionStatus] = []
     for snapshot in snapshots:
         historical_bars = (
@@ -1064,8 +1206,27 @@ async def list_subscriptions(
             )
             else None
         )
-        states.append(_snapshot_to_status(snapshot, historical_bars=historical_bars))
+        status_payload = _snapshot_to_status(snapshot, historical_bars=historical_bars)
+        if not _subscription_matches_stream(status_payload, streams):
+            continue
+        states.append(
+            _filter_status_payload(
+                status_payload,
+                owner_ids=owner_ids,
+                streams=streams,
+                fields=field_set,
+            )
+        )
     states.sort(key=lambda item: item.symbol)
+    if cache_ttl_seconds > 0:
+        ttl = min(
+            _SUBSCRIPTION_LIST_CACHE_MAX_TTL_SECONDS,
+            max(0.0, float(cache_ttl_seconds)),
+        )
+        _subscription_list_cache[cache_key] = (
+            now_mono + ttl,
+            [item.model_dump(mode="json", exclude_none=True) for item in states],
+        )
     return states
 
 @router.get("/bar/latest")

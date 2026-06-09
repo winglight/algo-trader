@@ -12,8 +12,9 @@ import time as time_module
 import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import ValidationError
@@ -113,13 +114,14 @@ _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
-_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 0.75
+_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 3.0
 _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS = 900.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR = 0.6
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
+_TRADING_TIMEZONE = ZoneInfo("America/New_York")
 _HISTORY_LOOKBACK_BARS_PATTERN = re.compile(r"^\s*(?P<value>\d+)\s*bars?\s*$", re.IGNORECASE)
 
 
@@ -1906,6 +1908,7 @@ class StrategySpecService:
         force: bool = False,
     ) -> dict[str, Any]:
         bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+        deployment_id = int(deployment.get("deployment_id") or 0)
         subscription_bindings = list(deployment.get("subscription_bindings") or [])
         if not subscription_bindings:
             subscription_bindings = self._build_subscription_bindings(bundle, deployment)
@@ -1921,7 +1924,10 @@ class StrategySpecService:
             ).total_seconds() < _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS
         ):
             return deployment
-        snapshots = await self._load_market_data_subscription_snapshots()
+        snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
+            subscription_bindings,
+            owner_id=self._deployment_owner_id(deployment_id),
+        )
         if snapshots is None:
             if force:
                 return await self._start_market_data_subscriptions(
@@ -2343,6 +2349,106 @@ class StrategySpecService:
             metadata={"signalNodeId": signal_node_id, "source": "strategy_spec_runtime"},
         )
 
+    @staticmethod
+    def _resolve_daily_trade_limit_rule(effective_spec: Any) -> dict[str, Any] | None:
+        risk_spec = getattr(effective_spec, "risk_management_spec", None)
+        rules = getattr(risk_spec, "rules", None)
+        if not isinstance(rules, Mapping):
+            return None
+        pre_entry_rules = rules.get("preEntry") or rules.get("pre_entry") or []
+        if not isinstance(pre_entry_rules, Iterable) or isinstance(pre_entry_rules, (str, bytes, Mapping)):
+            return None
+        for rule in pre_entry_rules:
+            if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+                continue
+            rule_type = str(
+                rule.get("type")
+                or rule.get("ruleType")
+                or rule.get("rule_id")
+                or rule.get("ruleId")
+                or ""
+            ).strip()
+            if rule_type != "daily_trade_limit":
+                continue
+            params = rule.get("params") if isinstance(rule.get("params"), Mapping) else {}
+            try:
+                max_trades = int(float(params.get("maxTradesPerDay") or params.get("max_trades_per_day") or 0))
+            except (TypeError, ValueError):
+                max_trades = 0
+            if max_trades <= 0:
+                continue
+            return {
+                "ruleId": str(rule.get("ruleId") or rule.get("rule_id") or "daily_trade_limit.default"),
+                "maxTradesPerDay": max_trades,
+            }
+        return None
+
+    @staticmethod
+    def _trading_day_window_utc(now: datetime | None = None) -> tuple[datetime, datetime, str]:
+        current_utc = now or datetime.now(timezone.utc)
+        if current_utc.tzinfo is None:
+            current_utc = current_utc.replace(tzinfo=timezone.utc)
+        trading_now = current_utc.astimezone(_TRADING_TIMEZONE)
+        trading_start = datetime.combine(
+            trading_now.date(),
+            datetime.min.time(),
+            tzinfo=_TRADING_TIMEZONE,
+        )
+        next_trading_start = trading_start + timedelta(days=1)
+        return (
+            trading_start.astimezone(timezone.utc),
+            next_trading_start.astimezone(timezone.utc),
+            trading_now.date().isoformat(),
+        )
+
+    @staticmethod
+    def _format_db_utc(value: datetime) -> str:
+        current = value
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        return current.astimezone(timezone.utc).replace(tzinfo=None).isoformat(sep=" ")
+
+    async def _evaluate_daily_trade_limit(
+        self,
+        *,
+        deployment: dict[str, Any],
+        effective_spec: Any,
+    ) -> dict[str, Any] | None:
+        rule = self._resolve_daily_trade_limit_rule(effective_spec)
+        if rule is None:
+            return None
+        day_start_utc, next_day_start_utc, trading_date = self._trading_day_window_utc()
+        count_method = getattr(self.repository, "count_entry_orders_for_spec", None)
+        if not callable(count_method):
+            raise RuntimeError("daily trade limit cannot be evaluated: repository count is unavailable")
+        current_count = await count_method(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            start_time=self._format_db_utc(day_start_utc),
+            end_time=self._format_db_utc(next_day_start_utc - timedelta(microseconds=1)),
+            filled_only=True,
+        )
+        max_trades = int(rule["maxTradesPerDay"])
+        if current_count < max_trades:
+            return {
+                **rule,
+                "currentTrades": current_count,
+                "tradingDate": trading_date,
+                "dayStartUtc": day_start_utc.isoformat(),
+                "dayEndUtc": next_day_start_utc.isoformat(),
+                "blocked": False,
+            }
+        return {
+            **rule,
+            "currentTrades": current_count,
+            "tradingDate": trading_date,
+            "dayStartUtc": day_start_utc.isoformat(),
+            "dayEndUtc": next_day_start_utc.isoformat(),
+            "blocked": True,
+            "reason": f"daily trade limit reached: {current_count} filled entries >= max {max_trades}",
+        }
+
     async def _emit_runtime_signal_flow(
         self,
         *,
@@ -2614,6 +2720,117 @@ class StrategySpecService:
                 "quantity": quantity,
                 "ruleId": risk_rule_id,
             }
+            try:
+                daily_trade_limit = await self._evaluate_daily_trade_limit(
+                    deployment=deployment,
+                    effective_spec=effective_spec,
+                )
+            except Exception as exc:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.check_failed",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={
+                        **risk_payload,
+                        "riskDecision": "ERROR",
+                        "ruleId": "daily_trade_limit.default",
+                        "reason": str(exc),
+                    },
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="error",
+                    payload={"reason": f"daily trade limit evaluation failed: {exc}"},
+                )
+                continue
+            if isinstance(daily_trade_limit, Mapping) and daily_trade_limit.get("blocked") is True:
+                blocked_reason = str(daily_trade_limit.get("reason") or "daily trade limit reached")
+                event_payload = {
+                    **risk_payload,
+                    "riskDecision": "BLOCK",
+                    "reason": blocked_reason,
+                    "ruleId": daily_trade_limit.get("ruleId"),
+                    "events": [
+                        {
+                            "id": daily_trade_limit.get("ruleId"),
+                            "message": blocked_reason,
+                            "level": "critical",
+                            "metrics": {
+                                "currentTrades": daily_trade_limit.get("currentTrades"),
+                                "maxTradesPerDay": daily_trade_limit.get("maxTradesPerDay"),
+                                "tradingDate": daily_trade_limit.get("tradingDate"),
+                                "timezone": "America/New_York",
+                                "dayStartUtc": daily_trade_limit.get("dayStartUtc"),
+                                "dayEndUtc": daily_trade_limit.get("dayEndUtc"),
+                                "workflowId": (
+                                    effective_spec.metadata.workflow_id
+                                    if effective_spec is not None
+                                    else workflow.workflow_id
+                                ),
+                                "strategyId": str(deployment["package_key"]),
+                                "specHash": effective_spec.spec_hash if effective_spec is not None else None,
+                                "decisionTraceId": correlation_id,
+                            },
+                        }
+                    ],
+                }
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.checked",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload=event_payload,
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_blocked",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="warning",
+                    payload={
+                        "reason": blocked_reason,
+                        "events": event_payload["events"],
+                    },
+                )
+                continue
             if self._risk_client is None:
                 risk_payload.update(
                     {
@@ -4330,11 +4547,40 @@ class StrategySpecService:
         }
 
     async def _load_market_data_subscription_snapshots(self) -> dict[str, dict[str, Any]] | None:
+        return await self._load_market_data_subscription_snapshots_for_bindings(None)
+
+    async def _load_market_data_subscription_snapshots_for_bindings(
+        self,
+        bindings: Iterable[Mapping[str, Any]] | None,
+        *,
+        owner_id: str | None = None,
+    ) -> dict[str, dict[str, Any]] | None:
         if self._market_data_client is None:
             return {}
+        subscription_ids: list[str] = []
+        seen_subscription_ids: set[str] = set()
+        streams: set[str] = set()
+        for binding in bindings or []:
+            if not isinstance(binding, Mapping):
+                continue
+            subscription_id = self._canonical_market_data_subscription_id(binding)
+            if subscription_id and subscription_id not in seen_subscription_ids:
+                seen_subscription_ids.add(subscription_id)
+                subscription_ids.append(subscription_id)
+            stream = str(binding.get("stream") or "").strip().lower()
+            if stream:
+                streams.add(stream)
+        owner_ids = [owner_id] if owner_id else None
         try:
             subscriptions = await asyncio.wait_for(
-                self._market_data_client.list_subscriptions(include_historical=False),
+                self._market_data_client.list_subscriptions(
+                    include_historical=False,
+                    subscription_ids=subscription_ids or None,
+                    streams=sorted(streams) or None,
+                    owner_ids=owner_ids,
+                    fields=("subscribers", "diagnostics"),
+                    cache_ttl_seconds=60.0 if subscription_ids else None,
+                ),
                 timeout=_MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS,
             )
         except (asyncio.TimeoutError, MarketDataServiceResponseError, MarketDataServiceUnavailable) as exc:
@@ -4388,6 +4634,7 @@ class StrategySpecService:
         *,
         binding: Mapping[str, Any],
         snapshot: Mapping[str, Any] | None,
+        snapshots_available: bool = True,
         historical_count: int,
         has_live_push: bool,
         sibling_push_detected: bool,
@@ -4397,6 +4644,11 @@ class StrategySpecService:
         timeframe = str(binding.get("timeframe") or "").strip() or "unknown"
         subscription_id = str(binding.get("subscriptionId") or "").strip() or "unknown"
         if snapshot is None:
+            if not snapshots_available:
+                return (
+                    f"market-data 订阅快照暂时不可用，系统正在重新确认并恢复 {subscription_id}；"
+                    "这不代表 market-data 已丢失该订阅。若持续出现，请检查 market-data /subscription 接口响应耗时。"
+                )
             return (
                 f"market-data 中未找到当前订阅 {subscription_id}，系统已触发自动恢复；"
                 "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
@@ -4427,6 +4679,7 @@ class StrategySpecService:
         deployment: Mapping[str, Any],
         *,
         snapshots: Mapping[str, Mapping[str, Any]],
+        snapshots_available: bool = True,
         history_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         deployment_id = int(deployment.get("deployment_id") or 0)
@@ -4503,7 +4756,13 @@ class StrategySpecService:
             occurred_at = pushed_at or last_heartbeat_at or subscribed_at or now_utc
             severity = "info"
             event_name = "subscription.active"
-            if stream == "bars":
+            if not snapshots_available:
+                severity = "warning"
+                event_name = "subscription.snapshot_unavailable"
+            elif snapshot is None:
+                severity = "warning"
+                event_name = "subscription.missing"
+            elif stream == "bars":
                 if not bar_update_due:
                     event_name = "subscription.active"
                     severity = "info"
@@ -4518,10 +4777,22 @@ class StrategySpecService:
             reason = self._describe_subscription_health_reason(
                 binding=binding,
                 snapshot=snapshot,
+                snapshots_available=snapshots_available,
                 historical_count=historical_count,
                 has_live_push=has_live_push,
                 sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
                 update_due=bar_update_due,
+            )
+            status = (
+                "unknown"
+                if not snapshots_available
+                else "missing"
+                if snapshot is None
+                else "stale"
+                if stream == "bars" and bar_update_due
+                else "active"
+                if has_live_push
+                else "idle"
             )
             summaries.append(
                 {
@@ -4564,7 +4835,7 @@ class StrategySpecService:
                         ),
                         "subscribedAt": subscribed_at.isoformat() if subscribed_at else None,
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
-                        "status": "stale" if stream == "bars" and bar_update_due else "active" if has_live_push else "idle",
+                        "status": status,
                         "reason": reason,
                     },
                     "occurred_at": occurred_at.isoformat(),
@@ -4596,7 +4867,8 @@ class StrategySpecService:
             payload = row.get("payload")
             if not isinstance(payload, Mapping):
                 continue
-            if str(payload.get("status") or "").strip().lower() != "active":
+            live_status = str(payload.get("status") or "").strip().lower()
+            if live_status not in {"active", "unknown"}:
                 continue
             live_subscription_ids.update(cls._subscription_ids_for_runtime_event(row))
         if not live_subscription_ids:
@@ -4739,7 +5011,7 @@ class StrategySpecService:
                 return False
         self._subscription_recovery_queued_at[deployment_id] = now
         LOGGER.warning(
-            "Queueing recovery for missing Strategy Spec market-data subscriptions for deployment %s",
+            "Queueing recovery for Strategy Spec market-data subscriptions for deployment %s",
             deployment_id,
             extra={
                 "deployment_id": deployment_id,
@@ -4815,7 +5087,11 @@ class StrategySpecService:
                 return
             if str(deployment.get("status") or "").strip().lower() != "running":
                 return
-            snapshots = await self._load_market_data_subscription_snapshots()
+            subscription_bindings = list(deployment.get("subscription_bindings") or [])
+            snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
+                subscription_bindings,
+                owner_id=self._deployment_owner_id(deployment_id),
+            )
             if snapshots is None:
                 LOGGER.warning(
                     "Recovering Strategy Spec market-data subscriptions without snapshots because snapshot loading is unavailable",
@@ -4828,7 +5104,6 @@ class StrategySpecService:
                     force=True,
                 )
                 return
-            subscription_bindings = list(deployment.get("subscription_bindings") or [])
             if self._deployment_market_data_subscriptions_current(
                 deployment,
                 snapshots=snapshots,
@@ -4871,7 +5146,10 @@ class StrategySpecService:
             and (recover_market_data or load_history_snapshots)
         )
         loaded_subscription_snapshots = (
-            await self._load_market_data_subscription_snapshots()
+            await self._load_market_data_subscription_snapshots_for_bindings(
+                list(deployment.get("subscription_bindings") or []),
+                owner_id=self._deployment_owner_id(int(deployment.get("deployment_id") or 0)),
+            )
             if should_load_subscription_snapshots
             else {}
         )
@@ -4887,16 +5165,19 @@ class StrategySpecService:
             and load_history_snapshots
             else {}
         )
-        if subscription_snapshots_available and recover_market_data:
-            self._trigger_missing_market_data_subscription_recovery(
-                deployment,
-                snapshots=subscription_snapshots,
-            )
-            self._trigger_missing_historical_bars_recovery(
-                deployment,
-                snapshots=subscription_snapshots,
-                history_snapshots=history_snapshots,
-            )
+        if recover_market_data:
+            if subscription_snapshots_available:
+                self._trigger_missing_market_data_subscription_recovery(
+                    deployment,
+                    snapshots=subscription_snapshots,
+                )
+                self._trigger_missing_historical_bars_recovery(
+                    deployment,
+                    snapshots=subscription_snapshots,
+                    history_snapshots=history_snapshots,
+                )
+            else:
+                self._queue_market_data_subscription_recovery(deployment)
 
         group_fetch_limit = max(normalized_limit, _RUNTIME_LOG_GROUP_FETCH_LIMIT)
         subscription_rows, deployment_rows, runtime_rows, signal_rows, risk_rows, order_rows = (
@@ -4937,9 +5218,10 @@ class StrategySpecService:
             self._build_live_subscription_summaries(
                 deployment,
                 snapshots=subscription_snapshots,
+                snapshots_available=subscription_snapshots_available,
                 history_snapshots=history_snapshots,
             )
-            if subscription_snapshots_available
+            if str(deployment.get("status") or "") == "running"
             else []
         )
         if live_subscription_rows:

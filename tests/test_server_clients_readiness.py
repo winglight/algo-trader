@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 import httpx
 
@@ -119,6 +121,45 @@ async def test_orders_client_pnl_calendar_overview_skips_readiness_probe() -> No
     assert result == {"trades": [], "days": []}
     assert health_attempts == 0
     assert request_attempts == 1
+    assert resolver_attempts == 1
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_orders_client_coalesces_parallel_base_url_resolution() -> None:
+    request_attempts = 0
+    resolver_attempts = 0
+
+    async def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal request_attempts
+        if request.url.path == "/orders/pnl-calendar/overview":
+            request_attempts += 1
+            return httpx.Response(200, json={"trades": [], "days": []})
+        return httpx.Response(404, json={"detail": "not found"})
+
+    client = OrderServiceClient(
+        "http://orders-service:8101",
+        transport=httpx.MockTransport(_handler),
+        readiness_retry_backoff=0.0,
+        readiness_max_wait=1.0,
+    )
+
+    async def _resolver() -> str:
+        nonlocal resolver_attempts
+        resolver_attempts += 1
+        await asyncio.sleep(0.01)
+        return "http://orders-service:8101"
+
+    client.set_base_url_resolver(_resolver)
+
+    await asyncio.gather(
+        *[
+            client.get_pnl_calendar_overview({"month_anchor": "2026-06-01"})
+            for _ in range(7)
+        ]
+    )
+
+    assert request_attempts == 7
     assert resolver_attempts == 1
     await client.aclose()
 

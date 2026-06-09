@@ -903,6 +903,51 @@ async def _fetch_pnl_calendar_calendar(
     }
 
 
+async def _fetch_pnl_calendar_trades(
+    repository: OrderRepository,
+    *,
+    trade_date: date,
+    symbol: str,
+    strategy_filter: str | None,
+) -> dict[str, Any]:
+    query_start = _to_day_start_utc(trade_date - timedelta(days=2))
+    query_end = _to_day_start_utc(trade_date + timedelta(days=3))
+    where_sql, filter_params = _pnl_filtered_sql(
+        start=trade_date,
+        end=trade_date,
+        symbol_filter=None,
+        strategy_filter=strategy_filter,
+    )
+    rows = await repository.fetch_all(
+        _pnl_base_cte()
+        + f"""
+        SELECT id
+        FROM pnl_base
+        WHERE {where_sql} AND symbol = ?
+        ORDER BY trade_at ASC, id ASC
+        """,
+        [*_pnl_base_params(query_start, query_end), *filter_params, symbol],
+    )
+
+    records: list[OrderRecord] = []
+    for row in rows:
+        raw_id = row.get("id") if isinstance(row, Mapping) else None
+        try:
+            order_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        record = await repository.get_by_id(order_id)
+        if record is not None:
+            records.append(record)
+
+    trades = [_build_pnl_calendar_trade(record) for record in records]
+    return {
+        "date": trade_date.isoformat(),
+        "symbol": symbol,
+        "trades": trades,
+    }
+
+
 async def _fetch_pnl_calendar_performance(
     repository: OrderRepository,
     *,
@@ -1775,6 +1820,21 @@ async def get_pnl_calendar_performance(
         symbol_filter=symbol,
         strategy_filter=strategy,
         month_anchor=_resolve_pnl_month_anchor(month_anchor),
+    )
+
+
+@router.get("/orders/pnl-calendar/trades", summary="Retrieve PnL calendar trade details")
+async def get_pnl_calendar_trades(
+    request: Request,
+    trade_date: date = Query(..., alias="date", description="Business trade date"),
+    symbol: str = Query(..., min_length=1, description="Exact contract symbol in the selected group"),
+    strategy: str | None = Query(None, description="Filter by strategy label"),
+) -> dict[str, Any]:
+    return await _fetch_pnl_calendar_trades(
+        _get_repository(request),
+        trade_date=trade_date,
+        symbol=symbol,
+        strategy_filter=strategy,
     )
 
 

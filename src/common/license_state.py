@@ -23,6 +23,8 @@ DEFAULT_STATE_FILENAME = "logs/license_state.json"
 DEFAULT_INSTALL_SECRET_FILENAME = "logs/license_install_secret"
 DEFAULT_OFFLINE_GRACE_HOURS = 24
 DEFAULT_EULA_VERSION = "draft-2026-05-08"
+_INSTALL_SECRET_CACHE: dict[Path, str] = {}
+_INSTALL_SECRET_LOCK = RLock()
 
 SERVICE_NAME_ALIASES = {
     "core": "api",
@@ -155,15 +157,21 @@ def default_install_secret_path() -> Path:
 
 
 def ensure_install_secret(path: Path | None = None) -> str:
-    target = path or default_install_secret_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        text = target.read_text(encoding="utf-8").strip()
-        if text:
-            return text
-    secret = secrets.token_hex(32)
-    target.write_text(secret, encoding="utf-8")
-    return secret
+    target = (path or default_install_secret_path()).resolve()
+    with _INSTALL_SECRET_LOCK:
+        cached = _INSTALL_SECRET_CACHE.get(target)
+        if cached:
+            return cached
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            text = target.read_text(encoding="utf-8").strip()
+            if text:
+                _INSTALL_SECRET_CACHE[target] = text
+                return text
+        secret = secrets.token_hex(32)
+        target.write_text(secret, encoding="utf-8")
+        _INSTALL_SECRET_CACHE[target] = secret
+        return secret
 
 
 def compute_machine_fingerprint(*, install_secret: str | None = None) -> str:
@@ -444,10 +452,14 @@ def _refresh_expiration_state(state: dict[str, Any]) -> dict[str, Any]:
 class LocalLicenseManager:
     path: Path
     _lock: RLock = field(init=False, repr=False)
+    _cached_state: dict[str, Any] | None = field(init=False, default=None, repr=False)
+    _cached_mtime_ns: int | None = field(init=False, default=None, repr=False)
 
     def __post_init__(self) -> None:
         self.path = self.path.expanduser()
         self._lock = RLock()
+        self._cached_state = None
+        self._cached_mtime_ns = None
 
     @classmethod
     def default(cls) -> "LocalLicenseManager":
@@ -455,9 +467,22 @@ class LocalLicenseManager:
 
     def load_state(self) -> dict[str, Any]:
         with self._lock:
+            try:
+                current_mtime_ns = self.path.stat().st_mtime_ns
+            except FileNotFoundError:
+                current_mtime_ns = None
+            if (
+                self._cached_state is not None
+                and self._cached_mtime_ns == current_mtime_ns
+            ):
+                cached = dict(self._cached_state)
+                if not local_license_controls_enabled():
+                    return _bypass_state(cached)
+                return _refresh_expiration_state(cached)
             if not self.path.exists():
                 state = _default_state()
                 self._write_state_unlocked(state)
+                self._cache_state_unlocked(state)
                 if not local_license_controls_enabled():
                     return _bypass_state(state)
                 return state
@@ -466,12 +491,14 @@ class LocalLicenseManager:
             except Exception:
                 payload = _default_state()
                 self._write_state_unlocked(payload)
+                self._cache_state_unlocked(payload)
                 if not local_license_controls_enabled():
                     return _bypass_state(payload)
                 return payload
             if not isinstance(payload, dict):
                 payload = _default_state()
                 self._write_state_unlocked(payload)
+                self._cache_state_unlocked(payload)
                 if not local_license_controls_enabled():
                     return _bypass_state(payload)
                 return payload
@@ -481,6 +508,7 @@ class LocalLicenseManager:
             state["service_policies"] = _service_policies(
                 list(state.get("allowed_services") or [])
             )
+            self._cache_state_unlocked(state)
             if not local_license_controls_enabled():
                 return _bypass_state(state)
             return _refresh_expiration_state(state)
@@ -495,6 +523,7 @@ class LocalLicenseManager:
             )
             mutable = _refresh_expiration_state(mutable)
             self._write_state_unlocked(mutable)
+            self._cache_state_unlocked(mutable)
             if not local_license_controls_enabled():
                 return _bypass_state(mutable)
             return mutable
@@ -502,6 +531,13 @@ class LocalLicenseManager:
     def _write_state_unlocked(self, state: Mapping[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _cache_state_unlocked(self, state: Mapping[str, Any]) -> None:
+        self._cached_state = dict(state)
+        try:
+            self._cached_mtime_ns = self.path.stat().st_mtime_ns
+        except FileNotFoundError:
+            self._cached_mtime_ns = None
 
     def _cloud_request(
         self,
