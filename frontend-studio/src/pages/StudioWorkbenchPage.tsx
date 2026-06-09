@@ -1050,7 +1050,9 @@ const parseSpecEditorInput = (value: string, format: 'json' | 'yaml'): Record<st
 const countRuntimeRules = (spec: Record<string, unknown>, group: string): number => asArray(asRecord(spec.rules)[group]).length;
 
 const findRiskRuleParams = (spec: Record<string, unknown>, group: string, type: string): Record<string, unknown> => {
-  const rule = asArray(asRecord(spec.rules)[group]).find((item) => item.type === type || String(item.ruleId ?? '').startsWith(type));
+  const rule = asArray(asRecord(spec.rules)[group]).find(
+    (item) => item.enabled !== false && (item.type === type || String(item.ruleId ?? '').startsWith(type))
+  );
   return asRecord(rule?.params);
 };
 
