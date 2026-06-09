@@ -554,6 +554,25 @@ def _bundle_stub() -> SimpleNamespace:
     )
 
 
+def test_daily_trade_limit_rule_resolver_ignores_disabled_rules() -> None:
+    effective_spec = SimpleNamespace(
+        risk_management_spec=SimpleNamespace(
+            rules={
+                "preEntry": [
+                    {
+                        "ruleId": "daily_trade_limit.default",
+                        "type": "daily_trade_limit",
+                        "enabled": False,
+                        "params": {"maxTradesPerDay": 5},
+                    }
+                ]
+            }
+        )
+    )
+
+    assert StrategySpecService._resolve_daily_trade_limit_rule(effective_spec) is None
+
+
 @pytest.mark.asyncio
 async def test_load_cached_history_snapshot_logs_warning_on_timeout(
     monkeypatch: pytest.MonkeyPatch,
