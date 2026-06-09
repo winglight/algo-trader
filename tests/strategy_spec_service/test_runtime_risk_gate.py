@@ -310,6 +310,149 @@ def test_resolve_workflow_primary_atr_ignores_non_primary_feature() -> None:
     assert StrategySpecService._resolve_workflow_primary_atr(workflow, run) is None
 
 
+def test_resolve_workflow_risk_atr_uses_exit_engine_timeframe() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-risk-atr",
+        name="Risk ATR",
+        executionProfile={"symbol": "MNQ", "timeframe": "1d"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1d",
+                type="source.market_bars",
+                title="1d Bars",
+                config={"symbol": "MNQ", "timeframe": "1d"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1d",
+                type="feature.indicator_pack",
+                title="1d Features",
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="bars_5m",
+                type="source.market_bars",
+                title="5m Bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_5m",
+                type="feature.indicator_pack",
+                title="5m Features",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1d", toNodeId="features_1d", toInputKey="bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars_5m", toNodeId="features_5m", toInputKey="bars"),
+        ],
+        outputNodeId="features_1d",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-risk-atr",
+        status="completed",
+        startedAt="2026-06-09T09:15:00Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1d",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 119.1312531746975}}},
+            ),
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_5m",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 18.75}}},
+            ),
+        ],
+    )
+    effective_spec = {
+        "exitEngineSpec": {
+            "strategyEESpec": {
+                "runtime": {
+                    "timeframe": "5m",
+                },
+            },
+        },
+    }
+
+    assert StrategySpecService._resolve_workflow_risk_atr(
+        workflow,
+        run,
+        effective_spec,
+    ) == pytest.approx(18.75)
+
+
+def test_resolve_workflow_risk_atr_does_not_fallback_to_wrong_timeframe() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-risk-atr-missing",
+        name="Risk ATR Missing",
+        executionProfile={"symbol": "MNQ", "timeframe": "1d"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1d",
+                type="source.market_bars",
+                title="1d Bars",
+                config={"symbol": "MNQ", "timeframe": "1d"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1d",
+                type="feature.indicator_pack",
+                title="1d Features",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1d", toNodeId="features_1d", toInputKey="bars"),
+        ],
+        outputNodeId="features_1d",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-risk-atr-missing",
+        status="completed",
+        startedAt="2026-06-09T09:15:00Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1d",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 119.1312531746975}}},
+            ),
+        ],
+    )
+    effective_spec = {
+        "exitEngineSpec": {
+            "strategyEESpec": {
+                "runtime": {
+                    "timeframe": "5m",
+                },
+            },
+        },
+    }
+
+    assert StrategySpecService._resolve_workflow_risk_atr(workflow, run, effective_spec) is None
+
+
+def test_market_data_snapshot_alias_requires_matching_bar_timeframe() -> None:
+    binding = {
+        "subscriptionId": "MNQ|bar_1d",
+        "symbol": "MNQ",
+        "stream": "bars",
+        "timeframe": "1d",
+    }
+
+    assert (
+        StrategySpecService._market_data_snapshot_for_binding(
+            binding,
+            snapshots={
+                "MNQ": {
+                    "subscription_id": "MNQ",
+                    "symbol": "MNQ",
+                    "timeframe": "bar_5m",
+                    "enable_bars": True,
+                }
+            },
+        )
+        is None
+    )
+
+
 class _RuntimeTriggerRepository(_FakeRepository):
     def __init__(self, deployment: dict) -> None:
         super().__init__()
@@ -1899,7 +2042,7 @@ async def test_force_ensure_market_data_subscriptions_starts_when_snapshots_unav
         force=True,
     )
 
-    assert subscription_client.list_kwargs["subscription_ids"] == ["MNQ|bar_5m"]
+    assert subscription_client.list_kwargs["subscription_ids"] == ["MNQ|bar_5m", "MNQ"]
     assert subscription_client.list_kwargs["streams"] == ["bars"]
     assert subscription_client.list_kwargs["owner_ids"] == ["spec-deployment:43"]
     assert subscription_client.list_kwargs["cache_ttl_seconds"] == 60.0
@@ -2117,6 +2260,81 @@ async def test_runtime_log_groups_recovers_when_subscription_snapshot_times_out(
     assert "快照暂时不可用" in response.subscription[0].payload["reason"]
     assert market_data_client.started == []
     assert market_data_client.historical_calls == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_treats_downstream_bar_snapshot_as_active() -> None:
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 42,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Active Downstream",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-downstream",
+        "last_heartbeat_at": now.isoformat(),
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _SubscriptionSnapshotClient(
+        [
+            {
+                "subscription_id": "MNQ",
+                "downstream_subscription_id": "MNQ",
+                "symbol": "MNQ",
+                "timeframe": "bar_1d",
+                "stream_type": "bars_1d",
+                "enable_bars": True,
+                "bar_subscribers": [
+                    {
+                        "owner_id": "spec-deployment:42",
+                        "source": "strategy_spec_runtime",
+                        "stream": "bars",
+                        "timeframe": "bar_1d",
+                        "subscribed_at": (now - timedelta(minutes=1)).isoformat(),
+                        "pushed_at": now.isoformat(),
+                    }
+                ],
+            }
+        ]
+    )
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    queued_recoveries: list[int] = []
+
+    def _queue_recovery(current: dict) -> bool:
+        queued_recoveries.append(int(current["deployment_id"]))
+        return True
+
+    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(42, limit=4)
+
+    assert market_data_client.list_kwargs["subscription_ids"] == [
+        "MNQ|bar_1d",
+        "MNQ",
+    ]
+    assert queued_recoveries == []
+    assert response.subscription[0].event_name == "subscription.active"
+    assert response.subscription[0].payload["status"] == "active"
+    assert response.subscription[0].payload["reason"] is None
 
 
 @pytest.mark.asyncio

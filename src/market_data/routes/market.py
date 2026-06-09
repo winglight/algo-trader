@@ -1595,6 +1595,34 @@ def _record_in_window(record: Mapping[str, Any], start: datetime, end: datetime)
     return start <= parsed <= end
 
 
+def _history_cache_covers_window(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    timeframe: str,
+    start: datetime | None,
+    end: datetime | None,
+) -> bool:
+    if not items:
+        return False
+    if start is None and end is None:
+        return True
+
+    interval = _resolve_bar_interval(timeframe) or timedelta(seconds=1)
+    tolerance = interval * 2
+    first = _parse_record_timestamp(items[0])
+    last = _parse_record_timestamp(items[-1])
+    if first is None or last is None:
+        return False
+
+    start_utc = ensure_utc_datetime(start) if start is not None else None
+    end_utc = ensure_utc_datetime(end) if end is not None else None
+    if start_utc is not None and first - start_utc > tolerance:
+        return False
+    if end_utc is not None and end_utc - last > tolerance:
+        return False
+    return True
+
+
 async def _load_live_bar_records(
     request: Request,
     *,
@@ -2037,6 +2065,26 @@ async def get_historical(
                 end=end,
             )
         try:
+            items = await _load_history_cache_records(
+                request,
+                symbol=symbol,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+            )
+            if _history_cache_covers_window(
+                items,
+                timeframe=timeframe_value,
+                start=start,
+                end=end,
+            ):
+                return _build_historical_response(
+                    symbol=symbol,
+                    timeframe=timeframe_value,
+                    items=items,
+                    start=start,
+                    end=end,
+                )
             items = await service.fetch_range(
                 symbol,
                 timeframe=timeframe_value,
@@ -2079,14 +2127,17 @@ async def get_historical(
                     ranges=missing_ranges,
                     timezone=timezone,
                 )
-            if not items:
-                items = await _supplement_latest_historical_bars(
+            if not items and schedule_backfill:
+                await _schedule_historical_backfill_tasks(
                     request,
                     symbol=symbol,
                     timeframe=timeframe_value,
-                    cached_items=[],
-                    start=start,
-                    end=end,
+                    ranges=_detect_historical_gap_ranges(
+                        timeframe=timeframe_value,
+                        items=[],
+                        request_start=start,
+                        request_end=end,
+                    ),
                     timezone=timezone,
                 )
         except MarketDataQueryError as exc:
@@ -2112,13 +2163,25 @@ async def get_historical(
                     end=end,
                 )
             if _should_use_ib_fallback(exc):
-                return await _historical_ib_fallback(
-                    request,
+                if schedule_backfill:
+                    await _schedule_historical_backfill_tasks(
+                        request,
+                        symbol=symbol,
+                        timeframe=timeframe_value,
+                        ranges=_detect_historical_gap_ranges(
+                            timeframe=timeframe_value,
+                            items=[],
+                            request_start=start,
+                            request_end=end,
+                        ),
+                        timezone=timezone,
+                    )
+                return _build_historical_response(
                     symbol=symbol,
                     timeframe=timeframe_value,
+                    items=[],
                     start=start,
                     end=end,
-                    timezone=timezone,
                 )
 
             detail: dict[str, object] = {"message": str(exc)}

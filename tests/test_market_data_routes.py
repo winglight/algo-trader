@@ -910,7 +910,7 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
 
 
 @pytest.mark.asyncio
-async def test_get_historical_uses_ib_when_latest_window_missing_from_cache(monkeypatch) -> None:
+async def test_get_historical_schedules_backfill_when_latest_window_missing_from_cache(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     ib_items = [
         {
@@ -967,14 +967,14 @@ async def test_get_historical_uses_ib_when_latest_window_missing_from_cache(monk
         default_timeframe="bar_1m",
     )
 
-    assert payload["count"] == 1
-    assert payload["items"][0]["timestamp"] == (now - timedelta(minutes=10)).isoformat()
-    provider.cache_bars.assert_awaited_once()
-    schedule_backfill.assert_not_awaited()
+    assert payload["count"] == 0
+    assert payload["items"] == []
+    provider.cache_bars.assert_not_awaited()
+    schedule_backfill.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_get_historical_uses_ib_for_non_latest_cache_miss(monkeypatch) -> None:
+async def test_get_historical_schedules_backfill_for_non_latest_cache_miss(monkeypatch) -> None:
     start = datetime(2026, 1, 31, 15, 30, 49, tzinfo=timezone.utc)
     end = datetime(2026, 5, 1, 15, 30, 49, tzinfo=timezone.utc)
     ib_items = [
@@ -1044,11 +1044,11 @@ async def test_get_historical_uses_ib_for_non_latest_cache_miss(monkeypatch) -> 
     )
 
     assert payload["timeframe"] == "bar_1d"
-    assert payload["count"] == 2
-    assert payload["items"][0]["timestamp"] == ib_items[0]["timestamp"]
-    assert payload["items"][-1]["timestamp"] == ib_items[-1]["timestamp"]
-    provider.cache_bars.assert_awaited_once()
-    schedule_backfill.assert_not_awaited()
+    assert payload["count"] == 0
+    assert payload["items"] == []
+    fetch_ib_bars.assert_not_awaited()
+    provider.cache_bars.assert_not_awaited()
+    schedule_backfill.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1101,7 +1101,7 @@ async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypa
     )
 
     assert payload["count"] == 0
-    fetch_ib_bars.assert_awaited_once()
+    fetch_ib_bars.assert_not_awaited()
     schedule_backfill.assert_awaited_once()
     provider.cache_bars.assert_not_awaited()
 
