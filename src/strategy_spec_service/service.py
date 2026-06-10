@@ -279,6 +279,12 @@ class StrategySpecService:
                 snapshots=snapshots,
             )
             if not isinstance(snapshot, Mapping):
+                if self._binding_has_current_processed_bar(
+                    deployment,
+                    binding,
+                    now=datetime.now(timezone.utc),
+                ):
+                    continue
                 return False
             subscriber = self._extract_market_data_subscriber(
                 snapshot,
@@ -286,6 +292,12 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if subscriber is None:
+                if self._binding_has_current_processed_bar(
+                    deployment,
+                    binding,
+                    now=datetime.now(timezone.utc),
+                ):
+                    continue
                 return False
         return True
 
@@ -323,6 +335,12 @@ class StrategySpecService:
                 owner_id=owner_id,
             )
             if not isinstance(subscriber, Mapping):
+                if self._binding_has_current_processed_bar(
+                    deployment,
+                    binding,
+                    now=now,
+                ):
+                    continue
                 return False
             pushed_at = self._parse_datetime(subscriber.get("pushed_at"))
             subscribed_at = self._parse_datetime(subscriber.get("subscribed_at"))
@@ -333,6 +351,47 @@ class StrategySpecService:
             ):
                 return False
         return True
+
+    @classmethod
+    def _processed_bar_timestamp_for_binding(
+        cls,
+        deployment: Mapping[str, Any],
+        binding: Mapping[str, Any],
+    ) -> datetime | None:
+        runtime_state = deployment.get("runtime_state")
+        if not isinstance(runtime_state, Mapping):
+            return None
+        processed_timestamps = runtime_state.get("lastProcessedBarTimestamps")
+        if not isinstance(processed_timestamps, Mapping):
+            return None
+        candidate_ids = cls._candidate_market_data_subscription_ids(binding)
+        latest_processed_at: datetime | None = None
+        for subscription_id in candidate_ids:
+            processed_at = cls._parse_datetime(processed_timestamps.get(subscription_id))
+            if processed_at is None:
+                continue
+            if latest_processed_at is None or processed_at > latest_processed_at:
+                latest_processed_at = processed_at
+        return latest_processed_at
+
+    @classmethod
+    def _binding_has_current_processed_bar(
+        cls,
+        deployment: Mapping[str, Any],
+        binding: Mapping[str, Any],
+        *,
+        now: datetime,
+    ) -> bool:
+        if str(binding.get("stream") or "").strip().lower() != "bars":
+            return False
+        processed_at = cls._processed_bar_timestamp_for_binding(deployment, binding)
+        if processed_at is None:
+            return False
+        return not cls._bar_binding_update_due(
+            binding,
+            reference_at=processed_at,
+            now=now,
+        )
 
     def _missing_market_data_subscription_bindings(
         self,
@@ -5045,6 +5104,19 @@ class StrategySpecService:
             pushed_at = self._parse_datetime(
                 subscriber.get("pushed_at") if isinstance(subscriber, Mapping) else None
             )
+            processed_at = self._processed_bar_timestamp_for_binding(deployment, binding)
+            inferred_from_processed_bar = (
+                stream == "bars"
+                and pushed_at is None
+                and processed_at is not None
+                and not self._bar_binding_update_due(
+                    binding,
+                    reference_at=processed_at,
+                    now=now_utc,
+                )
+            )
+            if inferred_from_processed_bar:
+                pushed_at = processed_at
             has_live_push = pushed_at is not None
             bar_update_due = (
                 self._bar_binding_update_due(
@@ -5061,7 +5133,7 @@ class StrategySpecService:
             if not snapshots_available:
                 severity = "warning"
                 event_name = "subscription.snapshot_unavailable"
-            elif snapshot is None:
+            elif snapshot is None and not inferred_from_processed_bar:
                 severity = "warning"
                 event_name = "subscription.missing"
             elif stream == "bars":
@@ -5078,7 +5150,7 @@ class StrategySpecService:
                     event_name = "historical.bars.loaded"
             reason = self._describe_subscription_health_reason(
                 binding=binding,
-                snapshot=snapshot,
+                snapshot={} if inferred_from_processed_bar else snapshot,
                 snapshots_available=snapshots_available,
                 historical_count=historical_count,
                 has_live_push=has_live_push,
@@ -5089,7 +5161,7 @@ class StrategySpecService:
                 "unknown"
                 if not snapshots_available
                 else "missing"
-                if snapshot is None
+                if snapshot is None and not inferred_from_processed_bar
                 else "stale"
                 if stream == "bars" and bar_update_due
                 else "active"
@@ -5139,6 +5211,7 @@ class StrategySpecService:
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
                         "status": status,
                         "reason": reason,
+                        "inferredFromProcessedBar": inferred_from_processed_bar,
                     },
                     "occurred_at": occurred_at.isoformat(),
                 }
@@ -6301,10 +6374,11 @@ class StrategySpecService:
                 f"{base_url}/strategy-studio/spec?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id})}",
                 error_prefix="cloud workflow spec request failed",
             )
-            deployment_payload = await self._fetch_json(
+            deployment_payload = await self._fetch_optional_json(
                 client,
                 f"{base_url}/strategy-studio/spec/deployments?{urlencode({'workspace_id': source_workspace_id, 'workflow_id': workflow_id})}",
                 error_prefix="cloud workflow deployment request failed",
+                allowed_status_codes={404},
             )
 
         normalized_spec = StrategySpecDocument.model_validate(spec_payload)
@@ -6315,7 +6389,7 @@ class StrategySpecService:
                 "sourceWorkspaceId": source_workspace_id,
             }
         )
-        deployments = deployment_payload.get("items")
+        deployments = deployment_payload.get("items") if deployment_payload is not None else None
         remote_package_key = None
         remote_version_label = None
         release_notes = None
@@ -6629,6 +6703,29 @@ class StrategySpecService:
     ) -> dict[str, object]:
         try:
             response = await client.get(url)
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"{error_prefix}: {exc}") from exc
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"{error_prefix}: invalid JSON payload") from exc
+        if not isinstance(payload, dict):
+            raise RuntimeError(f"{error_prefix}: payload must be a JSON object")
+        return payload
+
+    async def _fetch_optional_json(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        *,
+        error_prefix: str,
+        allowed_status_codes: set[int],
+    ) -> dict[str, object] | None:
+        try:
+            response = await client.get(url)
+            if response.status_code in allowed_status_codes:
+                return None
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise RuntimeError(f"{error_prefix}: {exc}") from exc

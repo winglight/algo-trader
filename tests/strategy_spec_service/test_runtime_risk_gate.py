@@ -2476,6 +2476,63 @@ async def test_runtime_log_groups_treats_downstream_bar_snapshot_as_active() -> 
 
 
 @pytest.mark.asyncio
+async def test_runtime_log_groups_suppresses_missing_when_binding_was_recently_processed() -> None:
+    now = datetime.now(timezone.utc)
+    deployment = {
+        "deployment_id": 43,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Processed Binding",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {
+            "lastProcessedBarTimestamps": {
+                "MNQ|bar_1d": now.isoformat(),
+            }
+        },
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-processed",
+        "last_heartbeat_at": now.isoformat(),
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_1d",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "1d",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _SubscriptionSnapshotClient([])
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+    queued_recoveries: list[int] = []
+
+    def _queue_recovery(current: dict) -> bool:
+        queued_recoveries.append(int(current["deployment_id"]))
+        return True
+
+    service._queue_market_data_subscription_recovery = _queue_recovery  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(43, limit=4, load_history_snapshots=False)
+
+    assert queued_recoveries == []
+    assert response.subscription[0].event_name == "subscription.active"
+    assert response.subscription[0].severity == "info"
+    assert response.subscription[0].payload["status"] == "active"
+    assert response.subscription[0].payload["reason"] is None
+    assert response.subscription[0].payload["lastPushedAt"] == now.isoformat()
+    assert response.subscription[0].payload["inferredFromProcessedBar"] is True
+
+
+@pytest.mark.asyncio
 async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription() -> None:
     deployment = {
         "deployment_id": 41,

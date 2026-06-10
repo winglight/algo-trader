@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from src.common.schemas import StrategySpecDocument, StrategySpecMetadata
@@ -48,6 +49,24 @@ async def test_cloud_import_allocates_new_local_package_key_for_existing_workflo
     assert package_key == "cloud-workspace-workflow-a-v2-3"
 
 
+@pytest.mark.asyncio
+async def test_cloud_import_treats_missing_deployments_endpoint_as_optional() -> None:
+    service = StrategySpecService()
+
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(404, json={"detail": "not found"})
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        payload = await service._fetch_optional_json(
+            client,
+            "http://cloud.test/strategy-studio/spec/deployments",
+            error_prefix="cloud workflow deployment request failed",
+            allowed_status_codes={404},
+        )
+
+    assert payload is None
+
+
 def test_update_retargets_downloaded_bundle_to_selected_local_package_key() -> None:
     service = StrategySpecService()
     spec = StrategySpecDocument(
@@ -90,7 +109,10 @@ def test_strategy_spec_accepts_null_strategy_ee_template_id() -> None:
 
 @pytest.mark.asyncio
 async def test_check_updates_uses_remote_workflow_change_note_as_release_notes() -> None:
-    service = StrategySpecService(repository=_UpdateCheckRepository())  # type: ignore[arg-type]
+    service = StrategySpecService(
+        repository=_UpdateCheckRepository(),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
 
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
         return ("workflow-a", "workspace-a", "cloud-workflow-a")
