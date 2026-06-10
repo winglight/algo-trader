@@ -1311,7 +1311,7 @@ class AccountDataService:
                 )
 
         if summary is None and positions is None:
-            if self._settings.allow_degraded_mode and cached_account is not None:
+            if cached_account is not None:
                 LOGGER.warning("IB snapshot refresh timed out, returning cached account snapshot")
                 return cached_account, cached_positions
             raise AccountDataUnavailable(

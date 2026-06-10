@@ -1818,7 +1818,10 @@ def _bar_size_from_timeframe(timeframe: str) -> str:
         raise ValueError(f"Unsupported timeframe unit: {unit}")
 
     singular, plural = suffix_tuple
-    suffix = singular if magnitude == 1 else plural
+    if unit == "s":
+        suffix = plural
+    else:
+        suffix = singular if magnitude == 1 else plural
     return f"{magnitude} {suffix}"
 
 

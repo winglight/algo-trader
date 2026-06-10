@@ -127,6 +127,43 @@ class _SlowPositionsClient:
         ]
 
 
+class _SlowEverythingClient:
+    async def get_account_summary(self) -> list[AccountSummaryItem]:
+        await asyncio.sleep(1.0)
+        return [
+            AccountSummaryItem(
+                account="DU123456",
+                tag="NetLiquidation",
+                value="100000",
+                currency="USD",
+            )
+        ]
+
+    async def get_account_pnl(
+        self,
+        account: str | None = None,
+        *,
+        model_code: str | None = None,
+        timeout: float = 5.0,
+    ) -> dict[str, float | None] | None:
+        return None
+
+    async def get_positions(self) -> list[PositionItem]:
+        await asyncio.sleep(1.0)
+        return [
+            PositionItem(
+                account="DU123456",
+                contract_id=1,
+                symbol="MES",
+                sec_type="FUT",
+                exchange="CME",
+                currency="USD",
+                position=1.0,
+                avg_cost=5000.0,
+            )
+        ]
+
+
 class _RetryingMarketDataHelper:
     def __init__(self) -> None:
         self.ensure_calls = 0
@@ -409,6 +446,45 @@ def test_refresh_keeps_summary_fresh_when_positions_timeout() -> None:
         assert positions[0].position == 2.0
         assert positions[0].updated_at == cached_positions_updated_at
         assert account.updated_at > cached_positions_updated_at
+
+    asyncio.run(_run())
+
+
+def test_refresh_returns_cached_snapshot_when_both_calls_timeout() -> None:
+    async def _run() -> None:
+        settings = AccountServiceSettings(
+            snapshot_timeout=0.2,
+            allow_degraded_mode=False,
+        )
+        service = AccountDataService(settings, ib_client_factory=None)
+        cached_account = AccountSnapshot(
+            account="DU123456",
+            currency="USD",
+            fields={"NetLiquidation": {"value": "99999", "currency": "USD"}},
+            metrics={"NetLiquidation": 99999.0},
+            updated_at=AccountSnapshot.from_summary([]).updated_at,
+        )
+        cached_position = PositionSnapshot(
+            account="DU123456",
+            contract_id=1,
+            symbol="MES",
+            sec_type="FUT",
+            exchange="CME",
+            currency="USD",
+            position=2.0,
+            avg_cost=5001.0,
+            price_scale=1.0,
+            price_scale_source="test",
+            updated_at=datetime.now(timezone.utc) - timedelta(minutes=7),
+        )
+        await service._cache.update(cached_account, (cached_position,))
+        service._ib_client = _SlowEverythingClient()  # type: ignore[assignment]
+
+        account, positions = await service.refresh()
+
+        assert account.metrics["NetLiquidation"] == 99999.0
+        assert len(positions) == 1
+        assert positions[0].position == 2.0
 
     asyncio.run(_run())
 
