@@ -92,7 +92,6 @@ generate_service_envs() {
     generate_strategy_studio_service_env.py
     generate_strategy_spec_service_env.py
     generate_agents_service_env.py
-    generate_backtest_service_env.py
     generate_ai_model_ops_env.py
     generate_news_service_env.py
     generate_optimizer_env.py
@@ -120,7 +119,6 @@ generate_service_envs() {
     strategy_studio_service.env
     strategy_spec_service.env
     agents_service.env
-    backtest_service.env
     optimizer_service.env
   )
   for name in "${examples[@]}"; do

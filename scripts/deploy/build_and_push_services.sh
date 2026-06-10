@@ -136,7 +136,6 @@ services=(
   risk-service
   strategy-service
   audit-service
-  backtest-service
 )
 
 dockerfiles=(
@@ -147,7 +146,6 @@ dockerfiles=(
   docker/Dockerfile.risk
   docker/Dockerfile.strategy
   docker/Dockerfile.audit-service
-  docker/Dockerfile.backtest-service
 )
 
 for i in "${!services[@]}"; do

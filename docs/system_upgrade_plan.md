@@ -271,66 +271,11 @@ News Service 已经有 News LLM 请求日志（news_llm_requests.log）机制，
 
 并且 watchdog 审计采集层要把“news source 空返回率/延迟/错误率”纳入审计漏斗的 infra/market-data 类指标，形成跨模块闭环。fileciteturn79file6L1-L1 fileciteturn80file0L1-L1
 
-## 回测体系重构方案
+## 回测能力说明
 
-### 总体思路：Backtest Service 替代 account/order/market-data 三类依赖
-
-你希望“策略服务版本可复用、回测服务负责数据输入输出、策略服务与回测服务单独部署、数据隔离”，最稳妥的落地方式是：
-
-- 新建 `backtest-service`，它实现与 live 环境一致的 **market-data、orders、account** 对外接口（同形 API）
-- 策略服务通过服务发现拿到这些 endpoint（指向 backtest-service），无需改业务逻辑
-- backtest-service 读取历史数据（bar/tick/dom），按可控时钟推进，把数据以“市场数据服务”的方式推送给策略服务（REST + pubsub/channel 两条路都可）
-- 回测数据写入独立数据库（例如 `algo_trader_backtest` schema，或独立 MariaDB 容器），避免污染 live `orders` 等表。现有 DB 初始化脚本展示了 live 侧表结构，回测侧可复用同表结构但在独立库中落地。fileciteturn79file10L1-L1
-
-### 三阶段实施计划
-
-阶段一：数据回放驱动策略（不依赖真实成交）
-
-- backtest-service 只实现 market-data 相关接口：
-  - `healthz`
-  - `start_subscription/list_subscriptions`（返回结构与策略侧 bootstrapper 兼容）
-  - 按订阅配置从历史数据源回放，并通过 redis channel（如 bar channel）推送给策略服务
-- 策略服务照常运行、照常订阅、照常产出信号与“拟下单请求”（可先在 orders client 侧 short-circuit 为 dry-run）
-- 目标：把你提到的 `scripts/run/simulate_strategies.py` 的结果差异问题先归零到“同一套运行时”中，证明策略在系统内跑历史数据可以复现行为（尤其是 Candle 系列策略与 Pair 策略）。你后续要做 exit engine 多组合测试，也依赖这一阶段先把“信号能稳定产生”打通。
-
-阶段二：引入订单撮合与成交回放（paper execution）
-
-- backtest-service 增加 orders 接口：
-  - `submit_order`：接收策略下单，写入 backtest DB
-  - `update_order_status`：基于撮合模型（下一根 bar open/close、或更细粒度成交）生成 fills
-- 同时实现 account 的基础查询：
-  - `fetch_positions`：从 fills 汇总持仓
-  - `subscribe_positions`：推送 position snapshot 到策略服务监听的 channel（策略服务资源层已支持 position subscriber 的机制）fileciteturn83file17L1-L1
-- 目标：让“策略→订单→持仓→风控/退出”形成闭环，并能生成绩效报表。
-
-阶段三：风险/退出/绩效报告体系化与隔离前端
-
-- backtest-service 增加“回测报告生成器”：
-  - 统一输出：订单列表、成交列表、PnL 曲线、回撤、胜率、RR 分布、持仓时长分布、信号→成交转化率
-- 增加“多方案对比运行”能力：
-  - 同一策略同一区间，切换 exit engine 参数组合（固定RR、固定RR+分批、以及你后续新增组合）输出对比报告
-- 新建独立前端工程（例如 `frontend-backtest`）：
-  - 完全独立运行（不同端口/不同环境变量）
-  - 功能：选择策略与时间范围→启动回测→查看进度/log→查看报告→对比报告
-  - 该前端只面向 backtest-service，因此不会污染主前端路由与权限边界
-
-### 数据隔离与服务发现策略
-
-数据隔离：
-
-- backtest 使用独立 DB（推荐独立 schema/容器），并复制必要表结构（orders、order_fills、strategies snapshot、audit/backtest_runs 等）
-- 通过环境变量 `DB_NAME=algo_trader_backtest`（示例）或独立连接串
-
-服务发现：
-
-- 让 backtest-service 以“market-data/orders/account”三类服务名注册到 registry（系统已有 service_registry 相关配置范式，news_service 就包含 registry 配置结构，可复用思路）fileciteturn99file0L1-L1
-- 或在策略服务的 ServiceConfigResolver 层增加“backtest mode”开关，直接把三类 base_url 指向 backtest-service（更简单、可控）。
-
-### 需要新增的文档
-
-- `docs/backtest/architecture.md`：backtest-service 的接口同形约定、时钟推进模型、撮合模型
-- `docs/backtest/how_to_run_local.md`：本地一键运行（docker compose + 环境变量示例）
-- `docs/backtest/report_schema.md`：回测报告 JSON/CSV schema（便于后续 AI/审计复用）
+- 旧的独立回测服务与独立回测前端方案已退役。
+- 当前保留的回测能力应收敛在云端 Studio 与 `strategy_studio_service` 内部，不再新增独立后端、独立前端或独立 compose 栈。
+- 后续涉及回测的数据源、执行、报告与对比能力，应直接围绕 Studio 现有接口与存储模型演进。
 
 ## 前端改造范围与页面入口规划
 
@@ -338,7 +283,7 @@ News Service 已经有 News LLM 请求日志（news_llm_requests.log）机制，
 
 审计页面则必须集成到主前端（PnL 右侧按钮），实现跨服务的漏斗与问题闭环；它与 model-ops news dashboard 的用户心智不同，不建议混在同一个前端工程里。
 
-回测前端必须完全独立运行，以避免与 live 主前端/策略管理 UI 的耦合，并可在未来引入更复杂的回测可视化（多曲线、多策略对比、参数扫面）。
+回测相关页面应继续收敛在云端 Studio 内，避免再引入独立前端工程。
 
 ## 交付节奏与变更清单摘要
 
@@ -348,4 +293,4 @@ News Service 已经有 News LLM 请求日志（news_llm_requests.log）机制，
 - 第二周重点：News source 产品化（sources 配置 + IB diagnostics + crawler source + 外部访问日志），并把 news source 健康纳入审计事件。fileciteturn99file0L1-L1 fileciteturn98file0L1-L1
 - 第三周及以后：回测三阶段推进；阶段一完成后立即用回测来复现并修复 Candle 策略“不出单”与 Pair 策略“不出信号”问题，然后再进入 exit engine 多组合测试计划。
 
-docker/部署层面需要新增 audit-service 与 backtest-service 的 compose 配置（建议在 `docker/docker-compose.yml` 或你们用于本地的一套 compose 文件中追加），并为它们配置 MariaDB/Redis 的依赖与端口。fileciteturn100file4L1-L1
+docker/部署层面需要为审计等在用服务维护 compose 配置；回测能力不再通过新增独立服务部署。fileciteturn100file4L1-L1

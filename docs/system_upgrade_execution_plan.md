@@ -19,12 +19,12 @@
 1. 需求1：审计服务 + watchdog collector + 全服务埋点接入。
 2. 需求2：PairMnqNvda 双 symbol 订阅可视化与策略诊断闭环。
 3. 需求3：News LLM Trade 新闻源管理/诊断/抓取重构。
-4. 需求4：回测体系（`backtest-service` + `strategy-backtest` 容器组）。
+4. 需求4：云端 Studio 内置回测能力。
 
 ### 1.2 全局部署约束
 
 1. `audit-service` 为新模块，独立容器单独运行。
-2. 回测以独立容器组运行：`backtest-service` + `strategy-backtest`。
+2. 回测能力保留在云端 Studio 侧，不再单独维护独立容器组。
 3. 回测容器组与主程序共用同一个 Redis/MariaDB 地址。
 4. Redis 使用独立 DB（默认建议 `DB=8`，可配置）。
 5. MariaDB 使用独立数据库（默认建议 `algo_trader_backtest`，可配置）。
@@ -277,89 +277,13 @@
 
 ---
 
-## 5. 需求4：回测体系重构（Backtest Service + Strategy Backtest 容器组）
+## 5. 需求4：云端 Studio 内置回测能力
 
-### 5.1 目标
+### 5.1 当前结论
 
-1. 新增 `backtest-service`，向策略服务提供 account/orders/market-data 同形接口。
-2. `strategy-backtest` 复用现有策略服务代码，仅通过配置切换依赖。
-3. 与主系统共用 Redis/MariaDB 地址，但用**独立 Redis DB + 独立 MariaDB 数据库**隔离。
-4. 回测数据库复用策略表结构，并新增回测运行表。
-
-### 5.2 容器组设计（独立运行）
-
-1. 新增：`docker/docker-compose.backtest.yml`
-2. 服务：
-   - `backtest-service`（端口建议 `8108`）
-   - `strategy-backtest`（端口建议 `8204`，避免与主 `8104` 冲突）
-3. 不启动 Redis/MariaDB 容器，直接连接主中间件地址
-4. 关键环境变量：
-   - `REDIS_URL=redis://:<pwd>@<host>:<port>/8`
-   - `MARIADB_URL=.../algo_trader_backtest`
-   - `STRATEGY_SERVICE_DISCOVERY_ENABLED=0`
-   - `STRATEGY_MARKET_DATA_BASE_URL=http://backtest-service:8108`
-   - `STRATEGY_ORDERS_BASE_URL=http://backtest-service:8108`
-   - `STRATEGY_ACCOUNT_BASE_URL=http://backtest-service:8108`
-
-### 5.3 后端改动清单（文件级）
-
-### A. 新增 backtest-service
-
-1. 新增目录：`src/backtest_service/`
-2. 新增文件：`application.py`、`main.py`、`config.py`、`api.py`、`schemas.py`、`repository.py`
-3. 新增引擎子模块：`engine/replay.py`、`engine/matching.py`
-
-### B. 接口兼容（优先兼容 strategy 现有 client）
-
-1. `GET /healthz`
-2. `POST /market/subscription/start`
-3. `GET /market/subscription`
-4. `POST /market/subscription/resubscribe`
-5. `POST /market/subscription/stop`
-6. `GET /market/bar/latest`
-7. `GET /market/dom/latest`
-8. `GET /market/ticker/latest`
-9. `POST /orders`
-10. `GET /orders`
-11. `POST /orders/sync`
-12. `GET /positions`、`GET /account/positions`
-13. `GET /account/summary`
-
-### C. 数据库与表结构
-
-1. 新建回测数据库：`algo_trader_backtest`
-2. 复用策略相关表 DDL（来源 `data/mariadb_init.sql`，发布副本为 `public/mariadb_init.sql`）：
-   - `strategies`
-   - `strategy_risk_settings`
-   - 与策略运行依赖的必要关联表
-3. 新增回测表：
-   - `backtest_runs`
-   - `backtest_run_events`
-   - `backtest_orders`
-   - `backtest_fills`
-   - `backtest_reports`
-
-### D. 运行脚本与配置
-
-1. 新增：`docker/Dockerfile.backtest-service`
-2. 新增：`config/backtest_service.env.example`
-3. 新增：`config/strategy_service_backtest.env.example`
-4. 新增（可选）：`scripts/run/backend_backtest.sh`
-
-### 5.4 测试计划
-
-1. 新增：`tests/backtest/test_market_subscription_compat.py`
-2. 新增：`tests/backtest/test_order_matching.py`
-3. 新增：`tests/backtest/test_account_positions.py`
-4. 新增：`tests/backtest/test_storage_isolation.py`（Redis DB 与 MariaDB DB 隔离）
-
-### 5.5 需求4独立验收
-
-1. `docker compose -f docker/docker-compose.backtest.yml up -d` 成功
-2. `strategy-backtest` 可完成订阅并收到回放数据
-3. Redis 校验：回测 key 仅存在 DB8
-4. MariaDB 校验：回测数据仅写入 `algo_trader_backtest`
-5. 固定区间重复回测，报告结果可复现（允许极小浮点误差）
+1. 旧的独立回测服务、独立回测前端与配套容器编排方案已退役。
+2. 回测能力继续保留在云端 Studio 与 `strategy_studio_service` 内部。
+3. 后续需求应围绕 Studio 的回测运行、报告、对比与数据接入能力推进，不再新增独立运行栈。
 
 ---
 

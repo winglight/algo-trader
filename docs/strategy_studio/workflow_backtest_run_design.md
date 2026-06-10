@@ -13,14 +13,6 @@ Only StrategySpec V2 workflows are in scope. Legacy strategy classes, non-spec s
 
 - Studio may be deployed as an independent cloud service, so it cannot assume local main-system service discovery or direct access to live containers.
 - Studio workflow runs currently execute the workflow DAG and persist `workflow_run` state, but they do not model historical market replay, orders, fills, EE state, progress logs, reports, or comparisons.
-- `backtest-service` already provides useful patterns:
-  - `POST /backtest/runs`
-  - `GET /backtest/runs`
-  - `GET /backtest/runs/{run_id}/stream`
-  - `GET /backtest/runs/{run_id}/report`
-  - `POST /backtest/compare`
-  - progress/log streaming through SSE
-  - local historical data availability checks
 - StrategySpec V2 already has the required runtime contracts:
   - `dataSubscriptionSpec`
   - `historicalStorageSpec`
@@ -71,7 +63,7 @@ Workflow Definition
 
 ## Service Boundary
 
-Add a Studio Backtest module under `strategy_studio_service` instead of coupling Cloud Studio directly to the existing local `backtest-service`.
+Add a Studio Backtest module under `strategy_studio_service` so Cloud Studio keeps its backtest runtime self-contained.
 
 Recommended backend layout:
 
@@ -85,7 +77,7 @@ src/strategy_studio_service/
   backtest_api.py
 ```
 
-The module may reuse common helpers from `src/common`, `src/market_data/storage`, and the existing report shapes, but it must not directly depend on `src/backtest_service` internals. The existing backtest service is an implementation reference, not a shared runtime dependency.
+The module may reuse common helpers from `src/common`, `src/market_data/storage`, and the existing report shapes, but it should remain self-contained inside `strategy_studio_service`.
 
 Reason: Cloud Studio is a separately deployable service. Its backtest runtime needs explicit connectors for historical data and object storage rather than assumptions about local account/orders/market-data services.
 
@@ -636,7 +628,7 @@ The `/backtests` page batch generator must be at least as capable as the generat
 
 ## Progress And Logs
 
-Use SSE, matching the existing backtest-service pattern.
+Use SSE for progress and log streaming.
 
 SSE event payload:
 

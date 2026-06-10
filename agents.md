@@ -9,12 +9,6 @@
 - 主程序直接运行方式：本地命令行运行
   - 后台启动方法：`./scripts/run/backend.sh restart`
   - 前端仍默认使用 docker 容器运行：`docker compose -f docker/docker-compose.yml up -d frontend frontend-studio`
-- AI/NEWS服务前后端运行方式：
-  - 运行环境是本地docker：`docker compose -f docker/docker-compose.ai-model-ops.yml restart`
-  - 前端本地命令行启动方法：`./scripts/run/frontend_model_ops.sh dev`
-- 回测服务前后端运行方式：
-  - 运行环境是本地docker：`docker compose -f docker/docker-compose.compose.backtest.yml restart`
-  - 前端本地命令行启动方法：`./scripts/run/frontend_backtest.sh dev`
 - Redis 连接：请从 `.env` 的 `REDIS_URL` 提取 `host`、`port`、`password`，再执行：`redis-cli -h <host> -p <port> -a <password>`
 - 日志目录：`logs`
 - 环境变量文件：`.env`
@@ -51,8 +45,6 @@
 - `optimizer`：`8105`
 - `ai_model_ops`：`8106`
 - `news`：`8107`
-- `backtest`：`8108`
-
 来源：端口默认值见 `scripts/run/backend.sh` 中的映射（例如 `scripts/run/backend.sh:138-151`）。
 
 ## 后台脚本用法

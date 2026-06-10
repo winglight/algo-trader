@@ -1637,6 +1637,30 @@ CREATE TABLE IF NOT EXISTS spec_runtime_performance_reports (
     KEY idx_spec_runtime_performance_reports_created_at (created_at)
 );
 
+CREATE TABLE IF NOT EXISTS spec_runtime_period_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    report_id VARCHAR(191) NOT NULL,
+    schema_version VARCHAR(64) NOT NULL,
+    period_type VARCHAR(32) NOT NULL,
+    period_start DATETIME NOT NULL,
+    period_end DATETIME NOT NULL,
+    timezone VARCHAR(64) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    data_status VARCHAR(32) NOT NULL,
+    trade_count INT NOT NULL DEFAULT 0,
+    strategy_count INT NOT NULL DEFAULT 0,
+    net_pnl DOUBLE NOT NULL DEFAULT 0,
+    final_recommendation VARCHAR(64) NULL,
+    llm_status VARCHAR(64) NULL,
+    llm_log_id VARCHAR(191) NULL,
+    report_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_period_reports_report_id UNIQUE KEY (report_id),
+    KEY idx_spec_runtime_period_reports_period (period_type, period_start, period_end),
+    KEY idx_spec_runtime_period_reports_created_at (created_at),
+    KEY idx_spec_runtime_period_reports_status (status, data_status)
+);
+
 CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     settings_key VARCHAR(191) NOT NULL DEFAULT 'default',

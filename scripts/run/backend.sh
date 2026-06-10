@@ -25,7 +25,6 @@ Commands:
   strategy_studio       Run only the Strategy Studio service (alias: strategy-studio-service)
   strategy_spec         Run only the Strategy Spec service (alias: strategy-spec-service)
   agents                Run only the Agents service (alias: agents-service)
-  backtest              Run only the Backtest service (alias: backtest_service)
   -h, --help            Show this help message
 
 Options:
@@ -49,7 +48,6 @@ Environment overrides:
   BACKEND_STRATEGY_STUDIO_PORT
                               Override port for the Strategy Studio service (default: 8112)
   BACKEND_STRATEGY_SPEC_PORT  Override port for the Strategy Spec service (default: 8114)
-  BACKEND_BACKTEST_PORT       Override port for the Backtest service (default: 8108)
   BACKEND_WATCHDOG_ENABLED    Enable watchdog stack (default: 1)
   STRATEGY_WATCHDOG_ENABLED   Enable standalone strategy watchdog (default: 1)
   STRATEGY_WATCHDOG_STANDALONE
@@ -96,7 +94,7 @@ Environment overrides:
                               name|health_url|restart_command;...
 
 <SERVICE> placeholders correspond to: API, ACCOUNT, ORDERS, MARKET_DATA,
-RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS, AUDIT, BACKTEST. Example: BACKEND_ACCOUNT_PORT=8200.
+RISK, STRATEGY, OPTIMIZER, AI_MODEL_OPS, NEWS, AUDIT. Example: BACKEND_ACCOUNT_PORT=8200.
 USAGE
 }
 
@@ -137,7 +135,6 @@ SERVICE_ORDER=(
   strategy_studio
   strategy_spec
   agents
-  backtest
   api
 )
 
@@ -171,7 +168,6 @@ display_name_to_service_key() {
     "Strategy Studio Service") echo "strategy_studio" ;;
     "Strategy Spec Service") echo "strategy_spec" ;;
     "Agents Service") echo "agents" ;;
-    "Backtest Service") echo "backtest" ;;
     "Strategy Watchdog") echo "strategy_watchdog" ;;
     "Service Watchdog") echo "service_watchdog" ;;
     *) echo "" ;;
@@ -226,7 +222,7 @@ next_service_restart_backoff_seconds() {
 
 is_service_key() {
   case "$1" in
-    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents|backtest) return 0 ;;
+    api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -361,7 +357,6 @@ get_service_module() {
     strategy_studio) echo "src.strategy_studio_service.application:create_app" ;;
     strategy_spec) echo "src.strategy_spec_service.application:app" ;;
     agents) echo "src.agents_service.main:create_app" ;;
-    backtest) echo "src.backtest_service.main:create_app" ;;
     *) return 1 ;;
   esac
 }
@@ -382,7 +377,6 @@ get_service_default_port() {
     strategy_studio) echo 8112 ;;
     strategy_spec) echo 8114 ;;
     agents) echo 8113 ;;
-    backtest) echo 8108 ;;
     *) return 1 ;;
   esac
 }
@@ -403,7 +397,6 @@ get_service_display_name() {
     strategy_studio) echo "Strategy Studio Service" ;;
     strategy_spec) echo "Strategy Spec Service" ;;
     agents) echo "Agents Service" ;;
-    backtest) echo "Backtest Service" ;;
     *) echo "$1" ;;
   esac
 }
@@ -424,7 +417,6 @@ get_service_default_env() {
     strategy_studio) echo "${project_root}/config/strategy_studio_service.env" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env" ;;
     agents) echo "${project_root}/config/agents_service.env" ;;
-    backtest) echo "${project_root}/config/backtest_service.env" ;;
     *) return 1 ;;
   esac
 }
@@ -445,7 +437,6 @@ get_service_fallback_env() {
     strategy_studio) echo "${project_root}/config/strategy_studio_service.env.example" ;;
     strategy_spec) echo "${project_root}/config/strategy_spec_service.env.example" ;;
     agents) echo "${project_root}/config/agents_service.env.example" ;;
-    backtest) echo "${project_root}/config/backtest_service.env.example" ;;
     *) return 1 ;;
   esac
 }
@@ -476,7 +467,6 @@ get_service_default_log() {
     strategy_studio) log_path="${project_root}/logs/strategy_studio_service/strategy_studio_service.log" ;;
     strategy_spec) log_path="${project_root}/logs/strategy_spec_service/strategy_spec_service.log" ;;
     agents) log_path="${project_root}/logs/agents_service/agents_service.log" ;;
-    backtest) log_path="${project_root}/logs/backtest_service/backtest_service.log" ;;
     *) return 1 ;;
   esac
   if is_truthy "${BACKEND_LOG_DATE_SUFFIX:-}"; then
@@ -1362,9 +1352,6 @@ run_service() {
       agents)
         "$PYTHON_BIN" ./scripts/env/generate_agents_service_env.py --overwrite >/dev/null 2>&1 || true
         ;;
-      backtest)
-        "$PYTHON_BIN" ./scripts/env/generate_backtest_service_env.py --overwrite >/dev/null 2>&1 || true
-        ;;
     esac
   }
   if [ "$key" != "api" ]; then
@@ -2033,9 +2020,6 @@ case "$command" in
   agents_service|agents-service)
     command="agents"
     ;;
-  backtest_service)
-    command="backtest"
-    ;;
 esac
 
 if [ "$command" = "stop" ]; then
@@ -2068,7 +2052,7 @@ fi
 
 need_runtime_tools=1
 case "$command" in
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents|backtest)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents)
     if [ "${1:-}" = "status" ]; then
       need_runtime_tools=0
     fi
@@ -2129,7 +2113,7 @@ case "$command" in
     monitor_services
     exit $?
     ;;
-  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents|backtest)
+  api|account|orders|market_data|risk|strategy|optimizer|ai_model_ops|news|audit|sim|strategy_studio|strategy_spec|agents)
     if [ "${1:-}" = "status" ]; then
       service_status "$command"
       exit $?
@@ -2170,9 +2154,6 @@ case "$command" in
     ;;
   sim|simulation|sim-service|simulation-service)
     run_service "sim" foreground "$@"
-    ;;
-  backtest-service)
-    run_service "backtest" foreground "$@"
     ;;
   *)
     echo "Unknown command: $command" >&2

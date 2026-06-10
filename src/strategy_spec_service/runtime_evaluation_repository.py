@@ -13,6 +13,7 @@ from .runtime_evaluation_schemas import StrategySpecRuntimeEvaluationSettings
 _BASELINE_TABLE = "spec_runtime_backtest_baselines"
 _DAILY_TABLE = "spec_runtime_daily_performance"
 _REPORT_TABLE = "spec_runtime_performance_reports"
+_PERIOD_REPORT_TABLE = "spec_runtime_period_reports"
 _SETTINGS_TABLE = "spec_runtime_evaluation_settings"
 
 
@@ -113,6 +114,33 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
                 KEY idx_spec_runtime_performance_reports_deployment_period (deployment_id, period_type, period_start),
                 KEY idx_spec_runtime_performance_reports_package_period (package_id, period_type, period_start),
                 KEY idx_spec_runtime_performance_reports_created_at (created_at)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_PERIOD_REPORT_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                report_id VARCHAR(191) NOT NULL,
+                schema_version VARCHAR(64) NOT NULL,
+                period_type VARCHAR(32) NOT NULL,
+                period_start DATETIME NOT NULL,
+                period_end DATETIME NOT NULL,
+                timezone VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                data_status VARCHAR(32) NOT NULL,
+                trade_count INT NOT NULL DEFAULT 0,
+                strategy_count INT NOT NULL DEFAULT 0,
+                net_pnl DOUBLE NOT NULL DEFAULT 0,
+                final_recommendation VARCHAR(64) NULL,
+                llm_status VARCHAR(64) NULL,
+                llm_log_id VARCHAR(191) NULL,
+                report_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_period_reports_report_id UNIQUE KEY (report_id),
+                KEY idx_spec_runtime_period_reports_period (period_type, period_start, period_end),
+                KEY idx_spec_runtime_period_reports_created_at (created_at),
+                KEY idx_spec_runtime_period_reports_status (status, data_status)
             )
             """
         )
@@ -248,9 +276,62 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return await self.get_report(str(payload["report_id"])) or {}
 
+    async def save_period_report(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_PERIOD_REPORT_TABLE}
+            (report_id, schema_version, period_type, period_start, period_end, timezone,
+             status, data_status, trade_count, strategy_count, net_pnl, final_recommendation,
+             llm_status, llm_log_id, report_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["report_id"],
+                payload.get("schema_version") or "spec-runtime-report-v1",
+                payload["period_type"],
+                payload["period_start"],
+                payload["period_end"],
+                payload.get("timezone") or "America/New_York",
+                payload.get("status") or "completed",
+                payload.get("data_status") or "has_trades",
+                payload.get("trade_count") or 0,
+                payload.get("strategy_count") or 0,
+                payload.get("net_pnl") or 0,
+                payload.get("final_recommendation"),
+                payload.get("llm_status"),
+                payload.get("llm_log_id"),
+                _dump(payload.get("report") or {}),
+            ),
+        )
+        return await self.get_period_report(str(payload["report_id"])) or {}
+
     async def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._report(row) if row else None
+
+    async def get_period_report(self, report_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(f"SELECT * FROM {_PERIOD_REPORT_TABLE} WHERE report_id = ?", (report_id,))
+        return self._period_report(row) if row else None
+
+    async def get_latest_period_report_before(
+        self,
+        *,
+        period_type: str,
+        period_start: datetime,
+    ) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"""
+            SELECT * FROM {_PERIOD_REPORT_TABLE}
+            WHERE period_type = ?
+              AND period_start < ?
+              AND status = 'completed'
+              AND data_status = 'has_trades'
+            ORDER BY period_start DESC, created_at DESC, id DESC
+            LIMIT 1
+            """,
+            (period_type, period_start),
+        )
+        return self._period_report(row) if row else None
 
     async def get_report_for_period(
         self,
@@ -297,6 +378,25 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return [self._report(row) for row in rows], int((count or {}).get("total") or 0)
 
+    async def list_period_reports(
+        self,
+        *,
+        period_type: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[dict[str, Any]], int]:
+        filters: list[str] = []
+        params: list[Any] = []
+        if period_type:
+            filters.append("period_type = ?")
+            params.append(period_type)
+        where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
+        count = await self.fetch_one(f"SELECT COUNT(*) AS total FROM {_PERIOD_REPORT_TABLE} {where_sql}", params)
+        rows = await self.fetch_all(
+            f"SELECT * FROM {_PERIOD_REPORT_TABLE} {where_sql} ORDER BY period_start DESC, created_at DESC, id DESC LIMIT ?",
+            (*params, max(1, min(limit, 200))),
+        )
+        return [self._period_report(row) for row in rows], int((count or {}).get("total") or 0)
+
     def _baseline(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "baselineId": row.get("baseline_id"),
@@ -323,5 +423,32 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
             "driftType": row.get("drift_type"),
             "llmLogId": row.get("llm_log_id"),
             "report": _load(row.get("report_json"), {}),
+            "createdAt": _ts(row.get("created_at")),
+        }
+
+    def _period_report(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        report = _load(row.get("report_json"), {})
+        period = report.get("period") if isinstance(report, Mapping) else {}
+        period_label = period.get("label") if isinstance(period, Mapping) else None
+        return {
+            "reportId": row.get("report_id"),
+            "schemaVersion": row.get("schema_version") or "spec-runtime-report-v1",
+            "periodType": row.get("period_type"),
+            "period": period if isinstance(period, dict) else {},
+            "periodLabel": period_label,
+            "status": row.get("status"),
+            "dataStatus": row.get("data_status"),
+            "tradeCount": int(row.get("trade_count") or 0),
+            "strategyCount": int(row.get("strategy_count") or 0),
+            "netPnl": float(row.get("net_pnl") or 0.0),
+            "finalRecommendation": row.get("final_recommendation"),
+            "llmStatus": row.get("llm_status"),
+            "llmLogId": row.get("llm_log_id"),
+            "overall": report.get("overall") if isinstance(report, Mapping) and isinstance(report.get("overall"), dict) else {},
+            "strategies": report.get("strategies") if isinstance(report, Mapping) and isinstance(report.get("strategies"), list) else [],
+            "comparison": report.get("comparison") if isinstance(report, Mapping) and isinstance(report.get("comparison"), dict) else {},
+            "localAnalysis": report.get("localAnalysis") if isinstance(report, Mapping) and isinstance(report.get("localAnalysis"), dict) else {},
+            "llmEvaluation": report.get("llmEvaluation") if isinstance(report, Mapping) and isinstance(report.get("llmEvaluation"), dict) else {},
+            "appendix": report.get("appendix") if isinstance(report, Mapping) and isinstance(report.get("appendix"), dict) else {},
             "createdAt": _ts(row.get("created_at")),
         }
