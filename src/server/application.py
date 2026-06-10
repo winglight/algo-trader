@@ -151,6 +151,85 @@ _FALSY = {"0", "false", "no", "off"}
 
 _DYNAMIC_TOPIC_BASE_PREFIXES = frozenset({MARKET_DATA_BACKFILL_TOPIC_PREFIX})
 
+_DEFAULT_OPTIONAL_DISCOVERY_SERVICES = frozenset(
+    {
+        "agents",
+        "ai-model-ops",
+        "news-service",
+    }
+)
+
+
+def _is_localhost_service_url(value: str | None) -> bool:
+    if not value:
+        return False
+    lowered = value.strip().lower()
+    return (
+        lowered.startswith("http://localhost")
+        or lowered.startswith("https://localhost")
+        or lowered.startswith("http://127.0.0.1")
+        or lowered.startswith("https://127.0.0.1")
+    )
+
+
+def _parse_optional_discovery_service_names(raw: str | None) -> set[str]:
+    if not raw:
+        return set()
+    tokens = raw.replace(";", ",").split(",")
+    return {token.strip() for token in tokens if token.strip()}
+
+
+def _resolve_optional_discovery_service_names(settings: AppSettings) -> set[str]:
+    optional_map = {
+        "account": settings.account_service_url,
+        "orders": settings.orders_service_url,
+        "market-data": settings.market_data_service_url,
+        "risk": settings.risk_service_url,
+        "simulation": settings.simulation_service_url,
+        "strategy": settings.strategy_service_url,
+        "ai-model-ops": settings.ai_model_ops_service_url,
+        "news-service": settings.news_service_url,
+        "audit": settings.audit_service_url,
+        "agents": settings.agents_service_url,
+    }
+    optional_names = {
+        name
+        for name, value in optional_map.items()
+        if not (isinstance(value, str) and value.strip())
+    }
+    optional_names |= _parse_optional_discovery_service_names(
+        os.environ.get("OPTIONAL_DISCOVERY_SERVICES")
+    )
+    optional_names |= set(_DEFAULT_OPTIONAL_DISCOVERY_SERVICES)
+    if _is_localhost_service_url(settings.audit_service_url):
+        optional_names.add("audit")
+    if _is_localhost_service_url(settings.simulation_service_url):
+        optional_names.add("simulation")
+    return optional_names
+
+
+async def _wait_for_redis_manager_ready(
+    redis_manager: RedisClientManager | None,
+    *,
+    retry_delay: float = 1.0,
+    client_retry_delay: float = 0.5,
+) -> None:
+    if redis_manager is None:
+        return
+    while True:
+        try:
+            connected = await redis_manager.ensure_connected()
+        except Exception:
+            connected = False
+        if connected:
+            try:
+                await redis_manager.get_client()
+            except Exception:
+                await asyncio.sleep(client_retry_delay)
+                continue
+            return
+        await asyncio.sleep(retry_delay)
+
 
 def _predictive_extract_stage(
     result: Mapping[str, object], stage: str
@@ -759,43 +838,7 @@ def create_app(
     if service_discovery is not None and discovery_enabled:
         async def _resolve_required() -> dict[str, ServiceInstance | None]:
             names = discovery_snapshot["queried"]
-            optional_map = {
-                "account": base_settings.account_service_url,
-                "orders": base_settings.orders_service_url,
-                "market-data": base_settings.market_data_service_url,
-                "risk": base_settings.risk_service_url,
-                "simulation": base_settings.simulation_service_url,
-                "strategy": base_settings.strategy_service_url,
-                "ai-model-ops": base_settings.ai_model_ops_service_url,
-                "news-service": base_settings.news_service_url,
-                "audit": base_settings.audit_service_url,
-            }
-            optional_env = os.environ.get("OPTIONAL_DISCOVERY_SERVICES")
-            optional_env_names = set()
-            if optional_env:
-                tokens = optional_env.replace(";", ",").split(",")
-                optional_env_names = {t.strip() for t in tokens if t.strip()}
-            def _is_localhost_url(value: str | None) -> bool:
-                if not value:
-                    return False
-                lowered = value.strip().lower()
-                return (
-                    lowered.startswith("http://localhost")
-                    or lowered.startswith("https://localhost")
-                    or lowered.startswith("http://127.0.0.1")
-                    or lowered.startswith("https://127.0.0.1")
-                )
-
-            default_optional = {"ai-model-ops", "news-service"}
-            if _is_localhost_url(base_settings.audit_service_url):
-                default_optional = set(default_optional) | {"audit"}
-            if _is_localhost_url(base_settings.simulation_service_url):
-                default_optional = set(default_optional) | {"simulation"}
-            optional_names = {
-                k
-                for k, v in optional_map.items()
-                if not (isinstance(v, str) and v.strip())
-            } | optional_env_names | default_optional
+            optional_names = _resolve_optional_discovery_service_names(base_settings)
 
             def _env_float(name: str, default: float) -> float:
                 raw = os.environ.get(name)
@@ -825,6 +868,9 @@ def create_app(
             retry_multiplier = _env_float("SERVICE_DISCOVERY_RETRY_MULTIPLIER", 2.0)
             retry_multiplier = retry_multiplier if retry_multiplier >= 1.0 else 1.0
             max_attempts = _env_int("SERVICE_DISCOVERY_REQUIRED_MAX_ATTEMPTS", 0)
+
+            if isinstance(service_discovery, RedisServiceDiscovery):
+                await _wait_for_redis_manager_ready(resources.redis_manager)
 
             attempt = 0
             delay = retry_initial_delay
@@ -976,16 +1022,8 @@ def create_app(
                 )
                 app.state.redis_client = None
             async def _await_redis_ready() -> None:
-                while True:
-                    ok = await resources.redis_manager.ensure_connected()
-                    if ok:
-                        try:
-                            app.state.redis_client = await resources.redis_manager.get_client()
-                            break
-                        except Exception:
-                            await asyncio.sleep(0.5)
-                            continue
-                    await asyncio.sleep(1.0)
+                await _wait_for_redis_manager_ready(resources.redis_manager)
+                app.state.redis_client = await resources.redis_manager.get_client()
             redis_ready_task = asyncio.create_task(_await_redis_ready())
 
         app.state.queues = dict(queue_map)
