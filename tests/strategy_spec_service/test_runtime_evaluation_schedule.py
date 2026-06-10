@@ -1,8 +1,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from src.strategy_spec_service.runtime_evaluation_schemas import StrategySpecRuntimeEvaluationSettings
+from src.strategy_spec_service.runtime_evaluation_scheduler import (
+    StrategySpecRuntimeEvaluationScheduler,
+)
 from src.strategy_spec_service.runtime_evaluation_service import (
     REPORT_TIMEZONE,
     StrategySpecRuntimeEvaluationService,
@@ -12,6 +20,74 @@ from src.strategy_spec_service.runtime_evaluation_service import (
 def _utc(value: str) -> datetime:
     text = value.replace("Z", "+00:00")
     return datetime.fromisoformat(text).astimezone(UTC)
+
+
+class _Repo:
+    def __init__(self) -> None:
+        self.claimed: set[tuple[str, str, datetime, datetime]] = set()
+        self.task_runs: list[dict[str, Any]] = []
+
+    async def load_settings(self) -> tuple[StrategySpecRuntimeEvaluationSettings, str | None]:
+        return StrategySpecRuntimeEvaluationSettings(dailyReportTime="01:00", llmEnabled=False), None
+
+    async def claim_scheduled_execution(
+        self,
+        *,
+        trigger_type: str,
+        period_type: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> bool:
+        key = (trigger_type, period_type, period_start, period_end)
+        if key in self.claimed:
+            return False
+        self.claimed.add(key)
+        return True
+
+    async def get_report_for_period(
+        self,
+        *,
+        deployment_id: int,
+        period_type: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> dict[str, Any] | None:
+        return None
+
+    async def save_task_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.task_runs.append(payload)
+        return payload
+
+
+class _SpecService:
+    async def list_deployments(self) -> Any:
+        return SimpleNamespace(items=[SimpleNamespace(status="running", deployment_id=101)])
+
+
+class _TestService(StrategySpecRuntimeEvaluationService):
+    async def generate_report(self, payload: Any) -> Any:
+        return self._report_model(payload.deployment_id, payload.period_type, payload.period_start, payload.period_end)
+
+    @staticmethod
+    def _report_model(deployment_id: int, period_type: str, period_start: str, period_end: str) -> Any:
+        from src.strategy_spec_service.runtime_evaluation_schemas import StrategySpecRuntimeReportSummary
+
+        return StrategySpecRuntimeReportSummary.model_validate(
+            {
+                "reportId": f"report-{deployment_id}-{period_type}",
+                "deploymentId": deployment_id,
+                "packageId": "pkg",
+                "versionId": "v1",
+                "periodType": period_type,
+                "periodStart": period_start,
+                "periodEnd": period_end,
+                "recommendation": "keep",
+                "driftType": "random_variation",
+                "llmLogId": None,
+                "report": {"summary": "ok"},
+                "createdAt": period_end,
+            }
+        )
 
 
 def test_daily_schedule_uses_previous_new_york_trading_day_and_utc_boundaries() -> None:
@@ -73,3 +149,39 @@ def test_monthly_schedule_generates_previous_new_york_month_on_first_day() -> No
     assert start == _utc("2026-06-01T04:00:00Z")
     assert end == _utc("2026-07-01T04:00:00Z")
     assert metadata["localMonth"] == "2026-06"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_runner_does_not_log_when_no_period_is_due() -> None:
+    repository = _Repo()
+    service = _TestService(repository, spec_service=_SpecService())  # type: ignore[arg-type]
+
+    reports = await service.run_scheduled_reports_with_log(now=_utc("2026-06-10T04:59:00Z"))
+
+    assert reports == []
+    assert repository.task_runs == []
+
+
+@pytest.mark.asyncio
+async def test_scheduled_runner_claims_each_due_period_only_once() -> None:
+    repository = _Repo()
+    service = _TestService(repository, spec_service=_SpecService())  # type: ignore[arg-type]
+    now = _utc("2026-06-10T05:00:00Z")
+
+    first = await service.run_scheduled_reports_with_log(now=now)
+    second = await service.run_scheduled_reports_with_log(now=now)
+
+    assert len(first) == 1
+    assert second == []
+    assert len(repository.task_runs) == 1
+    assert repository.task_runs[0]["generated_count"] == 1
+
+
+def test_scheduler_waits_until_next_day_after_due_time() -> None:
+    now = _utc("2026-06-10T05:00:00Z").astimezone(ZoneInfo(REPORT_TIMEZONE))
+    sleep_seconds = StrategySpecRuntimeEvaluationScheduler._seconds_until_next_run(
+        now=now,
+        due_time=now.timetz().replace(tzinfo=None),
+    )
+
+    assert sleep_seconds == 24 * 60 * 60

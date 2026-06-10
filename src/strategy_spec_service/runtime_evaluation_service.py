@@ -269,38 +269,62 @@ class StrategySpecRuntimeEvaluationService:
         *,
         now: datetime | None = None,
     ) -> list[StrategySpecRuntimeReportSummary]:
-        run_id = f"sched_{uuid4().hex[:16]}"
         started_at = datetime.now(UTC)
         generated_reports: list[StrategySpecRuntimeReportSummary] = []
         run_details: dict[str, Any] = {"reports": [], "skipped": [], "errors": []}
-        error: str | None = None
         try:
             generated_reports, run_details = await self._generate_scheduled_reports_with_details(now=now)
-            return generated_reports
         except Exception as exc:
-            error = str(exc)
-            raise
-        finally:
             completed_at = datetime.now(UTC)
-            llm_log_ids = [report.llm_log_id for report in generated_reports if report.llm_log_id]
             details = {
                 **run_details,
-                "error": error,
+                "error": str(exc),
             }
             await self._repository.save_task_run(
                 {
-                    "run_id": run_id,
+                    "run_id": f"sched_{uuid4().hex[:16]}",
                     "trigger_type": "scheduled",
-                    "status": "failed" if error else "completed",
+                    "status": "failed",
                     "started_at": started_at.replace(tzinfo=None),
                     "completed_at": completed_at.replace(tzinfo=None),
                     "generated_count": len(generated_reports),
                     "skipped_count": len(run_details.get("skipped") or []),
-                    "error_count": (1 if error else 0) + len(run_details.get("errors") or []),
-                    "llm_log_ids": llm_log_ids,
+                    "error_count": 1 + len(run_details.get("errors") or []),
+                    "llm_log_ids": [],
                     "details": details,
                 }
             )
+            raise
+
+        should_log_run = bool(
+            generated_reports
+            or run_details.get("claimedPeriods")
+            or run_details.get("errors")
+        )
+        if not should_log_run:
+            return generated_reports
+
+        completed_at = datetime.now(UTC)
+        llm_log_ids = [report.llm_log_id for report in generated_reports if report.llm_log_id]
+        details = {
+            **run_details,
+            "error": None,
+        }
+        await self._repository.save_task_run(
+            {
+                "run_id": f"sched_{uuid4().hex[:16]}",
+                "trigger_type": "scheduled",
+                "status": "completed",
+                "started_at": started_at.replace(tzinfo=None),
+                "completed_at": completed_at.replace(tzinfo=None),
+                "generated_count": len(generated_reports),
+                "skipped_count": len(run_details.get("skipped") or []),
+                "error_count": len(run_details.get("errors") or []),
+                "llm_log_ids": llm_log_ids,
+                "details": details,
+            }
+        )
+        return generated_reports
 
     async def generate_report(
         self,
@@ -400,19 +424,40 @@ class StrategySpecRuntimeEvaluationService:
         now: datetime | None = None,
     ) -> tuple[list[StrategySpecRuntimeReportSummary], dict[str, Any]]:
         settings, _ = await self.get_settings()
-        details: dict[str, Any] = {"reports": [], "skipped": [], "errors": []}
+        details: dict[str, Any] = {"reports": [], "skipped": [], "errors": [], "claimedPeriods": []}
         if not settings.enabled:
             details["skipped"].append({"reason": "evaluation_disabled"})
             return [], details
         periods = self.resolve_due_scheduled_periods(settings, now=now)
         if not periods:
-            details["skipped"].append({"reason": "no_due_period"})
+            return [], details
+
+        claimed_periods: list[tuple[str, datetime, datetime, dict[str, Any]]] = []
+        for period_type, period_start, period_end, metadata in periods:
+            claimed = await self._repository.claim_scheduled_execution(
+                trigger_type="scheduled",
+                period_type=period_type,
+                period_start=period_start.replace(tzinfo=None),
+                period_end=period_end.replace(tzinfo=None),
+            )
+            if not claimed:
+                continue
+            claimed_periods.append((period_type, period_start, period_end, metadata))
+            details["claimedPeriods"].append(
+                {
+                    "periodType": period_type,
+                    "periodStart": period_start.isoformat(),
+                    "periodEnd": period_end.isoformat(),
+                    "metadata": metadata,
+                }
+            )
+        if not claimed_periods:
             return [], details
 
         deployment_ids = await self._reportable_deployment_ids()
         reports: list[StrategySpecRuntimeReportSummary] = []
         for deployment_id in deployment_ids:
-            for period_type, period_start, period_end, _metadata in periods:
+            for period_type, period_start, period_end, _metadata in claimed_periods:
                 existing = await self._repository.get_report_for_period(
                     deployment_id=deployment_id,
                     period_type=period_type,

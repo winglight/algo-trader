@@ -15,6 +15,7 @@ _DAILY_TABLE = "spec_runtime_daily_performance"
 _REPORT_TABLE = "spec_runtime_performance_reports"
 _PERIOD_REPORT_TABLE = "spec_runtime_period_reports"
 _TASK_RUN_TABLE = "spec_runtime_report_task_runs"
+_SCHEDULE_EXECUTION_TABLE = "spec_runtime_report_schedule_executions"
 _SETTINGS_TABLE = "spec_runtime_evaluation_settings"
 
 
@@ -163,6 +164,21 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
                 CONSTRAINT uq_spec_runtime_report_task_runs_run_id UNIQUE KEY (run_id),
                 KEY idx_spec_runtime_report_task_runs_started_at (started_at),
                 KEY idx_spec_runtime_report_task_runs_status (status)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SCHEDULE_EXECUTION_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                execution_key VARCHAR(191) NOT NULL,
+                trigger_type VARCHAR(32) NOT NULL,
+                period_type VARCHAR(32) NOT NULL,
+                period_start DATETIME NOT NULL,
+                period_end DATETIME NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_report_schedule_executions_key UNIQUE KEY (execution_key),
+                KEY idx_spec_runtime_report_schedule_executions_period (trigger_type, period_type, period_start, period_end)
             )
             """
         )
@@ -350,6 +366,30 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return await self.get_task_run(str(payload["run_id"])) or {}
 
+    async def claim_scheduled_execution(
+        self,
+        *,
+        trigger_type: str,
+        period_type: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> bool:
+        execution_key = self._schedule_execution_key(
+            trigger_type=trigger_type,
+            period_type=period_type,
+            period_start=period_start,
+            period_end=period_end,
+        )
+        result = await self.execute(
+            f"""
+            INSERT IGNORE INTO {_SCHEDULE_EXECUTION_TABLE}
+            (execution_key, trigger_type, period_type, period_start, period_end)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (execution_key, trigger_type, period_type, period_start, period_end),
+        )
+        return int(result.rowcount or 0) > 0
+
     async def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._report(row) if row else None
@@ -529,3 +569,17 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
             "details": _load(row.get("details_json"), {}),
             "createdAt": _ts(row.get("created_at")),
         }
+
+    @staticmethod
+    def _schedule_execution_key(
+        *,
+        trigger_type: str,
+        period_type: str,
+        period_start: datetime,
+        period_end: datetime,
+    ) -> str:
+        return (
+            f"{trigger_type}:{period_type}:"
+            f"{period_start.isoformat(timespec='seconds')}:"
+            f"{period_end.isoformat(timespec='seconds')}"
+        )

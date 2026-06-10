@@ -83,6 +83,7 @@ _SYSTEM_NOTIFICATION_REDIS_KEY = "notifications:system"
 _SYSTEM_NOTIFICATION_EVENT_CHANNEL = "notifications"
 _SYSTEM_NOTIFICATION_TTL_SECONDS = 24 * 60 * 60
 _SYSTEM_NOTIFICATION_MAX_SIZE = 500
+_LATEST_PRICE_BAR_TIMEFRAME = "bar_1s"
 
 
 @dataclass(slots=True)
@@ -736,6 +737,67 @@ def _build_latest_price_payload(
         "metadata": metadata_dict,
     }
     return result
+
+
+def _build_latest_price_payload_from_bar(
+    payload: Mapping[str, Any],
+    *,
+    observed_at: datetime | None = None,
+    subscription_id: str | None = None,
+) -> dict[str, Any]:
+    bar_payload = payload.get("bar")
+    bar = bar_payload if isinstance(bar_payload, Mapping) else payload
+    close = bar.get("close")
+    price = float(close) if isinstance(close, (int, float)) and math.isfinite(float(close)) else None
+    metadata = payload.get("metadata")
+    metadata_dict = dict(metadata) if isinstance(metadata, Mapping) else {}
+    timeframe = payload.get("timeframe")
+    interval = payload.get("interval")
+    if timeframe is not None:
+        metadata_dict.setdefault("timeframe", timeframe)
+    if interval is not None:
+        metadata_dict.setdefault("interval", interval)
+    result: dict[str, Any] = {
+        "status": payload.get("status", "ok"),
+        "reason": payload.get("reason"),
+        "subscription_id": subscription_id or payload.get("subscription_id"),
+        "symbol": payload.get("symbol"),
+        "sec_type": payload.get("sec_type"),
+        "exchange": payload.get("exchange"),
+        "currency": payload.get("currency"),
+        "local_symbol": payload.get("local_symbol") or payload.get("localSymbol"),
+        "contract_id": payload.get("contract_id") or payload.get("con_id"),
+        "timestamp": bar.get("end") or bar.get("timestamp") or payload.get("timestamp"),
+        "observed_at": (observed_at or datetime.now(UTC)).isoformat(),
+        "price": price,
+        "price_source": "bar_close_1s" if price is not None else None,
+        "bid": None,
+        "ask": None,
+        "last": price,
+        "close": price,
+        "mid_price": None,
+        "spread": None,
+        "open": bar.get("open"),
+        "high": bar.get("high"),
+        "low": bar.get("low"),
+        "volume": bar.get("volume"),
+        "metadata": metadata_dict or None,
+    }
+    return result
+
+
+def _latest_price_bar_config(config: MarketDataSubscription) -> MarketDataSubscription:
+    metadata = dict(config.metadata or {})
+    metadata.setdefault("latest_price_source", "bar_close_1s")
+    return replace(
+        config,
+        enable_bars=True,
+        enable_ticker=False,
+        bar_timeframe=_LATEST_PRICE_BAR_TIMEFRAME,
+        bar_duration="1800 S",
+        keep_up_to_date=True,
+        metadata=metadata,
+    )
 
 
 def _latest_price_latency_snapshot(
@@ -2099,25 +2161,68 @@ class _SubscriptionHandle:
                             )
 
                     contract = await self.ensure_contract()
+                    latest_price_from_bars = bool(
+                        getattr(self.config, "enable_latest_price", False)
+                        and not self.config.enable_ticker
+                    )
+                    stream_name = "latest_price" if latest_price_from_bars else "ticker"
                     async with self.service._claim_live_request(
-                        stream="ticker",
+                        stream=stream_name,
                         symbol=self.config.symbol,
+                        timeframe=(
+                            _LATEST_PRICE_BAR_TIMEFRAME
+                            if latest_price_from_bars
+                            else None
+                        ),
                     ):
-                        stream = await _resolve_async_iterator(
-                            client.stream_real_time_price(
-                                contract, snapshot=snapshot_flag
+                        if latest_price_from_bars:
+                            bar_config = _latest_price_bar_config(self.config)
+                            stream = await _resolve_async_iterator(
+                                client.stream_historical_bars(
+                                    contract,
+                                    end_datetime="",
+                                    duration=_live_bar_stream_duration(
+                                        _LATEST_PRICE_BAR_TIMEFRAME
+                                    ),
+                                    bar_size=bar_config.resolved_bar_size(
+                                        self.service.settings
+                                    ),
+                                    what_to_show=bar_config.resolved_bar_what_to_show(
+                                        self.service.settings
+                                    ),
+                                    use_rth=bar_config.resolved_bar_use_rth(
+                                        self.service.settings
+                                    ),
+                                    keep_up_to_date=True,
+                                    emit_history=False,
+                                )
                             )
-                        )
-                        try:
-                            self.ticker_request_id = getattr(stream, "req_id", None)
-                            async for tick in stream:
-                                if not self.owns_stream_task("ticker"):
-                                    break
-                                had_data = True
-                                await self.service._handle_price_tick(self, tick)
-                        finally:
-                            self.ticker_request_id = None
-                            await _close_async_iterator(stream)
+                            try:
+                                self.ticker_request_id = getattr(stream, "req_id", None)
+                                async for bar in stream:
+                                    if not self.owns_stream_task("ticker"):
+                                        break
+                                    had_data = True
+                                    await self.service._handle_latest_price_bar(self, bar)
+                            finally:
+                                self.ticker_request_id = None
+                                await _close_async_iterator(stream)
+                        else:
+                            stream = await _resolve_async_iterator(
+                                client.stream_real_time_price(
+                                    contract, snapshot=snapshot_flag
+                                )
+                            )
+                            try:
+                                self.ticker_request_id = getattr(stream, "req_id", None)
+                                async for tick in stream:
+                                    if not self.owns_stream_task("ticker"):
+                                        break
+                                    had_data = True
+                                    await self.service._handle_price_tick(self, tick)
+                            finally:
+                                self.ticker_request_id = None
+                                await _close_async_iterator(stream)
                 except asyncio.CancelledError:
                     raise
                 except MarketDataServiceError as exc:
@@ -2141,7 +2246,7 @@ class _SubscriptionHandle:
                         await self.service._record_competing_live_session(
                             subscription_id=self.config.subscription_id,
                             symbol=self.config.symbol,
-                            stream="ticker",
+                            stream=stream_name,
                             error_text=error_text,
                         )
                         delay = _competing_session_backoff_seconds(
@@ -3413,9 +3518,151 @@ class MarketDataService:
         force_refresh: bool = False,
         snapshot: bool | None = None,
     ) -> Mapping[str, Any] | None:
+        if not force_refresh:
+            async with self._state_lock:
+                payload = self._latest_price.get(subscription_id)
+                return dict(payload) if payload is not None else None
+
+        config, is_active = await self._get_subscription_config(subscription_id)
+        if config is None or not config.symbol:
+            raise RealTimeDataUnavailableError(
+                f"Subscription {subscription_id} is not registered",
+                reason="subscription_missing",
+            )
+        return await self._fetch_latest_price_snapshot(
+            config=config,
+            is_active=is_active,
+            symbol=config.symbol,
+            sec_type=config.sec_type,
+            exchange=config.exchange,
+            currency=config.currency,
+            local_symbol=config.local_symbol,
+        )
+
+    async def _fetch_latest_price_snapshot(
+        self,
+        *,
+        config: MarketDataSubscription | None,
+        is_active: bool,
+        symbol: str,
+        sec_type: str | None,
+        exchange: str | None,
+        currency: str | None,
+        local_symbol: str | None,
+    ) -> Mapping[str, Any] | None:
+        snapshot_config = config or MarketDataSubscription(
+            symbol=symbol,
+            sec_type=sec_type or "STK",
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
+            enable_latest_price=True,
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=False,
+        )
+        bar_snapshot_config = replace(
+            _latest_price_bar_config(snapshot_config),
+            keep_up_to_date=False,
+        )
+        contract = await self._resolve_contract(bar_snapshot_config)
+        client = await self._ensure_ib_client()
+        if client is None:
+            if self.settings.allow_degraded_mode:
+                placeholder = self._build_placeholder_snapshot(
+                    bar_snapshot_config,
+                    kind="bar",
+                    reason="ib_unavailable",
+                )
+                latest_price_placeholder = _build_latest_price_payload_from_bar(
+                    placeholder,
+                    observed_at=datetime.now(UTC),
+                    subscription_id=snapshot_config.subscription_id,
+                )
+                async with self._state_lock:
+                    self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
+                if not is_active:
+                    await self._store_passive_config(snapshot_config)
+                return latest_price_placeholder
+            raise RealTimeDataUnavailableError(
+                "IB client unavailable for latest price snapshot",
+                reason="ib_unavailable",
+            )
+
+        timeframe = _LATEST_PRICE_BAR_TIMEFRAME
+        async with self._live_request_lock(
+            stream="latest_price",
+            symbol=snapshot_config.symbol,
+            timeframe=timeframe,
+        ):
+            if self._has_live_request_claim(
+                stream="latest_price",
+                symbol=snapshot_config.symbol,
+                timeframe=timeframe,
+            ):
+                payload = await self._wait_for_live_payload(
+                    subscription_id=snapshot_config.subscription_id,
+                    payload_kind="latest_price",
+                )
+                if payload is not None:
+                    return payload
+
+            historical_gate = self._historical_gate
+            try:
+                async with self._claim_live_request(
+                    stream="historical_bars",
+                    symbol=snapshot_config.symbol,
+                    timeframe=timeframe,
+                ):
+                    async with _optional_historical_gate(historical_gate):
+                        bars = await client.get_historical_data(
+                            contract,
+                            end_datetime="",
+                            duration=bar_snapshot_config.resolved_bar_duration(self.settings),
+                            bar_size=bar_snapshot_config.resolved_bar_size(self.settings),
+                            what_to_show=bar_snapshot_config.resolved_bar_what_to_show(self.settings),
+                            use_rth=bar_snapshot_config.resolved_bar_use_rth(self.settings),
+                        )
+            except Exception as exc:
+                LOGGER.exception(
+                    "Failed to fetch latest price bar snapshot for symbol lookup: %s",
+                    snapshot_config.subscription_id,
+                )
+                raise RealTimeDataUnavailableError(
+                    f"Failed to fetch latest price snapshot from IB for {snapshot_config.symbol}",
+                    reason="ib_request_failed",
+                ) from exc
+
+        if not bars:
+            placeholder = self._build_placeholder_snapshot(
+                bar_snapshot_config,
+                kind="bar",
+                reason="ib_no_data",
+            )
+            latest_price_placeholder = _build_latest_price_payload_from_bar(
+                placeholder,
+                observed_at=datetime.now(UTC),
+                subscription_id=snapshot_config.subscription_id,
+            )
+            async with self._state_lock:
+                self._latest_price[snapshot_config.subscription_id] = latest_price_placeholder
+            if not is_active:
+                await self._store_passive_config(snapshot_config)
+            return latest_price_placeholder
+
+        bar_handle = _SubscriptionHandle(self, bar_snapshot_config, contract)
+        bar_record = _bar_to_dict(bars[-1])
+        latest_bar_payload = self._serialize_bar_update(bar_handle, bar_record)
+        latest_price_payload = _build_latest_price_payload_from_bar(
+            latest_bar_payload,
+            observed_at=datetime.now(UTC),
+            subscription_id=snapshot_config.subscription_id,
+        )
         async with self._state_lock:
-            payload = self._latest_price.get(subscription_id)
-            return dict(payload) if payload is not None else None
+            self._latest_price[snapshot_config.subscription_id] = latest_price_payload
+        if not is_active:
+            await self._store_passive_config(snapshot_config)
+        return latest_price_payload
 
     async def get_latest_bar(
         self,
@@ -3717,12 +3964,22 @@ class MarketDataService:
                 "Symbol is required to fetch latest price data",
                 reason="symbol_missing",
             )
-        if config is None:
+        if config is not None and not ensure_snapshot:
+            return await self.get_latest_price(
+                config.subscription_id,
+                force_refresh=False,
+                snapshot=snapshot,
+            )
+        if not ensure_snapshot and config is None:
             return None
-        return await self.get_latest_price(
-            config.subscription_id,
-            force_refresh=False,
-            snapshot=snapshot,
+        return await self._fetch_latest_price_snapshot(
+            config=config,
+            is_active=config is not None,
+            symbol=symbol,
+            sec_type=sec_type,
+            exchange=exchange,
+            currency=currency,
+            local_symbol=local_symbol,
         )
 
     async def list_active(
@@ -4738,6 +4995,33 @@ class MarketDataService:
         if handle.config.enable_ticker:
             await self._publish(handle.config.ticker_channel_name(self.settings), payload)
             await self._mark_stream_push(handle.config.subscription_id, "ticker")
+        if getattr(handle.config, "enable_latest_price", False):
+            await self._publish(
+                handle.config.latest_price_channel_name(self.settings),
+                latest_price_payload,
+            )
+            await self._mark_stream_push(handle.config.subscription_id, "latest_price")
+
+    async def _handle_latest_price_bar(
+        self,
+        handle: _SubscriptionHandle,
+        bar: HistoricalBar,
+    ) -> None:
+        throttle = handle.config.price_throttle(self.settings)
+        if not self._should_publish(handle, "ticker", throttle):
+            return
+
+        price_bar_config = _latest_price_bar_config(handle.config)
+        price_bar_handle = _SubscriptionHandle(self, price_bar_config, handle.contract)
+        payload = self._serialize_bar_update(price_bar_handle, _bar_to_dict(bar))
+        latest_price_payload = _build_latest_price_payload_from_bar(
+            payload,
+            observed_at=datetime.now(UTC),
+            subscription_id=handle.config.subscription_id,
+        )
+        async with self._state_lock:
+            self._latest_bar[price_bar_config.subscription_id] = dict(payload)
+            self._latest_price[handle.config.subscription_id] = latest_price_payload
         if getattr(handle.config, "enable_latest_price", False):
             await self._publish(
                 handle.config.latest_price_channel_name(self.settings),
@@ -7770,6 +8054,12 @@ class MarketDataService:
         self._attach_price_annotations(metadata, context)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         bar_size = handle.config.resolved_bar_size(self.settings)
+        contract = handle.contract or handle.config.contract
+        local_symbol = (
+            handle.config.local_symbol
+            or normalize_contract_local_symbol(getattr(contract, "localSymbol", None))
+        )
+        contract_id = getattr(contract, "conId", None)
         interval_token, _, _, _ = _resolve_bar_interval_metadata(
             timeframe=timeframe,
             bar_size=bar_size,
@@ -7807,6 +8097,8 @@ class MarketDataService:
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
+            "local_symbol": local_symbol,
+            "contract_id": contract_id,
             "timeframe": timeframe,
             "interval": interval_token,
             "bar_size": bar_size,
@@ -7830,6 +8122,12 @@ class MarketDataService:
         self._attach_price_annotations(metadata, ctx)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         bar_size = handle.config.resolved_bar_size(self.settings)
+        contract = handle.contract or handle.config.contract
+        local_symbol = (
+            handle.config.local_symbol
+            or normalize_contract_local_symbol(getattr(contract, "localSymbol", None))
+        )
+        contract_id = getattr(contract, "conId", None)
         interval_token, _, start_ts, end_ts = _resolve_bar_interval_metadata(
             timeframe=timeframe,
             bar_size=bar_size,
@@ -7863,6 +8161,8 @@ class MarketDataService:
             "sec_type": handle.config.sec_type,
             "exchange": handle.config.exchange,
             "currency": handle.config.currency,
+            "local_symbol": local_symbol,
+            "contract_id": contract_id,
             "timeframe": timeframe,
             "interval": interval_token,
             "bar_size": bar_size,
@@ -8175,6 +8475,10 @@ def _timeframe_interval(timeframe: str) -> timedelta:
 
 def _live_bar_stream_duration(timeframe: str) -> str:
     interval = _timeframe_interval(timeframe)
+    if interval <= timedelta(seconds=1):
+        # IB 1-second keep-up-to-date streams become fragile when bootstrapped
+        # with a day-sized window. Keep the warmup range intentionally small.
+        return "1800 S"
     if interval <= timedelta(hours=1):
         window = max(interval * 3, timedelta(days=1))
     elif interval <= timedelta(days=1):
