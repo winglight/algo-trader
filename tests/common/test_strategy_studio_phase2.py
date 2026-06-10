@@ -133,6 +133,7 @@ class _RecordingWorkflowVersionStore:
         self._source_workspace_id = source_workspace_id
         self._version = 3
         self.recorded_versions: list[bool] = []
+        self.recorded_change_notes: list[str | None] = []
 
     @property
     def updated_at(self) -> str:
@@ -149,10 +150,12 @@ class _RecordingWorkflowVersionStore:
         *,
         source_workspace_id: str,
         record_version: bool = True,
+        change_note: str | None = None,
     ) -> str:
         self._workflow = workflow.model_copy(deep=True)
         self._source_workspace_id = source_workspace_id
         self.recorded_versions.append(record_version)
+        self.recorded_change_notes.append(change_note)
         if record_version:
             self._version += 1
         return self.updated_at
@@ -327,3 +330,38 @@ async def test_workflow_runtime_config_change_records_new_version(tmp_path) -> N
 
     assert version_store.recorded_versions == [True]
     assert saved.active_version_number == 4
+
+
+@pytest.mark.asyncio
+async def test_workflow_save_records_change_note(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    workflow = _legacy_workflow()
+    workspace = store.get_workspace().model_copy(deep=True)
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    store._workspaces = {workspace.workspace_id: workspace}
+    store._selected_workspace_id = workspace.workspace_id
+
+    async def _persist_workspace_for_test() -> str:
+        return "2026-06-03T08:22:50+00:00"
+
+    store._persist = _persist_workspace_for_test  # type: ignore[method-assign]
+    version_store = _RecordingWorkflowVersionStore(workflow, workspace.workspace_id)
+    service = StrategyStudioService(
+        workspace_store=store,
+        workflow_store=version_store,  # type: ignore[arg-type]
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+    )
+
+    updated_workflow = workflow.model_copy(deep=True)
+    updated_workflow.description = "Workflow save with release notes"
+
+    await service.save_workflow(
+        updated_workflow,
+        source_workspace_id=workspace.workspace_id,
+        change_note="Adjusted TrendTracker thresholds for v4",
+    )
+
+    assert version_store.recorded_change_notes == ["Adjusted TrendTracker thresholds for v4"]

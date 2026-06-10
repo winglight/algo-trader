@@ -735,9 +735,10 @@ class OrderRepository(BaseRepository):
         notional = 0.0
         commission_total = 0.0
         realized_total = 0.0
+        has_commission = False
+        has_realized_pnl = False
         last_fill: datetime | None = None
         last_fill_price: float | None = None
-        tolerance = 1e-9
 
         for f in fills:
             qty = _f(f.quantity)
@@ -746,9 +747,11 @@ class OrderRepository(BaseRepository):
             filled_qty += qty
             notional += qty * price * (mul or 1.0)
             if f.commission is not None:
+                has_commission = True
                 commission_total += _f(f.commission)
             if f.realized_pnl is not None:
-                realized_total += _f(f.realized_pnl) * (mul or 1.0)
+                has_realized_pnl = True
+                realized_total += _f(f.realized_pnl)
             if f.fill_time is not None:
                 last_fill = f.fill_time
                 if price > 0:
@@ -757,14 +760,10 @@ class OrderRepository(BaseRepository):
                 last_fill_price = price
 
         avg_price = (notional / filled_qty) if filled_qty else None
-        # Ensure commissions are rounded and treated as costs (negative or zero)
-        commission_total_value = self._round_currency(commission_total)
-        if commission_total_value is not None and abs(float(commission_total_value)) <= tolerance:
+        commission_total_value = self._round_currency(commission_total) if has_commission else None
+        if commission_total_value is not None and abs(float(commission_total_value)) <= 1e-9:
             commission_total_value = None
-        # Round realized total to currency precision
-        realized_total_value = self._round_currency(realized_total)
-        if realized_total_value is not None and abs(float(realized_total_value)) <= tolerance:
-            realized_total_value = None
+        realized_total_value = self._round_currency(realized_total) if has_realized_pnl else None
 
         return {
             "filled_quantity": filled_qty,

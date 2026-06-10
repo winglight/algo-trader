@@ -666,6 +666,7 @@ async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -
         repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
         settings=OrdersServiceSettings(),
     )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
     order = OrderRecord(
         id=7210,
         symbol="MNQ",
@@ -673,6 +674,7 @@ async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -
         quantity=1.0,
         order_type=OrderType.MARKET,
         status=OrderStatus.SUBMITTED,
+        remaining_quantity=0.0,
         created_at=datetime(2026, 6, 2, 0, 20, 10, tzinfo=timezone.utc),
         order_timestamp=datetime(2026, 6, 2, 0, 20, 10, tzinfo=timezone.utc),
     )
@@ -693,7 +695,7 @@ async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -
 
     assert updated.status == OrderStatus.SUBMITTED
     assert updated.filled_quantity is None
-    assert updated.remaining_quantity is None
+    assert updated.remaining_quantity == 0.0
 
 
 @pytest.mark.asyncio
@@ -1423,6 +1425,7 @@ async def test_match_order_by_context_includes_inactive_for_fill_signal() -> Non
 
 @pytest.mark.asyncio
 async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_updates() -> None:
+    base_time = datetime.now(timezone.utc) - timedelta(minutes=10)
     filled = OrderRecord(
         id=4101,
         symbol="MNQ",
@@ -1433,8 +1436,8 @@ async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_
         quantity=1.0,
         filled_quantity=1.0,
         remaining_quantity=0.0,
-        created_at=datetime(2026, 5, 21, 2, 0, tzinfo=timezone.utc),
-        executed_at=datetime(2026, 5, 21, 2, 0, 3, tzinfo=timezone.utc),
+        created_at=base_time,
+        executed_at=base_time + timedelta(seconds=3),
         avg_fill_price=29355.0,
     )
     inactive = OrderRecord(
@@ -1447,8 +1450,8 @@ async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_
         quantity=1.0,
         filled_quantity=0.0,
         remaining_quantity=0.0,
-        created_at=datetime(2026, 5, 21, 2, 0, tzinfo=timezone.utc),
-        updated_at=datetime(2026, 5, 21, 2, 0, 5, tzinfo=timezone.utc),
+        created_at=base_time,
+        updated_at=base_time + timedelta(seconds=5),
     )
     repository = _ContextMatchRepository([filled, inactive])
     service = OrderExecutionService(
@@ -1460,7 +1463,7 @@ async def test_match_order_by_context_skips_filled_candidates_for_realtime_fill_
         filled=1.0,
         last_fill_quantity=1.0,
         last_fill_price=29355.0,
-        event_time=datetime(2026, 5, 21, 2, 0, 6, tzinfo=timezone.utc),
+        event_time=base_time + timedelta(seconds=6),
         message={
             "source": "execDetailsEvent",
             "contract": {"symbol": "MNQ"},
