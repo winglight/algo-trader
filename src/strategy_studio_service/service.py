@@ -110,6 +110,7 @@ from .schemas import (
     StrategyStudioEffectiveRuntimePreviewResponse,
     StrategyStudioRiskEEValidateRequest,
     StrategyStudioRiskEEValidateResponse,
+    StrategyStudioSpecDeploymentListResponse,
     StrategyStudioSpecMigrationRequest,
     StrategyStudioSpecMigrationResponse,
     StrategyStudioSpecTemplateListResponse,
@@ -2981,6 +2982,34 @@ class StrategyStudioService:
             version=version,
         )
         return self._build_spec_summary(workspace)
+
+    def list_spec_deployments(
+        self,
+        *,
+        workspace_id: str | None = None,
+        workflow_id: str | None = None,
+    ) -> StrategyStudioSpecDeploymentListResponse:
+        workspaces = (
+            [self._workspace_store.get_workspace(workspace_id)]
+            if workspace_id
+            else self._workspace_store.list_workspace_models()
+        )
+        items = [
+            deployment
+            for workspace in workspaces
+            for deployment in workspace.spec_deployments
+            if (not workflow_id or deployment.workflow_id == workflow_id)
+            and (not workspace_id or deployment.workspace_id == workspace.workspace_id)
+        ]
+        items.sort(
+            key=lambda item: (
+                item.deployed_at,
+                item.deploy_version,
+                item.deployment_id,
+            ),
+            reverse=True,
+        )
+        return StrategyStudioSpecDeploymentListResponse(items=items)
 
     def validate_workflow(
         self,

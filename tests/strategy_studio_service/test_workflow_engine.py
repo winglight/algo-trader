@@ -29,6 +29,7 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowRunRequest,
     StrategyStudioPresetImportRequest,
     StrategyStudioPresetValidateRequest,
+    StrategyStudioSpecDeploymentRecord,
     StrategyStudioWorkflowValidateRequest,
 )
 from src.strategy_studio_service.service import StrategyStudioService
@@ -686,6 +687,68 @@ async def test_spec_deployments_are_versioned_per_workflow(tmp_path) -> None:
     assert runtime_secondary.latest_deployment is not None
     assert runtime_secondary.latest_deployment.workflow_id == secondary_workflow.workflow_id
     assert runtime_secondary.latest_deployment.deploy_version == 1
+
+
+def test_list_spec_deployments_filters_by_workspace_and_workflow(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workspace = store.get_workspace().model_copy(deep=True)
+    workspace.spec_deployments = [
+        StrategyStudioSpecDeploymentRecord(
+            deploymentId="dep-old",
+            deployVersion=12,
+            packageKey="guest-default-workspace__wf-trend-v12",
+            versionLabel="v12",
+            workspaceId=workspace.workspace_id,
+            workflowId="wf-trend",
+            workflowName="TrendTracker 2.1 Pro",
+            schemaVersion="strategy-spec/v1",
+            specHash="hash-v12",
+            deployedAt="2026-06-10T01:00:00+00:00",
+            specDeployTopic="strategy.spec.deploy",
+        ),
+        StrategyStudioSpecDeploymentRecord(
+            deploymentId="dep-new",
+            deployVersion=13,
+            packageKey="guest-default-workspace__wf-trend-v13",
+            versionLabel="v13",
+            workspaceId=workspace.workspace_id,
+            workflowId="wf-trend",
+            workflowName="TrendTracker 2.1 Pro",
+            schemaVersion="strategy-spec/v1",
+            specHash="hash-v13",
+            deployedAt="2026-06-10T02:00:00+00:00",
+            specDeployTopic="strategy.spec.deploy",
+        ),
+        StrategyStudioSpecDeploymentRecord(
+            deploymentId="dep-other",
+            deployVersion=1,
+            packageKey="guest-default-workspace__wf-other",
+            versionLabel="v1",
+            workspaceId=workspace.workspace_id,
+            workflowId="wf-other",
+            workflowName="Other Workflow",
+            schemaVersion="strategy-spec/v1",
+            specHash="hash-other",
+            deployedAt="2026-06-10T03:00:00+00:00",
+            specDeployTopic="strategy.spec.deploy",
+        ),
+    ]
+    store._workspaces[workspace.workspace_id] = workspace
+
+    response = service.list_spec_deployments(
+        workspace_id=workspace.workspace_id,
+        workflow_id="wf-trend",
+    )
+
+    assert [item.deployment_id for item in response.items] == ["dep-new", "dep-old"]
+    assert {item.workflow_id for item in response.items} == {"wf-trend"}
 
 
 @pytest.mark.asyncio

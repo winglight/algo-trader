@@ -63,6 +63,7 @@ from .schemas import (
     StrategyStudioEffectiveRuntimePreviewResponse,
     StrategyStudioRiskEEValidateRequest,
     StrategyStudioRiskEEValidateResponse,
+    StrategyStudioSpecDeploymentListResponse,
     StrategyStudioSpecMigrationRequest,
     StrategyStudioSpecMigrationResponse,
     StrategyStudioSpecTemplateListResponse,
@@ -471,6 +472,24 @@ async def get_strategy_spec_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/strategy-studio/spec/deployments",
+    response_model=StrategyStudioSpecDeploymentListResponse,
+)
+async def list_strategy_spec_deployments(
+    request: Request,
+    workspace_id: str | None = None,
+    workflow_id: str | None = None,
+) -> StrategyStudioSpecDeploymentListResponse:
+    try:
+        return _get_service(request).list_spec_deployments(
+            workspace_id=workspace_id,
+            workflow_id=workflow_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found") from exc
 
 
 @router.get(
