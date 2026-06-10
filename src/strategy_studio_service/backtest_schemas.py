@@ -264,6 +264,7 @@ class StudioBacktestCompareEntry(BaseModel):
 
     run_id: str = Field(alias="runId")
     workflow_id: str = Field(alias="workflowId")
+    workflow_version: int | None = Field(default=None, alias="workflowVersion")
     strategy_name: str = Field(alias="strategyName")
     symbols: list[str]
     timeframe: str

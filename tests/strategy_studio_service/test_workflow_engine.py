@@ -32,7 +32,11 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowValidateRequest,
 )
 from src.strategy_studio_service.service import StrategyStudioService
-from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine, _extract_runtime_signal_rows
+from src.strategy_studio_service.workflow_engine import (
+    StrategyStudioWorkflowEngine,
+    WorkflowExecutionContext,
+    _extract_runtime_signal_rows,
+)
 
 
 def test_workflow_summary_preserves_preset_metadata() -> None:
@@ -519,12 +523,67 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
     assert "execution.trade_signal_batch" in node_types
     assert "source.account_positions" in node_types
     assert "risk.trend_guardrails" in node_types
+    assert "risk.volatility_range_gate" in node_types
     bars_definition = next(item for item in registry.items if item.node_type == "source.market_bars")
     assert bars_definition.output_contract["primaryFromPath"] == "$.data.bars"
     assert "$.data.bars" in bars_definition.output_contract["compatibleFromPaths"]
     trade_plan_definition = next(item for item in registry.items if item.node_type == "signal.trade_plan")
     assert trade_plan_definition.input_contracts["strategy"]["preferredFromPaths"] == ["$"]
     assert "$.data" in trade_plan_definition.input_contracts["strategy"]["acceptedFromPaths"]
+
+
+@pytest.mark.asyncio
+async def test_volatility_range_gate_blocks_low_volatility_compression() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    bars = [
+        {
+            "timestamp": start + timedelta(minutes=5 * index),
+            "open": 100.0 + index * 0.02,
+            "high": 100.2 + index * 0.02,
+            "low": 99.9 + index * 0.02,
+            "close": 100.05 + index * 0.02,
+            "volume": 1000,
+        }
+        for index in range(30)
+    ]
+    node = StrategyStudioWorkflowNode(
+        nodeId="volatility_gate",
+        type="risk.volatility_range_gate",
+        title="Volatility Gate",
+        config={
+            "atrLen": 14,
+            "rangeLookback": 12,
+            "minAtrPoints": 1,
+            "minRangePoints": 5,
+            "minRangeAtr": 2.2,
+            "minBodyAtrRatio": 0.18,
+            "minDirectionalEfficiency": 0.32,
+        },
+    )
+
+    result = await engine._execute_volatility_range_gate(  # type: ignore[arg-type]
+        node,
+        {
+            "decision": {
+                "type": "decision_result",
+                "data": {
+                    "action": "BUY",
+                    "symbol": "MNQ",
+                    "timestamp": bars[-1]["timestamp"],
+                    "confidence": 0.8,
+                },
+            },
+            "bars": bars,
+        },
+        None,
+    )
+
+    data = result["data"]
+    assert data["action"] == "HOLD"
+    assert data["reason"] == "volatility_range_gate blocked entry"
+    assert data["preEntryRisk"]["reason"] == "low_volatility_compression"
+    assert "range_below_min" in data["preEntryRisk"]["reasons"]
 
 
 def test_workflow_edge_paths_are_canonicalized_by_node_contracts() -> None:
@@ -2003,6 +2062,65 @@ def generate_signal(inputs, config, helpers):
     assert response.run.output["status"] == "ready"
     assert response.run.output["latestSignal"]["symbol"] == "MNQ"
     assert response.run.output["latestSignal"]["action"] == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_trade_plan_uses_latest_historical_signal_in_backtest_mode() -> None:
+    engine = StrategyStudioWorkflowEngine(market_data_client=None)
+    node = StrategyStudioWorkflowNode(
+        nodeId="plan",
+        type="signal.trade_plan",
+        title="Plan",
+        config={},
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-backtest-trade-plan",
+        name="Backtest Trade Plan",
+        category="signal",
+        nodes=[node],
+        edges=[],
+        outputNodeId="plan",
+    )
+    context = WorkflowExecutionContext(
+        workflow=workflow,
+        inputs={},
+        variables={"runtimeMode": "backtest"},
+    )
+
+    output = await engine._execute_trade_plan(
+        node,
+        {
+            "strategy": {
+                "signals": [
+                    {
+                        "symbol": "MNQ",
+                        "action": "BUY",
+                        "price": 20123.5,
+                        "timestamp": "2026-03-11T14:40:00+00:00",
+                        "takeProfits": [20140.0, 20160.0],
+                        "stopLoss": 20100.0,
+                    }
+                ],
+                "runtimeSignals": [],
+                "latestSignal": None,
+                "latestHistoricalSignal": {
+                    "symbol": "MNQ",
+                    "action": "BUY",
+                    "price": 20123.5,
+                    "timestamp": "2026-03-11T14:40:00+00:00",
+                    "takeProfits": [20140.0, 20160.0],
+                    "stopLoss": 20100.0,
+                },
+                "summary": {"signals": 1},
+            }
+        },
+        context,
+    )
+
+    assert output["status"] == "ready"
+    assert output["latestSignal"]["action"] == "BUY"
+    assert output["latestSignal"]["timestamp"] == "2026-03-11T14:40:00+00:00"
+    assert output["signals"][0]["action"] == "BUY"
 
 
 @pytest.mark.asyncio

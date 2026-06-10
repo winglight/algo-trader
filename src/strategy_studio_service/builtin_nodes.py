@@ -254,6 +254,29 @@ class RiskTrendGuardrailsNode(_RunnerBackedNode):
     )
 
 
+class RiskVolatilityRangeGateNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.volatility_range_gate",
+        title="Volatility Range Gate",
+        category="risk",
+        description="在开仓前过滤 ATR、近期振幅、K 线实体和方向效率不足的低波动压缩时段。",
+        inputKeys=["decision", "bars"],
+        optionalInputKeys=[],
+        configSchema={"required": []},
+        uiSchema={"fields": [
+            {"name": "atrLen", "component": "number"},
+            {"name": "minAtrPoints", "component": "number"},
+            {"name": "rangeLookback", "component": "number"},
+            {"name": "minRangePoints", "component": "number"},
+            {"name": "minRangeAtr", "component": "number"},
+            {"name": "minBodyAtrRatio", "component": "number"},
+            {"name": "minDirectionalEfficiency", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
 class ExecutionTradeSignalBatchNode(_RunnerBackedNode):
     output_type = "trade_signal_batch"
     DEFINITION = StrategyStudioNodeDefinition(

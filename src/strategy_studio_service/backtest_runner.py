@@ -44,6 +44,8 @@ from .workflow_engine import (
     _atr_series as _engine_atr_series,
     _extract_signal_rows as _engine_extract_signal_rows,
     _hma_series as _engine_hma_series,
+    _parse_timestamp as _engine_parse_timestamp,
+    _percentile_linear as _engine_percentile_linear,
     _rsi_series as _engine_rsi_series,
 )
 
@@ -355,6 +357,12 @@ class StudioBacktestRunner:
             workflow_id=request.workflow_id,
             inline_workflow=None,
         )
+        workflow_version = request.workflow_version
+        if workflow_version is None:
+            with contextlib.suppress(Exception):
+                workflow_detail = await self._studio_service.get_workflow_detail(workflow.workflow_id)
+                workflow_version = getattr(workflow_detail, "version_number", None)
+                request.workflow_version = workflow_version
         inferred_timeframes = [item.timeframe for item in self._derive_bar_subscriptions(workflow, request)]
         request.timeframes = list(dict.fromkeys([request.timeframe, *request.timeframes, *inferred_timeframes]))
         spec_hash = request.spec_hash or self._fingerprint(
@@ -375,7 +383,7 @@ class StudioBacktestRunner:
             runId=run_id,
             batchId=request.batch_id,
             workflowId=request.workflow_id or workflow.workflow_id,
-            workflowVersion=request.workflow_version,
+            workflowVersion=workflow_version,
             strategyName=request.name or workflow.name,
             symbols=request.symbols,
             timeframe=request.timeframe,
@@ -600,6 +608,11 @@ class StudioBacktestRunner:
                 StudioBacktestCompareEntry(
                     runId=run_id,
                     workflowId=str(report.workflow.get("workflowId") or ""),
+                    workflowVersion=(
+                        report.workflow.get("workflowVersion")
+                        or getattr(run, "workflow_version", None)
+                        or report.request.get("workflowVersion")
+                    ),
                     strategyName=str(report.workflow.get("name") or ""),
                     symbols=list(report.universe.get("symbols") or []),
                     timeframe=str(report.universe.get("timeframe") or ""),
@@ -1936,6 +1949,9 @@ class StudioBacktestRunner:
         if run.status != "completed":
             return None
         rows = _engine_extract_signal_rows(run.output)
+        # #region debug-point D:full-workflow-signal-extraction
+        import json, urllib.request; _p='.dbg/studio-backtest-failure.env'; _u,_s='http://host.docker.internal:7777/event','studio-backtest-failure'; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u).replace('127.0.0.1','host.docker.internal'); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n _req=urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre-fix','hypothesisId':'D','location':'backtest_runner.py:_try_compute_full_workflow_signal_rows','msg':'[DEBUG] full workflow signal extraction summary','data':{'status':run.status,'outputType':type(run.output).__name__,'rows':len(rows),'bars':len(bars),'firstRowTimestamp':(rows[0].get('timestamp') or rows[0].get('time')) if rows else None,'lastBarTimestamp':self._normalize_signal_timestamp(bars[-1].get('timestamp') or bars[-1].get('time')) if bars else None}}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(_req, timeout=1).read()\nexcept Exception:\n pass")
+        # #endregion
         if not rows:
             return None
         by_timestamp: dict[str, Mapping[str, Any]] = {}
@@ -1953,6 +1969,9 @@ class StudioBacktestRunner:
             if signal is not None:
                 matched += 1
             signals.append(signal)
+        # #region debug-point D:full-workflow-signal-match
+        import json, urllib.request; _p='.dbg/studio-backtest-failure.env'; _u,_s='http://host.docker.internal:7777/event','studio-backtest-failure'; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u).replace('127.0.0.1','host.docker.internal'); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n _req=urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre-fix','hypothesisId':'D','location':'backtest_runner.py:_try_compute_full_workflow_signal_rows','msg':'[DEBUG] full workflow signal match result','data':{'matched':matched,'bars':len(bars),'signalRows':len(rows),'timestampKeys':len(by_timestamp)}}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(_req, timeout=1).read()\nexcept Exception:\n pass")
+        # #endregion
         return signals if matched > 0 else None
 
     def _build_vector_workflow_inputs(
@@ -2010,9 +2029,11 @@ class StudioBacktestRunner:
         market_data: _BacktestMarketData | None = None,
     ) -> list[Mapping[str, Any] | None]:
         direction = str(strategy_config.get("direction") or "long_short").strip().lower()
-        signals: list[Mapping[str, Any] | None] = [None] * len(bars)
-
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
+        if strategy_type == "trendtracker_2_pro":
+            signals = self._compute_trendtracker_2_pro_signals(bars, request, strategy_config, direction)
+        else:
+            signals = [None] * len(bars)
         closes = [float(bar.get("close") or 0.0) for bar in bars]
         highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
         lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
@@ -2026,42 +2047,154 @@ class StudioBacktestRunner:
         atr_values = _engine_atr_series(highs, lows, closes, 14)
         _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
 
+        if strategy_type != "trendtracker_2_pro":
+            for index, bar in enumerate(bars):
+                close = closes[index]
+                hma = hma_values[index]
+                rsi = rsi_values[index]
+                if hma is None or rsi is None:
+                    continue
+                atr = atr_values[index] or 0.0
+                adx = adx_values[index]
+                action = "HOLD"
+                confidence = 0.4
+                reason = "signal_rule_engine"
+
+                if strategy_type == "mnq_5m_buy_the_dip_mean_reversion":
+                    atr_threshold = atr * 0.15
+                    if rsi <= 35.0 and close <= (float(hma) - atr_threshold):
+                        action = "BUY"
+                        confidence = 0.72
+                        reason = "buy_the_dip_mean_reversion_setup"
+                elif strategy_type == "stock_swing_trend_breakout_research":
+                    if close > float(hma) and rsi >= 55.0 and (adx is None or adx >= 18.0):
+                        action = "BUY"
+                        confidence = 0.69
+                        reason = "stock_swing_breakout_setup"
+                else:
+                    if close >= float(hma) and rsi >= 50.0:
+                        action = "BUY"
+                        confidence = 0.72
+                    elif close < float(hma) and rsi < 50.0:
+                        action = "SELL"
+                        confidence = 0.68
+
+                if direction == "long_only" and action == "SELL":
+                    action = "HOLD"
+                elif direction == "short_only" and action == "BUY":
+                    action = "HOLD"
+                if action == "HOLD":
+                    continue
+                timestamp = bar["timestamp"]
+                signals[index] = {
+                    "symbol": request.symbols[0],
+                    "action": action,
+                    "side": action,
+                    "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
+                    "price": close,
+                    "entryPrice": close,
+                    "reason": reason,
+                    "confidence": confidence,
+                }
+        signals = self._apply_trend_guardrails_to_signals(signals, workflow=workflow, market_data=market_data)
+        return self._apply_volatility_range_gate_to_signals(signals, bars=bars, workflow=workflow)
+
+    def _compute_trendtracker_2_pro_signals(
+        self,
+        bars: list[dict[str, Any]],
+        request: StudioBacktestRunCreateRequest,
+        strategy_config: Mapping[str, Any],
+        direction: str,
+    ) -> list[Mapping[str, Any] | None]:
+        signals: list[Mapping[str, Any] | None] = [None] * len(bars)
+        if len(bars) < 80:
+            return signals
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
+        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        hma_len = self._coerce_positive_int(strategy_config.get("hmaLen"), 55) or 55
+        rsi_len = self._coerce_positive_int(strategy_config.get("rsiLen"), 14) or 14
+        adx_len = self._coerce_positive_int(strategy_config.get("adxLen"), 14) or 14
+        adx_smooth = self._coerce_positive_int(strategy_config.get("adxSmooth"), 14) or 14
+        slope_filter_cfg = dict(strategy_config.get("slopeFilter") or {})
+        auto_window = max(self._coerce_positive_int(slope_filter_cfg.get("autoWindowBars"), 600), 50)
+        slope_percentile = self._coerce_numeric_value(slope_filter_cfg.get("percentile"), 75.0)
+        cap_floor = self._coerce_numeric_value(slope_filter_cfg.get("capFloor"), 6.0)
+        cap_multiplier = self._coerce_numeric_value(slope_filter_cfg.get("capMultiplier"), 1.8)
+        min_stars = max(
+            self._coerce_positive_int(dict(strategy_config.get("signalPolicy") or {}).get("minStars"), 4),
+            1,
+        )
+        slope_lookback = 4
+        hma_values = _engine_hma_series(closes, hma_len)
+        rsi_values = _engine_rsi_series(closes, rsi_len)
+        atr_values = _engine_atr_series(highs, lows, closes, 14)
+        _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
+
         for index, bar in enumerate(bars):
-            close = closes[index]
-            hma = hma_values[index]
-            rsi = rsi_values[index]
-            if hma is None or rsi is None:
+            hma_value = hma_values[index]
+            rsi_value = rsi_values[index]
+            adx_value = adx_values[index]
+            atr_value = atr_values[index]
+            if hma_value is None or rsi_value is None or adx_value is None or index < slope_lookback:
                 continue
-            atr = atr_values[index] or 0.0
-            adx = adx_values[index]
-            action = "HOLD"
-            confidence = 0.4
-            reason = "signal_rule_engine"
+            previous_hma = hma_values[index - slope_lookback]
+            if previous_hma is None:
+                continue
+            raw_slope = float(hma_value) - float(previous_hma)
+            hma_slope_pct = 0.0 if atr_value in (None, 0) else (raw_slope / float(atr_value)) * 100.0
+            history: list[float] = []
+            history_start = max(0, index - auto_window + 1)
+            for offset in range(history_start, index + 1):
+                if offset < slope_lookback:
+                    continue
+                offset_hma = hma_values[offset]
+                offset_prev_hma = hma_values[offset - slope_lookback]
+                atr_hist = atr_values[offset]
+                if offset_hma is None or offset_prev_hma is None or atr_hist in (None, 0):
+                    continue
+                hist_slope = float(offset_hma) - float(offset_prev_hma)
+                history.append(abs((hist_slope / float(atr_hist)) * 100.0))
+            auto_threshold = _engine_percentile_linear(history, slope_percentile) if history else cap_floor
+            median_abs_slope = _engine_percentile_linear(history, 50.0) if history else 0.0
+            slope_threshold = min(
+                auto_threshold if auto_threshold is not None else cap_floor,
+                max(cap_floor, (median_abs_slope or 0.0) * cap_multiplier),
+            )
 
-            if strategy_type == "mnq_5m_buy_the_dip_mean_reversion":
-                atr_threshold = atr * 0.15
-                if rsi <= 35.0 and close <= (float(hma) - atr_threshold):
-                    action = "BUY"
-                    confidence = 0.72
-                    reason = "buy_the_dip_mean_reversion_setup"
-            elif strategy_type == "stock_swing_trend_breakout_research":
-                if close > float(hma) and rsi >= 55.0 and (adx is None or adx >= 18.0):
-                    action = "BUY"
-                    confidence = 0.69
-                    reason = "stock_swing_breakout_setup"
-            else:
-                if close >= float(hma) and rsi >= 50.0:
-                    action = "BUY"
-                    confidence = 0.72
-                elif close < float(hma) and rsi < 50.0:
-                    action = "SELL"
-                    confidence = 0.68
+            close = closes[index]
+            long_stars = 0
+            short_stars = 0
+            if hma_slope_pct > 0:
+                long_stars += 1
+            if hma_slope_pct < 0:
+                short_stars += 1
+            if close >= float(hma_value):
+                long_stars += 1
+            if close <= float(hma_value):
+                short_stars += 1
+            if hma_slope_pct > slope_threshold:
+                long_stars += 1
+            if hma_slope_pct < -slope_threshold:
+                short_stars += 1
+            if float(rsi_value) >= 50.0:
+                long_stars += 1
+            if float(rsi_value) <= 50.0:
+                short_stars += 1
+            if float(adx_value) >= 15.0:
+                long_stars += 1
+                short_stars += 1
 
+            action = None
+            if long_stars >= min_stars and long_stars >= short_stars + 1:
+                action = "BUY"
+            elif short_stars >= min_stars and short_stars >= long_stars + 1:
+                action = "SELL"
+            if action is None:
+                continue
             if direction == "long_only" and action == "SELL":
-                action = "HOLD"
-            elif direction == "short_only" and action == "BUY":
-                action = "HOLD"
-            if action == "HOLD":
+                continue
+            if direction == "short_only" and action == "BUY":
                 continue
             timestamp = bar["timestamp"]
             signals[index] = {
@@ -2071,10 +2204,10 @@ class StudioBacktestRunner:
                 "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
                 "price": close,
                 "entryPrice": close,
-                "reason": reason,
-                "confidence": confidence,
+                "reason": f"trendtracker_{action.lower()}_qualified",
+                "confidence": 0.79,
             }
-        return self._apply_trend_guardrails_to_signals(signals, workflow=workflow, market_data=market_data)
+        return signals
 
     def _apply_trend_guardrails_to_signals(
         self,
@@ -2171,6 +2304,131 @@ class StudioBacktestRunner:
                 }
                 filtered.append(blocked)
         return filtered
+
+    def _apply_volatility_range_gate_to_signals(
+        self,
+        signals: list[Mapping[str, Any] | None],
+        *,
+        bars: list[dict[str, Any]],
+        workflow: Any | None,
+    ) -> list[Mapping[str, Any] | None]:
+        gate_node = self._find_node(workflow, "risk.volatility_range_gate")
+        if gate_node is None:
+            return signals
+        config = dict(getattr(gate_node, "config", {}) or {})
+        if not bool(config.get("enabled", True)):
+            return signals
+        atr_len = max(self._coerce_positive_int(config.get("atrLen"), 14), 1)
+        range_lookback = max(self._coerce_positive_int(config.get("rangeLookback"), 12), 2)
+        min_atr_points = self._coerce_optional_numeric_value(config.get("minAtrPoints"))
+        min_range_points = self._coerce_optional_numeric_value(config.get("minRangePoints"))
+        min_range_atr = self._coerce_optional_numeric_value(config.get("minRangeAtr"))
+        min_body_atr_ratio = self._coerce_optional_numeric_value(config.get("minBodyAtrRatio"))
+        min_directional_efficiency = self._coerce_optional_numeric_value(config.get("minDirectionalEfficiency"))
+        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
+        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        opens = [float(bar.get("open") or bar.get("close") or 0.0) for bar in bars]
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        atr_values = _engine_atr_series(highs, lows, closes, atr_len)
+        filtered: list[Mapping[str, Any] | None] = []
+        for index, signal in enumerate(signals):
+            if signal is None:
+                filtered.append(None)
+                continue
+            action = str(signal.get("action") or signal.get("side") or "HOLD").upper()
+            if action not in {"BUY", "SELL", "LONG", "SHORT"}:
+                filtered.append(signal)
+                continue
+            reasons: list[str] = []
+            diagnostics: dict[str, Any] = {
+                "atrLen": atr_len,
+                "rangeLookback": range_lookback,
+                "thresholds": {
+                    "minAtrPoints": min_atr_points,
+                    "minRangePoints": min_range_points,
+                    "minRangeAtr": min_range_atr,
+                    "minBodyAtrRatio": min_body_atr_ratio,
+                    "minDirectionalEfficiency": min_directional_efficiency,
+                },
+            }
+            if index + 1 < max(atr_len, range_lookback):
+                reasons.append("insufficient_bars")
+            else:
+                atr = atr_values[index] if index < len(atr_values) else None
+                start = max(0, index - range_lookback + 1)
+                window_highs = highs[start : index + 1]
+                window_lows = lows[start : index + 1]
+                window_opens = opens[start : index + 1]
+                window_closes = closes[start : index + 1]
+                range_points = (max(window_highs) - min(window_lows)) if window_highs and window_lows else None
+                valid_bodies = [abs(close - open_) for open_, close in zip(window_opens, window_closes, strict=False)]
+                avg_body = (sum(valid_bodies) / len(valid_bodies)) if valid_bodies else None
+                first_close = window_closes[0] if window_closes else None
+                last_close = window_closes[-1] if window_closes else None
+                body_atr_ratio = (avg_body / float(atr)) if avg_body is not None and atr not in (None, 0) else None
+                range_atr = (range_points / float(atr)) if range_points is not None and atr not in (None, 0) else None
+                directional_efficiency = (
+                    abs(float(last_close) - float(first_close)) / float(range_points)
+                    if first_close is not None and last_close is not None and range_points not in (None, 0)
+                    else None
+                )
+                diagnostics.update(
+                    {
+                        "barIndex": index,
+                        "atr": atr,
+                        "rangePoints": range_points,
+                        "rangeAtr": range_atr,
+                        "avgBody": avg_body,
+                        "bodyAtrRatio": body_atr_ratio,
+                        "directionalEfficiency": directional_efficiency,
+                    }
+                )
+                if atr is None:
+                    reasons.append("atr_unavailable")
+                if min_atr_points is not None and (atr is None or atr < min_atr_points):
+                    reasons.append("atr_below_min")
+                if min_range_points is not None and (range_points is None or range_points < min_range_points):
+                    reasons.append("range_below_min")
+                if min_range_atr is not None and (range_atr is None or range_atr < min_range_atr):
+                    reasons.append("range_atr_below_min")
+                if min_body_atr_ratio is not None and (body_atr_ratio is None or body_atr_ratio < min_body_atr_ratio):
+                    reasons.append("body_atr_ratio_below_min")
+                if (
+                    min_directional_efficiency is not None
+                    and (directional_efficiency is None or directional_efficiency < min_directional_efficiency)
+                ):
+                    reasons.append("directional_efficiency_below_min")
+            if not reasons:
+                filtered.append(signal)
+                continue
+            blocked = dict(signal)
+            blocked["action"] = "HOLD"
+            blocked["side"] = "HOLD"
+            blocked["reason"] = "volatility_range_gate blocked entry"
+            blocked["volatilityRangeGate"] = {"decision": "block", "reasons": reasons, "diagnostics": diagnostics}
+            blocked["preEntryRisk"] = {
+                "decision": "block",
+                "source": "risk.volatility_range_gate",
+                "reason": "low_volatility_compression",
+                "reasons": reasons,
+                "diagnostics": diagnostics,
+            }
+            filtered.append(blocked)
+        return filtered
+
+    @staticmethod
+    def _coerce_numeric_value(value: Any, default: float) -> float:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _coerce_optional_numeric_value(value: Any) -> float | None:
+        try:
+            return None if value is None else float(value)
+        except (TypeError, ValueError):
+            return None
 
     def _bars_for_timeframe(self, market_data: _BacktestMarketData, timeframe: str) -> list[dict[str, Any]]:
         if timeframe == market_data.primary_timeframe:

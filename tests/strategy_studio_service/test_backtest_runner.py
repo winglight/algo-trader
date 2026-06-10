@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -301,6 +302,71 @@ def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
     assert signals is not None
     assert signals[10] is not None
     assert signals[10]["action"] == "BUY"
+
+
+def test_trendtracker_with_volatility_gate_uses_optimized_signal_path() -> None:
+    class _Engine:
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            raise AssertionError("trendtracker with volatility gate should not require full workflow execution")
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(_workflow_engine=_Engine())
+    bars = _uptrend_bars(240)
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="features_5m", type="feature.indicator_pack", config={"hmaLen": 55, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14}),
+            SimpleNamespace(
+                node_id="signal",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "trendtracker_2_pro", "direction": "long_short", "signalPolicy": {"minStars": 4}},
+            ),
+            SimpleNamespace(
+                node_id="volatility_gate",
+                type="risk.volatility_range_gate",
+                config={"enabled": True, "atrLen": 14, "rangeLookback": 12, "minRangeAtr": 0.1, "minDirectionalEfficiency": 0.1},
+            ),
+            SimpleNamespace(node_id="signal_batch", type="execution.trade_signal_batch", config={"publishable": True}),
+        ]
+    )
+
+    signals = runner._try_compute_fast_signals(workflow, bars, request)
+
+    assert signals is not None
+    assert len(signals) == len(bars)
+    first_signal = next(item for item in signals if item is not None and item.get("action") == "BUY")
+    assert first_signal["reason"] == "trendtracker_buy_qualified"
+
+
+@pytest.mark.asyncio
+async def test_create_run_fills_missing_workflow_version_from_current_detail() -> None:
+    async def _get_workflow_detail(_workflow_id: str) -> SimpleNamespace:
+        return SimpleNamespace(version_number=14)
+
+    runner = object.__new__(StudioBacktestRunner)
+    runner._studio_service = SimpleNamespace(
+        _resolve_workflow_definition=lambda **_kwargs: SimpleNamespace(
+            workflow_id="wf-123",
+            name="TrendTracker 2.1 Pro",
+            model_dump=lambda **_kwargs: {"workflowId": "wf-123", "name": "TrendTracker 2.1 Pro"},
+        ),
+        get_workflow_detail=_get_workflow_detail,
+    )
+    runner._derive_bar_subscriptions = lambda *_args, **_kwargs: []  # type: ignore[method-assign]
+    runner._fingerprint = lambda *_args, **_kwargs: "spec-hash"  # type: ignore[method-assign]
+    runner._persist_state = lambda *_args, **_kwargs: None  # type: ignore[method-assign]
+    runner._run = lambda *_args, **_kwargs: asyncio.sleep(0)  # type: ignore[method-assign]
+    runner._runs = {}
+    request = _request(datetime(2026, 1, 1, tzinfo=UTC))
+    request.workflow_id = "wf-123"
+    request.workflow_version = None
+
+    summary = await StudioBacktestRunner.create_run(runner, request)
+    await asyncio.sleep(0)
+
+    assert summary.workflow_version == 14
+    assert request.workflow_version == 14
 
 
 def test_multi_timeframe_workflow_receives_node_scoped_vectors() -> None:
@@ -819,7 +885,7 @@ def _compare_summary(run_id: str, strategy_name: str) -> StudioBacktestReportSum
 
 def test_compare_uses_report_summary_without_loading_full_report() -> None:
     runner = object.__new__(StudioBacktestRunner)
-    runner.get_run = lambda run_id: SimpleNamespace(status="completed")
+    runner.get_run = lambda run_id: SimpleNamespace(status="completed", workflow_version=14)
     runner.get_report = lambda run_id: pytest.fail("compare should not read full report.json")
     runner.get_report_summary = lambda run_id: _compare_summary(run_id, f"Strategy {run_id}")
 
@@ -834,6 +900,7 @@ def test_compare_uses_report_summary_without_loading_full_report() -> None:
     assert response.items[0].sharpe_ratio == pytest.approx(1.1)
     assert response.items[0].sortino_ratio == pytest.approx(1.5)
     assert response.items[0].commission_to_pnl_ratio == pytest.approx(0.0625)
+    assert response.items[0].workflow_version == 14
 
 
 def test_compare_rejects_non_completed_runs() -> None:

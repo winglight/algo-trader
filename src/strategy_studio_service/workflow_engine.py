@@ -29,6 +29,7 @@ from .builtin_nodes import (
     FeatureIndicatorPackNode,
     RiskSignalGuardrailsNode,
     RiskTrendGuardrailsNode,
+    RiskVolatilityRangeGateNode,
     SelectorSymbolRankerNode,
     SourceAccountPositionsNode,
     SourceMarketBarsNode,
@@ -689,6 +690,24 @@ class StrategyStudioWorkflowEngine:
                 ]},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
+            "risk.volatility_range_gate": StrategyStudioNodeDefinition(
+                nodeType="risk.volatility_range_gate",
+                title="Volatility Range Gate",
+                category="risk",
+                description="在开仓前过滤 ATR、近期振幅、K 线实体和方向效率不足的低波动压缩时段。",
+                inputKeys=["decision", "bars"],
+                configSchema={"required": []},
+                uiSchema={"fields": [
+                    {"name": "atrLen", "component": "number"},
+                    {"name": "minAtrPoints", "component": "number"},
+                    {"name": "rangeLookback", "component": "number"},
+                    {"name": "minRangePoints", "component": "number"},
+                    {"name": "minRangeAtr", "component": "number"},
+                    {"name": "minBodyAtrRatio", "component": "number"},
+                    {"name": "minDirectionalEfficiency", "component": "number"},
+                ]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
             "execution.trade_signal_batch": StrategyStudioNodeDefinition(
                 nodeType="execution.trade_signal_batch",
                 title="Trade Signal Batch",
@@ -764,6 +783,7 @@ class StrategyStudioWorkflowEngine:
             "decision.ee_signal_engine": self._execute_ee_signal_engine,
             "risk.signal_guardrails": self._execute_signal_guardrails,
             "risk.trend_guardrails": self._execute_trend_guardrails,
+            "risk.volatility_range_gate": self._execute_volatility_range_gate,
             "execution.trade_signal_batch": self._execute_trade_signal_batch,
             "source.account_positions": self._execute_account_positions,
             "strategy.trend_tracker": self._execute_trend_tracker,
@@ -835,6 +855,9 @@ class StrategyStudioWorkflowEngine:
         )
         self._framework_nodes["risk.trend_guardrails"] = RiskTrendGuardrailsNode(
             lambda node_ctx, inputs: self._run_framework_node("risk.trend_guardrails", node_ctx, inputs)
+        )
+        self._framework_nodes["risk.volatility_range_gate"] = RiskVolatilityRangeGateNode(
+            lambda node_ctx, inputs: self._run_framework_node("risk.volatility_range_gate", node_ctx, inputs)
         )
         self._framework_nodes["execution.trade_signal_batch"] = ExecutionTradeSignalBatchNode(
             lambda node_ctx, inputs: self._run_framework_node("execution.trade_signal_batch", node_ctx, inputs)
@@ -2755,6 +2778,158 @@ class StrategyStudioWorkflowEngine:
             },
         }
 
+    async def _execute_volatility_range_gate(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        decision = inputs.get("decision")
+        decision_data = _unwrap_node_output_data(decision)
+        if not isinstance(decision_data, Mapping):
+            raise RuntimeError("Volatility range gate requires decision_result input.")
+        data = dict(decision_data)
+        action = str(data.get("action") or data.get("side") or "HOLD").upper()
+        config = dict(node.config or {})
+        if action not in {"BUY", "SELL", "LONG", "SHORT"} or not _coerce_bool(config.get("enabled"), default=True):
+            return {
+                "type": "decision_result",
+                "data": data,
+                "meta": {"volatilityRangeGateApplied": False},
+                "trace": {},
+                "artifacts": {},
+                "stats": {"allow": 1, "block": 0},
+            }
+
+        raw_bars = inputs.get("bars")
+        if isinstance(raw_bars, Mapping):
+            raw_data = raw_bars.get("data")
+            if isinstance(raw_data, Mapping):
+                raw_bars = raw_data.get("bars") or raw_data.get("rows") or raw_data
+            else:
+                raw_bars = raw_bars.get("bars") or raw_bars.get("rows")
+        if not isinstance(raw_bars, Sequence) or isinstance(raw_bars, (str, bytes)):
+            raise RuntimeError("Volatility range gate requires bars input.")
+        bars = [dict(item) for item in raw_bars if isinstance(item, Mapping)]
+
+        atr_len = max(_coerce_int(config.get("atrLen"), default=14), 1)
+        range_lookback = max(_coerce_int(config.get("rangeLookback"), default=12), 2)
+        min_atr_points = _coerce_float(config.get("minAtrPoints"))
+        min_range_points = _coerce_float(config.get("minRangePoints"))
+        min_range_atr = _coerce_float(config.get("minRangeAtr"))
+        min_body_atr_ratio = _coerce_float(config.get("minBodyAtrRatio"))
+        min_directional_efficiency = _coerce_float(config.get("minDirectionalEfficiency"))
+
+        diagnostics: dict[str, Any] = {
+            "atrLen": atr_len,
+            "rangeLookback": range_lookback,
+            "thresholds": {
+                "minAtrPoints": min_atr_points,
+                "minRangePoints": min_range_points,
+                "minRangeAtr": min_range_atr,
+                "minBodyAtrRatio": min_body_atr_ratio,
+                "minDirectionalEfficiency": min_directional_efficiency,
+            },
+        }
+        reasons: list[str] = []
+
+        signal_time = _parse_timestamp(data.get("timestamp"))
+        index = len(bars) - 1
+        if signal_time is not None:
+            matched_index = None
+            for cursor, bar in enumerate(bars):
+                bar_time = _parse_timestamp(bar.get("time") or bar.get("timestamp") or bar.get("end"))
+                if bar_time is not None and bar_time <= signal_time:
+                    matched_index = cursor
+            if matched_index is not None:
+                index = matched_index
+        if index < 0 or index + 1 < max(atr_len, range_lookback):
+            reasons.append("insufficient_bars")
+        else:
+            highs = [_coerce_float(bar.get("high")) for bar in bars]
+            lows = [_coerce_float(bar.get("low")) for bar in bars]
+            opens = [_coerce_float(bar.get("open")) for bar in bars]
+            closes = [_coerce_float(bar.get("close")) for bar in bars]
+            atr_values = _atr_series(highs, lows, closes, atr_len)
+            atr = atr_values[index] if index < len(atr_values) else None
+            start = max(0, index - range_lookback + 1)
+            window = bars[start : index + 1]
+            window_highs = [_coerce_float(bar.get("high")) for bar in window]
+            window_lows = [_coerce_float(bar.get("low")) for bar in window]
+            window_opens = [_coerce_float(bar.get("open")) for bar in window]
+            window_closes = [_coerce_float(bar.get("close")) for bar in window]
+            valid_highs = [value for value in window_highs if value is not None]
+            valid_lows = [value for value in window_lows if value is not None]
+            valid_bodies = [
+                abs(float(close) - float(open_))
+                for open_, close in zip(window_opens, window_closes, strict=False)
+                if open_ is not None and close is not None
+            ]
+            range_points = (max(valid_highs) - min(valid_lows)) if valid_highs and valid_lows else None
+            avg_body = (sum(valid_bodies) / len(valid_bodies)) if valid_bodies else None
+            first_close = next((value for value in window_closes if value is not None), None)
+            last_close = next((value for value in reversed(window_closes) if value is not None), None)
+            body_atr_ratio = (avg_body / float(atr)) if avg_body is not None and atr not in (None, 0) else None
+            range_atr = (range_points / float(atr)) if range_points is not None and atr not in (None, 0) else None
+            directional_efficiency = (
+                abs(float(last_close) - float(first_close)) / float(range_points)
+                if first_close is not None and last_close is not None and range_points not in (None, 0)
+                else None
+            )
+            diagnostics.update(
+                {
+                    "barIndex": index,
+                    "atr": atr,
+                    "rangePoints": range_points,
+                    "rangeAtr": range_atr,
+                    "avgBody": avg_body,
+                    "bodyAtrRatio": body_atr_ratio,
+                    "directionalEfficiency": directional_efficiency,
+                }
+            )
+            if atr is None:
+                reasons.append("atr_unavailable")
+            if min_atr_points is not None and (atr is None or atr < min_atr_points):
+                reasons.append("atr_below_min")
+            if min_range_points is not None and (range_points is None or range_points < min_range_points):
+                reasons.append("range_below_min")
+            if min_range_atr is not None and (range_atr is None or range_atr < min_range_atr):
+                reasons.append("range_atr_below_min")
+            if min_body_atr_ratio is not None and (body_atr_ratio is None or body_atr_ratio < min_body_atr_ratio):
+                reasons.append("body_atr_ratio_below_min")
+            if (
+                min_directional_efficiency is not None
+                and (directional_efficiency is None or directional_efficiency < min_directional_efficiency)
+            ):
+                reasons.append("directional_efficiency_below_min")
+
+        data["volatilityRangeGate"] = {
+            "decision": "block" if reasons else "allow",
+            "reasons": reasons,
+            "diagnostics": diagnostics,
+        }
+        if reasons:
+            upstream_pre_entry = data.get("preEntryRisk")
+            data["action"] = "HOLD"
+            data["side"] = "HOLD"
+            data["reason"] = "volatility_range_gate blocked entry"
+            data["preEntryRisk"] = {
+                "decision": "block",
+                "source": "risk.volatility_range_gate",
+                "reason": "low_volatility_compression",
+                "reasons": reasons,
+                "diagnostics": diagnostics,
+                **({"upstream": dict(upstream_pre_entry)} if isinstance(upstream_pre_entry, Mapping) else {}),
+            }
+        return {
+            "type": "decision_result",
+            "data": data,
+            "meta": {"volatilityRangeGateApplied": True, "preEntryDecision": "block" if reasons else "allow"},
+            "trace": {"volatilityRangeGateReasons": reasons, "diagnostics": diagnostics},
+            "artifacts": {},
+            "stats": {"allow": 0 if reasons else 1, "block": 1 if reasons else 0},
+        }
+
     async def _execute_trade_signal_batch(
         self,
         node: StrategyStudioWorkflowNode,
@@ -3349,7 +3524,7 @@ class StrategyStudioWorkflowEngine:
         self,
         node: StrategyStudioWorkflowNode,
         inputs: dict[str, Any],
-        _: WorkflowExecutionContext,
+        context: WorkflowExecutionContext,
     ) -> dict[str, Any]:
         strategy_payload = inputs.get("strategy")
         if not isinstance(strategy_payload, Mapping):
@@ -3362,6 +3537,16 @@ class StrategyStudioWorkflowEngine:
         if not isinstance(latest_signal, Mapping):
             signal_rows = _extract_runtime_signal_rows(strategy_payload)
             latest_signal = signal_rows[-1] if signal_rows else None
+        if not isinstance(latest_signal, Mapping) and str(context.variables.get("runtimeMode") or "").strip().lower() == "backtest":
+            latest_historical_signal = strategy_payload.get("latestHistoricalSignal")
+            if isinstance(latest_historical_signal, Mapping):
+                latest_signal = latest_historical_signal
+            else:
+                signal_rows = _extract_signal_rows(strategy_payload)
+                latest_signal = signal_rows[-1] if signal_rows else None
+        # #region debug-point C:trade-plan-signal-selection
+        import json, urllib.request; _p='.dbg/studio-backtest-failure.env'; _u,_s='http://host.docker.internal:7777/event','studio-backtest-failure'; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u).replace('127.0.0.1','host.docker.internal'); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n _req=urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre-fix','hypothesisId':'C','location':'workflow_engine.py:_execute_trade_plan','msg':'[DEBUG] trade_plan selected signal state','data':{'runtimeMode':str(context.variables.get('runtimeMode') or ''),'hasLatestSignal':isinstance(strategy_payload.get('latestSignal'), Mapping),'runtimeSignals':len(_extract_runtime_signal_rows(strategy_payload)),'signals':len(_extract_signal_rows(strategy_payload)),'hasLatestHistoricalSignal':isinstance(strategy_payload.get('latestHistoricalSignal'), Mapping),'selectedAction':latest_signal.get('action') if isinstance(latest_signal, Mapping) else None}}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(_req, timeout=1).read()\nexcept Exception:\n pass")
+        # #endregion
         if not isinstance(latest_signal, Mapping):
             return {
                 "status": "no_signal",

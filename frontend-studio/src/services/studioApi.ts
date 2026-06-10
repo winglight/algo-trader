@@ -510,6 +510,7 @@ export interface StudioBacktestAiEvaluation {
 export interface StudioBacktestCompareEntry {
   runId: string;
   workflowId: string;
+  workflowVersion?: number | null;
   strategyName: string;
   symbols: string[];
   timeframe: string;

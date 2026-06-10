@@ -53,6 +53,7 @@ type SortDirection = 'asc' | 'desc';
 type CompareSortKey =
   | 'runId'
   | 'strategyName'
+  | 'workflowVersion'
   | 'symbols'
   | 'eeVariantId'
   | 'annualizedReturn'
@@ -95,6 +96,7 @@ const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
 const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'runId', label: 'Run' },
   { key: 'strategyName', label: 'Workflow' },
+  { key: 'workflowVersion', label: 'Version', numeric: true },
   { key: 'symbols', label: 'Symbol' },
   { key: 'eeVariantId', label: 'EE' },
   { key: 'annualizedReturn', label: 'Annual Return', numeric: true },
@@ -157,6 +159,7 @@ const asNumber = (value: unknown, fallback = 0): number => {
 const compareSortValue = (item: StudioBacktestCompareEntry, key: CompareSortKey): string | number => {
   if (key === 'symbols') return item.symbols.join(', ');
   if (key === 'eeVariantId') return item.eeVariantId ?? '';
+  if (key === 'workflowVersion') return item.workflowVersion ?? -1;
   return item[key];
 };
 
@@ -243,6 +246,23 @@ const formatReportWindowRange = (
   const end = report.window.endTime ?? run?.endTime;
   return `${formatLocalDateTime(String(start ?? ''))} - ${formatLocalDateTime(String(end ?? ''))}`;
 };
+
+const workflowVersionLabel = (workflow: Record<string, unknown>, fallback?: number | null): string | null => {
+  const versionLabel = typeof workflow.versionLabel === 'string' ? workflow.versionLabel.trim() : '';
+  if (versionLabel) {
+    return /^v/i.test(versionLabel) ? versionLabel : `V${versionLabel}`;
+  }
+  const rawVersion = workflow.versionLabel ?? workflow.versionNumber ?? workflow.workflowVersion ?? workflow.version ?? fallback;
+  if (typeof rawVersion === 'number' && Number.isFinite(rawVersion)) {
+    return `V${rawVersion}`;
+  }
+  if (typeof rawVersion === 'string' && rawVersion.trim()) {
+    return /^v/i.test(rawVersion.trim()) ? rawVersion.trim() : `V${rawVersion.trim()}`;
+  }
+  return null;
+};
+
+const workflowVersionCell = (value?: number | null): string => (typeof value === 'number' && Number.isFinite(value) ? `V${value}` : '-');
 
 interface BacktestReportDerivedMetrics {
   annualizedReturn: number;
@@ -394,6 +414,7 @@ const normalizeCompareEntry = (
   return {
     runId: String(item.runId ?? report?.runId ?? ''),
     workflowId: String(item.workflowId ?? workflow.workflowId ?? ''),
+    workflowVersion: finiteOrNull(item.workflowVersion) ?? finiteOrNull(workflow.workflowVersion) ?? finiteOrNull(workflow.versionNumber),
     strategyName: String(item.strategyName ?? workflow.name ?? ''),
     symbols: Array.isArray(item.symbols)
       ? item.symbols.map(String)
@@ -478,7 +499,9 @@ const asRecord = (value: unknown): Record<string, unknown> => (
 
 const dateInputInZone = (value: unknown, timeZone = BACKTEST_MARKET_TIMEZONE): string => {
   if (!value) return '';
-  const date = parseUtcTimestamp(typeof value === 'number' ? value : String(value));
+  const date = value instanceof Date
+    ? value
+    : parseUtcTimestamp(typeof value === 'number' ? value : String(value));
   if (!date) return String(value).slice(0, 10);
   const parts = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', {
@@ -1235,6 +1258,7 @@ export default function StudioBacktestsPage({
   const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
   const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
+  const [compareExpanded, setCompareExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [curvesLoading, setCurvesLoading] = useState(false);
   const [chartLoading, setChartLoading] = useState(false);
@@ -1303,15 +1327,26 @@ export default function StudioBacktestsPage({
     }
   }, [initialWorkflowId]);
 
+  const openCreateModal = useCallback(() => {
+    const dates = defaultDateRange();
+    setBatchPreview([]);
+    setForm((current) => ({
+      ...current,
+      startTime: dates.start,
+      endTime: dates.end
+    }));
+    setModalOpen(true);
+  }, []);
+
   useEffect(() => {
     if (autoOpenCreateKey > lastAutoOpenCreateKey.current) {
       lastAutoOpenCreateKey.current = autoOpenCreateKey;
-      setModalOpen(true);
+      openCreateModal();
       onAutoOpenCreateHandled?.(autoOpenCreateKey);
     } else {
       lastAutoOpenCreateKey.current = autoOpenCreateKey;
     }
-  }, [autoOpenCreateKey, onAutoOpenCreateHandled]);
+  }, [autoOpenCreateKey, onAutoOpenCreateHandled, openCreateModal]);
 
   const applyWorkflowDefaults = useCallback(async (workflowId: string) => {
     if (!workflowId) return;
@@ -1535,6 +1570,49 @@ export default function StudioBacktestsPage({
 
   const selectedRun = runs.find((item) => item.runId === selectedRunId) ?? null;
   const selectedRunRange = selectedRun ? formatRange(selectedRun.startTime, selectedRun.endTime) : null;
+  const reportWorkflow = report ? asRecord(report.workflow) : null;
+  const reportWorkflowVersion = reportWorkflow ? workflowVersionLabel(reportWorkflow, selectedRun?.workflowVersion) : null;
+  const reportTitle = `${String(reportWorkflow?.name ?? selectedRun?.strategyName ?? 'Backtest')}${reportWorkflowVersion ? ` - ${reportWorkflowVersion}` : ''}`;
+  useEffect(() => {
+    if (!report) return;
+    // #region debug-point B:report-title-version
+    fetch("http://127.0.0.1:7777/event", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId: "studio-backtest-failure",
+        runId: "pre-fix",
+        hypothesisId: "B",
+        location: "StudioBacktestsPage.tsx:reportTitle",
+        msg: "[DEBUG] report title/version payload",
+        data: {
+          runId: selectedRun?.runId ?? null,
+          workflowName: String(reportWorkflow?.name ?? selectedRun?.strategyName ?? ""),
+          versionLabel: typeof reportWorkflow?.versionLabel === "string" ? reportWorkflow.versionLabel : null,
+          versionNumber: reportWorkflow?.versionNumber ?? null,
+          version: reportWorkflow?.version ?? null,
+          workflowVersion: selectedRun?.workflowVersion ?? null,
+          computedVersion: reportWorkflowVersion,
+          reportTitle,
+        },
+      }),
+    }).catch(() => {});
+    // #endregion
+  }, [report, reportTitle, reportWorkflow, reportWorkflowVersion, selectedRun?.runId, selectedRun?.strategyName, selectedRun?.workflowVersion]);
+  useEffect(() => {
+    if (compare) return;
+    setCompareExpanded(false);
+  }, [compare]);
+  useEffect(() => {
+    if (!compareExpanded) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setCompareExpanded(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [compareExpanded]);
   const derivedReportMetrics = useMemo(
     () => (report ? deriveReportMetrics(report, curves) : null),
     [curves, report]
@@ -1840,7 +1918,7 @@ export default function StudioBacktestsPage({
               <h1 className={styles.title}>Backtests</h1>
               <p className={styles.subtitle}>Workflow StrategySpec V2 reports</p>
             </div>
-            <button className={styles.primaryButton} type="button" onClick={() => setModalOpen(true)}>
+            <button className={styles.primaryButton} type="button" onClick={openCreateModal}>
               New
             </button>
           </div>
@@ -1916,7 +1994,10 @@ export default function StudioBacktestsPage({
                     onChange={() => toggleSelected(run.runId)}
                   />
                   <div className={styles.runMain}>
-                    <div className={styles.runTitle}>{run.strategyName}</div>
+                    <div className={styles.runTitle}>
+                      {run.strategyName}
+                      {run.workflowVersion ? ` - V${run.workflowVersion}` : ''}
+                    </div>
                     <div className={styles.runMeta}>
                       <span className={clsx(styles.statusTag, runStatusClass(run.status))}>{run.status}</span>
                       <span className={styles.tag}>{run.symbols.join(',')}</span>
@@ -1939,22 +2020,20 @@ export default function StudioBacktestsPage({
       <main className={styles.main}>
         {error ? <div className={styles.card}>{error}</div> : null}
         {compare ? (
-          <div className={styles.content}>
-            <div className={styles.card}>
+          <div className={clsx(styles.content, compareExpanded && styles.compareExpandedContent)}>
+            <div className={clsx(styles.card, compareExpanded && styles.compareExpandedCard)}>
               <div className={styles.cardHeader}>
                 <div className={styles.cardTitle}>Comparison</div>
                 <button
                   className={styles.secondaryButton}
                   type="button"
-                  onClick={() => {
-                    setCompare(null);
-                    setCompareSort(null);
-                  }}
+                  aria-label={compareExpanded ? 'Restore comparison panel' : 'Maximize comparison panel'}
+                  onClick={() => setCompareExpanded((current) => !current)}
                 >
-                  Close
+                  {compareExpanded ? '][' : '[ ]'}
                 </button>
               </div>
-              <div className={styles.tableWrap}>
+              <div className={clsx(styles.tableWrap, compareExpanded && styles.compareExpandedTableWrap)}>
                 <table className={styles.table}>
                   <thead>
                     <tr>
@@ -1975,6 +2054,7 @@ export default function StudioBacktestsPage({
                       <tr key={item.runId}>
                         <td>{compact(item.runId)}</td>
                         <td>{item.strategyName}</td>
+                        <td>{workflowVersionCell(item.workflowVersion)}</td>
                         <td>{item.symbols.join(',')} {runTimeframeLabel(item)}</td>
                         <td>{item.eeVariantId ?? '-'}</td>
                         <td className={compareValueClass(item, 'annualizedReturn')}>{formatSignedPct(item.annualizedReturn)}</td>
@@ -1996,17 +2076,19 @@ export default function StudioBacktestsPage({
                 </table>
               </div>
             </div>
-            <div className={styles.card}>
+            {!compareExpanded ? (
+              <div className={styles.card}>
               <div className={styles.cardTitle}>Normalized Equity</div>
               <div className={styles.empty}>Select a single report to inspect K-line markers and trades.</div>
-            </div>
+              </div>
+            ) : null}
           </div>
         ) : report ? (
           <div className={styles.content}>
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
-                  <div className={styles.cardTitle}>{String(report.workflow.name ?? selectedRun?.strategyName ?? 'Backtest')}</div>
+                  <div className={styles.cardTitle}>{reportTitle}</div>
                   <div className={styles.runMeta}>
                     <span className={styles.tag}>{String(report.universe.symbols ?? '')}</span>
                     <span className={styles.tag}>{Array.isArray(report.universe.timeframes) ? report.universe.timeframes.join(', ') : String(report.universe.timeframe ?? '')}</span>

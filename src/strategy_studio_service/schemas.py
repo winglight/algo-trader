@@ -131,6 +131,7 @@ _NODE_OUTPUT_CONTRACT_BY_TYPE: dict[str, str] = {
     "decision.ee_signal_engine": "decision_result",
     "risk.signal_guardrails": "decision_result",
     "risk.trend_guardrails": "decision_result",
+    "risk.volatility_range_gate": "decision_result",
     "execution.trade_signal_batch": "trade_signal_batch",
     "strategy.trend_tracker": "trade_signal",
     "signal.trade_plan": "trade_signal",
@@ -236,6 +237,20 @@ _NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
             "preferredFromPaths": ["$"],
             "acceptedFromPaths": ["$", "$.data"],
             "summary": "Feature inputs should normally use the full feature envelope.",
+        },
+    },
+    "risk.volatility_range_gate": {
+        "decision": {
+            "expectedObjectTypes": ["decision_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Volatility range gates should normally receive the full decision envelope.",
+        },
+        "bars": {
+            "expectedObjectTypes": ["market_bars"],
+            "preferredFromPaths": ["$.data.bars"],
+            "acceptedFromPaths": ["$.data.bars", "$.data.rows", "$.data", "$"],
+            "summary": "Volatility range gates read recent bars; prefer `$.data.bars` from bars sources.",
         },
     },
     "execution.trade_signal_batch": {
