@@ -46,6 +46,10 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeDriftResponse,
     StrategySpecRuntimeEvaluationSettings,
     StrategySpecRuntimeEvaluationSettingsResponse,
+    StrategySpecRuntimePeriodReportGenerateRequest,
+    StrategySpecRuntimePeriodReportListResponse,
+    StrategySpecRuntimePeriodReportPreviewResponse,
+    StrategySpecRuntimePeriodReportSummary,
     StrategySpecRuntimeRecommendationResponse,
     StrategySpecRuntimeReportGenerateRequest,
     StrategySpecRuntimeReportListResponse,
@@ -771,6 +775,74 @@ async def save_runtime_evaluation_baseline(
     request: Request,
 ) -> StrategySpecRuntimeBaselineResponse:
     return await _get_evaluation_service(request).save_baseline(deployment_id, payload)
+
+
+@router.post(
+    "/spec/runtime/reports/generate",
+    response_model=StrategySpecRuntimePeriodReportSummary,
+)
+async def generate_runtime_period_report(
+    payload: StrategySpecRuntimePeriodReportGenerateRequest,
+    request: Request,
+) -> StrategySpecRuntimePeriodReportSummary:
+    try:
+        return await _get_evaluation_service(request).generate_period_report(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.get(
+    "/spec/runtime/reports/preview",
+    response_model=StrategySpecRuntimePeriodReportPreviewResponse,
+)
+async def preview_runtime_period_report(
+    request: Request,
+    period_type: str = "daily",
+    period_start: str | None = None,
+    period_end: str | None = None,
+) -> StrategySpecRuntimePeriodReportPreviewResponse:
+    try:
+        payload = StrategySpecRuntimePeriodReportGenerateRequest(
+            periodType=period_type,
+            periodStart=period_start,
+            periodEnd=period_end,
+            includeLlm=False,
+        )
+        return await _get_evaluation_service(request).preview_period_report(payload)
+    except (ValidationError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/spec/runtime/reports",
+    response_model=StrategySpecRuntimePeriodReportListResponse,
+)
+async def list_runtime_period_reports(
+    request: Request,
+    period_type: str | None = None,
+    limit: int = 50,
+) -> StrategySpecRuntimePeriodReportListResponse:
+    items, total = await _get_evaluation_service(request).list_period_reports(
+        period_type=period_type,
+        limit=limit,
+    )
+    return StrategySpecRuntimePeriodReportListResponse(items=items, total=total)
+
+
+@router.get(
+    "/spec/runtime/reports/{report_id}",
+    response_model=StrategySpecRuntimePeriodReportSummary,
+)
+async def get_runtime_period_report(
+    report_id: str,
+    request: Request,
+) -> StrategySpecRuntimePeriodReportSummary:
+    try:
+        return await _get_evaluation_service(request).get_period_report(report_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
 
 @router.post(

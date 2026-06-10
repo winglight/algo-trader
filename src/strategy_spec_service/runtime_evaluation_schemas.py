@@ -128,6 +128,86 @@ class StrategySpecRuntimeReportListResponse(BaseModel):
     total: int
 
 
+class StrategySpecRuntimePeriodReportScope(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    deployment_ids: list[int] = Field(default_factory=list, alias="deploymentIds")
+    package_ids: list[str] = Field(default_factory=list, alias="packageIds")
+    statuses: list[str] = Field(default_factory=lambda: ["running"])
+
+
+class StrategySpecRuntimePeriodReportGenerateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    period_type: Literal["daily", "weekly", "monthly"] = Field(default="daily", alias="periodType")
+    period_start: str | None = Field(default=None, alias="periodStart")
+    period_end: str | None = Field(default=None, alias="periodEnd")
+    include_llm: bool = Field(default=True, alias="includeLlm")
+    scope: StrategySpecRuntimePeriodReportScope = Field(default_factory=StrategySpecRuntimePeriodReportScope)
+
+
+class StrategySpecRuntimePeriodReportPreviewResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    period_type: str = Field(alias="periodType")
+    period: dict[str, Any]
+    data_status: str = Field(alias="dataStatus")
+    trade_count: int = Field(default=0, alias="tradeCount")
+    strategy_count: int = Field(default=0, alias="strategyCount")
+    available_deployment_ids: list[int] = Field(default_factory=list, alias="availableDeploymentIds")
+
+
+class StrategySpecRuntimePeriodReportSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    report_id: str | None = Field(default=None, alias="reportId")
+    schema_version: str = Field(default="spec-runtime-report-v1", alias="schemaVersion")
+    period_type: str = Field(alias="periodType")
+    period: dict[str, Any]
+    period_label: str | None = Field(default=None, alias="periodLabel")
+    status: str
+    data_status: str = Field(alias="dataStatus")
+    trade_count: int = Field(default=0, alias="tradeCount")
+    strategy_count: int = Field(default=0, alias="strategyCount")
+    net_pnl: float = Field(default=0.0, alias="netPnl")
+    final_recommendation: str | None = Field(default=None, alias="finalRecommendation")
+    llm_status: str | None = Field(default=None, alias="llmStatus")
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
+    overall: dict[str, Any] = Field(default_factory=dict)
+    strategies: list[dict[str, Any]] = Field(default_factory=list)
+    comparison: dict[str, Any] = Field(default_factory=dict)
+    local_analysis: dict[str, Any] = Field(default_factory=dict, alias="localAnalysis")
+    llm_evaluation: dict[str, Any] = Field(default_factory=dict, alias="llmEvaluation")
+    appendix: dict[str, Any] = Field(default_factory=dict)
+    skip_reason: str | None = Field(default=None, alias="skipReason")
+    created_at: str | None = Field(default=None, alias="createdAt")
+
+
+class StrategySpecRuntimePeriodReportListItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    report_id: str = Field(alias="reportId")
+    period_type: str = Field(alias="periodType")
+    period_label: str | None = Field(default=None, alias="periodLabel")
+    status: str
+    data_status: str = Field(alias="dataStatus")
+    trade_count: int = Field(default=0, alias="tradeCount")
+    strategy_count: int = Field(default=0, alias="strategyCount")
+    net_pnl: float = Field(default=0.0, alias="netPnl")
+    final_recommendation: str | None = Field(default=None, alias="finalRecommendation")
+    llm_status: str | None = Field(default=None, alias="llmStatus")
+    llm_log_id: str | None = Field(default=None, alias="llmLogId")
+    period: dict[str, Any] = Field(default_factory=dict)
+    created_at: str | None = Field(default=None, alias="createdAt")
+
+
+class StrategySpecRuntimePeriodReportListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecRuntimePeriodReportListItem]
+    total: int
+
+
 class StrategySpecRuntimeDriftResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
@@ -16,6 +17,10 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeBaselineResponse,
     StrategySpecRuntimeDriftResponse,
     StrategySpecRuntimeEvaluationSettings,
+    StrategySpecRuntimePeriodReportGenerateRequest,
+    StrategySpecRuntimePeriodReportListItem,
+    StrategySpecRuntimePeriodReportPreviewResponse,
+    StrategySpecRuntimePeriodReportSummary,
     StrategySpecRuntimeReportGenerateRequest,
     StrategySpecRuntimeReportSummary,
 )
@@ -93,6 +98,166 @@ class StrategySpecRuntimeEvaluationService:
             }
         )
         return StrategySpecRuntimeBaselineResponse.model_validate(stored)
+
+    async def preview_period_report(
+        self,
+        payload: StrategySpecRuntimePeriodReportGenerateRequest,
+    ) -> StrategySpecRuntimePeriodReportPreviewResponse:
+        period_start, period_end, period = self._resolve_period_range(
+            payload.period_type,
+            period_start=payload.period_start,
+            period_end=payload.period_end,
+        )
+        deployment_ids = await self._resolve_period_report_deployment_ids(payload.scope)
+        strategies = await self._collect_strategy_performance(
+            deployment_ids,
+            period_start=period_start,
+            period_end=period_end,
+            package_ids=set(payload.scope.package_ids),
+        )
+        trade_count = sum(int(item.get("tradeCount") or 0) for item in strategies)
+        return StrategySpecRuntimePeriodReportPreviewResponse(
+            periodType=payload.period_type,
+            period=period,
+            dataStatus="has_trades" if trade_count > 0 else "no_trades",
+            tradeCount=trade_count,
+            strategyCount=len(strategies),
+            availableDeploymentIds=[int(item["deploymentId"]) for item in strategies if item.get("deploymentId") is not None],
+        )
+
+    async def generate_period_report(
+        self,
+        payload: StrategySpecRuntimePeriodReportGenerateRequest,
+    ) -> StrategySpecRuntimePeriodReportSummary:
+        settings, _ = await self.get_settings()
+        if not settings.enabled:
+            raise RuntimeError("SPEC Runtime evaluation is disabled")
+        period_start, period_end, period = self._resolve_period_range(
+            payload.period_type,
+            period_start=payload.period_start,
+            period_end=payload.period_end,
+        )
+        deployment_ids = await self._resolve_period_report_deployment_ids(payload.scope)
+        strategies = await self._collect_strategy_performance(
+            deployment_ids,
+            period_start=period_start,
+            period_end=period_end,
+            package_ids=set(payload.scope.package_ids),
+        )
+        trade_count = sum(int(item.get("tradeCount") or 0) for item in strategies)
+        if trade_count <= 0:
+            return StrategySpecRuntimePeriodReportSummary(
+                reportId=None,
+                periodType=payload.period_type,
+                period=period,
+                periodLabel=str(period.get("label") or ""),
+                status="skipped",
+                dataStatus="no_trades",
+                tradeCount=0,
+                strategyCount=len(strategies),
+                netPnl=0.0,
+                skipReason="No SPEC paper trades in the selected period.",
+            )
+
+        overall = self._build_overall(strategies)
+        ranked_strategies = self._rank_strategies(strategies, total_net_pnl=float(overall["netPnl"]))
+        comparison = await self._build_period_comparison(
+            period_type=payload.period_type,
+            period_start=period_start.replace(tzinfo=None),
+            period=period,
+            overall=overall,
+            strategies=ranked_strategies,
+        )
+        local_analysis = self._build_local_analysis(
+            overall,
+            ranked_strategies,
+            min_trades=settings.min_paper_trades_for_judgement,
+        )
+        llm_evaluation: dict[str, Any] = {
+            "status": "not_requested",
+            "llmLogId": None,
+            "summary": None,
+            "strengths": [],
+            "weaknesses": [],
+            "riskWarnings": [],
+            "strategyComments": [],
+            "actionPlan": [],
+            "finalRecommendation": local_analysis.get("recommendation") or "observe",
+            "confidenceScore": None,
+            "error": None,
+        }
+        if payload.include_llm:
+            llm_evaluation = await self._evaluate_period_report_with_llm(
+                period_type=payload.period_type,
+                period=period,
+                overall=overall,
+                strategies=ranked_strategies,
+                comparison=comparison,
+                local_analysis=local_analysis,
+            )
+
+        final_recommendation = str(
+            llm_evaluation.get("finalRecommendation")
+            or local_analysis.get("recommendation")
+            or "observe"
+        )
+        report_id = f"spec_report_{uuid4().hex[:16]}"
+        report = {
+            "reportId": report_id,
+            "schemaVersion": "spec-runtime-report-v1",
+            "periodType": payload.period_type,
+            "period": period,
+            "status": "completed",
+            "dataStatus": "has_trades",
+            "scope": payload.scope.model_dump(by_alias=True),
+            "overall": overall,
+            "strategies": ranked_strategies,
+            "comparison": comparison,
+            "localAnalysis": local_analysis,
+            "llmEvaluation": llm_evaluation,
+            "appendix": {
+                "settings": settings.model_dump(by_alias=True),
+                "generatedFromDeploymentIds": deployment_ids,
+            },
+        }
+        stored = await self._repository.save_period_report(
+            {
+                "report_id": report_id,
+                "schema_version": "spec-runtime-report-v1",
+                "period_type": payload.period_type,
+                "period_start": period_start.replace(tzinfo=None),
+                "period_end": period_end.replace(tzinfo=None),
+                "timezone": REPORT_TIMEZONE,
+                "status": "completed",
+                "data_status": "has_trades",
+                "trade_count": int(overall["tradeCount"]),
+                "strategy_count": len(ranked_strategies),
+                "net_pnl": float(overall["netPnl"]),
+                "final_recommendation": final_recommendation,
+                "llm_status": llm_evaluation.get("status"),
+                "llm_log_id": llm_evaluation.get("llmLogId"),
+                "report": report,
+            }
+        )
+        return StrategySpecRuntimePeriodReportSummary.model_validate(stored)
+
+    async def list_period_reports(
+        self,
+        *,
+        period_type: str | None = None,
+        limit: int = 50,
+    ) -> tuple[list[StrategySpecRuntimePeriodReportListItem], int]:
+        items, total = await self._repository.list_period_reports(
+            period_type=period_type,
+            limit=limit,
+        )
+        return [StrategySpecRuntimePeriodReportListItem.model_validate(item) for item in items], total
+
+    async def get_period_report(self, report_id: str) -> StrategySpecRuntimePeriodReportSummary:
+        report = await self._repository.get_period_report(report_id)
+        if report is None:
+            raise KeyError(report_id)
+        return StrategySpecRuntimePeriodReportSummary.model_validate(report)
 
     async def generate_report(
         self,
@@ -384,6 +549,376 @@ class StrategySpecRuntimeEvaluationService:
             if deployment_id is not None:
                 deployment_ids.append(int(deployment_id))
         return deployment_ids
+
+    def _resolve_period_range(
+        self,
+        period_type: str,
+        *,
+        period_start: str | None,
+        period_end: str | None,
+    ) -> tuple[datetime, datetime, dict[str, Any]]:
+        if period_start and period_end:
+            start = self._parse_dt(period_start)
+            end = self._parse_dt(period_end)
+        else:
+            start, end = self.resolve_previous_completed_period(period_type)
+        metadata = self._period_metadata(period_type, start, end)
+        local_start = start.astimezone(_REPORT_TZ)
+        local_end = end.astimezone(_REPORT_TZ)
+        label = local_start.date().isoformat()
+        if period_type == "weekly":
+            inclusive_end = (local_end - timedelta(microseconds=1)).date()
+            label = f"{local_start.date().isoformat()} - {inclusive_end.isoformat()}"
+        elif period_type == "monthly":
+            label = local_start.strftime("%Y-%m")
+        trading_dates: list[str] = []
+        current = local_start.date()
+        end_date = local_end.date()
+        while current < end_date:
+            if current.weekday() < 5:
+                trading_dates.append(current.isoformat())
+            current += timedelta(days=1)
+        return start, end, {
+            **metadata,
+            "label": label,
+            "periodStart": start.isoformat(),
+            "periodEnd": end.isoformat(),
+            "tradingDates": trading_dates,
+        }
+
+    async def _resolve_period_report_deployment_ids(self, scope: Any) -> list[int]:
+        explicit_ids = [int(item) for item in getattr(scope, "deployment_ids", []) or []]
+        if explicit_ids:
+            return explicit_ids
+        statuses = {
+            str(item).strip().lower()
+            for item in (getattr(scope, "statuses", None) or ["running"])
+            if str(item).strip()
+        }
+        response = await self._spec_service.list_deployments()
+        items = list(getattr(response, "items", []) or [])
+        deployment_ids: list[int] = []
+        for item in items:
+            status = str(getattr(item, "status", "") or "").strip().lower()
+            if statuses and status not in statuses:
+                continue
+            deployment_id = getattr(item, "deployment_id", None)
+            if deployment_id is not None:
+                deployment_ids.append(int(deployment_id))
+        return deployment_ids
+
+    async def _collect_strategy_performance(
+        self,
+        deployment_ids: list[int],
+        *,
+        period_start: datetime,
+        period_end: datetime,
+        package_ids: set[str],
+    ) -> list[dict[str, Any]]:
+        async def load_one(deployment_id: int) -> dict[str, Any] | None:
+            try:
+                performance = await self._spec_service.get_deployment_performance(
+                    deployment_id,
+                    start_time=period_start.isoformat(),
+                    end_time=period_end.isoformat(),
+                    orders_page=1,
+                    orders_page_size=20,
+                )
+            except KeyError:
+                return None
+            payload = performance.model_dump(by_alias=True)
+            package_id = str(payload.get("packageId") or "")
+            if package_ids and package_id not in package_ids:
+                return None
+            symbol = None
+            for order in payload.get("recentOrders") or []:
+                if isinstance(order, dict) and order.get("symbol"):
+                    symbol = str(order["symbol"])
+                    break
+            gross_profit = 0.0
+            gross_loss = 0.0
+            largest_win = 0.0
+            largest_loss = 0.0
+            for order in payload.get("recentOrders") or []:
+                if not isinstance(order, dict):
+                    continue
+                pnl = float(order.get("realizedPnl") or 0.0)
+                if pnl > 0:
+                    gross_profit += pnl
+                    largest_win = max(largest_win, pnl)
+                elif pnl < 0:
+                    gross_loss += abs(pnl)
+                    largest_loss = min(largest_loss, pnl)
+            return {
+                "deploymentId": payload.get("deploymentId"),
+                "packageId": payload.get("packageId"),
+                "versionId": payload.get("versionId"),
+                "packageKey": payload.get("packageKey"),
+                "strategyName": payload.get("packageName") or payload.get("packageKey") or f"Deployment {deployment_id}",
+                "versionLabel": payload.get("versionLabel"),
+                "status": payload.get("deploymentStatus"),
+                "symbol": symbol,
+                "tradeCount": int(payload.get("tradeCount") or 0),
+                "filledOrderCount": int(payload.get("filledOrderCount") or 0),
+                "netPnl": float(payload.get("netPnl") or 0.0),
+                "realizedPnl": float(payload.get("realizedPnl") or 0.0),
+                "unrealizedPnl": float(payload.get("unrealizedPnl") or 0.0),
+                "commission": float(payload.get("commission") or 0.0),
+                "winRate": payload.get("winRate"),
+                "profitFactor": payload.get("profitFactor"),
+                "maxDrawdown": payload.get("maxDrawdown"),
+                "sharpe": payload.get("sharpe"),
+                "grossProfit": gross_profit,
+                "grossLoss": gross_loss,
+                "largestWin": largest_win,
+                "largestLoss": largest_loss,
+                "byDay": payload.get("byDay") or [],
+            }
+
+        loaded = await asyncio.gather(*(load_one(deployment_id) for deployment_id in deployment_ids))
+        return [item for item in loaded if item is not None]
+
+    def _build_overall(self, strategies: list[dict[str, Any]]) -> dict[str, Any]:
+        trade_count = sum(int(item.get("tradeCount") or 0) for item in strategies)
+        net_pnl = sum(float(item.get("netPnl") or 0.0) for item in strategies)
+        realized_pnl = sum(float(item.get("realizedPnl") or 0.0) for item in strategies)
+        unrealized_pnl = sum(float(item.get("unrealizedPnl") or 0.0) for item in strategies)
+        commission = sum(float(item.get("commission") or 0.0) for item in strategies)
+        gross_profit = sum(float(item.get("grossProfit") or 0.0) for item in strategies)
+        gross_loss = sum(float(item.get("grossLoss") or 0.0) for item in strategies)
+        weighted_wins = sum(float(item.get("winRate") or 0.0) * int(item.get("tradeCount") or 0) for item in strategies)
+        win_rate = (weighted_wins / trade_count) if trade_count > 0 else None
+        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else None
+        max_drawdown_values = [float(item.get("maxDrawdown")) for item in strategies if item.get("maxDrawdown") is not None]
+        max_drawdown = min(max_drawdown_values) if max_drawdown_values else None
+        average_win = gross_profit / max(1, sum(1 for item in strategies if float(item.get("grossProfit") or 0.0) > 0))
+        average_loss = -(gross_loss / max(1, sum(1 for item in strategies if float(item.get("grossLoss") or 0.0) > 0)))
+        return {
+            "tradeCount": trade_count,
+            "activeStrategyCount": len(strategies),
+            "tradedStrategyCount": sum(1 for item in strategies if int(item.get("tradeCount") or 0) > 0),
+            "netPnl": net_pnl,
+            "realizedPnl": realized_pnl,
+            "unrealizedPnl": unrealized_pnl,
+            "commission": commission,
+            "grossProfit": gross_profit,
+            "grossLoss": -gross_loss,
+            "winRate": self._finite_or_none(win_rate),
+            "profitFactor": self._finite_or_none(profit_factor),
+            "expectancy": (net_pnl / trade_count) if trade_count > 0 else None,
+            "averageWin": average_win if gross_profit > 0 else None,
+            "averageLoss": average_loss if gross_loss > 0 else None,
+            "maxDrawdown": max_drawdown,
+            "largestWin": max((float(item.get("largestWin") or 0.0) for item in strategies), default=0.0),
+            "largestLoss": min((float(item.get("largestLoss") or 0.0) for item in strategies), default=0.0),
+            "riskRewardRatio": (average_win / abs(average_loss)) if gross_profit > 0 and gross_loss > 0 else None,
+        }
+
+    def _rank_strategies(self, strategies: list[dict[str, Any]], *, total_net_pnl: float) -> list[dict[str, Any]]:
+        ranked = sorted(strategies, key=lambda item: float(item.get("netPnl") or 0.0), reverse=True)
+        output: list[dict[str, Any]] = []
+        for index, item in enumerate(ranked, start=1):
+            trade_count = int(item.get("tradeCount") or 0)
+            net_pnl = float(item.get("netPnl") or 0.0)
+            profit_factor = item.get("profitFactor")
+            max_drawdown = item.get("maxDrawdown")
+            warnings: list[str] = []
+            if max_drawdown is not None and float(max_drawdown) < 0 and abs(float(max_drawdown)) > max(abs(net_pnl), 1.0):
+                warnings.append("drawdown_exceeds_period_pnl")
+            if trade_count < 5:
+                warnings.append("small_sample")
+            rating = "neutral"
+            if net_pnl > 0 and profit_factor is not None and float(profit_factor) >= 1.5:
+                rating = "strong"
+            elif net_pnl < 0 and profit_factor is not None and float(profit_factor) < 1:
+                rating = "weak"
+            output.append(
+                {
+                    **item,
+                    "rank": index,
+                    "contributionPct": (net_pnl / total_net_pnl) if total_net_pnl else None,
+                    "expectancy": (net_pnl / trade_count) if trade_count > 0 else None,
+                    "localRating": rating,
+                    "warnings": warnings,
+                }
+            )
+        return output
+
+    async def _build_period_comparison(
+        self,
+        *,
+        period_type: str,
+        period_start: datetime,
+        period: dict[str, Any],
+        overall: dict[str, Any],
+        strategies: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        previous = await self._repository.get_latest_period_report_before(
+            period_type=period_type,
+            period_start=period_start,
+        )
+        previous_overall = previous.get("overall") if previous else {}
+        previous_period = None
+        if previous and isinstance(previous_overall, dict):
+            previous_period = {
+                "reportId": previous.get("reportId"),
+                "periodLabel": previous.get("periodLabel"),
+                "netPnlDelta": float(overall.get("netPnl") or 0.0) - float(previous_overall.get("netPnl") or 0.0),
+                "tradeCountDelta": int(overall.get("tradeCount") or 0) - int(previous_overall.get("tradeCount") or 0),
+                "winRateDelta": self._delta(overall.get("winRate"), previous_overall.get("winRate")),
+                "profitFactorDelta": self._delta(overall.get("profitFactor"), previous_overall.get("profitFactor")),
+                "maxDrawdownDelta": self._delta(overall.get("maxDrawdown"), previous_overall.get("maxDrawdown")),
+            }
+        daily_map: dict[str, dict[str, Any]] = {}
+        for item in strategies:
+            for day in item.get("byDay") or []:
+                if not isinstance(day, dict):
+                    continue
+                date_key = str(day.get("date") or "")
+                bucket = daily_map.setdefault(
+                    date_key,
+                    {
+                        "date": date_key,
+                        "tradeCount": 0,
+                        "netPnl": 0.0,
+                        "winningStrategyCount": 0,
+                        "losingStrategyCount": 0,
+                    },
+                )
+                day_pnl = float(day.get("netPnl") or 0.0)
+                bucket["tradeCount"] = int(bucket["tradeCount"]) + int(day.get("tradeCount") or 0)
+                bucket["netPnl"] = float(bucket["netPnl"]) + day_pnl
+                if day_pnl > 0:
+                    bucket["winningStrategyCount"] = int(bucket["winningStrategyCount"]) + 1
+                elif day_pnl < 0:
+                    bucket["losingStrategyCount"] = int(bucket["losingStrategyCount"]) + 1
+        daily_breakdown = [daily_map[key] for key in sorted(daily_map)]
+        return {
+            "previousPeriod": previous_period,
+            "dailyBreakdown": daily_breakdown,
+            "weeklyBreakdown": self._build_weekly_breakdown(daily_breakdown) if period_type == "monthly" else [],
+            "strategyRanking": {
+                "topContributors": strategies[:3],
+                "bottomContributors": list(reversed(strategies[-3:])),
+                "mostStable": sorted(strategies, key=lambda item: abs(float(item.get("maxDrawdown") or 0.0)))[:3],
+                "highestDrawdown": sorted(strategies, key=lambda item: float(item.get("maxDrawdown") or 0.0))[:3],
+            },
+            "periodLabel": period.get("label"),
+        }
+
+    def _build_weekly_breakdown(self, daily_breakdown: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        buckets: dict[str, dict[str, Any]] = {}
+        for day in daily_breakdown:
+            try:
+                parsed = date.fromisoformat(str(day.get("date")))
+            except ValueError:
+                continue
+            week_start = parsed - timedelta(days=parsed.weekday())
+            key = week_start.isoformat()
+            bucket = buckets.setdefault(key, {"weekStart": key, "tradeCount": 0, "netPnl": 0.0})
+            bucket["tradeCount"] = int(bucket["tradeCount"]) + int(day.get("tradeCount") or 0)
+            bucket["netPnl"] = float(bucket["netPnl"]) + float(day.get("netPnl") or 0.0)
+        return [buckets[key] for key in sorted(buckets)]
+
+    def _build_local_analysis(
+        self,
+        overall: dict[str, Any],
+        strategies: list[dict[str, Any]],
+        *,
+        min_trades: int,
+    ) -> dict[str, Any]:
+        findings: list[dict[str, str]] = []
+        risk_warnings: list[dict[str, str]] = []
+        trade_count = int(overall.get("tradeCount") or 0)
+        net_pnl = float(overall.get("netPnl") or 0.0)
+        profit_factor = overall.get("profitFactor")
+        if trade_count < min_trades:
+            risk_warnings.append({"severity": "warning", "code": "insufficient_sample", "message": "Trade sample is below the configured judgement threshold."})
+        if net_pnl > 0:
+            findings.append({"severity": "info", "code": "positive_net_pnl", "message": "Net PnL is positive for the selected period."})
+        elif net_pnl < 0:
+            risk_warnings.append({"severity": "warning", "code": "negative_net_pnl", "message": "Net PnL is negative for the selected period."})
+        weak_count = sum(1 for item in strategies if item.get("localRating") == "weak")
+        if weak_count:
+            risk_warnings.append({"severity": "warning", "code": "weak_strategy_count", "message": f"{weak_count} strategy rows are rated weak by local rules."})
+        recommendation = "observe"
+        rating = "mixed"
+        if trade_count >= min_trades and net_pnl > 0 and profit_factor is not None and float(profit_factor) >= 1.2 and not risk_warnings:
+            recommendation = "keep"
+            rating = "strong"
+        elif trade_count >= min_trades and net_pnl < 0 and profit_factor is not None and float(profit_factor) < 1:
+            recommendation = "optimize"
+            rating = "weak"
+        return {
+            "rating": rating,
+            "recommendation": recommendation,
+            "findings": findings,
+            "riskWarnings": risk_warnings,
+            "sampleQuality": {
+                "tradeCount": trade_count,
+                "minTradeThreshold": min_trades,
+                "status": "sufficient" if trade_count >= min_trades else "insufficient",
+            },
+        }
+
+    async def _evaluate_period_report_with_llm(
+        self,
+        *,
+        period_type: str,
+        period: dict[str, Any],
+        overall: dict[str, Any],
+        strategies: list[dict[str, Any]],
+        comparison: dict[str, Any],
+        local_analysis: dict[str, Any],
+    ) -> dict[str, Any]:
+        if self._llm_service is None:
+            return {"status": "llm_not_configured", "llmLogId": None, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": "LLM service is not configured"}
+        module = "strategy_spec_runtime_daily_report" if period_type == "daily" else "strategy_spec_runtime_periodic_report"
+        result = await self._llm_service.run(
+            module=module,
+            template_id=None,
+            variables={
+                "periodType": period_type,
+                "period": period,
+                "overall": overall,
+                "strategies": strategies,
+                "comparison": comparison,
+                "localAnalysis": local_analysis,
+                "outputSchema": "SpecRuntimeReportLlmEvaluationV1",
+            },
+            request_id=f"spec-runtime-period-report-{period_type}",
+        )
+        if not result.ok:
+            return {"status": "llm_request_failed", "llmLogId": result.log_id, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": result.error or "LLM request failed"}
+        if not isinstance(result.json_payload, dict):
+            return {"status": "llm_parse_failed", "llmLogId": result.log_id, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": "LLM response did not contain a JSON object"}
+        payload = dict(result.json_payload)
+        payload.setdefault("status", "evaluated")
+        payload.setdefault("llmLogId", result.log_id)
+        payload.setdefault("finalRecommendation", local_analysis.get("recommendation") or "observe")
+        payload.setdefault("error", None)
+        return payload
+
+    @staticmethod
+    def _delta(current: Any, previous: Any) -> float | None:
+        if current is None or previous is None:
+            return None
+        try:
+            return float(current) - float(previous)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _finite_or_none(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        if parsed != parsed or parsed in {float("inf"), float("-inf")}:
+            return None
+        return parsed
 
     async def _build_drift(
         self,
