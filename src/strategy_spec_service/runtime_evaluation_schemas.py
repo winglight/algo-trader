@@ -208,6 +208,29 @@ class StrategySpecRuntimePeriodReportListResponse(BaseModel):
     total: int
 
 
+class StrategySpecRuntimeReportTaskRunSummary(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    run_id: str = Field(alias="runId")
+    trigger_type: str = Field(alias="triggerType")
+    status: str
+    started_at: str | None = Field(default=None, alias="startedAt")
+    completed_at: str | None = Field(default=None, alias="completedAt")
+    generated_count: int = Field(default=0, alias="generatedCount")
+    skipped_count: int = Field(default=0, alias="skippedCount")
+    error_count: int = Field(default=0, alias="errorCount")
+    llm_log_ids: list[str] = Field(default_factory=list, alias="llmLogIds")
+    details: dict[str, Any] = Field(default_factory=dict)
+    created_at: str | None = Field(default=None, alias="createdAt")
+
+
+class StrategySpecRuntimeReportTaskRunListResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecRuntimeReportTaskRunSummary]
+    total: int
+
+
 class StrategySpecRuntimeDriftResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

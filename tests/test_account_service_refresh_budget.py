@@ -7,6 +7,8 @@ from src.account.config import AccountServiceSettings
 from src.account.service import AccountDataService, AccountSnapshot, PositionSnapshot
 from src.common.market_data.bootstrap import SubscriptionEnsureResult
 from src.ib.client import AccountSummaryItem, PositionItem
+from src.queue_manager.queue import TaskQueue
+from src.queue_manager.settings import QueueSettings
 
 
 class _SlowPnlClient:
@@ -512,8 +514,8 @@ def test_publish_positions_uses_position_snapshot_timestamp() -> None:
 
         await service._publish(account, (position,))
 
-        assert len(pubsub.messages) == 2
-        _, positions_payload = pubsub.messages[-1]
+        assert len(pubsub.messages) == 3
+        _, positions_payload = pubsub.messages[-2]
         assert positions_payload["updated_at"] == positions_updated_at.isoformat()
         assert positions_payload["account_updated_at"] == account_updated_at.isoformat()
         assert positions_payload["positions"][0]["updated_at"] == positions_updated_at.isoformat()
@@ -611,8 +613,8 @@ def test_publish_positions_includes_market_price_timestamp() -> None:
 
         await service._publish(account, (position,))
 
-        assert len(pubsub.messages) == 2
-        _, positions_payload = pubsub.messages[-1]
+        assert len(pubsub.messages) == 3
+        _, positions_payload = pubsub.messages[-2]
         assert positions_payload["positions"][0]["market_price_updated_at"] == price_updated_at.isoformat()
 
     asyncio.run(_run())
@@ -813,6 +815,110 @@ def test_subscribe_schedules_refresh_without_waiting_for_snapshot() -> None:
         release_refresh.set()
         await service._subscribe_refresh_task
         assert len(published) == 1
+
+    asyncio.run(_run())
+
+
+def test_startup_starts_autonomous_scheduler_without_subscribers() -> None:
+    async def _run() -> None:
+        queue = TaskQueue(QueueSettings(name="account-test-startup"))
+        service = AccountDataService(
+            AccountServiceSettings(subscription_poll_interval=0.1),
+            ib_client_factory=None,
+            command_queue=queue,
+        )
+        publish_calls = 0
+
+        async def _capture_publish_once() -> None:
+            nonlocal publish_calls
+            publish_calls += 1
+
+        await asyncio.wait_for(service.startup(), timeout=0.2)
+        assert service._scheduler is not None
+        service._scheduler._publish = _capture_publish_once  # type: ignore[method-assign]
+        await service._scheduler.enqueue_publish()
+        await asyncio.sleep(0.15)
+
+        assert service.is_publishing is True
+        assert publish_calls >= 1
+        assert service.active_subscriptions == 0
+
+        await service.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_unsubscribe_does_not_stop_autonomous_scheduler() -> None:
+    async def _run() -> None:
+        queue = TaskQueue(QueueSettings(name="account-test-unsubscribe"))
+        service = AccountDataService(
+            AccountServiceSettings(subscription_poll_interval=0.1),
+            ib_client_factory=None,
+            command_queue=queue,
+        )
+        publish_calls = 0
+
+        async def _capture_publish_once() -> None:
+            nonlocal publish_calls
+            publish_calls += 1
+
+        await asyncio.wait_for(service.startup(), timeout=0.2)
+        assert service._scheduler is not None
+        service._scheduler._publish = _capture_publish_once  # type: ignore[method-assign]
+        await service._scheduler.enqueue_publish()
+        await asyncio.wait_for(service.subscribe(client_id="client-1"), timeout=0.2)
+        scheduler_loop = service._scheduler._loop_task
+        assert scheduler_loop is not None
+        result = await asyncio.wait_for(service.unsubscribe(client_id="client-1"), timeout=0.2)
+        await asyncio.sleep(0.15)
+
+        assert result == {"status": "unsubscribed", "subscriptions": 0}
+        assert service.is_publishing is True
+        assert service._scheduler.is_healthy is True
+        assert service._scheduler._loop_task is scheduler_loop
+        assert publish_calls >= 1
+
+        await service.shutdown()
+
+    asyncio.run(_run())
+
+
+def test_watchdog_restarts_scheduler_when_loop_exits() -> None:
+    async def _run() -> None:
+        queue = TaskQueue(QueueSettings(name="account-test-watchdog"))
+        service = AccountDataService(
+            AccountServiceSettings(subscription_poll_interval=0.1),
+            ib_client_factory=None,
+            command_queue=queue,
+        )
+        publish_calls = 0
+
+        async def _capture_publish_once() -> None:
+            nonlocal publish_calls
+            publish_calls += 1
+
+        await asyncio.wait_for(service.startup(), timeout=0.2)
+        scheduler = service._scheduler
+        assert scheduler is not None
+        scheduler._publish = _capture_publish_once  # type: ignore[method-assign]
+        await scheduler.enqueue_publish()
+        first_loop = scheduler._loop_task
+        assert first_loop is not None
+
+        first_loop.cancel()
+        try:
+            await first_loop
+        except asyncio.CancelledError:
+            pass
+
+        await asyncio.sleep(0.25)
+
+        assert scheduler.is_healthy is True
+        assert scheduler._loop_task is not None
+        assert scheduler._loop_task is not first_loop
+        assert publish_calls >= 1
+
+        await service.shutdown()
 
     asyncio.run(_run())
 

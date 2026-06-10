@@ -1661,6 +1661,24 @@ CREATE TABLE IF NOT EXISTS spec_runtime_period_reports (
     KEY idx_spec_runtime_period_reports_status (status, data_status)
 );
 
+CREATE TABLE IF NOT EXISTS spec_runtime_report_task_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    trigger_type VARCHAR(32) NOT NULL,
+    status VARCHAR(32) NOT NULL,
+    started_at DATETIME NOT NULL,
+    completed_at DATETIME NULL,
+    generated_count INT NOT NULL DEFAULT 0,
+    skipped_count INT NOT NULL DEFAULT 0,
+    error_count INT NOT NULL DEFAULT 0,
+    llm_log_ids_json LONGTEXT NULL,
+    details_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT uq_spec_runtime_report_task_runs_run_id UNIQUE KEY (run_id),
+    KEY idx_spec_runtime_report_task_runs_started_at (started_at),
+    KEY idx_spec_runtime_report_task_runs_status (status)
+);
+
 CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     settings_key VARCHAR(191) NOT NULL DEFAULT 'default',

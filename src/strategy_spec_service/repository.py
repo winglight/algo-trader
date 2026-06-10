@@ -40,11 +40,14 @@ class StrategySpecRepository(BaseRepository):
         params: list[Any] = []
         if "is_deleted" in available:
             conditions.append("(is_deleted = 0 OR is_deleted IS NULL)")
+        identity_conditions: list[str] = []
+        identity_params: list[Any] = []
+        direct_conditions: list[str] = []
+        direct_params: list[Any] = []
         for column_name, json_key, value in (
             ("package_id", "package_id", package_id),
             ("package_version_id", "package_version_id", version_id),
             ("deployment_id", "deployment_id", deployment_id),
-            ("position_group_id", "position_group_id", position_group_id),
         ):
             if value is None:
                 continue
@@ -56,6 +59,31 @@ class StrategySpecRepository(BaseRepository):
             if "raw_payload" in available:
                 matches.append(f"JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.{json_key}')) = ?")
                 local_params.append(str(value))
+            if matches:
+                direct_conditions.append(f"({' OR '.join(matches)})")
+                direct_params.extend(local_params)
+        if direct_conditions:
+            identity_conditions.append(f"({' AND '.join(direct_conditions)})")
+            identity_params.extend(direct_params)
+            attribution_conditions, attribution_params = await self._build_spec_attribution_filters(
+                available,
+                package_id=package_id,
+                deployment_id=deployment_id,
+            )
+            if attribution_conditions:
+                identity_conditions.append(f"({' OR '.join(attribution_conditions)})")
+                identity_params.extend(attribution_params)
+            conditions.append(f"({' OR '.join(identity_conditions)})")
+            params.extend(identity_params)
+        if position_group_id is not None:
+            matches = []
+            local_params = []
+            if "position_group_id" in available:
+                matches.append("position_group_id = ?")
+                local_params.append(position_group_id)
+            if "raw_payload" in available:
+                matches.append("JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.position_group_id')) = ?")
+                local_params.append(str(position_group_id))
             if matches:
                 conditions.append(f"({' OR '.join(matches)})")
                 params.extend(local_params)
@@ -81,6 +109,40 @@ class StrategySpecRepository(BaseRepository):
             if filled_matches:
                 conditions.append(f"({' OR '.join(filled_matches)})")
         return available, conditions, params
+
+    async def _build_spec_attribution_filters(
+        self,
+        available: set[str],
+        *,
+        package_id: int | None,
+        deployment_id: int | None,
+    ) -> tuple[list[str], list[Any]]:
+        if "entry_strategy_ids" not in available and "entry_strategy_names" not in available:
+            return [], []
+        package_key: str | None = None
+        package_name: str | None = None
+        if deployment_id is not None:
+            deployment = await self.get_deployment(deployment_id)
+            if deployment is not None:
+                package_key = str(deployment.get("package_key") or "").strip() or None
+                package_name = str(deployment.get("package_name") or "").strip() or None
+        if package_key is None and package_id is not None:
+            package = await self.get_package(package_id)
+            if package is not None:
+                package_key = str(package.get("package_key") or "").strip() or None
+                package_name = str(package.get("name") or "").strip() or None
+        conditions: list[str] = []
+        params: list[Any] = []
+        for value in (package_key, package_name):
+            if not value:
+                continue
+            if "entry_strategy_ids" in available:
+                conditions.append("entry_strategy_ids LIKE ?")
+                params.append(f"%{json.dumps(value)}%")
+            if "entry_strategy_names" in available:
+                conditions.append("entry_strategy_names LIKE ?")
+                params.append(f"%{json.dumps(value)}%")
+        return conditions, params
 
     async def ensure_compat_schema(self) -> None:
         await self.execute(

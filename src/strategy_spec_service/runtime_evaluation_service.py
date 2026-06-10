@@ -21,6 +21,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimePeriodReportListItem,
     StrategySpecRuntimePeriodReportPreviewResponse,
     StrategySpecRuntimePeriodReportSummary,
+    StrategySpecRuntimeReportTaskRunSummary,
     StrategySpecRuntimeReportGenerateRequest,
     StrategySpecRuntimeReportSummary,
 )
@@ -259,6 +260,48 @@ class StrategySpecRuntimeEvaluationService:
             raise KeyError(report_id)
         return StrategySpecRuntimePeriodReportSummary.model_validate(report)
 
+    async def list_task_runs(self, *, limit: int = 50) -> tuple[list[StrategySpecRuntimeReportTaskRunSummary], int]:
+        items, total = await self._repository.list_task_runs(limit=limit)
+        return [StrategySpecRuntimeReportTaskRunSummary.model_validate(item) for item in items], total
+
+    async def run_scheduled_reports_with_log(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> list[StrategySpecRuntimeReportSummary]:
+        run_id = f"sched_{uuid4().hex[:16]}"
+        started_at = datetime.now(UTC)
+        generated_reports: list[StrategySpecRuntimeReportSummary] = []
+        run_details: dict[str, Any] = {"reports": [], "skipped": [], "errors": []}
+        error: str | None = None
+        try:
+            generated_reports, run_details = await self._generate_scheduled_reports_with_details(now=now)
+            return generated_reports
+        except Exception as exc:
+            error = str(exc)
+            raise
+        finally:
+            completed_at = datetime.now(UTC)
+            llm_log_ids = [report.llm_log_id for report in generated_reports if report.llm_log_id]
+            details = {
+                **run_details,
+                "error": error,
+            }
+            await self._repository.save_task_run(
+                {
+                    "run_id": run_id,
+                    "trigger_type": "scheduled",
+                    "status": "failed" if error else "completed",
+                    "started_at": started_at.replace(tzinfo=None),
+                    "completed_at": completed_at.replace(tzinfo=None),
+                    "generated_count": len(generated_reports),
+                    "skipped_count": len(run_details.get("skipped") or []),
+                    "error_count": (1 if error else 0) + len(run_details.get("errors") or []),
+                    "llm_log_ids": llm_log_ids,
+                    "details": details,
+                }
+            )
+
     async def generate_report(
         self,
         payload: StrategySpecRuntimeReportGenerateRequest,
@@ -278,6 +321,8 @@ class StrategySpecRuntimeEvaluationService:
             orders_page_size=50,
         )
         perf = performance.model_dump(by_alias=True)
+        if int(perf.get("tradeCount") or 0) <= 0:
+            raise RuntimeError("No SPEC paper trades in the selected period; report generation skipped")
         drift = await self._build_drift(payload.deployment_id, perf, settings=settings)
         recommendation = self._recommend(
             perf,
@@ -346,12 +391,23 @@ class StrategySpecRuntimeEvaluationService:
         *,
         now: datetime | None = None,
     ) -> list[StrategySpecRuntimeReportSummary]:
+        reports, _details = await self._generate_scheduled_reports_with_details(now=now)
+        return reports
+
+    async def _generate_scheduled_reports_with_details(
+        self,
+        *,
+        now: datetime | None = None,
+    ) -> tuple[list[StrategySpecRuntimeReportSummary], dict[str, Any]]:
         settings, _ = await self.get_settings()
+        details: dict[str, Any] = {"reports": [], "skipped": [], "errors": []}
         if not settings.enabled:
-            return []
+            details["skipped"].append({"reason": "evaluation_disabled"})
+            return [], details
         periods = self.resolve_due_scheduled_periods(settings, now=now)
         if not periods:
-            return []
+            details["skipped"].append({"reason": "no_due_period"})
+            return [], details
 
         deployment_ids = await self._reportable_deployment_ids()
         reports: list[StrategySpecRuntimeReportSummary] = []
@@ -364,6 +420,16 @@ class StrategySpecRuntimeEvaluationService:
                     period_end=period_end.replace(tzinfo=None),
                 )
                 if existing is not None:
+                    details["skipped"].append(
+                        {
+                            "deploymentId": deployment_id,
+                            "periodType": period_type,
+                            "periodStart": period_start.isoformat(),
+                            "periodEnd": period_end.isoformat(),
+                            "reason": "report_exists",
+                            "reportId": existing.get("reportId"),
+                        }
+                    )
                     continue
                 try:
                     report = await self.generate_report(
@@ -375,11 +441,45 @@ class StrategySpecRuntimeEvaluationService:
                             includeLlm=settings.llm_enabled,
                         )
                     )
-                except Exception:
+                except RuntimeError as exc:
+                    message = str(exc)
+                    target = details["skipped"] if "No SPEC paper trades" in message else details["errors"]
+                    target.append(
+                        {
+                            "deploymentId": deployment_id,
+                            "periodType": period_type,
+                            "periodStart": period_start.isoformat(),
+                            "periodEnd": period_end.isoformat(),
+                            "reason": "no_trades" if "No SPEC paper trades" in message else "runtime_error",
+                            "message": message,
+                        }
+                    )
+                    continue
+                except Exception as exc:
                     # One deployment must not block scheduled reports for others.
+                    details["errors"].append(
+                        {
+                            "deploymentId": deployment_id,
+                            "periodType": period_type,
+                            "periodStart": period_start.isoformat(),
+                            "periodEnd": period_end.isoformat(),
+                            "reason": "unexpected_error",
+                            "message": str(exc),
+                        }
+                    )
                     continue
                 reports.append(report)
-        return reports
+                details["reports"].append(
+                    {
+                        "reportId": report.report_id,
+                        "deploymentId": report.deployment_id,
+                        "periodType": report.period_type,
+                        "periodStart": period_start.isoformat(),
+                        "periodEnd": period_end.isoformat(),
+                        "llmLogId": report.llm_log_id,
+                    }
+                )
+        return reports, details
 
     async def list_reports(
         self,

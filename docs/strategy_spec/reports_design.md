@@ -668,7 +668,8 @@ GET /spec/runtime/reports/{report_id}?sort=netPnl&direction=desc
 ### Phase 4：旧入口删除
 
 1. `/spec-runtime` 直接删除 Reports 标签按钮和对应渲染分支。
-2. 保证已有 settings/baseline 功能不受影响。
+2. 报表相关 settings 移入 `/reports` 页面。
+3. `/spec-runtime` 只保留 deployment baseline 等运行管理能力。
 
 ### Phase 5：验证
 
