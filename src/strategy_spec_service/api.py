@@ -51,6 +51,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimePeriodReportPreviewResponse,
     StrategySpecRuntimePeriodReportSummary,
     StrategySpecRuntimeRecommendationResponse,
+    StrategySpecRuntimeReportTaskRunListResponse,
     StrategySpecRuntimeReportGenerateRequest,
     StrategySpecRuntimeReportListResponse,
     StrategySpecRuntimeReportSummary,
@@ -829,6 +830,18 @@ async def list_runtime_period_reports(
         limit=limit,
     )
     return StrategySpecRuntimePeriodReportListResponse(items=items, total=total)
+
+
+@router.get(
+    "/spec/runtime/reports/task-runs",
+    response_model=StrategySpecRuntimeReportTaskRunListResponse,
+)
+async def list_runtime_report_task_runs(
+    request: Request,
+    limit: int = 50,
+) -> StrategySpecRuntimeReportTaskRunListResponse:
+    items, total = await _get_evaluation_service(request).list_task_runs(limit=limit)
+    return StrategySpecRuntimeReportTaskRunListResponse(items=items, total=total)
 
 
 @router.get(

@@ -14,6 +14,7 @@ _BASELINE_TABLE = "spec_runtime_backtest_baselines"
 _DAILY_TABLE = "spec_runtime_daily_performance"
 _REPORT_TABLE = "spec_runtime_performance_reports"
 _PERIOD_REPORT_TABLE = "spec_runtime_period_reports"
+_TASK_RUN_TABLE = "spec_runtime_report_task_runs"
 _SETTINGS_TABLE = "spec_runtime_evaluation_settings"
 
 
@@ -141,6 +142,27 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
                 KEY idx_spec_runtime_period_reports_period (period_type, period_start, period_end),
                 KEY idx_spec_runtime_period_reports_created_at (created_at),
                 KEY idx_spec_runtime_period_reports_status (status, data_status)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_TASK_RUN_TABLE} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(191) NOT NULL,
+                trigger_type VARCHAR(32) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                started_at DATETIME NOT NULL,
+                completed_at DATETIME NULL,
+                generated_count INT NOT NULL DEFAULT 0,
+                skipped_count INT NOT NULL DEFAULT 0,
+                error_count INT NOT NULL DEFAULT 0,
+                llm_log_ids_json LONGTEXT NULL,
+                details_json LONGTEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT uq_spec_runtime_report_task_runs_run_id UNIQUE KEY (run_id),
+                KEY idx_spec_runtime_report_task_runs_started_at (started_at),
+                KEY idx_spec_runtime_report_task_runs_status (status)
             )
             """
         )
@@ -305,6 +327,29 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return await self.get_period_report(str(payload["report_id"])) or {}
 
+    async def save_task_run(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        await self.execute(
+            f"""
+            INSERT INTO {_TASK_RUN_TABLE}
+            (run_id, trigger_type, status, started_at, completed_at, generated_count,
+             skipped_count, error_count, llm_log_ids_json, details_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload["run_id"],
+                payload.get("trigger_type") or "scheduled",
+                payload.get("status") or "completed",
+                payload["started_at"],
+                payload.get("completed_at"),
+                payload.get("generated_count") or 0,
+                payload.get("skipped_count") or 0,
+                payload.get("error_count") or 0,
+                _dump(payload.get("llm_log_ids") or []),
+                _dump(payload.get("details") or {}),
+            ),
+        )
+        return await self.get_task_run(str(payload["run_id"])) or {}
+
     async def get_report(self, report_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._report(row) if row else None
@@ -312,6 +357,10 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
     async def get_period_report(self, report_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_PERIOD_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._period_report(row) if row else None
+
+    async def get_task_run(self, run_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(f"SELECT * FROM {_TASK_RUN_TABLE} WHERE run_id = ?", (run_id,))
+        return self._task_run(row) if row else None
 
     async def get_latest_period_report_before(
         self,
@@ -397,6 +446,19 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         )
         return [self._period_report(row) for row in rows], int((count or {}).get("total") or 0)
 
+    async def list_task_runs(self, *, limit: int = 50) -> tuple[list[dict[str, Any]], int]:
+        count = await self.fetch_one(f"SELECT COUNT(*) AS total FROM {_TASK_RUN_TABLE}")
+        rows = await self.fetch_all(
+            f"""
+            SELECT *
+            FROM {_TASK_RUN_TABLE}
+            ORDER BY started_at DESC, id DESC
+            LIMIT ?
+            """,
+            (max(1, min(limit, 200)),),
+        )
+        return [self._task_run(row) for row in rows], int((count or {}).get("total") or 0)
+
     def _baseline(self, row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "baselineId": row.get("baseline_id"),
@@ -450,5 +512,20 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
             "localAnalysis": report.get("localAnalysis") if isinstance(report, Mapping) and isinstance(report.get("localAnalysis"), dict) else {},
             "llmEvaluation": report.get("llmEvaluation") if isinstance(report, Mapping) and isinstance(report.get("llmEvaluation"), dict) else {},
             "appendix": report.get("appendix") if isinstance(report, Mapping) and isinstance(report.get("appendix"), dict) else {},
+            "createdAt": _ts(row.get("created_at")),
+        }
+
+    def _task_run(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "runId": row.get("run_id"),
+            "triggerType": row.get("trigger_type"),
+            "status": row.get("status"),
+            "startedAt": _ts(row.get("started_at")),
+            "completedAt": _ts(row.get("completed_at")),
+            "generatedCount": int(row.get("generated_count") or 0),
+            "skippedCount": int(row.get("skipped_count") or 0),
+            "errorCount": int(row.get("error_count") or 0),
+            "llmLogIds": _load(row.get("llm_log_ids_json"), []),
+            "details": _load(row.get("details_json"), {}),
             "createdAt": _ts(row.get("created_at")),
         }

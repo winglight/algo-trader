@@ -425,14 +425,37 @@ class _SubscriptionScheduler:
     def is_running(self) -> bool:
         return self._running
 
+    @property
+    def is_healthy(self) -> bool:
+        loop_task = self._loop_task
+        return self._running and loop_task is not None and not loop_task.done()
+
     async def start(self) -> None:
+        restart_worker = False
         async with self._lock:
             if self._running:
-                return
+                loop_task = self._loop_task
+                if loop_task is not None and not loop_task.done():
+                    return
+                restart_worker = True
+                self._running = False
+                self._loop_task = None
+                self._stop_event.clear()
+        if restart_worker:
+            await self._worker.stop()
+        async with self._lock:
+            if self._running:
+                loop_task = self._loop_task
+                if loop_task is not None and not loop_task.done():
+                    return
             self._running = True
             self._stop_event.clear()
             await self._worker.start()
-            self._loop_task = asyncio.create_task(self._run_loop())
+            self._loop_task = asyncio.create_task(
+                self._run_loop(),
+                name="account-subscription-scheduler",
+            )
+            self._loop_task.add_done_callback(self._on_loop_task_done)
         await self.enqueue_publish()
 
     async def stop(self) -> None:
@@ -467,6 +490,19 @@ class _SubscriptionScheduler:
                     await self.enqueue_publish()
         finally:
             self._stop_event.clear()
+
+    def _on_loop_task_done(self, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            LOGGER.warning("Account subscription scheduler loop exited unexpectedly")
+            return
+        LOGGER.warning(
+            "Account subscription scheduler loop crashed: %s",
+            exc,
+            exc_info=exc,
+        )
 
     async def _handle_message(self, message: QueueMessage) -> None:
         payload = message.payload
@@ -535,6 +571,8 @@ class AccountDataService:
         self._market_data_retry_tasks: dict[str, asyncio.Task[None]] = {}
         self._market_data_resync_task: asyncio.Task[None] | None = None
         self._market_data_resync_stop = asyncio.Event()
+        self._autonomous_watchdog_task: asyncio.Task[None] | None = None
+        self._autonomous_watchdog_stop = asyncio.Event()
         self._last_ticker_publish_at: float = 0.0
         self._ticker_publish_lock = asyncio.Lock()
 
@@ -877,8 +915,8 @@ class AccountDataService:
         return result
 
     async def startup(self) -> None:
-        self._start_orders_fill_listener()
-        self._start_market_data_resync_loop()
+        self._start_autonomous_watchdog()
+        await self._ensure_autonomous_runtime(reason="startup")
         supervisor = self._ib_supervisor
         if supervisor is not None:
             if not self._resubscription_registered:
@@ -896,6 +934,7 @@ class AccountDataService:
         self._ensure_ib_startup_task()
 
     async def shutdown(self) -> None:
+        await self._stop_autonomous_watchdog()
         await self._stop_market_data_resync_loop()
         await self._sync_market_data_subscriptions({})
         await self._stop_market_subscription_retries()
@@ -949,14 +988,16 @@ class AccountDataService:
                 else:
                     LOGGER.warning("Failed to connect to IB but continuing without it")
                 return
-            if not self._settings.publish_on_startup:
-                return
+            client = self._ib_client
+            if client is not None:
+                self._configure_ib_streams(client)
             try:
                 account, positions = await self.refresh()
             except AccountServiceError:
                 LOGGER.exception("Initial account refresh failed during startup")
             else:
-                await self._publish(account, positions)
+                if self._settings.publish_on_startup:
+                    await self._publish(account, positions)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -972,9 +1013,6 @@ class AccountDataService:
         client = self._ib_client
         if client is not None:
             self._configure_ib_streams(client)
-
-        if not self._settings.publish_on_startup:
-            return
 
         try:
             snapshot = await self._refresh_with_timeout()
@@ -1404,36 +1442,14 @@ class AccountDataService:
             LOGGER.exception("Unexpected error refreshing account snapshot after subscription")
 
     async def subscribe(self, *, client_id: str) -> dict[str, Any]:
-        scheduler_to_start: _SubscriptionScheduler | None = None
-        start_publisher_loop = False
         async with self._subscription_lock:
             normalized_client_id = client_id.strip()
             if not normalized_client_id:
                 raise AccountServiceError("client_id is required")
             self._subscription_clients.add(normalized_client_id)
             current_subscriptions = len(self._subscription_clients)
-            if self._scheduler is not None:
-                if not self._scheduler.is_running:
-                    scheduler_to_start = self._scheduler
-            elif self._publisher_task is None:
-                # Start periodic publishing after returning the subscription ack.
-                # The initial refresh is scheduled separately so subscribe stays fast.
-                start_publisher_loop = True
-        if scheduler_to_start is not None:
-            await scheduler_to_start.start()
         await self._queue_event("subscribe")
         self._schedule_subscribe_refresh()
-
-        # Start fallback publisher loop only when pubsub is available, ensuring
-        # degraded mode doesn't spin up the loop.
-        if (
-            start_publisher_loop
-            and self._scheduler is None
-            and self._publisher_task is None
-            and self._pubsub is not None
-        ):
-            self._publisher_stop.clear()
-            self._publisher_task = asyncio.create_task(self._publisher_loop())
 
         status = "subscribed"
         if self._redis_manager is not None and self._pubsub is None:
@@ -1444,24 +1460,12 @@ class AccountDataService:
         }
 
     async def unsubscribe(self, *, client_id: str) -> dict[str, Any]:
-        scheduler_to_stop: _SubscriptionScheduler | None = None
-        stop_loop = False
         async with self._subscription_lock:
             normalized_client_id = client_id.strip()
             if normalized_client_id:
                 self._subscription_clients.discard(normalized_client_id)
             remaining = len(self._subscription_clients)
-            should_stop = remaining == 0
-            if should_stop:
-                if self._scheduler is not None:
-                    scheduler_to_stop = self._scheduler
-                else:
-                    stop_loop = True
         await self._queue_event("unsubscribe")
-        if scheduler_to_stop is not None:
-            await scheduler_to_stop.stop()
-        elif stop_loop:
-            await self._stop_publisher()
         return {
             "status": "unsubscribed",
             "subscriptions": remaining,
@@ -1564,6 +1568,29 @@ class AccountDataService:
             "count": len(positions),
         }
         await self._publish_with_timeout(self._positions_channel, positions_payload)
+        await self._publish_position_prices(account, positions)
+
+    def _start_publisher_loop(self) -> None:
+        task = self._publisher_task
+        if task is not None and not task.done():
+            return
+        self._publisher_stop.clear()
+        self._publisher_task = asyncio.create_task(
+            self._publisher_loop(),
+            name="account-publisher-loop",
+        )
+        self._publisher_task.add_done_callback(self._on_publisher_task_done)
+
+    def _on_publisher_task_done(self, task: asyncio.Task[None]) -> None:
+        if self._publisher_task is task:
+            self._publisher_task = None
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            LOGGER.warning("Account publisher loop exited unexpectedly")
+            return
+        LOGGER.warning("Account publisher loop crashed: %s", exc, exc_info=exc)
 
     async def _publish_position_prices(
         self,
@@ -1643,13 +1670,27 @@ class AccountDataService:
         if (
             self._pubsub is None
             or not self._settings.fill_event_refresh_enabled
-            or self._orders_fill_listener_task is not None
         ):
+            return
+        task = self._orders_fill_listener_task
+        if task is not None and not task.done():
             return
         self._orders_fill_listener_task = asyncio.create_task(
             self._orders_fill_listener(),
             name="account-orders-fill-listener",
         )
+        self._orders_fill_listener_task.add_done_callback(self._on_orders_fill_listener_done)
+
+    def _on_orders_fill_listener_done(self, task: asyncio.Task[None]) -> None:
+        if self._orders_fill_listener_task is task:
+            self._orders_fill_listener_task = None
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            LOGGER.warning("Account orders fill listener exited unexpectedly")
+            return
+        LOGGER.warning("Account orders fill listener crashed: %s", exc, exc_info=exc)
 
     async def _stop_orders_fill_listener(self) -> None:
         listener_task = self._orders_fill_listener_task
@@ -2381,6 +2422,78 @@ class AccountDataService:
         with suppress(asyncio.CancelledError):
             await task
         self._market_data_resync_stop.clear()
+
+    def _start_autonomous_watchdog(self) -> None:
+        task = self._autonomous_watchdog_task
+        if task is not None and not task.done():
+            return
+        self._autonomous_watchdog_stop.clear()
+        self._autonomous_watchdog_task = asyncio.create_task(
+            self._autonomous_watchdog_loop(),
+            name="account-autonomous-watchdog",
+        )
+
+    async def _stop_autonomous_watchdog(self) -> None:
+        task = self._autonomous_watchdog_task
+        self._autonomous_watchdog_task = None
+        self._autonomous_watchdog_stop.set()
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self._autonomous_watchdog_stop.clear()
+
+    async def _autonomous_watchdog_loop(self) -> None:
+        interval = max(0.1, float(self._settings.subscription_poll_interval))
+        try:
+            while not self._autonomous_watchdog_stop.is_set():
+                try:
+                    await asyncio.wait_for(
+                        self._autonomous_watchdog_stop.wait(),
+                        timeout=interval,
+                    )
+                    break
+                except asyncio.TimeoutError:
+                    pass
+                try:
+                    await self._ensure_autonomous_runtime(reason="watchdog")
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception("Account autonomous watchdog failed to maintain runtime")
+        finally:
+            self._autonomous_watchdog_stop.clear()
+
+    async def _ensure_autonomous_runtime(self, *, reason: str) -> None:
+        scheduler_to_start: _SubscriptionScheduler | None = None
+        start_publisher_loop = False
+        if self._scheduler is not None:
+            if not self._scheduler.is_healthy:
+                scheduler_to_start = self._scheduler
+        elif self._publisher_task is None or self._publisher_task.done():
+            start_publisher_loop = True
+
+        if scheduler_to_start is not None:
+            LOGGER.info("Starting account subscription scheduler (%s)", reason)
+            await scheduler_to_start.start()
+        elif start_publisher_loop:
+            LOGGER.info("Starting account publisher loop (%s)", reason)
+            self._start_publisher_loop()
+
+        self._start_orders_fill_listener()
+        self._start_market_data_resync_loop()
+
+        supervisor = self._ib_supervisor
+        if supervisor is not None:
+            state = supervisor.connection_state()
+            if not bool(state.get("started")) and self._ib_startup_task is None:
+                LOGGER.info("Scheduling account IB startup warmup (%s)", reason)
+                self._ensure_ib_startup_task()
+            return
+
+        if self._ib_factory is not None and self._ib_client is None and self._ib_startup_task is None:
+            LOGGER.info("Scheduling account IB startup warmup (%s)", reason)
+            self._ensure_ib_startup_task()
 
     async def _retry_market_data_subscription(self, key: str) -> None:
         state = self._market_data_failure_state.get(key)

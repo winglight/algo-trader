@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
-from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
+from .runtime_evaluation_service import REPORT_TIMEZONE, StrategySpecRuntimeEvaluationService
 
 LOGGER = logging.getLogger(__name__)
+_REPORT_TZ = ZoneInfo(REPORT_TIMEZONE)
 
 
 class StrategySpecRuntimeEvaluationScheduler:
@@ -45,7 +47,7 @@ class StrategySpecRuntimeEvaluationScheduler:
     async def _run(self) -> None:
         while True:
             try:
-                reports = await self._service.generate_scheduled_reports(now=datetime.now(UTC))
+                reports = await self._service.run_scheduled_reports_with_log(now=datetime.now(_REPORT_TZ))
                 if reports:
                     LOGGER.info("Generated %s scheduled SPEC Runtime evaluation reports", len(reports))
             except asyncio.CancelledError:
