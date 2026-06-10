@@ -1752,6 +1752,7 @@ class StrategyStudioService:
         workflow: StrategyStudioWorkflowDefinition,
         *,
         source_workspace_id: str | None = None,
+        change_note: str | None = None,
     ) -> StrategyStudioWorkflowDetailResponse:
         workflow = self._normalize_workflow_definition(workflow)
         issues = self._workflow_engine.validate(workflow)
@@ -1774,6 +1775,7 @@ class StrategyStudioService:
                 workflow,
                 source_workspace_id=workspace.workspace_id,
                 record_version=record_version,
+                change_note=change_note,
             )
         workspace.selected_workflow_id = workflow.workflow_id
         workspace.workflow_definitions = []

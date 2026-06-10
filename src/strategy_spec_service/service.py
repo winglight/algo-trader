@@ -1260,13 +1260,15 @@ class StrategySpecService:
         workflow_run: Any,
         effective_spec: Any,
     ) -> float | None:
-        risk_timeframe = StrategySpecService._resolve_exit_engine_runtime_timeframe(effective_spec)
+        risk_timeframe = StrategySpecService._resolve_exit_engine_risk_atr_timeframe(effective_spec)
         if risk_timeframe is not None:
             return StrategySpecService._resolve_workflow_atr_for_timeframe(
                 workflow,
                 workflow_run,
                 risk_timeframe,
             )
+        if StrategySpecService._exit_engine_has_atr_risk_rule(effective_spec):
+            return None
         return StrategySpecService._resolve_workflow_primary_atr(workflow, workflow_run)
 
     @staticmethod
@@ -1276,6 +1278,65 @@ class StrategySpecService:
         runtime = StrategySpecService._mapping_or_attr(strategy_ee_spec, "runtime")
         timeframe = StrategySpecService._mapping_or_attr(runtime, "timeframe")
         return _normalize_runtime_timeframe(timeframe)
+
+    @staticmethod
+    def _resolve_exit_engine_risk_atr_timeframe(effective_spec: Any) -> str | None:
+        runtime_timeframe = StrategySpecService._resolve_exit_engine_runtime_timeframe(effective_spec)
+        if runtime_timeframe is not None:
+            return runtime_timeframe
+        exit_engine_spec = StrategySpecService._mapping_or_attr(effective_spec, "exit_engine_spec", "exitEngineSpec")
+        strategy_ee_spec = StrategySpecService._mapping_or_attr(exit_engine_spec, "strategy_ee_spec", "strategyEESpec")
+        layers = StrategySpecService._mapping_or_attr(strategy_ee_spec, "layers")
+        risk_rules = StrategySpecService._mapping_or_attr(layers, "risk")
+        if not isinstance(risk_rules, list):
+            return None
+        for rule in risk_rules:
+            params = StrategySpecService._mapping_or_attr(rule, "params")
+            if not isinstance(params, Mapping):
+                continue
+            if not StrategySpecService._ee_rule_uses_atr(rule, params):
+                continue
+            timeframe = (
+                params.get("timeframe")
+                or params.get("atrTimeframe")
+                or params.get("atr_timeframe")
+                or params.get("bar_timeframe")
+                or params.get("barTimeframe")
+            )
+            normalized = _normalize_runtime_timeframe(timeframe)
+            if normalized is not None:
+                return normalized
+        return None
+
+    @staticmethod
+    def _exit_engine_has_atr_risk_rule(effective_spec: Any) -> bool:
+        exit_engine_spec = StrategySpecService._mapping_or_attr(effective_spec, "exit_engine_spec", "exitEngineSpec")
+        strategy_ee_spec = StrategySpecService._mapping_or_attr(exit_engine_spec, "strategy_ee_spec", "strategyEESpec")
+        layers = StrategySpecService._mapping_or_attr(strategy_ee_spec, "layers")
+        risk_rules = StrategySpecService._mapping_or_attr(layers, "risk")
+        if not isinstance(risk_rules, list):
+            return False
+        for rule in risk_rules:
+            params = StrategySpecService._mapping_or_attr(rule, "params")
+            if isinstance(params, Mapping) and StrategySpecService._ee_rule_uses_atr(rule, params):
+                return True
+        return False
+
+    @staticmethod
+    def _ee_rule_uses_atr(rule: Any, params: Mapping[str, Any]) -> bool:
+        enabled = StrategySpecService._mapping_or_attr(rule, "enabled")
+        if enabled is False:
+            return False
+        rule_id = str(StrategySpecService._mapping_or_attr(rule, "rule_id", "ruleId") or "")
+        rule_type = str(StrategySpecService._mapping_or_attr(rule, "type") or "")
+        mode = str(params.get("mode") or "").strip()
+        unit = str(params.get("unit") or "").strip()
+        return (
+            rule_id == "hard_stop.atr_multiple"
+            or mode in {"atr", "atr_multiple", "trail_atr", "trailing_atr"}
+            or unit == "atr"
+            or rule_type in {"atr", "trail_atr", "trailing_atr"}
+        )
 
     @staticmethod
     def _resolve_workflow_atr_for_timeframe(
@@ -3907,7 +3968,7 @@ class StrategySpecService:
                                 remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                                 hasUpdate=False,
                                 downloadUrl=None,
-                                releaseNotes=None,
+                                releaseNotes=self._string_or_none(latest_remote.get("changeNote")),
                                 error=remote_version_spec,
                             )
                         )
@@ -3942,7 +4003,7 @@ class StrategySpecService:
                         remotePublishedAt=self._string_or_none(latest_remote.get("updatedAt")),
                         hasUpdate=has_update,
                         downloadUrl=None,
-                        releaseNotes=None,
+                        releaseNotes=self._string_or_none(latest_remote.get("changeNote")),
                         error=None,
                     )
                 )
@@ -4003,7 +4064,7 @@ class StrategySpecService:
             name=remote_workflow.name or normalized_spec.metadata.name,
             description=remote_workflow.description,
             tags=remote_workflow.tags,
-            releaseNotes=None,
+            releaseNotes=self._string_or_none(latest_remote.get("changeNote")),
             normalizedSpec=normalized_spec,
             overwriteExisting=request.overwrite_existing,
         )
@@ -6497,6 +6558,7 @@ class StrategySpecService:
                     "version": version,
                     "updatedAt": self._string_or_none(raw_item.get("updatedAt")),
                     "isLatestVersion": bool(raw_item.get("isLatestVersion")),
+                    "changeNote": self._string_or_none(raw_item.get("changeNote")),
                 }
             )
         items.sort(key=lambda item: int(item["version"]), reverse=True)

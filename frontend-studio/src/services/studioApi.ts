@@ -154,6 +154,7 @@ export interface StudioWorkflowDetailResponse {
 export interface StudioWorkflowVersionSummary {
   workflowId: string;
   version: number;
+  changeNote?: string | null;
   syncedToPreset: boolean;
   syncedToPresetAt?: string | null;
   isActiveVersion: boolean;
@@ -882,6 +883,7 @@ export function saveWorkflow(
   payload: {
     workflow: StudioWorkflowDefinition;
     sourceWorkspaceId?: string | null;
+    changeNote?: string | null;
   }
 ) {
   return requestJson<StudioWorkflowDetailResponse>(

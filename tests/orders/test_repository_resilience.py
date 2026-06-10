@@ -150,3 +150,36 @@ async def test_insert_fill_merges_late_commission_on_duplicate_exec_id():
     assert stored.commission == 0.62
     assert stored.realized_pnl == 1.25
     assert stored.currency == "USD"
+
+
+@pytest.mark.asyncio
+async def test_aggregate_fill_metrics_does_not_apply_price_multiplier_to_realized_pnl():
+    class _Repository(OrderRepository):
+        def __init__(self):
+            super().__init__(session_factory=lambda: None)
+
+        async def fetch_all(self, sql, params=None):
+            return [
+                {
+                    "id": 1,
+                    "order_id": 101,
+                    "exec_id": "exec-mnq-close",
+                    "fill_time": "2026-06-09 14:15:00",
+                    "quantity": 1.0,
+                    "price": 29240.0,
+                    "commission": 0.62,
+                    "realized_pnl": 83.75,
+                    "currency": "USD",
+                    "commission_currency": "USD",
+                    "pnl_currency": "USD",
+                    "price_multiplier": 2.0,
+                    "source_hash": "hash-mnq-close",
+                    "created_at": "2026-06-09 14:15:01",
+                }
+            ]
+
+    metrics = await _Repository().aggregate_fill_metrics(101)
+
+    assert metrics is not None
+    assert metrics["commission"] == 0.62
+    assert metrics["realized_pnl"] == 83.75

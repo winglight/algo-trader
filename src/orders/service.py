@@ -4972,7 +4972,6 @@ class OrderExecutionService:
             "executed_at",
         }
         payload: dict[str, Any] = {}
-        tolerance = 1e-9
         for key, value in fields.items():
             if key not in allowed:
                 continue
@@ -4989,7 +4988,7 @@ class OrderExecutionService:
                 if numeric is None:
                     continue
                 rounded = self._round_currency(numeric)
-                if rounded is None or abs(rounded) <= tolerance:
+                if rounded is None:
                     continue
                 payload[key] = rounded
                 continue
@@ -5598,8 +5597,6 @@ class OrderExecutionService:
     ) -> bool:
         if status is not OrderStatus.INACTIVE:
             return False
-        if order_type is not OrderType.MARKET:
-            return False
         filled_value = self._safe_float(filled)
         if filled_value is not None and filled_value > 1e-9:
             return False
@@ -5615,8 +5612,6 @@ class OrderExecutionService:
         update: TradeUpdate,
     ) -> bool:
         if self._coerce_status(update.status) is not OrderStatus.INACTIVE:
-            return False
-        if order.order_type is not OrderType.MARKET:
             return False
         if update.rejection_reason:
             return False
@@ -6852,6 +6847,21 @@ class OrderExecutionService:
                         extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
                     )
 
+        empty_inactive_update = (
+            self._is_unconfirmed_empty_inactive_update(order, update)
+            if not metrics_only
+            else False
+        )
+        if empty_inactive_update and aggregated_metrics is None and order_pk is not None:
+            try:
+                aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
+            except Exception:  # pragma: no cover - defensive logging
+                aggregated_metrics = None
+                LOGGER.warning(
+                    "Failed to aggregate fills for empty Inactive recovery",
+                    extra={"orders.id": order_pk, "ib_order_id": order.ib_order_id},
+                )
+
         if aggregated_metrics and not metrics_only:
             pending_status_hint = self._infer_trade_metric_status(
                 order,
@@ -7250,6 +7260,18 @@ class OrderExecutionService:
                 )
             if not allow_inactive_recovery:
                 allowed_for_inference = False
+
+        aggregated_filled_value = (
+            self._safe_float(aggregated_metrics.get("filled_quantity"))
+            if aggregated_metrics is not None
+            else None
+        )
+        if (
+            empty_inactive_update
+            and not has_positive_fill_signal
+            and (aggregated_filled_value is None or aggregated_filled_value <= 0.0)
+        ):
+            allowed_for_inference = False
 
         if allowed_for_inference:
             if "filled_quantity" in updates:

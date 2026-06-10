@@ -835,6 +835,7 @@ class StrategyStudioWorkflowVersionSummary(BaseModel):
 
     workflow_id: str = Field(alias="workflowId")
     version: int
+    change_note: str | None = Field(default=None, alias="changeNote")
     synced_to_preset: bool = Field(default=False, alias="syncedToPreset")
     synced_to_preset_at: str | None = Field(default=None, alias="syncedToPresetAt")
     is_active_version: bool = Field(default=False, alias="isActiveVersion")
@@ -1100,6 +1101,7 @@ class StrategyStudioWorkflowUpdateRequest(BaseModel):
 
     workflow: StrategyStudioWorkflowDefinition
     source_workspace_id: str | None = Field(default=None, alias="sourceWorkspaceId")
+    change_note: str | None = Field(default=None, alias="changeNote")
 
 
 class StrategyStudioWorkflowMetadataUpdateRequest(BaseModel):

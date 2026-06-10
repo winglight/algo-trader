@@ -2276,6 +2276,9 @@ function StudioWorkbenchPage() {
   const [workflowDesignerBaseline, setWorkflowDesignerBaseline] = useState<string | null>(null);
   const [isPrimaryRailCollapsed, setIsPrimaryRailCollapsed] = useState(false);
   const [isCreateWorkflowOpen, setIsCreateWorkflowOpen] = useState(false);
+  const [isWorkflowSaveNotesModalOpen, setIsWorkflowSaveNotesModalOpen] = useState(false);
+  const [workflowSaveChangeNote, setWorkflowSaveChangeNote] = useState('');
+  const [pendingWorkflowSaveChangeNote, setPendingWorkflowSaveChangeNote] = useState<string | null>(null);
   const [isWorkflowMetadataModalOpen, setIsWorkflowMetadataModalOpen] = useState(false);
   const [workflowMetadataDraft, setWorkflowMetadataDraft] = useState<StudioWorkflowDefinition | null>(null);
   const [isRegistryCollapsed, setIsRegistryCollapsed] = useState(false);
@@ -3531,8 +3534,13 @@ function StudioWorkbenchPage() {
     [buildWorkflowWithRuntimeSubscriptions]
   );
 
-  const handleSaveWorkflow = async (): Promise<boolean> => {
+  const handleSaveWorkflow = async (changeNote: string): Promise<boolean> => {
     if (!workflowDraft || !workflowDetail || !selectedWorkflowId) {
+      return false;
+    }
+    const normalizedChangeNote = changeNote.trim();
+    if (!normalizedChangeNote) {
+      setError('Please enter release notes before saving the workflow.');
       return false;
     }
     setSavingWorkflow(true);
@@ -3552,11 +3560,14 @@ function StudioWorkbenchPage() {
       }
       const response = await saveWorkflow(selectedWorkflowId, {
         workflow: nextWorkflow,
-        sourceWorkspaceId: workflowDetail.sourceWorkspaceId
+        sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
+        changeNote: normalizedChangeNote
       });
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+      setPendingWorkflowSaveChangeNote(null);
+      setStatus('Workflow saved.');
       await refreshBase(response.workflow.workflowId);
       return true;
     } catch (saveError) {
@@ -3610,6 +3621,36 @@ function StudioWorkbenchPage() {
     setIsWorkflowMetadataModalOpen(false);
   };
 
+  const openWorkflowSaveNotesModal = () => {
+    if (!workflowDraft || !selectedWorkflowId || savingWorkflow || !isWorkflowDesignerDirty) {
+      return;
+    }
+    setWorkflowSaveChangeNote('');
+    setError(null);
+    setIsWorkflowSaveNotesModalOpen(true);
+  };
+
+  const closeWorkflowSaveNotesModal = () => {
+    if (savingWorkflow) {
+      return;
+    }
+    setIsWorkflowSaveNotesModalOpen(false);
+  };
+
+  const handleConfirmWorkflowSave = async () => {
+    const normalizedChangeNote = workflowSaveChangeNote.trim();
+    if (!normalizedChangeNote) {
+      setError('Please enter release notes before saving the workflow.');
+      return;
+    }
+    setPendingWorkflowSaveChangeNote(normalizedChangeNote);
+    setIsWorkflowSaveNotesModalOpen(false);
+    const saved = await handleSaveWorkflow(normalizedChangeNote);
+    if (saved) {
+      setWorkflowSaveChangeNote('');
+    }
+  };
+
   const updateWorkflowMetadataDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
       setWorkflowMetadataDraft((current) => (current ? updater(current) : current));
@@ -3619,6 +3660,13 @@ function StudioWorkbenchPage() {
 
   const handleApplyRuntimeRulesAndSave = async () => {
     if (!runtimeRulesFixModal || !workflowDetail || !selectedWorkflowId) {
+      return;
+    }
+    const normalizedChangeNote = pendingWorkflowSaveChangeNote?.trim() ?? '';
+    if (!normalizedChangeNote) {
+      setError('Please enter release notes before saving the workflow.');
+      setRuntimeRulesFixModal(null);
+      setIsWorkflowSaveNotesModalOpen(true);
       return;
     }
     setSavingWorkflow(true);
@@ -3636,12 +3684,14 @@ function StudioWorkbenchPage() {
       }
       const response = await saveWorkflow(selectedWorkflowId, {
         workflow: nextWorkflow,
-        sourceWorkspaceId: workflowDetail.sourceWorkspaceId
+        sourceWorkspaceId: workflowDetail.sourceWorkspaceId,
+        changeNote: normalizedChangeNote
       });
       setRuntimeRulesFixModal(null);
       setWorkflowDetail(response);
       setWorkflowDraft(response.workflow);
       setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+      setPendingWorkflowSaveChangeNote(null);
       setStatus('Workflow saved with explicit Runtime Rules.');
       await refreshBase();
     } catch (saveError) {
@@ -4224,6 +4274,7 @@ function StudioWorkbenchPage() {
   );
 
   const agentDialogDismiss = useTopModalDismiss(agentDialogMode !== null, closeAgentDialog);
+  const workflowSaveNotesModalDismiss = useTopModalDismiss(isWorkflowSaveNotesModalOpen, closeWorkflowSaveNotesModal);
   const workflowMetadataModalDismiss = useTopModalDismiss(isWorkflowMetadataModalOpen, closeWorkflowMetadataModal);
   const runtimeRulesFixModalDismiss = useTopModalDismiss(Boolean(runtimeRulesFixModal), () => setRuntimeRulesFixModal(null));
   const specEditorModalDismiss = useTopModalDismiss(specEditorKind !== null, closeSpecEditor);
@@ -4893,6 +4944,40 @@ function StudioWorkbenchPage() {
               disabled={Boolean(deletingAgentHistorySessionId)}
             >
               Cancel
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+
+  const workflowSaveNotesModal =
+    !isWorkflowSaveNotesModalOpen ? null : (
+      <div className={styles.modalOverlay} role="presentation" onClick={workflowSaveNotesModalDismiss.handleBackdropClick}>
+        <div className={clsx(styles.modalCard, styles.workflowSaveNotesModalCard)} role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
+          <div className={styles.sectionHeader}>
+            <div>
+              <div className={styles.sectionEyebrow}>Save Workflow</div>
+              <h3 className={styles.sectionTitle}>Release Notes</h3>
+            </div>
+            <button type="button" className={styles.linkButton} onClick={closeWorkflowSaveNotesModal} disabled={savingWorkflow}>
+              Close
+            </button>
+          </div>
+          <p className={styles.workflowSaveNotesHint}>Enter a short summary of what changed in this workflow version.</p>
+          <textarea
+            className={styles.workflowSaveNotesInput}
+            value={workflowSaveChangeNote}
+            onChange={(event) => setWorkflowSaveChangeNote(event.target.value)}
+            placeholder="Example: Adjusted TrendTracker thresholds, refined entry filters, and updated risk defaults."
+            rows={5}
+            autoFocus
+          />
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryButton} onClick={closeWorkflowSaveNotesModal} disabled={savingWorkflow}>
+              Cancel
+            </button>
+            <button type="button" className={styles.primaryButton} onClick={() => void handleConfirmWorkflowSave()} disabled={savingWorkflow || !workflowSaveChangeNote.trim()}>
+              {savingWorkflow ? 'Saving...' : 'Save Workflow'}
             </button>
           </div>
         </div>
@@ -6102,6 +6187,7 @@ function StudioWorkbenchPage() {
                   >
                     <strong>Version {item.version}</strong>
                     <span>{formatTime(item.updatedAt)}</span>
+                    <span>{item.changeNote?.trim() || 'No release notes'}</span>
                     <span>{item.syncedToPreset ? 'Synced to preset' : 'Not synced to preset'}</span>
                     <span>
                       {item.syncedToPresetAt
@@ -6345,7 +6431,7 @@ function StudioWorkbenchPage() {
           <button
             type="button"
             className={clsx(styles.secondaryButton, isWorkflowDesignerDirty && styles.saveWorkflowDirtyButton)}
-            onClick={() => void handleSaveWorkflow()}
+            onClick={openWorkflowSaveNotesModal}
             disabled={savingWorkflow || !workflowDraft || !isWorkflowDesignerDirty}
           >
             {savingWorkflow ? 'Saving...' : 'Save Workflow'}
@@ -7336,7 +7422,9 @@ function StudioWorkbenchPage() {
                   onClick={() => handleSelectWorkflow(item.workflowId)}
                 >
                   <strong>{item.name}</strong>
-                  <span>{item.description || item.category || 'general'}</span>
+                  <span className={styles.workflowDescriptionClamp} title={item.description || item.category || 'general'}>
+                    {item.description || item.category || 'general'}
+                  </span>
                   <span>{item.publishable ? 'publishable' : 'draft'}</span>
                 </button>
               ))}
@@ -7736,6 +7824,7 @@ function StudioWorkbenchPage() {
       {presetSourceModal}
       {workflowSourceModal}
       {workflowVersionsModal}
+      {workflowSaveNotesModal}
       {presetVersionsModal}
       {presetDeleteConfirmModal}
       {workflowDeleteConfirmModal}

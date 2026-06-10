@@ -380,6 +380,144 @@ def test_resolve_workflow_risk_atr_uses_exit_engine_timeframe() -> None:
     ) == pytest.approx(18.75)
 
 
+def test_resolve_workflow_risk_atr_uses_hard_stop_atr_timeframe() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-risk-atr-rule-timeframe",
+        name="Risk ATR Rule Timeframe",
+        executionProfile={"symbol": "MNQ", "timeframe": "1d"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1d",
+                type="source.market_bars",
+                title="1d Bars",
+                config={"symbol": "MNQ", "timeframe": "1d"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1d",
+                type="feature.indicator_pack",
+                title="1d Features",
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="bars_5m",
+                type="source.market_bars",
+                title="5m Bars",
+                config={"symbol": "MNQ", "timeframe": "5m"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_5m",
+                type="feature.indicator_pack",
+                title="5m Features",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1d", toNodeId="features_1d", toInputKey="bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars_5m", toNodeId="features_5m", toInputKey="bars"),
+        ],
+        outputNodeId="features_1d",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-risk-atr-rule-timeframe",
+        status="completed",
+        startedAt="2026-06-10T00:22:06Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1d",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 161.4495}}},
+            ),
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_5m",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 7.5}}},
+            ),
+        ],
+    )
+    effective_spec = {
+        "exitEngineSpec": {
+            "strategyEESpec": {
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {
+                                "mode": "atr_multiple",
+                                "unit": "atr",
+                                "value": 2,
+                                "atrTimeframe": "5m",
+                            },
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+    assert StrategySpecService._resolve_workflow_risk_atr(
+        workflow,
+        run,
+        effective_spec,
+    ) == pytest.approx(7.5)
+
+
+def test_resolve_workflow_risk_atr_requires_explicit_timeframe_for_atr_rule() -> None:
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-risk-atr-no-timeframe",
+        name="Risk ATR No Timeframe",
+        executionProfile={"symbol": "MNQ", "timeframe": "1d"},
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1d",
+                type="source.market_bars",
+                title="1d Bars",
+                config={"symbol": "MNQ", "timeframe": "1d"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features_1d",
+                type="feature.indicator_pack",
+                title="1d Features",
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1d", toNodeId="features_1d", toInputKey="bars"),
+        ],
+        outputNodeId="features_1d",
+    )
+    run = StrategyStudioWorkflowRunState(
+        runId="run-1",
+        workflowId="wf-risk-atr-no-timeframe",
+        status="completed",
+        startedAt="2026-06-10T00:22:06Z",
+        nodeRuns=[
+            StrategyStudioWorkflowNodeRun(
+                nodeId="features_1d",
+                nodeType="feature.indicator_pack",
+                output={"data": {"latest": {"atr": 161.4495}}},
+            ),
+        ],
+    )
+    effective_spec = {
+        "exitEngineSpec": {
+            "strategyEESpec": {
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"mode": "atr_multiple", "unit": "atr", "value": 2},
+                        }
+                    ],
+                },
+            },
+        },
+    }
+
+    assert StrategySpecService._resolve_workflow_risk_atr(workflow, run, effective_spec) is None
+
+
 def test_resolve_workflow_risk_atr_does_not_fallback_to_wrong_timeframe() -> None:
     workflow = StrategyStudioWorkflowDefinition(
         workflowId="wf-risk-atr-missing",

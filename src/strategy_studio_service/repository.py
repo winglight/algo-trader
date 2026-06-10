@@ -279,6 +279,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         *,
         source_workspace_id: str,
         record_version: bool = True,
+        change_note: str | None = None,
     ) -> str:
         await self._ensure_workflow_version_schema()
         existing = await self.fetch_one(
@@ -290,6 +291,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         current_version = max(previous_version, latest_version) + 1 if record_version or previous_version <= 0 else previous_version
         workflow_json = json.dumps(workflow.model_dump(by_alias=True), ensure_ascii=False, separators=(",", ":"))
         existing_workflow_json = str(existing.get("workflow_json") or "") if existing else ""
+        normalized_change_note = str(change_note or "").strip() or "autosave"
         layout_json = json.dumps(workflow.layout, ensure_ascii=False, separators=(",", ":"))
         settings_json = json.dumps(workflow.settings, ensure_ascii=False, separators=(",", ":"))
         if existing:
@@ -367,7 +369,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
                     workflow.workflow_id,
                     current_version,
                     workflow_json,
-                    "autosave",
+                    normalized_change_note,
                 ),
             )
         elif current_version > 0:
@@ -541,7 +543,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         offset = max(page - 1, 0) * page_size
         rows = await self.fetch_all(
             f"""
-            SELECT version, updated_at, synced_to_preset, synced_to_preset_at
+            SELECT version, change_note, updated_at, synced_to_preset, synced_to_preset_at
             FROM studio_workflow_versions
             WHERE {where_clause}
             ORDER BY version DESC
@@ -552,6 +554,7 @@ class StrategyStudioWorkflowDefinitionRepository(BaseRepository):
         items = [
             {
                 "version": int(row.get("version") or 0),
+                "changeNote": str(row.get("change_note") or "").strip() or None,
                 "updatedAt": _normalize_timestamp(row.get("updated_at")),
                 "syncedToPreset": bool(row.get("synced_to_preset")),
                 "syncedToPresetAt": _normalize_timestamp(row.get("synced_to_preset_at")),
@@ -1264,6 +1267,7 @@ class StrategyStudioWorkflowDefinitionStore:
         *,
         source_workspace_id: str,
         record_version: bool = True,
+        change_note: str | None = None,
     ) -> str:
         self._items[workflow.workflow_id] = (workflow.model_copy(deep=True), source_workspace_id)
         if self._selected_workflow_id not in self._items:
@@ -1273,6 +1277,7 @@ class StrategyStudioWorkflowDefinitionStore:
                 workflow,
                 source_workspace_id=source_workspace_id,
                 record_version=record_version,
+                change_note=change_note,
             )
             return self._updated_at
         return await self._persist()

@@ -389,6 +389,15 @@
   font-size: 13px;
 }
 
+.workflowDescriptionClamp {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  line-height: 1.55;
+}
+
 .workflowItemActive {
   border-color: rgba(96, 165, 250, 0.76);
   box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.16);
@@ -1688,6 +1697,29 @@
 
 .confirmModalCard {
   width: min(520px, 100%);
+}
+
+.workflowSaveNotesModalCard {
+  width: min(640px, 100%);
+}
+
+.workflowSaveNotesHint {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.workflowSaveNotesInput {
+  width: 100%;
+  min-height: 132px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  background: #ffffff;
+  color: var(--text-primary);
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
 }
 
 .confirmText {

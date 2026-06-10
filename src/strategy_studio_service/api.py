@@ -348,6 +348,7 @@ async def save_workflow(
         return await _get_service(request).save_workflow(
             workflow,
             source_workspace_id=payload.source_workspace_id,
+            change_note=payload.change_note,
         )
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workflow not found") from exc
