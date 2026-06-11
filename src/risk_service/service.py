@@ -2156,6 +2156,8 @@ class RiskService:
             decision_trace_id=decision_trace_id,
             sim_run_id=sim_run_id,
             exec_plan_id=exec_plan_id,
+            ib_open_close="C",
+            position_effect="CLOSE",
             notes=self._to_text(payload.get("reason")) or "simulation_execution",
             raw_payload=raw_payload,
         )
@@ -4149,8 +4151,6 @@ class RiskService:
             if registry is not None
             else tuple()
         )
-        if len(records) == 1:
-            return
         has_strategy_exit_rule = any(
             (rule.rule_type or "").strip().lower() == "strategy_exit"
             for rule in self.engine.iter_rules_for_symbol(normalized_symbol)
@@ -4287,9 +4287,19 @@ class RiskService:
             )
             if matched is not None:
                 return matched
+            if self._identities_include_spec_position(cache_entry.identities):
+                return None
         if len(records) == 1:
             return records[0]
         return None
+
+    @staticmethod
+    def _identities_include_spec_position(identities: Sequence[str]) -> bool:
+        for identity in identities:
+            token = str(identity or "").strip().lower()
+            if token.startswith("spec-deployment:") or token.startswith("spec-package:"):
+                return True
+        return False
 
     def _context_has_spec_position_identity(self, context: PositionRiskContext) -> bool:
         cache_key = self._spec_position_cache_key(context.symbol, context.account)
@@ -4299,11 +4309,341 @@ class RiskService:
             or datetime.now(timezone.utc) - cache_entry.refreshed_at > self._spec_position_cache_ttl
         ):
             return False
-        for identity in cache_entry.identities:
-            token = str(identity or "").strip().lower()
-            if token.startswith("spec-deployment:") or token.startswith("spec-package:"):
-                return True
-        return False
+        return self._identities_include_spec_position(cache_entry.identities)
+
+    @staticmethod
+    def _format_price(value: float | None) -> str:
+        if value is None:
+            return "n/a"
+        return f"{value:.4f}".rstrip("0").rstrip(".")
+
+    def _find_spec_ee_rule(self, record: Any, ee_rule_id: str) -> tuple[str | None, str | None, dict[str, Any]]:
+        ee_spec = getattr(record, "exit_engine_spec", None)
+        strategy_ee = getattr(ee_spec, "strategy_ee_spec", None) if ee_spec is not None else None
+        layers = getattr(strategy_ee, "layers", None) if strategy_ee is not None else None
+        if layers is None:
+            return None, None, {}
+        for layer_name in ("risk", "profit", "state"):
+            for rule in getattr(layers, layer_name, []) or []:
+                rule_id = str(getattr(rule, "rule_id", "") or "").strip()
+                if rule_id != ee_rule_id:
+                    continue
+                params = getattr(rule, "params", None)
+                return (
+                    layer_name,
+                    self._to_text(getattr(rule, "type", None)),
+                    dict(params or {}) if isinstance(params, Mapping) else {},
+                )
+        return None, None, {}
+
+    def _format_spec_exit_message(
+        self,
+        *,
+        ee_rule_id: str,
+        action_type: str,
+        reason: str,
+        side: str,
+        quantity: float,
+        context: PositionRiskContext,
+        action: Mapping[str, Any],
+        explanation: Mapping[str, Any],
+        rule_layer: str | None,
+        rule_type: str | None,
+        rule_params: Mapping[str, Any],
+    ) -> tuple[str, dict[str, float | int | str]]:
+        market_price = self._to_float(context.market_price)
+        entry_price = self._to_float(context.avg_cost)
+        target_price = self._to_float(action.get("targetPrice") or action.get("target_price"))
+        def explanation_float(*keys: str) -> float | None:
+            for key in keys:
+                if key in explanation:
+                    value = self._to_float(explanation.get(key))
+                    if value is not None:
+                        return value
+            return None
+
+        rule_mode = self._to_text(rule_params.get("mode"))
+        rule_unit = self._to_text(rule_params.get("unit"))
+        rule_value = self._to_float(
+            rule_params.get("value")
+            or rule_params.get("points")
+            or rule_params.get("atrMultiplier")
+            or rule_params.get("multiplier")
+            or rule_params.get("maxGivebackPercent")
+            or rule_params.get("givebackPercent")
+        )
+        rr_value = self._to_float(rule_params.get("rr") or explanation.get("rr"))
+        at_rr = self._to_float(explanation.get("atRR") or rule_params.get("atRR"))
+        initial_risk_points = explanation_float("initialRiskPoints", "initial_risk_points")
+        take_profit_points = explanation_float("takeProfitPoints", "take_profit_points")
+        max_loss_points = explanation_float("maxLossPoints", "max_loss_points")
+        max_holding_bars = explanation_float("maxHoldingBars", "max_holding_bars")
+        holding_bars = explanation_float("holdingBars", "holding_bars")
+        max_data_age_seconds = explanation_float("maxDataAgeSeconds", "max_data_age_seconds")
+        data_age_seconds = explanation_float("dataAgeSeconds", "data_age_seconds")
+        close_percent = self._to_float(action.get("closePercent") or action.get("close_percent") or explanation.get("closePercent"))
+        activate_at_rr = self._to_float(rule_params.get("activateAtRR"))
+        atr_value = self._to_float(context.atr_value)
+        current_rr = explanation_float("currentRR", "current_rr")
+        mfe_points = explanation_float("mfePoints", "mfe_points")
+        min_mfe_atr_multiple = explanation_float("minMfeAtrMultiple", "min_mfe_atr_multiple")
+        min_mfe_points = explanation_float("minMfePoints", "min_mfe_points")
+        unrealized_points = explanation_float("unrealizedPnLPoints", "unrealized_pnl_points")
+        allowed_profit_points = explanation_float("allowedProfitPoints", "allowed_profit_points")
+        giveback_points = explanation_float("givebackPoints", "giveback_points")
+        breach_points: float | None = None
+        if market_price is not None and target_price is not None:
+            breach_points = (
+                target_price - market_price
+                if side == "long"
+                else market_price - target_price
+            )
+
+        details: list[str] = []
+        threshold_label = "target threshold"
+        if ee_rule_id.startswith("hard_stop.") or (rule_type or "").lower() in {"hardstop", "hard_stop"}:
+            threshold_label = "hard stop threshold"
+        elif ee_rule_id.startswith("take_profit."):
+            threshold_label = "take profit threshold"
+        elif ee_rule_id.startswith("partial_take_profit."):
+            threshold_label = "partial take profit threshold"
+        elif ee_rule_id == "max_unrealized_loss.points":
+            threshold_label = "max loss threshold"
+        elif ee_rule_id == "profit_giveback.percent":
+            threshold_label = "giveback threshold"
+
+        if target_price is not None:
+            if ee_rule_id.startswith("take_profit.") or ee_rule_id.startswith("partial_take_profit."):
+                comparator = ">=" if side == "long" else "<="
+            elif ee_rule_id == "profit_giveback.percent":
+                comparator = "<=" if side == "long" else ">="
+            elif ee_rule_id == "max_unrealized_loss.points":
+                comparator = "<=" if side == "long" else ">="
+            else:
+                comparator = "<=" if side == "long" else ">="
+            calculation = ""
+            if entry_price is not None:
+                if rule_mode == "atr_multiple" or rule_unit == "atr" or ee_rule_id == "hard_stop.atr_multiple":
+                    if atr_value is not None and rule_value is not None:
+                        risk_points = atr_value * rule_value
+                        operator = "-" if side == "long" else "+"
+                        calculation = (
+                            f" (entry {self._format_price(entry_price)} {operator} "
+                            f"ATR {self._format_price(atr_value)} * {self._format_price(rule_value)} "
+                            f"= {self._format_price(risk_points)} points)"
+                        )
+                elif ee_rule_id == "max_unrealized_loss.points" and max_loss_points is not None:
+                    operator = "-" if side == "long" else "+"
+                    calculation = (
+                        f" (entry {self._format_price(entry_price)} {operator} "
+                        f"max loss {self._format_price(max_loss_points)} points)"
+                    )
+                elif rule_mode == "fixed_points" or rule_unit == "points" or ee_rule_id == "hard_stop.fixed_points":
+                    if rule_value is not None:
+                        operator = "-" if side == "long" else "+"
+                        calculation = (
+                            f" (entry {self._format_price(entry_price)} {operator} "
+                            f"{self._format_price(rule_value)} points)"
+                        )
+                elif (ee_rule_id.startswith("take_profit.") or ee_rule_id.startswith("partial_take_profit.")) and take_profit_points is not None:
+                    operator = "+" if side == "long" else "-"
+                    if initial_risk_points is not None and (rr_value is not None or at_rr is not None):
+                        ratio_value = rr_value if rr_value is not None else at_rr
+                        calculation = (
+                            f" (entry {self._format_price(entry_price)} {operator} "
+                            f"initial risk {self._format_price(initial_risk_points)} * RR {self._format_price(ratio_value)} "
+                            f"= {self._format_price(take_profit_points)} points)"
+                        )
+                    else:
+                        calculation = (
+                            f" (entry {self._format_price(entry_price)} {operator} "
+                            f"{self._format_price(take_profit_points)} points)"
+                        )
+                elif ee_rule_id == "profit_giveback.percent" and allowed_profit_points is not None:
+                    operator = "+" if side == "long" else "-"
+                    calculation = (
+                        f" (entry {self._format_price(entry_price)} {operator} "
+                        f"retained profit {self._format_price(allowed_profit_points)} points)"
+                    )
+            details.append(
+                f"{side.upper()} market price {self._format_price(market_price)} {comparator} "
+                f"{threshold_label} {self._format_price(target_price)}{calculation}"
+            )
+        else:
+            details.append(
+                f"{side.upper()} market price {self._format_price(market_price)} triggered {reason}"
+            )
+        if breach_points is not None:
+            details.append(f"breach {self._format_price(max(breach_points, 0.0))} points")
+        if ee_rule_id == "profit_giveback.percent":
+            giveback_detail: list[str] = []
+            if mfe_points is not None:
+                giveback_detail.append(f"MFE {self._format_price(mfe_points)} points")
+            if min_mfe_points is not None:
+                giveback_detail.append(f"activation threshold {self._format_price(min_mfe_points)} points")
+            if unrealized_points is not None:
+                giveback_detail.append(f"current profit {self._format_price(unrealized_points)} points")
+            if allowed_profit_points is not None:
+                giveback_detail.append(
+                    f"allowed retained profit {self._format_price(allowed_profit_points)} points"
+                )
+            if giveback_points is not None:
+                giveback_detail.append(f"giveback {self._format_price(giveback_points)} points")
+            if giveback_detail:
+                details.append("; ".join(giveback_detail))
+        elif ee_rule_id.startswith("take_profit."):
+            take_profit_detail: list[str] = []
+            if current_rr is not None and rr_value is not None:
+                take_profit_detail.append(f"currentRR {self._format_price(current_rr)} >= rr {self._format_price(rr_value)}")
+            if initial_risk_points is not None:
+                take_profit_detail.append(f"initial risk {self._format_price(initial_risk_points)} points")
+            if take_profit_points is not None:
+                take_profit_detail.append(f"target profit {self._format_price(take_profit_points)} points")
+            if unrealized_points is not None:
+                take_profit_detail.append(f"current profit {self._format_price(unrealized_points)} points")
+            if take_profit_detail:
+                details.append("; ".join(take_profit_detail))
+        elif ee_rule_id.startswith("partial_take_profit."):
+            partial_detail: list[str] = []
+            if current_rr is not None and at_rr is not None:
+                partial_detail.append(f"currentRR {self._format_price(current_rr)} >= atRR {self._format_price(at_rr)}")
+            if close_percent is not None:
+                partial_detail.append(f"closePercent {self._format_price(close_percent)}")
+            if initial_risk_points is not None:
+                partial_detail.append(f"initial risk {self._format_price(initial_risk_points)} points")
+            if take_profit_points is not None:
+                partial_detail.append(f"target profit {self._format_price(take_profit_points)} points")
+            if partial_detail:
+                details.append("; ".join(partial_detail))
+        elif ee_rule_id == "max_unrealized_loss.points":
+            loss_detail: list[str] = []
+            if unrealized_points is not None:
+                loss_detail.append(f"current PnL {self._format_price(unrealized_points)} points")
+            if max_loss_points is not None:
+                loss_detail.append(f"max loss {self._format_price(max_loss_points)} points")
+            if loss_detail:
+                details.append("; ".join(loss_detail))
+        elif ee_rule_id == "time_stop.not_profitable":
+            time_detail: list[str] = []
+            if holding_bars is not None and max_holding_bars is not None:
+                time_detail.append(f"holdingBars {self._format_price(holding_bars)} >= maxHoldingBars {self._format_price(max_holding_bars)}")
+            if unrealized_points is not None:
+                time_detail.append(f"current PnL {self._format_price(unrealized_points)} points <= 0")
+            if time_detail:
+                details.append("; ".join(time_detail))
+        elif ee_rule_id == "stale_data.freeze_or_exit":
+            stale_detail: list[str] = []
+            if data_age_seconds is not None and max_data_age_seconds is not None:
+                stale_detail.append(f"dataAgeSeconds {self._format_price(data_age_seconds)} > maxDataAgeSeconds {self._format_price(max_data_age_seconds)}")
+            stale_detail.append(f"conclusion {action_type}")
+            details.append("; ".join(stale_detail))
+
+        params_detail: list[str] = []
+        if rule_layer:
+            params_detail.append(f"layer={rule_layer}")
+        if rule_type:
+            params_detail.append(f"type={rule_type}")
+        if rule_mode:
+            params_detail.append(f"mode={rule_mode}")
+        if rule_unit:
+            params_detail.append(f"unit={rule_unit}")
+        if rule_value is not None:
+            label = "maxGivebackPercent" if ee_rule_id == "profit_giveback.percent" else "value"
+            suffix = "%" if ee_rule_id == "profit_giveback.percent" else ""
+            params_detail.append(f"{label}={self._format_price(rule_value)}{suffix}")
+        if rr_value is not None:
+            params_detail.append(f"rr={self._format_price(rr_value)}")
+        if at_rr is not None:
+            params_detail.append(f"atRR={self._format_price(at_rr)}")
+        if close_percent is not None:
+            params_detail.append(f"closePercent={self._format_price(close_percent)}")
+        if max_loss_points is not None:
+            params_detail.append(f"maxLossPoints={self._format_price(max_loss_points)}")
+        if max_holding_bars is not None:
+            params_detail.append(f"maxHoldingBars={self._format_price(max_holding_bars)}")
+        if max_data_age_seconds is not None:
+            params_detail.append(f"maxDataAgeSeconds={self._format_price(max_data_age_seconds)}")
+        if activate_at_rr is not None:
+            params_detail.append(f"activateAtRR={self._format_price(activate_at_rr)}")
+        if min_mfe_atr_multiple is not None:
+            params_detail.append(f"minMfeAtrMultiple={self._format_price(min_mfe_atr_multiple)}")
+        if atr_value is not None:
+            params_detail.append(f"atr={self._format_price(atr_value)}")
+        if current_rr is not None:
+            params_detail.append(f"currentRR={self._format_price(current_rr)}")
+        params_detail.append(f"quantity={self._format_price(quantity)}")
+        if params_detail:
+            details.append("rule params: " + ", ".join(params_detail))
+
+        metrics: dict[str, float | int | str] = {
+            "position_side": side,
+        }
+        if rule_layer:
+            metrics["ee_rule_layer"] = rule_layer
+        if rule_type:
+            metrics["ee_rule_type"] = rule_type
+        if rule_mode:
+            metrics["rule_mode"] = rule_mode
+        if rule_unit:
+            metrics["rule_unit"] = rule_unit
+        if rule_value is not None:
+            metrics["rule_value"] = rule_value
+            if ee_rule_id == "profit_giveback.percent":
+                metrics["max_giveback_percent"] = rule_value
+        if activate_at_rr is not None:
+            metrics["activate_at_rr"] = activate_at_rr
+        if current_rr is not None:
+            metrics["current_rr"] = current_rr
+        if rr_value is not None:
+            metrics["rr"] = rr_value
+        if at_rr is not None:
+            metrics["at_rr"] = at_rr
+        if initial_risk_points is not None:
+            metrics["initial_risk_points"] = initial_risk_points
+        if take_profit_points is not None:
+            metrics["take_profit_points"] = take_profit_points
+        if max_loss_points is not None:
+            metrics["max_loss_points"] = max_loss_points
+        if max_holding_bars is not None:
+            metrics["max_holding_bars"] = max_holding_bars
+        if holding_bars is not None:
+            metrics["holding_bars"] = holding_bars
+        if max_data_age_seconds is not None:
+            metrics["max_data_age_seconds"] = max_data_age_seconds
+        if data_age_seconds is not None:
+            metrics["data_age_seconds"] = data_age_seconds
+        if close_percent is not None:
+            metrics["close_percent"] = close_percent
+        if mfe_points is not None:
+            metrics["mfe_points"] = mfe_points
+        if min_mfe_atr_multiple is not None:
+            metrics["min_mfe_atr_multiple"] = min_mfe_atr_multiple
+        if min_mfe_points is not None:
+            metrics["min_mfe_points"] = min_mfe_points
+        if unrealized_points is not None:
+            metrics["unrealized_pnl_points"] = unrealized_points
+        if allowed_profit_points is not None:
+            metrics["allowed_profit_points"] = allowed_profit_points
+        if giveback_points is not None:
+            metrics["giveback_points"] = giveback_points
+        if target_price is not None:
+            metrics["target_price"] = target_price
+            if ee_rule_id.startswith("hard_stop.") or (rule_type or "").lower() in {"hardstop", "hard_stop"}:
+                metrics["stop_threshold"] = target_price
+            if ee_rule_id.startswith("take_profit.") or ee_rule_id.startswith("partial_take_profit."):
+                metrics["take_profit_threshold"] = target_price
+            if ee_rule_id == "max_unrealized_loss.points":
+                metrics["max_loss_threshold"] = target_price
+            if ee_rule_id == "profit_giveback.percent":
+                metrics["giveback_threshold"] = target_price
+        if breach_points is not None:
+            metrics["breach_points"] = max(breach_points, 0.0)
+
+        message = (
+            f"Strategy EE {ee_rule_id} requested {action_type}: {reason}. "
+            + "; ".join(details)
+        )
+        return message, metrics
 
     def _evaluate_spec_exit_event(self, context: PositionRiskContext) -> RiskEvent | None:
         if context.market_price is None:
@@ -4349,7 +4689,21 @@ class RiskService:
         source = decision.get("source") if isinstance(decision.get("source"), Mapping) else {}
         ee_rule_id = str(source.get("ruleId") or source.get("rule_id") or "strategy_ee").strip()
         reason = str(action.get("reason") or decision.get("reason") or action_type).strip()
-        message = f"Strategy EE {ee_rule_id} requested {action_type}: {reason}"
+        explanation = decision.get("explanation") if isinstance(decision.get("explanation"), Mapping) else {}
+        rule_layer, rule_type, rule_params = self._find_spec_ee_rule(record, ee_rule_id)
+        message, detail_metrics = self._format_spec_exit_message(
+            ee_rule_id=ee_rule_id,
+            action_type=action_type,
+            reason=reason,
+            side=side,
+            quantity=quantity,
+            context=context,
+            action=action,
+            explanation=explanation,
+            rule_layer=rule_layer,
+            rule_type=rule_type,
+            rule_params=rule_params,
+        )
         metrics: dict[str, float | int | str | None] = {
             "origin_strategy_id": record.strategy_id,
             "origin_metrics_owner_id": self._to_text(record.metadata.get("metricsOwnerId"))
@@ -4368,6 +4722,7 @@ class RiskService:
             "avg_cost": context.avg_cost,
             "position": context.quantity,
             "atr_value": context.atr_value,
+            **detail_metrics,
         }
         deployment_id = self._to_int(record.metadata.get("deploymentId") or record.metadata.get("deployment_id"))
         if deployment_id is not None:
@@ -5097,6 +5452,31 @@ class RiskService:
                 "position",
                 "daily_atr",
                 "atr_value",
+                "target_price",
+                "stop_threshold",
+                "breach_points",
+                "rule_value",
+                "max_giveback_percent",
+                "activate_at_rr",
+                "current_rr",
+                "rr",
+                "at_rr",
+                "initial_risk_points",
+                "take_profit_points",
+                "max_loss_points",
+                "max_loss_threshold",
+                "max_holding_bars",
+                "holding_bars",
+                "max_data_age_seconds",
+                "data_age_seconds",
+                "close_percent",
+                "mfe_points",
+                "min_mfe_atr_multiple",
+                "min_mfe_points",
+                "unrealized_pnl_points",
+                "allowed_profit_points",
+                "giveback_points",
+                "giveback_threshold",
             ):
                 value = self._to_float(metrics.get(key))
                 if value is not None:
@@ -5124,6 +5504,18 @@ class RiskService:
             client_order_id=None,
             rule_id=rule_label or event.rule_id or rule_code,
             notes=notes,
+            ib_open_close=(
+                "C"
+                if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}
+                else None
+            ),
+            position_effect=(
+                "CLOSE"
+                if action.action is RiskActionType.CLOSE_POSITION
+                else "REDUCE"
+                if action.action is RiskActionType.REDUCE_POSITION
+                else None
+            ),
             **extra_kwargs,
         )
         if action.action in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}:

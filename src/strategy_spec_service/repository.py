@@ -133,7 +133,8 @@ class StrategySpecRepository(BaseRepository):
                 package_name = str(package.get("name") or "").strip() or None
         conditions: list[str] = []
         params: list[Any] = []
-        for value in (package_key, package_name):
+        deployment_owner = f"spec-deployment:{deployment_id}" if deployment_id is not None else None
+        for value in (deployment_owner, package_key, package_name):
             if not value:
                 continue
             if "entry_strategy_ids" in available:
@@ -1418,6 +1419,74 @@ class StrategySpecRepository(BaseRepository):
             (*params, limit, offset),
         )
         return [dict(row) for row in rows]
+
+    async def find_latest_attributed_exit_order_for_spec(
+        self,
+        *,
+        package_id: int | None,
+        version_id: int | None,
+        deployment_id: int | None,
+        symbol: str,
+    ) -> dict[str, Any] | None:
+        if not await self._table_exists("orders"):
+            return None
+        available, conditions, params = await self._build_spec_order_filters(
+            package_id=package_id,
+            version_id=version_id,
+            deployment_id=deployment_id,
+            filled_only=True,
+        )
+        normalized_symbol = str(symbol or "").strip().upper()
+        if normalized_symbol:
+            symbol_matches: list[str] = []
+            if "symbol" in available:
+                symbol_matches.append("UPPER(symbol) = ?")
+                params.append(normalized_symbol)
+            if "raw_payload" in available:
+                symbol_matches.append("UPPER(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.symbol'))) = ?")
+                params.append(normalized_symbol)
+            if symbol_matches:
+                conditions.append(f"({' OR '.join(symbol_matches)})")
+
+        exit_matches: list[str] = []
+        if "position_effect" in available:
+            exit_matches.append("UPPER(COALESCE(position_effect, '')) IN ('CLOSE', 'REDUCE', 'REVERSE')")
+        if "ib_open_close" in available:
+            exit_matches.append("UPPER(COALESCE(ib_open_close, '')) IN ('C', 'CLOSE', 'CLOSED')")
+        if "raw_payload" in available:
+            exit_matches.extend(
+                [
+                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.position_effect')), '')) IN ('CLOSE', 'REDUCE', 'REVERSE')",
+                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.positionEffect')), '')) IN ('CLOSE', 'REDUCE', 'REVERSE')",
+                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.ib_open_close')), '')) IN ('C', 'CLOSE', 'CLOSED')",
+                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.ibOpenClose')), '')) IN ('C', 'CLOSE', 'CLOSED')",
+                    "UPPER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.openClose')), '')) IN ('C', 'CLOSE', 'CLOSED')",
+                    "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.execution_kind')), '')) = 'exit'",
+                    "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.metadata.execution_kind')), '')) = 'exit'",
+                    "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.reduce_only')), '')) IN ('1', 'true', 'yes')",
+                    "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.reduceOnly')), '')) IN ('1', 'true', 'yes')",
+                    "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.close_position')), '')) IN ('1', 'true', 'yes')",
+                    "LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(raw_payload, '$.closePosition')), '')) IN ('1', 'true', 'yes')",
+                    "JSON_EXTRACT(raw_payload, '$.exit_id') IS NOT NULL",
+                    "JSON_EXTRACT(raw_payload, '$.exitId') IS NOT NULL",
+                ]
+            )
+        if exit_matches:
+            conditions.append(f"({' OR '.join(exit_matches)})")
+
+        order_time_expr = "COALESCE(executed_at, updated_at, created_at)"
+        where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        row = await self.fetch_one(
+            f"""
+            SELECT *
+            FROM orders
+            {where_sql}
+            ORDER BY {order_time_expr} DESC, id DESC
+            LIMIT 1
+            """,
+            tuple(params),
+        )
+        return dict(row) if row is not None else None
 
     async def count_orders_for_spec(
         self,

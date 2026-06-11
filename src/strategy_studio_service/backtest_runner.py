@@ -1350,6 +1350,7 @@ class StudioBacktestRunner:
         period = self._extract_atr_period(ee_spec)
         if period <= 0 or index <= 0:
             return None
+        interval_seconds = self._ee_runtime_interval_seconds(ee_spec)
         start = max(1, index - period + 1)
         true_ranges: list[float] = []
         for cursor in range(start, index + 1):
@@ -1358,6 +1359,13 @@ class StudioBacktestRunner:
             high = float(current["high"])
             low = float(current["low"])
             previous_close = float(previous["close"])
+            if self._bar_gap_exceeds_intraday_interval(
+                current,
+                previous,
+                interval_seconds=interval_seconds,
+            ):
+                true_ranges.append(high - low)
+                continue
             true_ranges.append(
                 max(
                     high - low,
@@ -1384,6 +1392,7 @@ class StudioBacktestRunner:
         result: list[float | None] = [None] * len(bars)
         if period <= 0 or len(bars) <= 1:
             return result
+        interval_seconds = self._ee_runtime_interval_seconds(ee_spec)
 
         true_ranges: list[float] = [0.0] * len(bars)
         for index in range(1, len(bars)):
@@ -1392,6 +1401,13 @@ class StudioBacktestRunner:
             high = float(current["high"])
             low = float(current["low"])
             previous_close = float(previous["close"])
+            if self._bar_gap_exceeds_intraday_interval(
+                current,
+                previous,
+                interval_seconds=interval_seconds,
+            ):
+                true_ranges[index] = high - low
+                continue
             true_ranges[index] = max(
                 high - low,
                 abs(high - previous_close),
@@ -1408,6 +1424,31 @@ class StudioBacktestRunner:
             if count > 0:
                 result[index] = (prefix[index + 1] - prefix[start]) / count
         return result
+
+    def _ee_runtime_interval_seconds(self, ee_spec: ExitEngineSpec) -> int | None:
+        strategy_spec = ee_spec.strategy_ee_spec
+        if strategy_spec is None or strategy_spec.runtime.timeframe is None:
+            return None
+        return self._timeframe_seconds(str(strategy_spec.runtime.timeframe))
+
+    @staticmethod
+    def _bar_gap_exceeds_intraday_interval(
+        current: Mapping[str, Any],
+        previous: Mapping[str, Any],
+        *,
+        interval_seconds: int | None,
+    ) -> bool:
+        if interval_seconds is None or interval_seconds <= 0 or interval_seconds >= 86400:
+            return False
+        current_ts = _engine_parse_timestamp(
+            current.get("timestamp") or current.get("time") or current.get("end") or current.get("start")
+        )
+        previous_ts = _engine_parse_timestamp(
+            previous.get("timestamp") or previous.get("time") or previous.get("end") or previous.get("start")
+        )
+        if current_ts is None or previous_ts is None:
+            return False
+        return (current_ts - previous_ts).total_seconds() > (interval_seconds * 2)
 
     def _build_report(self, run_id: str, workflow: Any) -> StudioBacktestReportResponse:
         state = self._state(run_id)
@@ -2037,6 +2078,7 @@ class StudioBacktestRunner:
         closes = [float(bar.get("close") or 0.0) for bar in bars]
         highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
         lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
         hma_len = self._coerce_positive_int(indicator_config.get("hmaLen"), 30) or 30
         rsi_len = self._coerce_positive_int(indicator_config.get("rsiLen"), 14) or 14
         adx_len = self._coerce_positive_int(indicator_config.get("adxLen"), 14) or 14
@@ -2044,7 +2086,7 @@ class StudioBacktestRunner:
         hma_values = _engine_hma_series(closes, hma_len)
         rsi_values = _engine_rsi_series(closes, rsi_len)
         # Match the workflow indicator pack, which currently computes ATR with a fixed 14-bar period.
-        atr_values = _engine_atr_series(highs, lows, closes, 14)
+        atr_values = _engine_atr_series(highs, lows, closes, 14, timestamps=timestamps)
         _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
 
         if strategy_type != "trendtracker_2_pro":
@@ -2128,7 +2170,8 @@ class StudioBacktestRunner:
         slope_lookback = 4
         hma_values = _engine_hma_series(closes, hma_len)
         rsi_values = _engine_rsi_series(closes, rsi_len)
-        atr_values = _engine_atr_series(highs, lows, closes, 14)
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+        atr_values = _engine_atr_series(highs, lows, closes, 14, timestamps=timestamps)
         _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
 
         for index, bar in enumerate(bars):
@@ -2329,7 +2372,8 @@ class StudioBacktestRunner:
         lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
         opens = [float(bar.get("open") or bar.get("close") or 0.0) for bar in bars]
         closes = [float(bar.get("close") or 0.0) for bar in bars]
-        atr_values = _engine_atr_series(highs, lows, closes, atr_len)
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+        atr_values = _engine_atr_series(highs, lows, closes, atr_len, timestamps=timestamps)
         filtered: list[Mapping[str, Any] | None] = []
         for index, signal in enumerate(signals):
             if signal is None:

@@ -3797,6 +3797,7 @@ def _order_to_dict(order: Any) -> dict[str, Any]:
         "clientId",
         "permId",
         "action",
+        "openClose",
         "orderType",
         "totalQuantity",
         "lmtPrice",

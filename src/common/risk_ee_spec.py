@@ -96,6 +96,7 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
             "trailActivateAtRR": 1.5,
             "trailAtr": 2.0,
             "maxGivebackPercent": 45,
+            "minMfeAtrMultiple": 1.0,
         },
     ),
     "ee_template.breakout_partial_profit": EETemplate(
@@ -112,7 +113,13 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
     "ee_template.mean_reversion_time_stop": EETemplate(
         template_id="ee_template.mean_reversion_time_stop",
         rules=("hard_stop.fixed_points", "take_profit.rr", "time_stop.not_profitable", "profit_giveback.percent"),
-        params={"hardStopPoints": 15, "takeProfitRR": 1.2, "maxHoldingBars": 10, "maxGivebackPercent": 35},
+        params={
+            "hardStopPoints": 15,
+            "takeProfitRR": 1.2,
+            "maxHoldingBars": 10,
+            "maxGivebackPercent": 35,
+            "minMfeAtrMultiple": 1.0,
+        },
     ),
     "ee_template.news_event_emergency": EETemplate(
         template_id="ee_template.news_event_emergency",

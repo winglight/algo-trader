@@ -1205,6 +1205,47 @@ class StrategySpecService:
             return None
         return until, max((until - now).total_seconds(), 0.0)
 
+    async def _resolve_attributed_exit_cooldown_block(
+        self,
+        deployment: dict[str, Any],
+        *,
+        symbol: str,
+        now: datetime,
+        cooldown_seconds: float,
+    ) -> tuple[datetime, float, dict[str, Any]] | None:
+        finder = getattr(self.repository, "find_latest_attributed_exit_order_for_spec", None)
+        if not callable(finder):
+            return None
+        order = await finder(
+            package_id=int(deployment["package_id"]),
+            version_id=int(deployment["version_id"]),
+            deployment_id=int(deployment["deployment_id"]),
+            symbol=symbol,
+        )
+        if not isinstance(order, dict) or not order:
+            return None
+        executed_at = self._parse_utc_datetime(
+            order.get("executed_at") or order.get("updated_at") or order.get("created_at")
+        )
+        if executed_at is None:
+            return None
+        until = executed_at + timedelta(seconds=cooldown_seconds)
+        if until <= now:
+            return None
+        remaining_seconds = max((until - now).total_seconds(), 0.0)
+        return (
+            until,
+            remaining_seconds,
+            {
+                "reason": "attributed_exit_cooldown_active",
+                "symbol": symbol,
+                "exitOrderId": order.get("id"),
+                "exitExecutedAt": executed_at.isoformat(),
+                "positionEffect": order.get("position_effect"),
+                "ibOpenClose": order.get("ib_open_close"),
+            },
+        )
+
     async def _record_entry_cooldown_state(
         self,
         deployment: dict[str, Any],
@@ -2979,6 +3020,22 @@ class StrategySpecService:
                 if cooldown_seconds > 0
                 else None
             )
+            exit_cooldown_block = (
+                await self._resolve_attributed_exit_cooldown_block(
+                    deployment,
+                    symbol=symbol,
+                    now=datetime.now(timezone.utc),
+                    cooldown_seconds=cooldown_seconds,
+                )
+                if cooldown_seconds > 0
+                else None
+            )
+            cooldown_detail: dict[str, Any] = {"reason": "cooldown_active"}
+            if exit_cooldown_block is not None:
+                exit_until, exit_remaining, exit_detail = exit_cooldown_block
+                if cooldown_block is None or exit_until > cooldown_block[0]:
+                    cooldown_block = (exit_until, exit_remaining)
+                    cooldown_detail = exit_detail
             if cooldown_block is not None:
                 cooldown_until, remaining_seconds = cooldown_block
                 await self.repository.record_event(
@@ -2995,7 +3052,7 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     severity="info",
                     payload={
-                        "reason": "cooldown_active",
+                        **cooldown_detail,
                         "symbol": symbol,
                         "cooldownSeconds": cooldown_seconds,
                         "cooldownUntil": cooldown_until.isoformat(),
@@ -3392,6 +3449,8 @@ class StrategySpecService:
                     "positionGroupId": int(position_group["position_group_id"]),
                     "signalNodeId": signal_node_id,
                     "intentType": "ENTRY",
+                    "positionEffect": "OPEN",
+                    "ibOpenClose": "O",
                     "eeRuleId": risk_rule_id,
                     "pricingPolicy": "DIRECT_MARKET",
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
@@ -5967,6 +6026,8 @@ class StrategySpecService:
             "unrealizedPnl": self._coerce_float(pick("unrealized_pnl")),
             "commission": self._coerce_float(pick("commission")),
             "intentType": self._string_or_none(pick("intent_type")),
+            "positionEffect": self._string_or_none(pick("position_effect", "positionEffect")),
+            "ibOpenClose": self._string_or_none(pick("ib_open_close", "ibOpenClose", "openClose")),
             "intentId": self._string_or_none(pick("intent_id", "intentId")),
             "signalNodeId": self._string_or_none(pick("signal_node_id", "signalNodeId")),
             "eeRuleId": self._string_or_none(pick("ee_rule_id", "rule_id", "ruleId")),

@@ -1015,7 +1015,7 @@ const EE_RULE_CATALOG: Record<'risk' | 'profit' | 'state', Array<{ ruleId: strin
     { ruleId: 'take_profit.rr', label: 'Take profit RR', type: 'takeProfit', defaultParams: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit' } },
     { ruleId: 'break_even.after_rr', label: 'Break-even', type: 'breakEven', defaultParams: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true } },
     { ruleId: 'trailing_stop.atr', label: 'Trailing ATR', type: 'trailingStop', defaultParams: { activateAtRR: 1.5, atrMultiple: 2, monotonic: true } },
-    { ruleId: 'profit_giveback.percent', label: 'Profit giveback', type: 'profitGiveback', defaultParams: { maxGivebackPercent: 45, action: 'exit_position' } }
+    { ruleId: 'profit_giveback.percent', label: 'Profit giveback', type: 'profitGiveback', defaultParams: { maxGivebackPercent: 45, minMfeAtrMultiple: 1, action: 'exit_position' } }
   ],
   state: [
     { ruleId: 'reverse_signal.reduce_then_close', label: 'Reverse signal', type: 'reverseSignal', defaultParams: { policy: 'reduce_then_close' } },
@@ -1487,6 +1487,19 @@ const buildEeSpecFromTemplate = (
       type: 'trailingStop',
       enabled: true,
       params: { activateAtRR: Number(params.trailActivateAtRR ?? 1.5), atrMultiple: Number(params.trailAtr ?? 2), monotonic: true }
+    });
+  }
+  if (hasRule('profit_giveback.percent')) {
+    profitRules.push({
+      ruleId: 'profit_giveback.percent',
+      layer: 'profit',
+      type: 'profitGiveback',
+      enabled: true,
+      params: {
+        maxGivebackPercent: Number(params.maxGivebackPercent ?? 45),
+        minMfeAtrMultiple: Number(params.minMfeAtrMultiple ?? 1),
+        action: 'exit_position'
+      }
     });
   }
   return {

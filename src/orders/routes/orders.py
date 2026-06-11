@@ -16,7 +16,7 @@ from src.common.schemas import ExitSignal as RuntimeExitSignal
 from src.common.schemas import OrderExecutionResult as RuntimeOrderExecutionResult
 from src.common.schemas import OrderIntent as RuntimeOrderIntent
 from src.common.orders import OrderSide
-from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord
+from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
 from src.orders.repository import OrderRepository
 from src.orders.service import (
     BulkCancelResult,
@@ -71,6 +71,8 @@ class OrderSubmissionPayload(BaseModel):
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
+    ib_open_close: str | None = None
+    position_effect: PositionEffect | None = None
     invoker: str | None = None
     invoker_type: str | None = None
     invoker_price: float | None = None
@@ -208,8 +210,8 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "strategy",
             "strategy_name",
             "rule_id",
-            "display_source_label",
-            "display_action_label",
+            "ib_open_close",
+            "position_effect",
             "execution_kind",
         )
         if payload.get(key) is not None
@@ -579,8 +581,12 @@ def _build_pnl_calendar_trade(record: OrderRecord) -> dict[str, Any]:
         "PositionSide": record.position_side,
         "AttributedStrategyIds": list(record.entry_strategy_ids or []),
         "AttributedStrategyNames": list(record.entry_strategy_names or []),
-        "DisplaySourceLabel": record.display_source_label,
-        "DisplayActionLabel": record.display_action_label,
+        "IBOpenClose": record.ib_open_close,
+        "PositionEffect": (
+            record.position_effect.value
+            if isinstance(record.position_effect, PositionEffect)
+            else record.position_effect
+        ),
     }
 
 
@@ -2010,6 +2016,8 @@ async def submit_order(request: Request, payload: OrderSubmissionPayload) -> dic
             limit_price=payload.limit_price,
             stop_price=payload.stop_price,
             status=OrderStatus.REJECTED,
+            ib_open_close=payload.ib_open_close,
+            position_effect=payload.position_effect,
             order_source=payload.order_source,
             strategy=payload.strategy,
             strategy_name=payload.strategy_name,

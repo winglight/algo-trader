@@ -162,7 +162,18 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
         _seed_initial_risk(context, stop, value)
         crossed = market.price <= stop if context.position.side == "long" else market.price >= stop
         if crossed:
-            return _decision(spec, context, "EXIT_POSITION", "risk", rule.rule_id, 90, "hard_stop_crossed", target_price=stop, order_type=params.get("orderType"))
+            return _decision(
+                spec,
+                context,
+                "EXIT_POSITION",
+                "risk",
+                rule.rule_id,
+                90,
+                "hard_stop_crossed",
+                target_price=stop,
+                order_type=params.get("orderType"),
+                extra_explanation={"hardStopPoints": value, "stopThresholdPrice": stop},
+            )
         return _move_stop_if_tighter(spec, context, rule, stop, "risk", 60)
     if rule.rule_id == "hard_stop.atr_multiple" and market.atr is not None:
         multiplier = float(
@@ -178,21 +189,84 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
         _seed_initial_risk(context, stop, risk_points)
         crossed = market.price <= stop if context.position.side == "long" else market.price >= stop
         if crossed:
-            return _decision(spec, context, "EXIT_POSITION", "risk", rule.rule_id, 90, "atr_hard_stop_crossed", target_price=stop, order_type=params.get("orderType"))
+            return _decision(
+                spec,
+                context,
+                "EXIT_POSITION",
+                "risk",
+                rule.rule_id,
+                90,
+                "atr_hard_stop_crossed",
+                target_price=stop,
+                order_type=params.get("orderType"),
+                extra_explanation={
+                    "atrMultiplier": multiplier,
+                    "atr": market.atr,
+                    "hardStopPoints": risk_points,
+                    "stopThresholdPrice": stop,
+                },
+            )
         return _move_stop_if_tighter(spec, context, rule, stop, "risk", 60)
     if rule.rule_id == "max_unrealized_loss.points":
         value = float(params.get("value") or 0)
         if value > 0 and context.risk.unrealized_pnl_points <= -value:
-            return _decision(spec, context, "EXIT_POSITION", "risk", rule.rule_id, 85, "max_unrealized_loss")
+            threshold_price = (
+                context.position.entry_price - value
+                if context.position.side == "long"
+                else context.position.entry_price + value
+            )
+            return _decision(
+                spec,
+                context,
+                "EXIT_POSITION",
+                "risk",
+                rule.rule_id,
+                85,
+                "max_unrealized_loss",
+                target_price=threshold_price,
+                extra_explanation={
+                    "maxLossPoints": value,
+                    "lossThresholdPrice": threshold_price,
+                    "unrealizedPnLPoints": context.risk.unrealized_pnl_points,
+                },
+            )
     if rule.rule_id == "time_stop.not_profitable":
         max_bars = int(params.get("maxHoldingBars") or 0)
         if max_bars > 0 and context.state_metrics.holding_bars >= max_bars and context.risk.unrealized_pnl_points <= 0:
-            return _decision(spec, context, "EXIT_POSITION", "risk", rule.rule_id, 80, "time_stop_not_profitable")
+            return _decision(
+                spec,
+                context,
+                "EXIT_POSITION",
+                "risk",
+                rule.rule_id,
+                80,
+                "time_stop_not_profitable",
+                extra_explanation={
+                    "maxHoldingBars": max_bars,
+                    "holdingBars": context.state_metrics.holding_bars,
+                    "onlyWhenNotProfitable": params.get("onlyWhenNotProfitable", True),
+                    "unrealizedPnLPoints": context.risk.unrealized_pnl_points,
+                },
+            )
     if rule.rule_id == "stale_data.freeze_or_exit":
         max_age = float(params.get("maxDataAgeSeconds") or 0)
         if max_age > 0 and market.data_age_seconds is not None and market.data_age_seconds > max_age:
             action = "EXIT_POSITION" if params.get("exitIfPositionOpen") is True else "FREEZE_EE"
-            return _decision(spec, context, action, "risk", rule.rule_id, 95, "stale_data")
+            return _decision(
+                spec,
+                context,
+                action,
+                "risk",
+                rule.rule_id,
+                95,
+                "stale_data",
+                extra_explanation={
+                    "maxDataAgeSeconds": max_age,
+                    "dataAgeSeconds": market.data_age_seconds,
+                    "exitIfPositionOpen": params.get("exitIfPositionOpen") is True,
+                    "conclusion": action,
+                },
+            )
     return None
 
 
@@ -203,7 +277,27 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
     if rule.rule_id == "take_profit.rr":
         rr = float(params.get("rr") or 0)
         if rr > 0 and context.risk.current_rr >= rr:
-            return _decision(spec, context, "EXIT_POSITION", "profit", rule.rule_id, 40, "take_profit_rr")
+            target_price = _price_at_profit_points(
+                context,
+                context.risk.initial_risk_points * rr,
+            )
+            return _decision(
+                spec,
+                context,
+                "EXIT_POSITION",
+                "profit",
+                rule.rule_id,
+                40,
+                "take_profit_rr",
+                target_price=target_price,
+                order_type=params.get("orderType"),
+                extra_explanation={
+                    "rr": rr,
+                    "initialRiskPoints": context.risk.initial_risk_points,
+                    "takeProfitPoints": context.risk.initial_risk_points * rr,
+                    "takeProfitThresholdPrice": target_price,
+                },
+            )
     if rule.rule_id == "break_even.after_rr":
         activate = float(params.get("activateAtRR") or 0)
         if activate > 0 and context.risk.current_rr >= activate:
@@ -224,14 +318,72 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
             at_rr = float(level.get("atRR") or 0)
             key = f"{rule.rule_id}:{at_rr}"
             if at_rr > 0 and context.risk.current_rr >= at_rr and not context.triggered_rules.get(key, {}).get("triggered"):
-                return _decision(spec, context, "PARTIAL_EXIT", "profit", rule.rule_id, 25, "partial_take_profit", close_percent=float(level.get("closePercent") or 0))
+                close_percent = float(level.get("closePercent") or 0)
+                target_price = _price_at_profit_points(
+                    context,
+                    context.risk.initial_risk_points * at_rr,
+                )
+                return _decision(
+                    spec,
+                    context,
+                    "PARTIAL_EXIT",
+                    "profit",
+                    rule.rule_id,
+                    25,
+                    "partial_take_profit",
+                    target_price=target_price,
+                    close_percent=close_percent,
+                    extra_explanation={
+                        "atRR": at_rr,
+                        "closePercent": close_percent,
+                        "initialRiskPoints": context.risk.initial_risk_points,
+                        "takeProfitPoints": context.risk.initial_risk_points * at_rr,
+                        "takeProfitThresholdPrice": target_price,
+                    },
+                )
     if rule.rule_id == "profit_giveback.percent":
         activate = float(params.get("activateAtRR") or 0)
         giveback = float(params.get("maxGivebackPercent") or 0)
-        if context.risk.current_rr >= activate and giveback > 0 and context.state_metrics.mfe_points > 0:
+        min_mfe_atr_multiple = float(
+            params.get("minMfeAtrMultiple")
+            or params.get("minProfitAtrMultiple")
+            or params.get("activateAtAtrMultiple")
+            or 1.0
+        )
+        min_mfe_points = market.atr * min_mfe_atr_multiple if market.atr is not None else None
+        if (
+            context.risk.current_rr >= activate
+            and giveback > 0
+            and min_mfe_points is not None
+            and context.state_metrics.mfe_points >= min_mfe_points
+        ):
             allowed = context.state_metrics.mfe_points * (1 - giveback / 100)
             if context.risk.unrealized_pnl_points <= allowed:
-                return _decision(spec, context, "EXIT_POSITION", "profit", rule.rule_id, 20, "profit_giveback")
+                threshold_price = (
+                    context.position.entry_price + allowed
+                    if context.position.side == "long"
+                    else context.position.entry_price - allowed
+                )
+                return _decision(
+                    spec,
+                    context,
+                    "EXIT_POSITION",
+                    "profit",
+                    rule.rule_id,
+                    20,
+                    "profit_giveback",
+                    target_price=threshold_price,
+                    extra_explanation={
+                        "activateAtRR": activate,
+                        "maxGivebackPercent": giveback,
+                        "minMfeAtrMultiple": min_mfe_atr_multiple,
+                        "minMfePoints": min_mfe_points,
+                        "allowedProfitPoints": allowed,
+                        "givebackPoints": context.state_metrics.mfe_points - context.risk.unrealized_pnl_points,
+                        "givebackThresholdPrice": threshold_price,
+                        "unrealizedPnLPoints": context.risk.unrealized_pnl_points,
+                    },
+                )
     return None
 
 
@@ -243,6 +395,14 @@ def _move_stop_if_tighter(spec: ExitEngineSpec, context: EEContext, rule: EERule
     if tighter:
         return _decision(spec, context, "MOVE_STOP", layer, rule.rule_id, priority, "tighten_stop", target_price=stop, order_type=rule.params.get("orderType"))
     return None
+
+
+def _price_at_profit_points(context: EEContext, profit_points: float) -> float:
+    return (
+        context.position.entry_price + profit_points
+        if context.position.side == "long"
+        else context.position.entry_price - profit_points
+    )
 
 
 def _seed_initial_risk(context: EEContext, stop: float, risk_points: float) -> None:
@@ -264,19 +424,30 @@ def _decision(
     target_price: float | None = None,
     order_type: str | None = None,
     close_percent: float | None = None,
+    extra_explanation: dict[str, Any] | None = None,
 ) -> EEDecision:
+    explanation = {
+        "currentPrice": context.position.current_price,
+        "entryPrice": context.position.entry_price,
+        "currentRR": context.risk.current_rr,
+        "initialRiskPoints": context.risk.initial_risk_points,
+        "unrealizedPnLPoints": context.risk.unrealized_pnl_points,
+        "mfePoints": context.state_metrics.mfe_points,
+        "maePoints": context.state_metrics.mae_points,
+        "holdingBars": context.state_metrics.holding_bars,
+        "holdingSeconds": context.state_metrics.holding_seconds,
+        "highWatermark": context.state_metrics.high_watermark,
+        "lowWatermark": context.state_metrics.low_watermark,
+        "previousStopPrice": context.risk.current_stop_price,
+    }
+    if extra_explanation:
+        explanation.update(extra_explanation)
     return EEDecision(
         eeId=spec.ee_spec_id,
         contextId=context.context_id,
         action=EEAction(type=action_type, reason=reason, targetPrice=target_price, orderType=order_type, quantity=context.position.quantity, closePercent=close_percent),
         source=EEDecisionSource(layer=layer, ruleId=rule_id, priority=priority),
-        explanation={
-            "currentPrice": context.position.current_price,
-            "entryPrice": context.position.entry_price,
-            "currentRR": context.risk.current_rr,
-            "mfePoints": context.state_metrics.mfe_points,
-            "previousStopPrice": context.risk.current_stop_price,
-        },
+        explanation=explanation,
         safety={"monotonicStopValidated": True, "riskLayerOverridden": False, "duplicateAction": False},
     )
 

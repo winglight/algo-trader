@@ -36,6 +36,7 @@ from src.strategy_studio_service.service import StrategyStudioService
 from src.strategy_studio_service.workflow_engine import (
     StrategyStudioWorkflowEngine,
     WorkflowExecutionContext,
+    _atr_series,
     _extract_runtime_signal_rows,
 )
 
@@ -95,6 +96,41 @@ def _build_bars_from(start: datetime, count: int) -> list[dict[str, object]]:
             }
         )
     return bars
+
+
+def test_intraday_atr_ignores_cross_session_timestamp_gap() -> None:
+    start = datetime(2026, 6, 10, 14, 0, tzinfo=UTC)
+    bars: list[dict[str, object]] = []
+    for index in range(14):
+        timestamp = start + timedelta(minutes=5 * index)
+        close = 100.0 + index
+        bars.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "high": close + 5.0,
+                "low": close - 5.0,
+                "close": close,
+            }
+        )
+    gap_timestamp = datetime(2026, 6, 11, 14, 0, tzinfo=UTC)
+    bars.append(
+        {
+            "timestamp": gap_timestamp.isoformat(),
+            "high": 505.0,
+            "low": 495.0,
+            "close": 500.0,
+        }
+    )
+
+    atr = _atr_series(
+        [float(item["high"]) for item in bars],
+        [float(item["low"]) for item in bars],
+        [float(item["close"]) for item in bars],
+        14,
+        timestamps=[item["timestamp"] for item in bars],
+    )
+
+    assert atr[-1] == pytest.approx(10.0)
 
 
 def _build_downtrend_bars(count: int = 720) -> list[dict[str, object]]:

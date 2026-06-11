@@ -320,7 +320,15 @@ class StudioResearchService:
                 raise ValueError("Source URL is required for crawl")
             await self._repository.update_source_status(source_id, "crawl_running")
             if run_id:
-                await self._update_crawl_run_item(run_id, source_id, status="running", log=f"started crawl for {source_id}")
+                run = await self._update_crawl_run_item(run_id, source_id, status="running", log=f"started crawl for {source_id}")
+                await self._publish_research_event(
+                    "research.crawl.running",
+                    {
+                        "sourceId": source_id,
+                        "runId": run_id,
+                        "run": run,
+                    },
+                )
             source_type = self._infer_source_type_from_url(url)
             candidate = await asyncio.to_thread(self._fetch_direct_url_candidate, source_type, url)
             if source_type == "youtube":
@@ -328,8 +336,9 @@ class StudioResearchService:
             if source_type == "github":
                 candidate = await asyncio.to_thread(self._enrich_github_candidate_with_readme, candidate)
             updated_source = await self._apply_crawled_candidate(source, source_type, candidate)
+            run = None
             if run_id:
-                await self._update_crawl_run_item(
+                run = await self._update_crawl_run_item(
                     run_id,
                     source_id,
                     status="completed",
@@ -337,10 +346,14 @@ class StudioResearchService:
                     text_summary=str(candidate.get("summary") or "")[:500],
                     log=f"completed crawl for {source_id}",
                 )
+            source_summary = await self._source_summary(updated_source)
             await self._publish_research_event(
                 "research.crawl.completed",
                 {
                     "sourceId": source_id,
+                    "runId": run_id,
+                    "run": run,
+                    "source": source_summary.model_dump(by_alias=True),
                     "sourceType": source_type,
                     "title": updated_source.get("title"),
                 },
@@ -357,15 +370,27 @@ class StudioResearchService:
             )
             await self._repository.update_source_payload(source_id, source=source_json)
             await self._repository.update_source_status(source_id, "crawl_failed")
+            failed_source = await self._repository.get_source(source_id)
+            source_summary = await self._source_summary(failed_source) if failed_source is not None else None
+            run = None
             if run_id:
-                await self._update_crawl_run_item(
+                run = await self._update_crawl_run_item(
                     run_id,
                     source_id,
                     status="failed",
                     error=str(exc),
                     log=f"failed crawl for {source_id}: {exc}",
                 )
-            await self._publish_research_event("research.crawl.failed", {"sourceId": source_id, "error": str(exc)})
+            await self._publish_research_event(
+                "research.crawl.failed",
+                {
+                    "sourceId": source_id,
+                    "runId": run_id,
+                    "run": run,
+                    "source": source_summary.model_dump(by_alias=True) if source_summary is not None else None,
+                    "error": str(exc),
+                },
+            )
 
     async def _save_crawl_run(
         self,
@@ -400,12 +425,12 @@ class StudioResearchService:
         text_summary: str | None = None,
         error: str | None = None,
         log: str | None = None,
-    ) -> None:
+    ) -> dict[str, Any] | None:
         lock = self._crawl_run_locks.setdefault(run_id, asyncio.Lock())
         async with lock:
             run = await self._repository.get_collect_run(run_id)
             if run is None:
-                return
+                return None
             items = [dict(item) for item in run.get("items") or [] if isinstance(item, dict)]
             for item in items:
                 if str(item.get("sourceId") or "") != source_id:
@@ -438,7 +463,7 @@ class StudioResearchService:
                     "logs": logs,
                 }
             )
-            await self._repository.save_collect_run(run)
+            return await self._repository.save_collect_run(run)
 
     async def _apply_crawled_candidate(
         self,

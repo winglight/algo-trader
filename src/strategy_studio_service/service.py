@@ -130,7 +130,7 @@ from .schemas import (
     normalize_strategy_studio_template_id,
     normalize_workflow_edge_from_path,
 )
-from .workflow_engine import StrategyStudioWorkflowEngine
+from .workflow_engine import StrategyStudioWorkflowEngine, _bar_timestamp, _infer_interval_seconds_from_timestamps
 
 try:  # pragma: no cover - typing only at runtime
     from src.redis_client.pubsub import PubSubChannel
@@ -646,19 +646,38 @@ def _bollinger(values: Sequence[float], period: int = 20, std_dev: float = 2.0) 
 def _atr(bars: Sequence[Mapping[str, Any]], period: int = 14) -> float | None:
     if period <= 0 or len(bars) <= period:
         return None
+    interval_seconds = _infer_interval_seconds_from_timestamps(
+        [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+    )
     true_ranges: list[float] = []
     previous_close: float | None = None
+    previous_timestamp: datetime | None = None
     for bar in bars:
         high = _coerce_float(bar.get("high"))
         low = _coerce_float(bar.get("low"))
         close = _coerce_float(bar.get("close"))
+        timestamp = _bar_timestamp(bar)
         if high is None or low is None or close is None:
             continue
         if previous_close is None:
             tr = high - low
         else:
-            tr = max(high - low, abs(high - previous_close), abs(low - previous_close))
+            gap_exceeds_interval = (
+                interval_seconds is not None
+                and interval_seconds > 0
+                and interval_seconds < 86400
+                and timestamp is not None
+                and previous_timestamp is not None
+                and (timestamp.astimezone(UTC) - previous_timestamp.astimezone(UTC)).total_seconds()
+                > (interval_seconds * 2)
+            )
+            tr = (
+                high - low
+                if gap_exceeds_interval
+                else max(high - low, abs(high - previous_close), abs(low - previous_close))
+            )
         previous_close = close
+        previous_timestamp = timestamp
         true_ranges.append(tr)
     if len(true_ranges) < period:
         return None

@@ -124,6 +124,30 @@ const sourceString = (source: Record<string, unknown>, key: string): string | nu
   const value = source[key];
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 };
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value && typeof value === 'object' && !Array.isArray(value));
+const isResearchCollectRun = (value: unknown): value is StudioResearchCollectRun =>
+  isRecord(value) && typeof value.runId === 'string' && typeof value.status === 'string' && Array.isArray(value.items);
+const isResearchSource = (value: unknown): value is StudioResearchSource =>
+  isRecord(value) && typeof value.sourceId === 'string' && typeof value.sourceType === 'string' && typeof value.title === 'string';
+const mergeCollectRun = (items: StudioResearchCollectRun[], run: StudioResearchCollectRun): StudioResearchCollectRun[] => {
+  const existingIndex = items.findIndex((item) => item.runId === run.runId);
+  if (existingIndex < 0) {
+    return [run, ...items].slice(0, 5);
+  }
+  const next = [...items];
+  next[existingIndex] = run;
+  return next;
+};
+const mergeSource = (items: StudioResearchSource[], source: StudioResearchSource): StudioResearchSource[] => {
+  const existingIndex = items.findIndex((item) => item.sourceId === source.sourceId);
+  if (existingIndex < 0) {
+    return items;
+  }
+  const next = [...items];
+  next[existingIndex] = source;
+  return next;
+};
 const markdownBlocks = (markdown: string): Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> => {
   const blocks: Array<{ kind: 'heading' | 'list' | 'paragraph' | 'code'; text: string; level?: number; items?: string[] }> = [];
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
@@ -231,7 +255,6 @@ function StudioResearchInboxPage() {
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
   const listScrollRef = useRef<HTMLDivElement | null>(null);
-  const researchRefreshTimerRef = useRef<number | null>(null);
 
   const selected = useMemo(
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
@@ -339,15 +362,6 @@ function StudioResearchInboxPage() {
   useEffect(() => {
     const topic = 'strategy_studio.research';
     let subscribed = false;
-    const scheduleRefresh = () => {
-      if (researchRefreshTimerRef.current !== null) {
-        window.clearTimeout(researchRefreshTimerRef.current);
-      }
-      researchRefreshTimerRef.current = window.setTimeout(() => {
-        researchRefreshTimerRef.current = null;
-        void refresh();
-      }, 350);
-    };
     const sendSubscribe = (handle: ReturnType<typeof subscribeWebSocket>) => {
       if (!subscribed && handle.send({ action: 'subscribe', topics: [topic] })) {
         subscribed = true;
@@ -372,7 +386,21 @@ function StudioResearchInboxPage() {
         }
         const envelope = parsed as Record<string, unknown>;
         if (envelope.type === 'event' && envelope.event === topic) {
-          scheduleRefresh();
+          const payload = isRecord(envelope.payload) ? envelope.payload : {};
+          const run = payload.run;
+          const source = payload.source;
+          if (isResearchCollectRun(run)) {
+            setCollectRuns((current) => mergeCollectRun(current, run));
+            setActiveCollectRun((current) => current?.runId === run.runId ? run : current);
+          }
+          if (isResearchSource(source)) {
+            setSources((current) => mergeSource(current, source));
+          }
+        } else if (envelope.type === 'error') {
+          const message = typeof envelope.message === 'string' ? envelope.message : '';
+          if (message.includes(topic)) {
+            setError(`Research realtime update failed: ${message}`);
+          }
         }
       },
       onClose: () => {
@@ -381,16 +409,12 @@ function StudioResearchInboxPage() {
     });
     sendSubscribe(subscription);
     return () => {
-      if (researchRefreshTimerRef.current !== null) {
-        window.clearTimeout(researchRefreshTimerRef.current);
-        researchRefreshTimerRef.current = null;
-      }
       if (subscribed) {
         subscription.send({ action: 'unsubscribe', topics: [topic] });
       }
       subscription.dispose();
     };
-  }, [refresh]);
+  }, []);
 
   useEffect(() => {
     if (!selected || selected.sourceType !== 'github' || selectedReadmeMarkdown) {

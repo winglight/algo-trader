@@ -172,6 +172,25 @@ def _merge_bars_by_timestamp(*groups: Sequence[Mapping[str, Any]]) -> list[dict[
     return [*undated, *dated]
 
 
+def _infer_interval_seconds_from_timestamps(timestamps: Sequence[Any]) -> int | None:
+    parsed = [
+        item.astimezone(UTC)
+        for item in (_parse_timestamp(value) for value in timestamps)
+        if item is not None
+    ]
+    if len(parsed) < 2:
+        return None
+    deltas = [
+        int((current - previous).total_seconds())
+        for previous, current in zip(parsed[:-1], parsed[1:], strict=False)
+        if int((current - previous).total_seconds()) > 0
+    ]
+    if not deltas:
+        return None
+    deltas.sort()
+    return deltas[len(deltas) // 2]
+
+
 def _timestamp_to_iso(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -376,21 +395,50 @@ def _atr_series(
     lows: Sequence[float | None],
     closes: Sequence[float | None],
     period: int,
+    *,
+    timestamps: Sequence[Any] | None = None,
+    interval_seconds: int | None = None,
 ) -> list[float | None]:
     result: list[float | None] = [None] * len(closes)
     if period <= 0 or len(closes) <= period:
         return result
+    parsed_timestamps = (
+        [_parse_timestamp(value) for value in timestamps]
+        if timestamps is not None
+        else []
+    )
+    resolved_interval_seconds = interval_seconds
+    if resolved_interval_seconds is None and timestamps is not None:
+        resolved_interval_seconds = _infer_interval_seconds_from_timestamps(timestamps)
     true_ranges: list[float] = []
     previous_close: float | None = None
-    for high, low, close in zip(highs, lows, closes, strict=False):
+    previous_timestamp: datetime | None = None
+    for index, (high, low, close) in enumerate(zip(highs, lows, closes, strict=False)):
+        timestamp = parsed_timestamps[index] if index < len(parsed_timestamps) else None
         if high is None or low is None or close is None:
             true_ranges.append(0.0)
         elif previous_close is None:
             true_ranges.append(high - low)
             previous_close = close
+            previous_timestamp = timestamp
         else:
-            true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
+            gap_exceeds_interval = False
+            if (
+                resolved_interval_seconds is not None
+                and resolved_interval_seconds > 0
+                and resolved_interval_seconds < 86400
+                and timestamp is not None
+                and previous_timestamp is not None
+            ):
+                gap_exceeds_interval = (
+                    timestamp.astimezone(UTC) - previous_timestamp.astimezone(UTC)
+                ).total_seconds() > (resolved_interval_seconds * 2)
+            if gap_exceeds_interval:
+                true_ranges.append(high - low)
+            else:
+                true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
             previous_close = close
+            previous_timestamp = timestamp
     initial = sum(true_ranges[:period]) / float(period)
     result[period - 1] = initial
     running = initial
@@ -1865,13 +1913,14 @@ class StrategyStudioWorkflowEngine:
         closes = [_coerce_float(bar.get("close")) for bar in rows]
         highs = [_coerce_float(bar.get("high")) for bar in rows]
         lows = [_coerce_float(bar.get("low")) for bar in rows]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in rows]
         hma_len = max(_coerce_int(node.config.get("hmaLen"), default=30), 1)
         rsi_len = max(_coerce_int(node.config.get("rsiLen"), default=14), 1)
         adx_len = max(_coerce_int(node.config.get("adxLen"), default=14), 1)
         adx_smooth = max(_coerce_int(node.config.get("adxSmooth"), default=14), 1)
         hma = _hma_series(closes, hma_len)
         rsi = _rsi_series(closes, rsi_len)
-        atr = _atr_series(highs, lows, closes, 14)
+        atr = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
         plus_di, minus_di, adx = _adx_series(highs, lows, closes, adx_len, adx_smooth)
         latest_index = len(rows) - 1
         latest = {
@@ -2124,6 +2173,7 @@ class StrategyStudioWorkflowEngine:
         closes = [_coerce_float(bar.get("close")) for bar in bars]
         highs = [_coerce_float(bar.get("high")) for bar in bars]
         lows = [_coerce_float(bar.get("low")) for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
         rsi_values = _rsi_series(closes, max(_coerce_int(node.config.get("rsiLen"), default=14), 1))
         left_bars = 3
         right_bars = 3
@@ -2320,7 +2370,7 @@ class StrategyStudioWorkflowEngine:
         )
         hma_values = _hma_series(closes, hma_len)
         rsi_values = _rsi_series(closes, rsi_len)
-        atr_values = _atr_series(highs, lows, closes, 14)
+        atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
         _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
 
         accepted_signals: list[tuple[int, str]] = []
@@ -2850,7 +2900,8 @@ class StrategyStudioWorkflowEngine:
             lows = [_coerce_float(bar.get("low")) for bar in bars]
             opens = [_coerce_float(bar.get("open")) for bar in bars]
             closes = [_coerce_float(bar.get("close")) for bar in bars]
-            atr_values = _atr_series(highs, lows, closes, atr_len)
+            timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+            atr_values = _atr_series(highs, lows, closes, atr_len, timestamps=timestamps)
             atr = atr_values[index] if index < len(atr_values) else None
             start = max(0, index - range_lookback + 1)
             window = bars[start : index + 1]
@@ -3319,6 +3370,7 @@ class StrategyStudioWorkflowEngine:
         highs = [_coerce_float(bar.get("high")) for bar in bars]
         lows = [_coerce_float(bar.get("low")) for bar in bars]
         volumes = [_coerce_float(bar.get("volume")) or 0.0 for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
 
         hma_len = max(_coerce_int(config.get("hmaLen"), default=30), 1)
         rsi_len = max(_coerce_int(config.get("rsiLen"), default=14), 1)
@@ -3350,8 +3402,8 @@ class StrategyStudioWorkflowEngine:
 
         hma = _hma_series(closes, hma_len)
         rsi = _rsi_series(closes, rsi_len)
-        atr_slope = _atr_series(highs, lows, closes, atr_len_slope)
-        atr_trade = _atr_series(highs, lows, closes, atr_len_trade)
+        atr_slope = _atr_series(highs, lows, closes, atr_len_slope, timestamps=timestamps)
+        atr_trade = _atr_series(highs, lows, closes, atr_len_trade, timestamps=timestamps)
         _, _, adx = _adx_series(highs, lows, closes, adx_len, adx_smooth)
 
         vol_base: list[float | None] = []
