@@ -91,6 +91,17 @@ class _DeploymentListRepository(_FakeRepository):
         return list(self.deployments)
 
 
+class _ExitCooldownRepository(_FakeRepository):
+    async def find_latest_attributed_exit_order_for_spec(self, **_kwargs):
+        return {
+            "id": 101,
+            "symbol": "MNQ",
+            "position_effect": "CLOSE",
+            "ib_open_close": "C",
+            "executed_at": "2026-06-11T02:39:21+00:00",
+        }
+
+
 def _deployment_row(**overrides) -> dict:
     row = {
         "deployment_id": 8,
@@ -118,6 +129,30 @@ def _deployment_row(**overrides) -> dict:
     }
     row.update(overrides)
     return row
+
+
+@pytest.mark.asyncio
+async def test_attributed_exit_order_extends_entry_cooldown() -> None:
+    service = StrategySpecService(repository=_ExitCooldownRepository())
+    deployment = _deployment_row(
+        runtime_override={"cooldownSeconds": 300},
+        runtime_state={},
+    )
+    now = datetime(2026, 6, 11, 2, 40, 11, tzinfo=timezone.utc)
+
+    block = await service._resolve_attributed_exit_cooldown_block(
+        deployment,
+        symbol="MNQ",
+        now=now,
+        cooldown_seconds=300,
+    )
+
+    assert block is not None
+    cooldown_until, remaining_seconds, detail = block
+    assert cooldown_until == datetime(2026, 6, 11, 2, 44, 21, tzinfo=timezone.utc)
+    assert remaining_seconds == 250
+    assert detail["reason"] == "attributed_exit_cooldown_active"
+    assert detail["exitOrderId"] == 101
 
 
 @pytest.mark.asyncio

@@ -41,6 +41,16 @@ class OrderSource(str, Enum):
     SYSTEM = "system"
 
 
+class PositionEffect(str, Enum):
+    """Machine-readable effect an order has on the current position."""
+
+    OPEN = "OPEN"
+    CLOSE = "CLOSE"
+    REDUCE = "REDUCE"
+    REVERSE = "REVERSE"
+    UNKNOWN = "UNKNOWN"
+
+
 class TradeLogType(str, Enum):
     """Supported trade log record types."""
 
@@ -156,8 +166,8 @@ class OrderRecord(BaseModel):
     strategy: str | None = None
     strategy_name: str | None = None
     rule_id: str | None = None
-    display_source_label: str | None = None
-    display_action_label: str | None = None
+    ib_open_close: str | None = None
+    position_effect: PositionEffect | None = None
     parent_order_id: str | None = None
     exchange: str | None = None
     sec_type: str | None = None
@@ -231,8 +241,8 @@ class OrderRecord(BaseModel):
         "strategy": "strategy",
         "strategy_name": "strategy_name",
         "rule_id": "rule_id",
-        "display_source_label": "display_source_label",
-        "display_action_label": "display_action_label",
+        "ib_open_close": "ib_open_close",
+        "position_effect": "position_effect",
         "parent_order_id": "parent_order_id",
         "exchange": "exchange",
         "sec_type": "sec_type",
@@ -317,6 +327,11 @@ class OrderRecord(BaseModel):
             elif field_name == "order_source" and value is not None:
                 try:
                     data[field_name] = OrderSource(value)
+                except ValueError:
+                    data[field_name] = None
+            elif field_name == "position_effect" and value is not None:
+                try:
+                    data[field_name] = PositionEffect(str(value).strip().upper())
                 except ValueError:
                     data[field_name] = None
             elif field_name in {

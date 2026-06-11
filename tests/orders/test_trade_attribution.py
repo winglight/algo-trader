@@ -676,9 +676,8 @@ async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill(
 
     order.entry_strategy_ids = attribution.strategy_ids
     order.entry_strategy_names = attribution.strategy_names
-    payload = service._resolve_order_display_payload(order)
 
-    assert payload["display_source_label"] == "EE-Trend Coded Signal"
+    assert order.entry_strategy_names == ["Trend Coded Signal"]
 
 
 @pytest.mark.asyncio

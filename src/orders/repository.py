@@ -21,6 +21,7 @@ from .models import (
     OrderStatus,
     TradeLogRecord,
     TradeLogType,
+    PositionEffect,
 )
 
 
@@ -70,8 +71,8 @@ class OrderRepository(BaseRepository):
         "strategy",
         "strategy_name",
         "rule_id",
-        "display_source_label",
-        "display_action_label",
+        "ib_open_close",
+        "position_effect",
         "decision_trace_id",
         "sim_run_id",
         "exec_plan_id",
@@ -121,8 +122,8 @@ class OrderRepository(BaseRepository):
         "order_timestamp",
         "strategy",
         "strategy_name",
-        "display_source_label",
-        "display_action_label",
+        "ib_open_close",
+        "position_effect",
         "exchange",
         "sec_type",
         "local_symbol",
@@ -417,6 +418,8 @@ class OrderRepository(BaseRepository):
             if column == "status" and isinstance(value, OrderStatus):
                 value = value.value
             elif column == "order_source" and isinstance(value, OrderSource):
+                value = value.value
+            elif column == "position_effect" and isinstance(value, PositionEffect):
                 value = value.value
             elif column in self._JSON_ORDER_COLUMNS and isinstance(value, (Mapping, list, tuple)):
                 value = json.dumps(value)
@@ -1278,10 +1281,10 @@ class OrderRepository(BaseRepository):
             alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_ids LONGTEXT NULL")
         if "entry_strategy_names" not in available:
             alter_sql.append("ALTER TABLE orders ADD COLUMN entry_strategy_names LONGTEXT NULL")
-        if "display_source_label" not in available:
-            alter_sql.append("ALTER TABLE orders ADD COLUMN display_source_label VARCHAR(255) NULL")
-        if "display_action_label" not in available:
-            alter_sql.append("ALTER TABLE orders ADD COLUMN display_action_label VARCHAR(255) NULL")
+        if "ib_open_close" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN ib_open_close VARCHAR(16) NULL")
+        if "position_effect" not in available:
+            alter_sql.append("ALTER TABLE orders ADD COLUMN position_effect VARCHAR(16) NULL")
         for sql in alter_sql:
             try:
                 await self.execute(sql)

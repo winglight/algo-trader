@@ -44,6 +44,7 @@ class StockOrderRequest:
     account: str | None = None
     client_order_id: str | None = None
     outside_rth: bool | None = None
+    open_close: str | None = None
 
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
@@ -70,6 +71,7 @@ class StockOrderRequest:
             account=self.account,
             client_order_id=self.client_order_id,
             outside_rth=self.outside_rth,
+            open_close=self.open_close,
         )
         return contract, order
 
@@ -93,6 +95,7 @@ class FutureOrderRequest:
     tif: str = "DAY"
     account: str | None = None
     client_order_id: str | None = None
+    open_close: str | None = None
 
     def build(self) -> Tuple[Future, Order]:
         """Create the :class:`Future` contract and :class:`Order`."""
@@ -139,6 +142,7 @@ class FutureOrderRequest:
             tif=self.tif,
             account=self.account,
             client_order_id=self.client_order_id,
+            open_close=self.open_close,
         )
         return contract, order
 
@@ -165,6 +169,7 @@ class OptionOrderRequest:
     account: str | None = None
     client_order_id: str | None = None
     outside_rth: bool | None = None
+    open_close: str | None = None
 
     def build(self) -> Tuple[Option, Order]:
         """Create the :class:`Option` contract and :class:`Order`."""
@@ -195,6 +200,7 @@ class OptionOrderRequest:
             account=self.account,
             client_order_id=self.client_order_id,
             outside_rth=self.outside_rth,
+            open_close=self.open_close,
         )
         return contract, order
 
@@ -222,6 +228,7 @@ def _build_order(
     account: str | None,
     client_order_id: str | None = None,
     outside_rth: bool | None = None,
+    open_close: str | None = None,
 ) -> Order:
     action = side.upper()
     if order_type == "MKT":
@@ -240,6 +247,8 @@ def _build_order(
         order.orderRef = client_order_id
     if outside_rth is not None:
         order.outsideRth = bool(outside_rth)
+    if open_close:
+        order.openClose = str(open_close).strip().upper()
     return order
 
 

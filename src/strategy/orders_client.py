@@ -301,6 +301,8 @@ class OrderSubmissionRequest:
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
+    ib_open_close: str | None = None
+    position_effect: str | None = None
     package_id: int | None = None
     package_version_id: int | None = None
     deployment_id: int | None = None

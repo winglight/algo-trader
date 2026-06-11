@@ -43,6 +43,7 @@ from .models import (
     OrderSource,
     OrderStatus,
     OrderType,
+    PositionEffect,
 )
 from .repository import OrderRepository
 from src.common.trade_update import TradeUpdate
@@ -215,6 +216,8 @@ class OrderSubmission:
     decision_trace_id: str | None = None
     sim_run_id: str | None = None
     exec_plan_id: str | None = None
+    ib_open_close: str | None = None
+    position_effect: PositionEffect | str | None = None
     package_id: int | None = None
     package_version_id: int | None = None
     deployment_id: int | None = None
@@ -1121,6 +1124,104 @@ class OrderExecutionService:
             LOGGER.debug("Unknown order source received: %s", source)
             return None
 
+    def _normalise_position_effect(
+        self, value: PositionEffect | str | None
+    ) -> PositionEffect | None:
+        if value is None or isinstance(value, PositionEffect):
+            return value
+        text = str(value).strip().upper()
+        if not text:
+            return None
+        aliases = {
+            "O": PositionEffect.OPEN,
+            "OPEN": PositionEffect.OPEN,
+            "ENTRY": PositionEffect.OPEN,
+            "C": PositionEffect.CLOSE,
+            "CLOSE": PositionEffect.CLOSE,
+            "CLOSED": PositionEffect.CLOSE,
+            "EXIT": PositionEffect.CLOSE,
+            "REDUCE": PositionEffect.REDUCE,
+            "REDUCE_ONLY": PositionEffect.REDUCE,
+            "REDUCEONLY": PositionEffect.REDUCE,
+            "REVERSE": PositionEffect.REVERSE,
+            "UNKNOWN": PositionEffect.UNKNOWN,
+        }
+        return aliases.get(text)
+
+    def _normalise_ib_open_close(self, value: Any) -> str | None:
+        text = str(value or "").strip().upper()
+        if not text:
+            return None
+        if text in {"O", "OPEN"}:
+            return "O"
+        if text in {"C", "CLOSE", "CLOSED"}:
+            return "C"
+        return text[:16]
+
+    def _position_effect_from_ib_open_close(self, value: Any) -> PositionEffect | None:
+        token = self._normalise_ib_open_close(value)
+        if token == "O":
+            return PositionEffect.OPEN
+        if token == "C":
+            return PositionEffect.CLOSE
+        return None
+
+    def _ib_open_close_from_position_effect(
+        self, effect: PositionEffect | None
+    ) -> str | None:
+        if effect is PositionEffect.OPEN:
+            return "O"
+        if effect in {PositionEffect.CLOSE, PositionEffect.REDUCE, PositionEffect.REVERSE}:
+            return "C"
+        return None
+
+    def _infer_position_effect_from_order_payload(
+        self,
+        order: OrderRecord,
+        *,
+        prefer_unknown: bool = False,
+    ) -> PositionEffect | None:
+        explicit = self._normalise_position_effect(order.position_effect)
+        if explicit is not None:
+            return explicit
+        from_ib = self._position_effect_from_ib_open_close(order.ib_open_close)
+        if from_ib is not None:
+            return from_ib
+        for container in self._iter_order_payload_mappings(order):
+            from_payload = self._normalise_position_effect(
+                self._metadata_text(
+                    container,
+                    "position_effect",
+                    "positionEffect",
+                    "order_intent",
+                    "orderIntent",
+                    "intent_type",
+                    "intentType",
+                )
+            )
+            if from_payload is not None:
+                return from_payload
+            from_ib_payload = self._position_effect_from_ib_open_close(
+                self._metadata_text(container, "ib_open_close", "ibOpenClose", "openClose")
+            )
+            if from_ib_payload is not None:
+                return from_ib_payload
+            execution_kind = self._metadata_text(container, "execution_kind", "executionKind")
+            if execution_kind and execution_kind.strip().lower() == "exit":
+                return PositionEffect.CLOSE
+            if self._metadata_text(container, "exit_id", "exitId"):
+                return PositionEffect.CLOSE
+            if self._boolish(container.get("close_position")) is True:
+                return PositionEffect.CLOSE
+            reduce_value = (
+                container.get("reduce_only")
+                if "reduce_only" in container
+                else container.get("reduceOnly")
+            )
+            if self._boolish(reduce_value) is True:
+                return PositionEffect.REDUCE
+        return PositionEffect.UNKNOWN if prefer_unknown else None
+
     def _normalise_runtime_order_source(self, source: str | None) -> OrderSource | None:
         text = str(source or "").strip().lower()
         if text == "studio":
@@ -1148,145 +1249,13 @@ class OrderExecutionService:
             containers.append(metadata)
         return containers
 
-    def _resolve_order_strategy_label(self, order: OrderRecord) -> str | None:
-        return self._normalise_identifier(order.strategy_name) or self._normalise_identifier(
-            order.strategy
-        )
-
-    def _resolve_order_entry_strategy_label(self, order: OrderRecord) -> str | None:
-        for value in order.entry_strategy_names or ():
-            text = self._normalise_identifier(value)
-            if text:
-                return text
-        for value in order.entry_strategy_ids or ():
-            text = self._normalise_identifier(value)
-            if text:
-                return text
-        return None
-
-    def _order_is_strategy_intent_exit(self, order: OrderRecord) -> bool:
-        if self._normalise_order_source(order.order_source) is not OrderSource.RISK:
-            return False
-        rule_id = (order.rule_id or "").strip().lower()
-        if rule_id.startswith("intent_") or rule_id.startswith("intent:"):
-            return True
-        notes = (order.notes or "").strip().lower()
-        if "strategy intent requested exit" in notes:
-            return True
-        for container in self._iter_order_payload_mappings(order):
-            reason_code = self._metadata_text(container, "reason_code", "reasonCode")
-            if reason_code and reason_code.strip().lower().startswith("intent_"):
-                return True
-            reason_text = self._metadata_text(container, "reason")
-            if reason_text and "strategy intent requested exit" in reason_text.strip().lower():
-                return True
-        return False
-
-    def _resolve_order_exit_reason_label(self, order: OrderRecord) -> str | None:
-        def _label_from_reason_code(value: Any) -> str | None:
-            text = str(value or "").strip().upper()
-            if text in {"TP", "TAKE_PROFIT", "TAKEPROFIT"}:
-                return "止盈"
-            if text in {"SL", "STOP_LOSS", "STOPLOSS"}:
-                return "止损"
-            if text in {"TIME", "TIMEOUT"}:
-                return "超时"
-            return None
-
-        def _label_from_text(value: str | None) -> str | None:
-            text = str(value or "").strip().lower()
-            if not text:
-                return None
-            if (
-                "strategy_exit_stop_loss" in text
-                or "stoploss" in text
-                or "stop_loss" in text
-                or "stop-loss" in text
-                or "loss_breach" in text
-                or "unrealized_loss_threshold" in text
-                or "stop threshold" in text
-            ):
-                return "止损"
-            if (
-                "strategy_exit_take_profit" in text
-                or "takeprofit" in text
-                or "take_profit" in text
-                or "take-profit" in text
-                or "take profit" in text
-                or "profit threshold" in text
-            ):
-                return "止盈"
-            if (
-                "strategy_exit_timeout" in text
-                or "timeout" in text
-                or "loss_duration_breach" in text
-                or "unrealized_loss_duration_threshold" in text
-            ):
-                return "超时"
-            return None
-
-        label = _label_from_reason_code(order.rule_id)
-        if label is not None:
-            return label
-
-        note_parts = [
-            part.strip().lower()
-            for part in str(order.notes or "").split("|")
-            if part and part.strip()
-        ]
-        explicit_parts = [part for part in note_parts if not part.startswith("exit_config:")]
-        for part in explicit_parts:
-            label = _label_from_text(part)
-            if label is not None:
-                return label
-
-        for container in self._iter_order_payload_mappings(order):
-            label = _label_from_reason_code(
-                self._metadata_text(container, "reason_code", "reasonCode")
-            )
-            if label is not None:
-                return label
-            label = _label_from_text(self._metadata_text(container, "reason"))
-            if label is not None:
-                return label
-
-        combined_notes = " | ".join(explicit_parts)
-        return _label_from_text(combined_notes)
-
-    def _resolve_order_display_payload(self, order: OrderRecord) -> dict[str, str | None]:
-        source = self._normalise_order_source(order.order_source)
-        strategy_label = self._resolve_order_strategy_label(order)
-        entry_strategy_label = self._resolve_order_entry_strategy_label(order)
-        source_label: str | None = None
-        action_label = "平仓" if self._order_is_exit_submission(order) else "开仓"
-        exit_reason_label = self._resolve_order_exit_reason_label(order)
-        if exit_reason_label:
-            action_label = f"退出-{exit_reason_label}"
-
-        if source is OrderSource.RISK:
-            if self._order_is_strategy_intent_exit(order):
-                label = entry_strategy_label or strategy_label
-                source_label = f"EE-{label}" if label else "EE"
-            else:
-                source_label = "EE"
-        elif source is OrderSource.STRATEGY:
-            source_label = strategy_label or "策略"
-        elif source is OrderSource.MANUAL:
-            source_label = "手动"
-        elif source is OrderSource.SYSTEM:
-            source_label = "系统"
-        elif strategy_label:
-            source_label = strategy_label
-        elif source is not None:
-            source_label = source.value
-
-        return {
-            "display_source_label": source_label,
-            "display_action_label": action_label,
-        }
-
     def _order_is_exit_submission(self, order: OrderRecord | None) -> bool:
         if order is None:
+            return False
+        effect = self._infer_position_effect_from_order_payload(order)
+        if effect in {PositionEffect.CLOSE, PositionEffect.REDUCE, PositionEffect.REVERSE}:
+            return True
+        if effect is PositionEffect.OPEN:
             return False
         raw_payload = order.raw_payload
         if not isinstance(raw_payload, Mapping):
@@ -1550,6 +1519,8 @@ class OrderExecutionService:
         metadata = dict(intent.metadata or {})
         metadata_exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
         metadata_sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
+        metadata_position_effect = self._metadata_text(metadata, "position_effect", "positionEffect")
+        metadata_ib_open_close = self._metadata_text(metadata, "ib_open_close", "ibOpenClose", "openClose")
         metadata_account = self._metadata_text(metadata, "account")
         metadata_exchange = self._metadata_text(metadata, "exchange")
         metadata_currency = self._metadata_text(metadata, "currency")
@@ -1630,6 +1601,10 @@ class OrderExecutionService:
                 "decision_trace_id": intent.trace.decision_trace_id,
                 "sim_run_id": metadata_sim_run_id,
                 "exec_plan_id": metadata_exec_plan_id,
+                "position_effect": metadata_position_effect,
+                "positionEffect": metadata_position_effect,
+                "ib_open_close": metadata_ib_open_close,
+                "ibOpenClose": metadata_ib_open_close,
                 "package_id": package_id,
                 "package_version_id": package_version_id,
                 "deployment_id": deployment_id,
@@ -1647,6 +1622,8 @@ class OrderExecutionService:
             decision_trace_id=intent.trace.decision_trace_id,
             sim_run_id=metadata_sim_run_id,
             exec_plan_id=metadata_exec_plan_id,
+            ib_open_close=metadata_ib_open_close,
+            position_effect=metadata_position_effect,
             package_id=package_id,
             package_version_id=package_version_id,
             deployment_id=deployment_id,
@@ -1834,6 +1811,23 @@ class OrderExecutionService:
             submission.order_type = order_type
 
         submission.order_source = self._normalise_order_source(submission.order_source)
+        raw_payload_for_effect = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        raw_effect = raw_payload_for_effect.get("position_effect") or raw_payload_for_effect.get("positionEffect")
+        raw_ib_open_close = (
+            submission.ib_open_close
+            or raw_payload_for_effect.get("ib_open_close")
+            or raw_payload_for_effect.get("ibOpenClose")
+            or raw_payload_for_effect.get("openClose")
+        )
+        submission.position_effect = (
+            self._normalise_position_effect(submission.position_effect)
+            or self._normalise_position_effect(raw_effect)
+            or self._position_effect_from_ib_open_close(raw_ib_open_close)
+        )
+        submission.ib_open_close = (
+            self._normalise_ib_open_close(raw_ib_open_close)
+            or self._ib_open_close_from_position_effect(submission.position_effect)
+        )
 
         if order_type not in {OrderType.MARKET, OrderType.LIMIT}:
             raise OrderExecutionError(
@@ -1906,6 +1900,7 @@ class OrderExecutionService:
                     tif=tif,
                     account=submission.account,
                     client_order_id=submission.client_order_id,
+                    open_close=submission.ib_open_close,
                 )
                 result = await client.place_future_order(request)
             elif sec_type == "OPT":
@@ -1928,6 +1923,7 @@ class OrderExecutionService:
                     account=submission.account,
                     client_order_id=submission.client_order_id,
                     outside_rth=submission.outside_rth,
+                    open_close=submission.ib_open_close,
                 )
                 result = await client.place_option_order(request)
             else:
@@ -1944,6 +1940,7 @@ class OrderExecutionService:
                     account=submission.account,
                     client_order_id=submission.client_order_id,
                     outside_rth=submission.outside_rth,
+                    open_close=submission.ib_open_close,
                 )
                 result = await client.place_stock_order(request)
         except IBOrderError as exc:
@@ -2599,6 +2596,10 @@ class OrderExecutionService:
         local_symbol_value = _truncate_varchar(submission.local_symbol)
         trading_class_value = _truncate_varchar(submission.trading_class)
         contract_fingerprint_value = _truncate_varchar(submission.contract_fingerprint)
+        ib_open_close_value = _truncate_varchar(
+            self._normalise_ib_open_close(submission.ib_open_close)
+        )
+        position_effect_value = self._normalise_position_effect(submission.position_effect)
 
         record = OrderRecord(
             command_id=command_id_value,
@@ -2617,6 +2618,8 @@ class OrderExecutionService:
             strategy=strategy_value,
             strategy_name=strategy_name_value,
             rule_id=rule_id_value,
+            ib_open_close=ib_open_close_value,
+            position_effect=position_effect_value,
             parent_order_id=parent_order_id_value,
             exchange=exchange,
             sec_type=sec_type,
@@ -2665,10 +2668,6 @@ class OrderExecutionService:
             ]
             record.entry_strategy_ids = list(preview_attribution.strategy_ids)
             record.entry_strategy_names = list(preview_attribution.strategy_names)
-        display_payload = self._resolve_order_display_payload(record)
-        record.display_source_label = display_payload.get("display_source_label")
-        record.display_action_label = display_payload.get("display_action_label")
-
         return await self._repository.create(record)
 
     def _resolve_submission_metrics_owner(
@@ -3913,6 +3912,30 @@ class OrderExecutionService:
                 return normalized
         return None
 
+    def _extract_ib_open_close(self, update: TradeUpdate) -> str | None:
+        message = update.message if isinstance(update.message, Mapping) else None
+        if not isinstance(message, Mapping):
+            return None
+        candidates: list[Any] = [
+            message.get("ib_open_close"),
+            message.get("ibOpenClose"),
+            message.get("openClose"),
+        ]
+        order_section = message.get("order")
+        if isinstance(order_section, Mapping):
+            candidates.extend(
+                [
+                    order_section.get("openClose"),
+                    order_section.get("open_close"),
+                    order_section.get("ib_open_close"),
+                ]
+            )
+        for candidate in candidates:
+            token = self._normalise_ib_open_close(candidate)
+            if token:
+                return token
+        return None
+
     def _extract_execution_fill(self, update: TradeUpdate) -> _ExecutionFill | None:
         message = update.message if isinstance(update.message, Mapping) else None
         execution_sources: list[Mapping[str, Any]] = []
@@ -4492,8 +4515,6 @@ class OrderExecutionService:
             pnl=self._round_currency(fill.realized_pnl),
             realized_pnl=self._round_currency(fill.realized_pnl),
             unrealized_pnl=None,
-            display_source_label=parent.display_source_label,
-            display_action_label=parent.display_action_label,
             invoker=parent.invoker,
             invoker_type=parent.invoker_type,
             invoker_price=parent.invoker_price,
@@ -4601,7 +4622,6 @@ class OrderExecutionService:
 
         if not updates:
             await self._refresh_trade_attribution_if_needed(order)
-            await self._refresh_order_display_labels(order)
             return
 
         await self._persist_metric_snapshot(order_id, updates)
@@ -4623,29 +4643,13 @@ class OrderExecutionService:
         ):
             # Avoid downgrading a filled order to inactive during metric refresh.
             await self._refresh_trade_attribution_if_needed(order)
-            await self._refresh_order_display_labels(order)
             return
         await self._refresh_trade_attribution_if_needed(order)
-        await self._refresh_order_display_labels(order)
 
     async def _refresh_trade_attribution_if_needed(self, order: OrderRecord) -> None:
         if order.id is None or order.status is not OrderStatus.FILLED:
             return
         await self._refresh_trade_attribution_for_order(order)
-
-    async def _refresh_order_display_labels(self, order: OrderRecord) -> None:
-        if order.id is None:
-            return
-        payload = self._resolve_order_display_payload(order)
-        if (
-            order.display_source_label == payload.get("display_source_label")
-            and order.display_action_label == payload.get("display_action_label")
-        ):
-            return
-        updated = await self._repository.update_fields(order.id, payload)
-        if updated is not None:
-            order.display_source_label = updated.display_source_label
-            order.display_action_label = updated.display_action_label
 
     async def _refresh_trade_attribution_for_order(self, order: OrderRecord) -> None:
         executed_to = self._ensure_aware_datetime(order.executed_at)
@@ -4792,6 +4796,9 @@ class OrderExecutionService:
         else:
             payload = attribution.as_persistence_payload()
             payload.update(self._resolve_trade_attribution_owner_payload(order, attribution))
+            current_effect = self._normalise_position_effect(order.position_effect)
+            if current_effect in {None, PositionEffect.UNKNOWN} and self._order_is_exit_submission(order):
+                payload["position_effect"] = PositionEffect.CLOSE
         current_links = list(order.entry_order_links or [])
         current_strategy_ids = list(order.entry_strategy_ids or [])
         current_strategy_names = list(order.entry_strategy_names or [])
@@ -4810,6 +4817,8 @@ class OrderExecutionService:
             and order.strategy_name == payload.get("strategy_name", order.strategy_name)
             and order.metrics_owner_id
             == payload.get("metrics_owner_id", order.metrics_owner_id)
+            and self._normalise_position_effect(order.position_effect)
+            == self._normalise_position_effect(payload.get("position_effect", order.position_effect))
         ):
             return False
         updated = await self._repository.update_fields(order.id, payload)
@@ -4822,6 +4831,7 @@ class OrderExecutionService:
             order.strategy = updated.strategy
             order.strategy_name = updated.strategy_name
             order.metrics_owner_id = updated.metrics_owner_id
+            order.position_effect = updated.position_effect
         return True
 
     def _apply_trade_attribution_owner(
@@ -6698,6 +6708,14 @@ class OrderExecutionService:
                             "orders.reassigned_to": order.id,
                         },
                     )
+
+        update_ib_open_close = self._extract_ib_open_close(update)
+        if update_ib_open_close and update_ib_open_close != self._normalise_ib_open_close(order.ib_open_close):
+            updates["ib_open_close"] = update_ib_open_close
+        update_effect = self._position_effect_from_ib_open_close(update_ib_open_close)
+        current_effect = self._normalise_position_effect(order.position_effect)
+        if update_effect is not None and current_effect in {None, PositionEffect.UNKNOWN}:
+            updates["position_effect"] = update_effect
 
         order_pk = order.id
         last_marker = self._last_trade_event.get(order_pk) if order_pk is not None else None
