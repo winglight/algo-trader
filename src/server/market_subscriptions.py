@@ -717,6 +717,26 @@ class MarketSubscriptionCoordinator:
                 self._subscription_index[record.subscription_id] = key
                 created = True
             else:
+                existing_topics_for_key = self._client_topics_for_key(client_id, key)
+                if canonical_topics and canonical_topics.issubset(existing_topics_for_key):
+                    self._synchronise_feature_toggles(record)
+                    stream_details: dict[str, Any] = {}
+                    for stream_name, enabled, collection in (
+                        ("dom", record.dom_stream_enabled, record.dom_subscribers),
+                        ("ticker", record.ticker_stream_enabled, record.ticker_subscribers),
+                        ("latest_price", record.latest_price_stream_enabled, record.latest_price_subscribers),
+                        ("bars", record.bar_stream_enabled, record.bar_subscribers),
+                    ):
+                        stream_details[stream_name] = {
+                            "enabled": bool(enabled),
+                            "subscribers": [dict(entry) for entry in collection or []],
+                        }
+                    return SubscriptionDetails(
+                        record=record,
+                        topics=set(topic_map.keys()),
+                        streams=stream_details,
+                        topic_map=dict(topic_map),
+                    )
                 self._subscription_index.setdefault(record.subscription_id, key)
                 metadata = dict(record.metadata)
                 if timeframe and metadata.get("timeframe") != timeframe:
@@ -894,13 +914,10 @@ class MarketSubscriptionCoordinator:
                 owner_removed = False
                 owner_state = record.owners.get(owner_id)
                 if owner_state is not None:
-                    removed = owner_state.remove_reference()
-                    if removed is not None:
-                        if owner_state.is_empty:
-                            record.owners.pop(owner_id, None)
-                            owner_removed = True
-                        else:
-                            record.owners[owner_id] = owner_state
+                    removed_count = self._remove_all_owner_references(owner_state)
+                    if removed_count > 0:
+                        record.owners.pop(owner_id, None)
+                        owner_removed = True
                 if record.ref_count > 0:
                     record.ref_count -= 1
                 if record.owners:
@@ -945,13 +962,10 @@ class MarketSubscriptionCoordinator:
                 owner_removed = False
                 owner_state = record.owners.get(owner_id)
                 if owner_state is not None:
-                    removed = owner_state.remove_reference()
-                    if removed is not None:
-                        if owner_state.is_empty:
-                            record.owners.pop(owner_id, None)
-                            owner_removed = True
-                        else:
-                            record.owners[owner_id] = owner_state
+                    removed_count = self._remove_all_owner_references(owner_state)
+                    if removed_count > 0:
+                        record.owners.pop(owner_id, None)
+                        owner_removed = True
                 if record.ref_count > 0:
                     record.ref_count -= 1
                 if record.owners:
@@ -1015,6 +1029,19 @@ class MarketSubscriptionCoordinator:
             return 0
         keys.add(key)
         return 1
+
+    def _client_topics_for_key(self, client_id: str, key: SubscriptionKey) -> set[str]:
+        client_topics = self._client_topics.get(client_id)
+        if not client_topics:
+            return set()
+        return {topic for topic, keys in client_topics.items() if key in keys}
+
+    @staticmethod
+    def _remove_all_owner_references(owner_state: OwnerStreamState) -> int:
+        removed = 0
+        while owner_state.remove_reference() is not None:
+            removed += 1
+        return removed
 
     async def _stop_subscriptions(
         self, releases: Sequence[tuple[str, str, str]]

@@ -917,7 +917,7 @@ def create_app(
                         )
                         synced = False
                     if synced:
-                        return
+                        attempt = 0
                     else:
                         attempt += 1
                         risk_service.record_subscription_retry()
