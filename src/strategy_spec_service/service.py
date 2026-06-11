@@ -233,6 +233,19 @@ class StrategySpecService:
                     if updated is not None:
                         deployment = updated
                 deployment = await self._ensure_runtime_projection(deployment)
+                version_id = self._coerce_int(deployment.get("version_id"))
+                if version_id is not None:
+                    try:
+                        bundle = await self._get_version_bundle_or_raise(version_id)
+                        await self._register_risk_spec_runtime(
+                            deployment=deployment,
+                            bundle=bundle,
+                        )
+                    except Exception:
+                        LOGGER.exception(
+                            "Failed to register Strategy Spec risk runtime during resume | deployment_id=%s",
+                            deployment_id,
+                        )
                 if (
                     subscription_snapshots is not None
                     and self._deployment_market_data_subscriptions_current(

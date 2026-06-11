@@ -58,7 +58,6 @@ from .config import (
 )
 from .repository import StrategySpecRepository
 from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
-from .runtime_evaluation_scheduler import StrategySpecRuntimeEvaluationScheduler
 from .runtime_evaluation_service import StrategySpecRuntimeEvaluationService
 from .service import StrategySpecService
 
@@ -240,7 +239,6 @@ def create_app(
         app.state.strategy_spec_service = None
         app.state.strategy_spec_repository = None
         app.state.strategy_spec_runtime_evaluation_service = None
-        app.state.strategy_spec_runtime_evaluation_scheduler = None
         app.state.llm_service = None
         app.state.resume_running_deployments_task = None
         app.state.market_data_subscription_sync_task = None
@@ -423,12 +421,6 @@ def create_app(
                 spec_service=app.state.strategy_spec_service,
                 llm_service=llm_service,
             )
-            if settings.runtime_evaluation_scheduler_enabled:
-                app.state.strategy_spec_runtime_evaluation_scheduler = StrategySpecRuntimeEvaluationScheduler(
-                    app.state.strategy_spec_runtime_evaluation_service,
-                    poll_interval_seconds=settings.runtime_evaluation_scheduler_poll_interval_seconds,
-                )
-                app.state.strategy_spec_runtime_evaluation_scheduler.start()
         if repository is not None:
             async def _warm_package_list_cache() -> None:
                 try:
@@ -511,10 +503,6 @@ def create_app(
                 await sync_task
             except asyncio.CancelledError:
                 pass
-        evaluation_scheduler = getattr(app.state, "strategy_spec_runtime_evaluation_scheduler", None)
-        if isinstance(evaluation_scheduler, StrategySpecRuntimeEvaluationScheduler):
-            await evaluation_scheduler.stop()
-
         if registrar is not None:
             try:
                 await registrar.stop()

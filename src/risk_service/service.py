@@ -4137,6 +4137,49 @@ class RiskService:
             source="orders",
         )
 
+    async def _ensure_spec_position_management_for_context(
+        self, context: PositionRiskContext
+    ) -> None:
+        normalized_symbol = self._normalize_symbol(context.symbol)
+        if not normalized_symbol:
+            return
+        registry = self._spec_runtime_registry
+        records = (
+            registry.records_for_symbol(normalized_symbol)
+            if registry is not None
+            else tuple()
+        )
+        if len(records) == 1:
+            return
+        has_strategy_exit_rule = any(
+            (rule.rule_type or "").strip().lower() == "strategy_exit"
+            for rule in self.engine.iter_rules_for_symbol(normalized_symbol)
+        )
+        if not records and not has_strategy_exit_rule:
+            return
+        cache_key = self._spec_position_cache_key(context.symbol, context.account)
+        cache_entry = self._spec_position_cache.get(cache_key)
+        if (
+            cache_entry is not None
+            and datetime.now(timezone.utc) - cache_entry.refreshed_at <= self._spec_position_cache_ttl
+        ):
+            return
+        position = PositionState(
+            symbol=context.symbol,
+            account=context.account,
+            quantity=context.quantity,
+            avg_cost=context.avg_cost,
+        )
+        if records:
+            await self.refresh_spec_position_management(position)
+            return
+        identities = await self._load_open_position_strategy_identities(position)
+        self._spec_position_cache[cache_key] = _SpecPositionManagementCacheEntry(
+            identities=tuple(sorted(identities)),
+            refreshed_at=datetime.now(timezone.utc),
+            source="orders",
+        )
+
     async def _load_open_position_strategy_identities(self, position: PositionState) -> set[str]:
         client = self._orders_client
         if client is None:
@@ -4248,6 +4291,20 @@ class RiskService:
             return records[0]
         return None
 
+    def _context_has_spec_position_identity(self, context: PositionRiskContext) -> bool:
+        cache_key = self._spec_position_cache_key(context.symbol, context.account)
+        cache_entry = self._spec_position_cache.get(cache_key)
+        if (
+            cache_entry is None
+            or datetime.now(timezone.utc) - cache_entry.refreshed_at > self._spec_position_cache_ttl
+        ):
+            return False
+        for identity in cache_entry.identities:
+            token = str(identity or "").strip().lower()
+            if token.startswith("spec-deployment:") or token.startswith("spec-package:"):
+                return True
+        return False
+
     def _evaluate_spec_exit_event(self, context: PositionRiskContext) -> RiskEvent | None:
         if context.market_price is None:
             return None
@@ -4341,13 +4398,24 @@ class RiskService:
     def _shadowed_strategy_exit_rule_ids(self, context: PositionRiskContext) -> tuple[str, ...]:
         registry = self._spec_runtime_registry
         normalized_symbol = self._normalize_symbol(context.symbol)
-        if registry is None or not normalized_symbol:
+        if not normalized_symbol:
             return tuple()
-        records = registry.records_for_symbol(normalized_symbol)
-        if not records:
+        records = (
+            registry.records_for_symbol(normalized_symbol)
+            if registry is not None
+            else tuple()
+        )
+        matched_record = (
+            self._resolve_spec_exit_record_for_position(context)
+            if records
+            else None
+        )
+        shadow_all_strategy_exit = (
+            matched_record is not None
+            or self._context_has_spec_position_identity(context)
+        )
+        if not records and not shadow_all_strategy_exit:
             return tuple()
-        matched_record = self._resolve_spec_exit_record_for_position(context)
-        shadow_all_strategy_exit = matched_record is not None
         shadowed: list[str] = []
         for rule in self.engine.iter_rules_for_symbol(normalized_symbol):
             if (rule.rule_type or "").strip().lower() != "strategy_exit":
@@ -4420,6 +4488,7 @@ class RiskService:
             if context.symbol:
                 await self.deactivate_rules_for_symbols([context.symbol])
             return ()
+        await self._ensure_spec_position_management_for_context(context)
         matched_rules: Sequence[str] = ()
         events: Sequence[RiskEvent] = ()
         async with self._lock:
