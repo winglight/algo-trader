@@ -1123,6 +1123,56 @@ async def test_flush_defers_transient_inactive_until_grace_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_flush_drops_expired_empty_inactive_market_update() -> None:
+    record = OrderRecord(
+        id=3011,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.SELL,
+        action="SELL",
+        status=OrderStatus.SUBMITTED,
+        order_type=OrderType.MARKET,
+        quantity=1.0,
+        filled_quantity=0.0,
+        remaining_quantity=0.0,
+        ib_order_id="5752",
+    )
+    repository = _FlushRepository(record)
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+    event_time = datetime.now(timezone.utc) - timedelta(minutes=10)
+    inactive_update = TradeUpdate(
+        ib_order_id="5752",
+        status="Inactive",
+        filled=0.0,
+        remaining=0.0,
+        event_time=event_time,
+        message={
+            "source": "orderStatusEvent",
+            "status": {"status": "Inactive", "filled": 0.0, "remaining": 0.0},
+        },
+    )
+
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {
+            "status": OrderStatus.INACTIVE,
+            "filled_quantity": 0.0,
+            "remaining_quantity": 0.0,
+        },
+        event_time,
+        inactive_update,
+    )
+    await service._flush_order_updates()  # noqa: SLF001
+
+    assert repository.updated_payloads == []
+    assert record.status == OrderStatus.SUBMITTED
+
+
+@pytest.mark.asyncio
 async def test_flush_merges_inactive_then_fill_into_single_filled_publication() -> None:
     record = OrderRecord(
         id=3002,

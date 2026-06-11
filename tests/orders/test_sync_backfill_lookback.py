@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.orders.config import OrdersServiceSettings
+from src.common.trade_update import TradeUpdate
 from src.orders.models import OrderRecord, OrderSide, OrderStatus
 from src.orders.service import OrderExecutionService
 
@@ -20,9 +21,10 @@ class _Repo:
 
 
 class _Client:
-    def __init__(self) -> None:
+    def __init__(self, execution_updates: list[TradeUpdate] | None = None) -> None:
         self.execution_since: list[datetime | None] = []
         self.completed_polls = 0
+        self._execution_updates = list(execution_updates or [])
 
     async def request_open_orders(self):
         return []
@@ -33,7 +35,7 @@ class _Client:
 
     async def request_executions(self, since: datetime | None = None):
         self.execution_since.append(since)
-        return []
+        return list(self._execution_updates)
 
 
 def _build_record(created_at: datetime) -> OrderRecord:
@@ -63,7 +65,8 @@ async def test_sync_with_broker_include_stale_disables_24h_backfill_cutoff(monke
     assert updated == []
     assert repository.lookback_calls == [0.0]
     assert client.completed_polls == 1
-    assert len(client.execution_since) == 1
+    assert len(client.execution_since) == 2
+    assert client.execution_since[-1] is None
 
 
 @pytest.mark.asyncio
@@ -82,3 +85,35 @@ async def test_sync_with_broker_default_keeps_24h_backfill_cutoff(monkeypatch):
     assert updated == []
     assert repository.lookback_calls == [24.0]
     assert client.completed_polls == 1
+    assert client.execution_since == [None]
+
+
+@pytest.mark.asyncio
+async def test_sync_with_broker_temporarily_disables_unmatched_age_cutoff(monkeypatch):
+    record = _build_record(datetime.now(timezone.utc) - timedelta(hours=2))
+    repository = _Repo([record])
+    update = TradeUpdate(
+        ib_order_id="123",
+        event_time=datetime.now(timezone.utc) - timedelta(hours=2),
+        message={"source": "poll.executions", "contract": {"symbol": "MES"}},
+    )
+    client = _Client([update])
+    settings = OrdersServiceSettings(max_unmatched_update_age_seconds=60.0)
+    service = OrderExecutionService(repository=repository, settings=settings)  # type: ignore[arg-type]
+    observed_windows: list[object] = []
+
+    async def _fake_ensure_client():
+        return client
+
+    async def _fake_handle_trade_update(_update):
+        observed_windows.append(service._max_unmatched_update_window)  # noqa: SLF001
+        return None
+
+    monkeypatch.setattr(service, "_ensure_ib_client", _fake_ensure_client)
+    monkeypatch.setattr(service, "handle_trade_update", _fake_handle_trade_update)
+
+    await service.sync_with_broker()
+
+    assert observed_windows
+    assert all(window is None for window in observed_windows)
+    assert service._max_unmatched_update_window == timedelta(seconds=60)  # noqa: SLF001

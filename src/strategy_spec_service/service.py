@@ -3977,10 +3977,7 @@ class StrategySpecService:
                     )
                     continue
                 assert not isinstance(remote_versions, str)
-                latest_remote = next(
-                    (item for item in remote_versions if item.get("is_latest_version")),
-                    remote_versions[0] if remote_versions else None,
-                )
+                latest_remote = self._select_remote_workflow_version(remote_versions)
                 if latest_remote is None:
                     items.append(
                         StrategySpecUpdateCheckItem(
@@ -4068,6 +4065,29 @@ class StrategySpecService:
                 )
         return StrategySpecUpdateCheckResponse(items=items)
 
+    def _select_remote_workflow_version(
+        self,
+        remote_versions: list[dict[str, Any]],
+        target_version_number: int | None = None,
+    ) -> dict[str, Any] | None:
+        if target_version_number is not None:
+            return next(
+                (
+                    item
+                    for item in remote_versions
+                    if self._coerce_int(item.get("version")) == target_version_number
+                ),
+                None,
+            )
+        return next(
+            (
+                item
+                for item in remote_versions
+                if item.get("is_latest_version") or item.get("isLatestVersion")
+            ),
+            remote_versions[0] if remote_versions else None,
+        )
+
     async def install_update(
         self,
         package_id: int,
@@ -4097,14 +4117,16 @@ class StrategySpecService:
             if isinstance(remote_versions, str):
                 raise ValueError(remote_versions)
             target_version_number = self._parse_workflow_version_label(request.target_version_label)
-            if target_version_number is None:
-                latest_remote = next(
-                    (item for item in remote_versions if item.get("is_latest_version")),
-                    remote_versions[0] if remote_versions else None,
-                )
-                if latest_remote is None:
+            selected_remote = self._select_remote_workflow_version(
+                remote_versions,
+                target_version_number=target_version_number,
+            )
+            if selected_remote is None:
+                if target_version_number is None:
                     raise ValueError("remote workflow has no available versions")
-                target_version_number = self._coerce_int(latest_remote.get("version"))
+                raise ValueError(f"remote workflow version v{target_version_number} was not found")
+            if target_version_number is None:
+                target_version_number = self._coerce_int(selected_remote.get("version"))
             if target_version_number is None or target_version_number < 1:
                 raise ValueError("target workflow version is invalid")
             remote_version_label = self._workflow_version_label(target_version_number)
@@ -4123,7 +4145,7 @@ class StrategySpecService:
             name=remote_workflow.name or normalized_spec.metadata.name,
             description=remote_workflow.description,
             tags=remote_workflow.tags,
-            releaseNotes=self._string_or_none(latest_remote.get("changeNote")),
+            releaseNotes=self._string_or_none(selected_remote.get("changeNote")),
             normalizedSpec=normalized_spec,
             overwriteExisting=request.overwrite_existing,
         )
