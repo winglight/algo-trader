@@ -2250,8 +2250,12 @@ class OrderExecutionService:
         missing_metrics = filtered_metrics
 
         original_window = self._contextual_match_window
+        original_unmatched_window = self._max_unmatched_update_window
         if match_window is not None and match_window > timedelta(0):
             self._contextual_match_window = match_window
+        # Broker sync is an explicit recovery path. Realtime unmatched-update
+        # retention must not cause historical execution backfills to be ignored.
+        self._max_unmatched_update_window = None
         poll_open = getattr(client, "request_open_orders", None)
 
         LOGGER.info(
@@ -2298,6 +2302,11 @@ class OrderExecutionService:
                             and getattr(client_settings, "account", None) != original_account
                         ):
                             client_settings.account = original_account  # type: ignore[attr-defined]
+                try:
+                    execution_updates = await poll_exec()
+                    updates.extend(execution_updates)
+                except Exception:  # pragma: no cover - network failure
+                    LOGGER.warning("Failed to poll unfiltered executions from IB")
             else:
                 try:
                     execution_updates = await poll_exec()
@@ -2341,6 +2350,7 @@ class OrderExecutionService:
             return [processed[order_id] for order_id in sorted(processed)]
         finally:
             self._contextual_match_window = original_window
+            self._max_unmatched_update_window = original_unmatched_window
 
     async def handle_trade_update(
         self, update: TradeUpdate, *, _skip_cache: bool = False
@@ -6251,6 +6261,34 @@ class OrderExecutionService:
         )
         return datetime.now(timezone.utc) < (latest_event_time + grace_window)
 
+    def _should_drop_unconfirmed_empty_inactive(
+        self,
+        *,
+        order: OrderRecord,
+        merged_updates: Mapping[str, Any],
+        latest_update: TradeUpdate | None,
+    ) -> bool:
+        if order.order_type is not OrderType.MARKET:
+            return False
+        if self._coerce_status(merged_updates.get("status")) is not OrderStatus.INACTIVE:
+            return False
+        if self._is_terminal_order_status(order.status):
+            return False
+        if merged_updates.get("rejection_reason") not in (None, ""):
+            return False
+        source = self._trade_update_source(latest_update)
+        if source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
+            return False
+        if self._has_fill_signal(update=latest_update, merged_updates=merged_updates, order=order):
+            return False
+        filled_value = self._safe_float(merged_updates.get("filled_quantity"))
+        if filled_value is not None and filled_value > 1e-9:
+            return False
+        avg_value = self._safe_float(merged_updates.get("avg_fill_price"))
+        if avg_value is not None and abs(avg_value) > 1e-9:
+            return False
+        return True
+
     def _schedule_deferred_terminal_flush(self, order_id: int, ready_at: datetime) -> None:
         existing = self._deferred_terminal_flush_tasks.pop(order_id, None)
         if existing is not None and not existing.done():
@@ -6408,6 +6446,24 @@ class OrderExecutionService:
                 )
                 self._schedule_deferred_terminal_flush(order_id, ready_at)
                 continue
+
+            if self._should_drop_unconfirmed_empty_inactive(
+                order=base_order,
+                merged_updates=merged,
+                latest_update=latest_update,
+            ):
+                LOGGER.warning(
+                    "Dropping unconfirmed empty Inactive update for market order %s",
+                    order_id,
+                    extra={
+                        "orders.id": order_id,
+                        "orders.ib_order_id": base_order.ib_order_id,
+                    },
+                )
+                for key in ("status", "filled_quantity", "remaining_quantity", "avg_fill_price"):
+                    merged.pop(key, None)
+                if not merged:
+                    continue
 
             previous_filled = base_order.filled_quantity or 0.0
             status_before = base_order.status

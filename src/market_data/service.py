@@ -829,6 +829,25 @@ def _latest_price_latency_snapshot(
     }
 
 
+def _latest_price_effective_staleness_seconds(
+    payload: Mapping[str, Any] | None,
+    *,
+    now: datetime,
+) -> float | None:
+    if not isinstance(payload, Mapping):
+        return None
+    observed_at = _parse_iso_timestamp(payload.get("observed_at"))
+    source_timestamp = _parse_iso_timestamp(payload.get("timestamp"))
+    candidates: list[float] = []
+    if observed_at is not None:
+        candidates.append(max(0.0, (now - observed_at).total_seconds()))
+    if source_timestamp is not None:
+        candidates.append(max(0.0, (now - source_timestamp).total_seconds()))
+    if not candidates:
+        return None
+    return max(candidates)
+
+
 def _normalise_error_text(value: Any) -> str:
     """Return a lowercase representation of an error message."""
 
@@ -4235,17 +4254,29 @@ class MarketDataService:
                     staleness_seconds = max(0.0, (now - last_push).total_seconds())
                     stale = staleness_seconds > stream_timeout_seconds
                 if stale and stream == "latest_price":
-                    latency = _latest_price_latency_snapshot(
+                    effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                         latest_price_snapshot.get(subscription_id),
                         now=now,
                     )
-                    freshness_seconds = latency.get("freshness_seconds")
                     if (
-                        isinstance(freshness_seconds, (int, float))
-                        and freshness_seconds <= stream_timeout_seconds
+                        effective_staleness_seconds is not None
+                        and effective_staleness_seconds <= stream_timeout_seconds
                     ):
-                        staleness_seconds = freshness_seconds
+                        staleness_seconds = effective_staleness_seconds
                         stale = False
+                    elif effective_staleness_seconds is not None:
+                        staleness_seconds = effective_staleness_seconds
+                elif stream == "latest_price":
+                    effective_staleness_seconds = _latest_price_effective_staleness_seconds(
+                        latest_price_snapshot.get(subscription_id),
+                        now=now,
+                    )
+                    if (
+                        effective_staleness_seconds is not None
+                        and effective_staleness_seconds > stream_timeout_seconds
+                    ):
+                        staleness_seconds = effective_staleness_seconds
+                        stale = True
                 if not stale:
                     continue
                 stale_streams.append(
@@ -7211,28 +7242,44 @@ class MarketDataService:
                 else:
                     stale = last_push < cutoff
                 if stale and stream == "latest_price":
-                    latency = _latest_price_latency_snapshot(
+                    effective_staleness_seconds = _latest_price_effective_staleness_seconds(
                         latest_price_snapshot.get(subscription_id),
                         now=datetime.now(UTC),
                     )
-                    freshness_seconds = latency.get("freshness_seconds")
                     if (
-                        isinstance(freshness_seconds, (int, float))
-                        and freshness_seconds <= stream_timeout_seconds
+                        effective_staleness_seconds is not None
+                        and effective_staleness_seconds <= stream_timeout_seconds
                     ):
                         await self._mark_stream_push(subscription_id, "latest_price")
                         stale = False
+                elif stream == "latest_price":
+                    effective_staleness_seconds = _latest_price_effective_staleness_seconds(
+                        latest_price_snapshot.get(subscription_id),
+                        now=datetime.now(UTC),
+                    )
+                    if (
+                        effective_staleness_seconds is not None
+                        and effective_staleness_seconds > stream_timeout_seconds
+                    ):
+                        stale = True
                 if stale:
                     if stream == "latest_price":
+                        now_for_details = datetime.now(UTC)
+                        effective_staleness_seconds = _latest_price_effective_staleness_seconds(
+                            latest_price_snapshot.get(subscription_id),
+                            now=now_for_details,
+                        )
                         latest_price_details = self._latest_price_staleness_reason(
                             handle=handle,
                             latest_price_payload=latest_price_snapshot.get(subscription_id),
-                            staleness_seconds=(
-                                round(max(0.0, (datetime.now(UTC) - last_push).total_seconds()), 3)
+                            staleness_seconds=effective_staleness_seconds
+                            if effective_staleness_seconds is not None
+                            else (
+                                round(max(0.0, (now_for_details - last_push).total_seconds()), 3)
                                 if last_push is not None
                                 else None
                             ),
-                            now=datetime.now(UTC),
+                            now=now_for_details,
                         )
                         if self._should_log_stream_event(
                             self._stream_stale_log_marks,
@@ -8054,7 +8101,7 @@ class MarketDataService:
         self._attach_price_annotations(metadata, context)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         bar_size = handle.config.resolved_bar_size(self.settings)
-        contract = handle.contract or handle.config.contract
+        contract = getattr(handle, "contract", None) or handle.config.contract
         local_symbol = (
             handle.config.local_symbol
             or normalize_contract_local_symbol(getattr(contract, "localSymbol", None))
@@ -8122,7 +8169,7 @@ class MarketDataService:
         self._attach_price_annotations(metadata, ctx)
         timeframe = handle.config.resolved_bar_timeframe(self.settings)
         bar_size = handle.config.resolved_bar_size(self.settings)
-        contract = handle.contract or handle.config.contract
+        contract = getattr(handle, "contract", None) or handle.config.contract
         local_symbol = (
             handle.config.local_symbol
             or normalize_contract_local_symbol(getattr(contract, "localSymbol", None))

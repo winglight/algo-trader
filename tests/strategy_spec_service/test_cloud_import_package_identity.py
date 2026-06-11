@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
 from src.common.schemas import StrategySpecDocument, StrategySpecMetadata
-from src.strategy_spec_service.schemas import StrategySpecCreateFromSpecRequest, StrategySpecUpdateCheckRequest
+from src.strategy_spec_service.schemas import (
+    StrategySpecCreateFromSpecRequest,
+    StrategySpecImportResponse,
+    StrategySpecImportSummary,
+    StrategySpecInstallUpdateRequest,
+    StrategySpecPackageDetailResponse,
+    StrategySpecUpdateCheckRequest,
+)
 from src.strategy_spec_service.service import StrategySpecService
 
 
@@ -29,6 +38,29 @@ class _UpdateCheckRepository:
 
     async def get_version_bundle(self, version_id: int) -> None:
         return None
+
+
+class _InstallUpdateRepository:
+    async def get_package(self, package_id: int) -> dict[str, object] | None:
+        if package_id != 7:
+            return None
+        return {
+            "id": 7,
+            "package_key": "local-workflow-a",
+            "latest_version_id": 15,
+        }
+
+    async def get_version(self, version_id: int) -> dict[str, object] | None:
+        if version_id != 15:
+            return None
+        return {
+            "id": 15,
+            "package_id": 7,
+            "version_label": "v15",
+            "remote_workflow_id": "workflow-a",
+            "remote_workspace_id": "workspace-a",
+            "remote_package_key": "cloud-workflow-a",
+        }
 
 
 @pytest.mark.asyncio
@@ -141,3 +173,98 @@ async def test_check_updates_uses_remote_workflow_change_note_as_release_notes()
 
     assert len(response.items) == 1
     assert response.items[0].release_notes == "Adjusted TrendTracker thresholds"
+
+
+@pytest.mark.asyncio
+async def test_install_update_uses_selected_remote_version_change_note() -> None:
+    service = StrategySpecService(
+        repository=_InstallUpdateRepository(),  # type: ignore[arg-type]
+        cloud_base_url="http://cloud.test",
+    )
+    captured_release_notes: list[str | None] = []
+
+    async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
+        return ("workflow-a", "workspace-a", "cloud-workflow-a")
+
+    async def _fetch_remote_workflow_versions(**kwargs):  # type: ignore[no-untyped-def]
+        return [
+            {"version": 16, "isLatestVersion": True, "changeNote": "v16 release notes"},
+            {"version": 15, "isLatestVersion": False, "changeNote": "v15 release notes"},
+        ]
+
+    async def _fetch_remote_workflow_version_spec(**kwargs):  # type: ignore[no-untyped-def]
+        return (
+            SimpleNamespace(
+                name="Workflow A",
+                description="Remote workflow",
+                tags=["trend"],
+            ),
+            StrategySpecDocument(
+                metadata=StrategySpecMetadata(workflowId="workflow-a", name="Workflow A")
+            ),
+        )
+
+    async def _import_bundle(request, **kwargs):  # type: ignore[no-untyped-def]
+        captured_release_notes.append(request.bundle.release_metadata.release_notes)
+        return StrategySpecImportResponse(
+            ok=True,
+            accepted=True,
+            summary=StrategySpecImportSummary(
+                packageKey="local-workflow-a",
+                versionLabel="v16",
+                schemaVersion="spec.v2",
+                specHash="remote-spec-hash",
+                compatibilityReportCount=0,
+            ),
+        )
+
+    async def _get_package(package_id: int):  # type: ignore[no-untyped-def]
+        return StrategySpecPackageDetailResponse.model_validate(
+            {
+                "package": {
+                    "id": package_id,
+                    "packageKey": "local-workflow-a",
+                    "name": "Workflow A",
+                    "schemaVersion": "spec.v2",
+                    "packageType": "STRATEGY_DEFINITION_PACKAGE",
+                    "lifecycleStatus": "active",
+                    "sourceType": "cloud_release",
+                    "latestVersionId": 16,
+                    "latestVersionNo": 16,
+                    "latestVersionLabel": "v16",
+                },
+                "versions": [
+                    {
+                        "id": 16,
+                        "packageId": package_id,
+                        "packageKey": "local-workflow-a",
+                        "packageName": "Workflow A",
+                        "versionNo": 16,
+                        "versionLabel": "v16",
+                        "state": "active",
+                        "schemaVersion": "spec.v2",
+                        "specHash": "remote-spec-hash",
+                        "importSource": "cloud_release",
+                        "importBundleHash": "bundle-hash",
+                    }
+                ],
+            }
+        )
+
+    service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
+    service._fetch_remote_workflow_versions = _fetch_remote_workflow_versions  # type: ignore[method-assign]
+    service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
+    service.import_bundle = _import_bundle  # type: ignore[method-assign]
+    service.get_package = _get_package  # type: ignore[method-assign]
+
+    response = await service.install_update(
+        7,
+        StrategySpecInstallUpdateRequest(
+            targetVersionLabel="v16",
+            channel="stable",
+            overwriteExisting=True,
+        ),
+    )
+
+    assert response.ok is True
+    assert captured_release_notes == ["v16 release notes"]
