@@ -31,6 +31,12 @@ if _PROJECT_ROOT not in sys.path:
 from src.common.market_hours import is_market_open
 from src.common.license_state import LocalLicenseManager
 from src.common.runtime_control import DockerRuntimeController
+from tools.service_scheduler import (
+    ScheduledJobState,
+    parse_scheduled_jobs,
+    restore_job_states,
+    run_due_jobs,
+)
 
 
 DEFAULT_STATE_PATH = "logs/service_watchdog.state.json"
@@ -1908,6 +1914,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=os.getenv("AUDIT_COLLECTOR_TOKEN", ""),
         help="Optional bearer token for audit ingest.",
     )
+    parser.add_argument(
+        "--scheduled-jobs",
+        type=str,
+        default=os.getenv("SERVICE_WATCHDOG_SCHEDULED_JOBS", ""),
+        help="JSON array of scheduled HTTP jobs executed by the watchdog scheduler.",
+    )
     args = parser.parse_args(argv)
 
     targets = _parse_services(args.services)
@@ -1972,6 +1984,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     loaded = _load_state()
     states, reset_count = _restore_states(loaded.get("services"), reset_failures=True)
+    try:
+        scheduled_jobs = parse_scheduled_jobs(str(args.scheduled_jobs or ""))
+    except Exception as exc:
+        _log(f"invalid scheduled job config: {exc}")
+        return 1
+    scheduled_job_states: dict[str, ScheduledJobState] = restore_job_states(
+        loaded.get("scheduled_jobs")
+    )
     if reset_count > 0:
         _log(f"reset persisted failure counters for {reset_count} service(s) on startup")
 
@@ -1999,6 +2019,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if collector is not None:
         collector.start()
+    if scheduled_jobs:
+        _log(
+            "scheduled HTTP jobs enabled: "
+            + ", ".join(f"{job.name}({job.cron} {job.timezone})" for job in scheduled_jobs)
+        )
 
     async def _loop() -> None:
         next_strategy_stream_probe_at: float = 0.0
@@ -2076,6 +2101,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                         _log(str(ib_result.get("detail")))
             if collector is not None:
                 await _flush_collector_events(collector)
+            if scheduled_jobs:
+                await run_due_jobs(
+                    scheduled_jobs,
+                    scheduled_job_states,
+                    logger=_log,
+                )
             _save_state(
                 {
                     "updated_at": _utc_now().isoformat(),
@@ -2110,8 +2141,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "ib_gateway_watchdog_container": ib_gateway_watchdog.container,
                         "ib_gateway_watchdog_max_uptime_seconds": ib_gateway_watchdog.max_uptime_seconds,
                         "ib_gateway_watchdog_restart_cooldown_seconds": ib_gateway_watchdog.restart_cooldown_seconds,
+                        "scheduled_jobs_enabled": bool(scheduled_jobs),
+                        "scheduled_jobs": [job.name for job in scheduled_jobs],
                     },
                     "collector": collector.stats() if collector is not None else None,
+                    "scheduled_jobs": {
+                        name: state.to_payload()
+                        for name, state in scheduled_job_states.items()
+                    },
                     "ib_gateway_watchdog": {
                         "enabled": ib_gateway_watchdog.enabled,
                         "container": ib_gateway_watchdog.container,

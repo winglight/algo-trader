@@ -46,6 +46,7 @@ RUN chmod +x ./scripts/run/backend.sh
 COPY scripts/env/_env_shared.py ./scripts/env/_env_shared.py
 COPY tools/strategy_watchdog.py ./tools/strategy_watchdog.py
 COPY tools/service_watchdog.py ./tools/service_watchdog.py
+COPY tools/service_scheduler.py ./tools/service_scheduler.py
 
 # Set environment variables
 ENV PYTHONPATH=/app/src \

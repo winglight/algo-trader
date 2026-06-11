@@ -98,6 +98,20 @@ async def create_research_collect_run(
 
 
 @router.post(
+    "/strategy-studio/research/collect-runs/scheduled",
+)
+async def create_scheduled_research_collect_run(
+    request: Request,
+) -> StudioResearchCollectRunResponse | dict[str, bool | str]:
+    service = _service(request)
+    settings, _ = await service.get_settings()
+    if not settings.collect_enabled:
+        return {"ok": True, "skipped": True, "reason": "collect disabled"}
+    run = await service.run_collect(StudioResearchCollectRunRequest())
+    return StudioResearchCollectRunResponse(run=run)
+
+
+@router.post(
     "/strategy-studio/research/sources/manual",
     response_model=StudioResearchSourceResponse,
     status_code=status.HTTP_201_CREATED,

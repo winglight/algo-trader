@@ -794,6 +794,19 @@ async def generate_runtime_period_report(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
+@router.post("/spec/runtime/reports/scheduled/run")
+async def run_scheduled_runtime_reports(request: Request) -> dict[str, object]:
+    try:
+        reports = await _get_evaluation_service(request).run_scheduled_reports_with_log()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "generatedCount": len(reports),
+        "reportIds": [report.report_id for report in reports],
+    }
+
+
 @router.get(
     "/spec/runtime/reports/preview",
     response_model=StrategySpecRuntimePeriodReportPreviewResponse,

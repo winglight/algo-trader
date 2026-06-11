@@ -321,6 +321,31 @@ services:
       SERVICE_WATCHDOG_IB_GATEWAY_RESTART_COOLDOWN_SECONDS: "14400"
       SERVICE_WATCHDOG_IB_GATEWAY_POST_RESTART_GRACE_SECONDS: "180"
       SERVICE_WATCHDOG_IB_GATEWAY_SKIP_US_EQUITY_MARKET_HOURS: "1"
+      SERVICE_WATCHDOG_SCHEDULED_JOBS: >-
+        [
+          {
+            "name": "strategy_studio_research_collect",
+            "enabled": true,
+            "cron": "0 8 * * *",
+            "timezone": "UTC",
+            "method": "POST",
+            "url": "http://strategy-studio-service:8112/strategy-studio/research/collect-runs/scheduled",
+            "body": {},
+            "timeoutSeconds": 120,
+            "runWindowSeconds": 300
+          },
+          {
+            "name": "strategy_spec_runtime_reports",
+            "enabled": true,
+            "cron": "0 1 * * *",
+            "timezone": "America/New_York",
+            "method": "POST",
+            "url": "http://strategy-spec-service:8114/spec/runtime/reports/scheduled/run",
+            "body": {},
+            "timeoutSeconds": 120,
+            "runWindowSeconds": 300
+          }
+        ]
       AUDIT_SERVICE_URL: "http://audit-service:8109"
     ports:
       - "8110:8110"

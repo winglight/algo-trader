@@ -69,6 +69,12 @@
   - `QueueSettings`/`RetryPolicy` 统一配置队列容量、可见性超时与指数退避重试策略。
   - `TaskQueue` 支持 `enqueue`、`dequeue`、`ack`、`nack`、`requeue_expired` 与 `requeue_inflight`，并维护死信列表便于监控。
   - `QueueWorker` 封装异步消费循环，可配置并发度与轮询间隔，处理成功自动确认，异常时按照策略退避重试并写日志。
+- 项目内所有业务定时任务必须统一使用 `service-watchdog` 容器内的 HTTP Scheduler（实现见 `tools/service_scheduler.py`，使用说明见 `docs/service_scheduler.md`）：
+  - 调度配置统一通过 `SERVICE_WATCHDOG_SCHEDULED_JOBS` 管理，调度状态写入 `logs/service_watchdog.state.json`。
+  - 调度器只负责按 cron 到点调用 HTTP 接口，不得直接导入业务服务模块，不得直接访问业务数据库。
+  - 业务服务必须暴露专用的幂等 HTTP 触发接口，在接口内完成开关判断、业务校验、幂等保护、执行记录与审计日志。
+  - 新增或调整调度任务时，必须同步更新 `docs/service_scheduler.md` 和部署配置。
+  - 禁止在业务服务内新增常驻 cron loop、APScheduler、Celery beat、容器 crontab 或前端轮询来实现项目内业务定时任务；已有业务服务内置调度必须迁移到统一 HTTP Scheduler。
 - 服务间 HTTP 调用约定统一复用 `src/server/service_client_retry.py`：
   - 所有下游客户端必须在请求前执行就绪探测（`await_service_readiness` + `GET /healthz`），仅在服务状态可用后发起业务请求。
   - 请求重试必须走 `request_with_retry`，并使用指数退避（`retry_backoff * 2**attempt`，受 `retry_max_backoff` 上限约束）。

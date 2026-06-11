@@ -51,7 +51,7 @@ class StrategySpecServiceSettings:
     risk_service_url: str | None = None
     risk_request_timeout: float = 10.0
     runtime_heartbeat_interval_seconds: float = 15.0
-    runtime_evaluation_scheduler_enabled: bool = True
+    runtime_evaluation_scheduler_enabled: bool = False
     runtime_evaluation_scheduler_poll_interval_seconds: float = 60.0
     bundle_signature_key_id: str = "studio-default"
     bundle_signature_secret: str = "strategy-studio-dev-signing-secret"
