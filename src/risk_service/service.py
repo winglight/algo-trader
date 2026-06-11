@@ -12,6 +12,7 @@ import re
 from collections import Counter, deque
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 from typing import (
     Any,
@@ -3532,6 +3533,70 @@ class RiskService:
                     return True
         return False
 
+    @classmethod
+    def _subscription_status_has_stream_owner(
+        cls,
+        status: object,
+        owner_id: str,
+        stream: str,
+    ) -> bool:
+        stream_key = str(stream or "").strip().lower()
+        if stream_key in {"bar", "bars"}:
+            subscriber_groups = (getattr(status, "bar_subscribers", None),)
+        elif stream_key == "latest_price":
+            subscriber_groups = (getattr(status, "latest_price_subscribers", None),)
+        elif stream_key == "ticker":
+            subscriber_groups = (getattr(status, "ticker_subscribers", None),)
+        elif stream_key == "dom":
+            subscriber_groups = (getattr(status, "dom_subscribers", None),)
+        else:
+            subscriber_groups = ()
+        for subscribers in subscriber_groups:
+            if not isinstance(subscribers, Sequence) or isinstance(subscribers, (str, bytes, bytearray)):
+                continue
+            probe = SimpleNamespace(
+                subscribers=subscribers,
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[],
+                bar_subscribers=[],
+            )
+            if cls._subscription_status_has_owner(probe, owner_id):
+                return True
+        return False
+
+    def _subscription_status_matches_key(
+        self,
+        status: object,
+        key: tuple[str, str | None],
+    ) -> bool:
+        symbol, timeframe = key
+        status_symbol = self._normalize_symbol(getattr(status, "symbol", None))
+        if status_symbol != symbol:
+            return False
+        subscription_id = str(getattr(status, "subscription_id", "") or "").strip().upper()
+        expected_id = symbol if timeframe is None else f"{symbol}|{timeframe}"
+        if subscription_id:
+            return subscription_id == expected_id.upper()
+        raw_timeframe = getattr(status, "timeframe", None)
+        status_timeframe = self._normalize_timeframe(str(raw_timeframe) if raw_timeframe is not None else None)
+        return status_timeframe == timeframe
+
+    def _downstream_subscription_has_owner(
+        self,
+        statuses: Sequence[object],
+        key: tuple[str, str | None],
+        *,
+        owner_id: str,
+        stream: str,
+    ) -> bool:
+        for status in statuses:
+            if not self._subscription_status_matches_key(status, key):
+                continue
+            if self._subscription_status_has_stream_owner(status, owner_id, stream):
+                return True
+        return False
+
     async def _release_closed_downstream_subscriptions(
         self,
         helper: MarketDataSubscriptionBootstrapper,
@@ -3659,6 +3724,20 @@ class RiskService:
             owner_id,
             now=now,
         )
+        downstream_statuses: Sequence[object] | None = None
+        try:
+            downstream_statuses = await helper.list_subscriptions()
+        except MarketDataServiceUnavailable:
+            raise
+        except Exception:
+            self.record_subscription_failure()
+            LOGGER.exception(
+                "Failed to list market data subscriptions for risk owner reconciliation",
+                extra={
+                    "event": "risk.market_data.subscription_failure",
+                    "reason": "owner_reconciliation_list_failed",
+                },
+            )
         throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
 
         current_keys = set(self._active_rule_subscriptions.keys())
@@ -3722,8 +3801,32 @@ class RiskService:
                 stream_keys = {"latest_price"} | {
                     stream for stream in stream_keys if stream == "latest_price"
                 }
+            required_stream = "bar" if timeframe is not None else "latest_price"
             rule_ids = open_desired[(symbol, timeframe)]
             key = (symbol, timeframe)
+            force_restart = False
+            if downstream_statuses is not None:
+                force_restart = not self._downstream_subscription_has_owner(
+                    downstream_statuses,
+                    key,
+                    owner_id=owner_id,
+                    stream=required_stream,
+                )
+                if force_restart:
+                    LOGGER.warning(
+                        "Risk market data subscription owner missing downstream; forcing refresh | symbol=%s timeframe=%s owner=%s stream=%s",
+                        symbol,
+                        timeframe or "",
+                        owner_id,
+                        required_stream,
+                        extra={
+                            "event": "risk.market_data.subscription_owner_missing",
+                            "symbol": symbol,
+                            "timeframe": timeframe or "",
+                            "owner": owner_id,
+                            "stream": required_stream,
+                        },
+                    )
             source_token = None
             bar_duration = None
             if timeframe is not None:
@@ -3748,6 +3851,7 @@ class RiskService:
                     streams=stream_keys,
                     bar_duration=bar_duration,
                     metadata=metadata_payload,
+                    force_restart=force_restart,
                 )
             except MarketDataServiceUnavailable as exc:
                 self.record_subscription_failure()

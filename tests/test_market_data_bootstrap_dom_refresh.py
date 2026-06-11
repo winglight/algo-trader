@@ -222,6 +222,36 @@ async def test_ensure_subscription_reuses_cached_source_without_extra_reference(
 
 
 @pytest.mark.asyncio
+async def test_ensure_subscription_force_restart_replays_cached_source_without_extra_reference() -> None:
+    bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
+    client = _TickerClient()
+    bootstrapper._client = client  # type: ignore[assignment]
+
+    first = await bootstrapper.ensure_subscription(
+        owner_id="risk-service",
+        symbol="MNQ",
+        timeframe=None,
+        source="risk-service",
+        streams=("latest_price",),
+    )
+    second = await bootstrapper.ensure_subscription(
+        owner_id="risk-service",
+        symbol="MNQ",
+        timeframe=None,
+        source="risk-service",
+        streams=("latest_price",),
+        force_restart=True,
+    )
+    key = _SubscriptionKey(owner_id="risk-service", symbol="MNQ", timeframe=None)
+
+    assert first.success is True
+    assert second.success is True
+    assert second.attempts == 1
+    assert client.start_calls == ["risk-service", "risk-service"]
+    assert bootstrapper._subscriptions[key].count == 1
+
+
+@pytest.mark.asyncio
 async def test_ensure_subscription_replays_for_new_bar_timeframe_on_shared_stream() -> None:
     bootstrapper = MarketDataSubscriptionBootstrapper(base_url="http://localhost:8000")
     client = _TickerClient()

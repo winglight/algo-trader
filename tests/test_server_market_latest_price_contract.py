@@ -18,12 +18,15 @@ from src.server.routes.websocket import _build_subscription_ack
 class _FakeMarketDataClient:
     def __init__(self) -> None:
         self.last_request = None
+        self.start_requests = []
+        self.stop_requests = []
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
         return []
 
     async def start_subscription(self, request):  # type: ignore[no-untyped-def]
         self.last_request = request
+        self.start_requests.append(request)
         return MarketDataSubscriptionResponse.model_validate(
             {
                 "status": "started",
@@ -40,6 +43,22 @@ class _FakeMarketDataClient:
                         "stream": "latest_price",
                     }
                 ],
+            }
+        )
+
+    async def stop_subscription(self, request):  # type: ignore[no-untyped-def]
+        self.stop_requests.append(request)
+        return MarketDataSubscriptionResponse.model_validate(
+            {
+                "status": "stopped",
+                "subscription_id": request.subscription_id,
+                "symbol": request.symbol,
+                "enable_dom": False,
+                "enable_ticker": False,
+                "enable_latest_price": False,
+                "enable_bars": False,
+                "subscribers": [],
+                "latest_price_subscribers": [],
             }
         )
 
@@ -70,6 +89,39 @@ async def test_websocket_market_subscription_preserves_latest_price_stream() -> 
     assert ack["enable_latest_price"] is True
     assert ack["topic_streams"]["market.price.latest-MNQ"]["stream_type"] == "latest_price"
     assert ack["streams"]["latest_price"]["enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_duplicate_websocket_market_subscribe_is_released_once() -> None:
+    client = _FakeMarketDataClient()
+    coordinator = MarketSubscriptionCoordinator(
+        client, default_contracts={"MNQ": {"sec_type": "FUT"}}
+    )
+
+    first = await coordinator.subscribe(
+        "client-1",
+        symbol="MNQ",
+        timeframe=None,
+        topics=["market.price.latest-MNQ"],
+    )
+    duplicate = await coordinator.subscribe(
+        "client-1",
+        symbol="MNQ",
+        timeframe=None,
+        topics=["market.price.latest-MNQ"],
+    )
+
+    assert first is not None
+    assert duplicate is not None
+    assert len(client.start_requests) == 1
+    assert duplicate.record.ref_count == 1
+    assert duplicate.record.owners["ws:client-1"].reference_count == 1
+
+    await coordinator.release_client("client-1")
+
+    assert len(client.stop_requests) == 1
+    assert client.stop_requests[0].subscription_id == "sub-mnq"
+    assert await coordinator.get_subscription_record("sub-mnq") is None
 
 
 def test_subscription_record_payload_includes_latest_price_stream() -> None:

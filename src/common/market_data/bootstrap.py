@@ -796,6 +796,7 @@ class MarketDataSubscriptionBootstrapper:
         bar_duration: str | None = None,
         metadata: Mapping[str, str] | None = None,
         channels: Mapping[str, str] | None = None,
+        force_restart: bool = False,
     ) -> SubscriptionEnsureResult:
         """Create or update a market data subscription."""
 
@@ -833,7 +834,7 @@ class MarketDataSubscriptionBootstrapper:
                     )
 
             if record is not None:
-                if not increment_reference:
+                if not increment_reference and not force_restart:
                     return SubscriptionEnsureResult(
                         success=True,
                         subscription_id=record.subscription_id,
@@ -860,6 +861,7 @@ class MarketDataSubscriptionBootstrapper:
                         metadata=metadata_payload,
                         bar_timeframe=timeframe,
                         bar_duration=bar_duration,
+                        force_restart=force_restart,
                     )
                     return await self._client.start_subscription(request)
 
@@ -967,6 +969,7 @@ class MarketDataSubscriptionBootstrapper:
                     metadata=metadata_payload,
                     bar_timeframe=timeframe,
                     bar_duration=bar_duration,
+                    force_restart=force_restart,
                 )
                 return await self._client.start_subscription(request)
 

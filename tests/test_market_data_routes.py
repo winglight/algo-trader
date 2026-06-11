@@ -471,10 +471,38 @@ def test_subscription_stop_passes_bar_timeframe_to_service() -> None:
     assert service.stop_calls == [
         {
             "subscription_id": "MNQ|bar_1h",
-            "owner_id": "strategy-service",
+            "owner_id": "strategy-service::bars::Trend Coded Signal",
             "timeframe": "bar_1h",
             "streams": ("bars",),
             "source": "Trend Coded Signal",
+        }
+    ]
+
+
+def test_subscription_stop_composes_latest_price_owner_token() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/stop",
+            json={
+                "subscription_id": "MNQ",
+                "symbol": "MNQ",
+                "owner_id": "ws:client-1",
+                "source": "frontend",
+                "enable_latest_price": False,
+            },
+        )
+
+    assert response.status_code == 202
+    assert service.stop_calls == [
+        {
+            "subscription_id": "MNQ",
+            "owner_id": "ws:client-1::latest_price::frontend",
+            "timeframe": None,
+            "streams": ("latest_price",),
+            "source": "frontend",
         }
     ]
 
