@@ -2,7 +2,12 @@ from __future__ import annotations
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
 from src.common.schemas.strategy_spec import ExitEngineSpec
-from src.risk_service.spec_runtime import SpecEEStateStore, build_spec_runtime_record, evaluate_exit_v2
+from src.risk_service.spec_runtime import (
+    SpecEEStateStore,
+    SpecRiskRuntimeRegistry,
+    build_spec_runtime_record,
+    evaluate_exit_v2,
+)
 
 
 def _record(exit_engine_spec: dict):
@@ -14,6 +19,56 @@ def _record(exit_engine_spec: dict):
             "exitEngineSpec": exit_engine_spec,
         }
     )
+
+
+def _runtime_record(spec_hash: str, *, deployment_id: int = 8):
+    return build_spec_runtime_record(
+        {
+            "workflowId": "wf-ee",
+            "strategyId": "strategy-ee",
+            "specHash": spec_hash,
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "eeSpecId": "ee.runtime",
+                "enabled": True,
+                "strategyEESpec": {
+                    "scope": "strategy_position",
+                    "layers": {
+                        "risk": [
+                            {
+                                "ruleId": "hard_stop.fixed_points",
+                                "layer": "risk",
+                                "type": "hardStop",
+                                "enabled": True,
+                                "params": {"value": 10},
+                            }
+                        ],
+                        "profit": [],
+                    },
+                },
+                "fallbackPolicy": {},
+            },
+            "metadata": {
+                "deploymentId": deployment_id,
+                "symbolOverride": "MNQ",
+            },
+        }
+    )
+
+
+def test_spec_runtime_registry_replaces_stale_record_for_same_deployment() -> None:
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(_runtime_record("old-hash"))
+    registry.register(_runtime_record("new-hash"))
+
+    matched = registry.resolve_by_strategy_identity(
+        symbol="MNQ",
+        identities=("spec-deployment:8",),
+    )
+
+    assert matched is not None
+    assert matched.spec_hash == "new-hash"
+    assert [record.spec_hash for record in registry.records_for_symbol("MNQ")] == ["new-hash"]
 
 
 def test_exit_v2_allows_explicit_legacy_asset_ee_fallback_when_strategy_ee_missing() -> None:
@@ -134,6 +189,66 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
     assert first["action"]["type"] in {"PLACE_STOP", "MOVE_STOP"}
     assert second["action"]["type"] != "EXIT_POSITION"
     assert second["explanation"]["entryPrice"] == 29085.5
+
+
+def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.trail",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"value": 1.5},
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {"activateAtRR": 1.0, "atrMultiple": 1.25},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+
+    evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=100,
+        atr=10,
+        side="short",
+        state_store=state_store,
+    )
+    decision = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=80,
+        atr=10,
+        side="short",
+        state_store=state_store,
+    )
+
+    assert decision["action"]["type"] == "MOVE_STOP"
+    assert decision["source"]["ruleId"] == "trailing_stop.atr"
+    assert decision["action"]["targetPrice"] == 92.5
 
 
 def test_exit_v2_profit_giveback_explains_threshold_and_params() -> None:

@@ -37,6 +37,24 @@ class SpecRiskRuntimeRegistry:
         self._records: dict[tuple[str, str, str], SpecRuntimeRecord] = {}
 
     def register(self, record: SpecRuntimeRecord) -> None:
+        deployment_id = _normalize_token(
+            record.metadata.get("deploymentId") or record.metadata.get("deployment_id")
+        )
+        if deployment_id:
+            stale_keys = [
+                key
+                for key, existing in self._records.items()
+                if existing.workflow_id == record.workflow_id
+                and existing.strategy_id == record.strategy_id
+                and _normalize_token(
+                    existing.metadata.get("deploymentId")
+                    or existing.metadata.get("deployment_id")
+                )
+                == deployment_id
+                and key != record.key
+            ]
+            for key in stale_keys:
+                self._records.pop(key, None)
         self._records[record.key] = record
 
     def unregister(

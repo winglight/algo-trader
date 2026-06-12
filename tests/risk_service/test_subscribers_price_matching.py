@@ -10,6 +10,7 @@ from src.risk_service.application import _resolve_market_data_redis_channel
 from src.risk_service.service import RiskService
 from src.risk_service.state import PositionState, PriceState, RiskStateStore
 from src.risk_service.subscribers import RiskDataMonitor, _price_matches_position
+from src.risk.models import PositionLimit, RiskRule
 
 
 def test_price_matches_position_by_contract_id():
@@ -327,6 +328,66 @@ class _RecordingPubSub:
     async def listen(self, channel: str):
         self.channels.append(channel)
         return _NeverListener()
+
+
+class _RecordingPublisher:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, object]] = []
+
+    async def publish(self, channel: str, message):
+        self.messages.append((channel, message))
+        return 1
+
+
+@pytest.mark.asyncio
+async def test_exit_summary_publish_evaluates_cached_position_breach() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    now = datetime.now(timezone.utc)
+    await store.update_positions(
+        {
+            "updated_at": now.isoformat(),
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -4,
+                    "avg_cost": 28845.815,
+                    "contract_id": 770561201,
+                    "local_symbol": "MNQM6",
+                    "updated_at": now.isoformat(),
+                }
+            ],
+        }
+    )
+    await store.update_price(
+        {
+            "symbol": "MNQ",
+            "price": 28897.0,
+            "observed_at": now.isoformat(),
+            "contract_id": 770561201,
+            "local_symbol": "MNQM6",
+        }
+    )
+    store._atr_values["MNQ"] = {"5m": 23.125}  # noqa: SLF001
+    publisher = _RecordingPublisher()
+    service = RiskService(RiskServiceSettings(), publisher=publisher, state_store=store)  # type: ignore[arg-type]
+    service.engine.upsert_rule(
+        RiskRule(
+            id="10",
+            symbol="MNQ",
+            enabled=True,
+            position_limit=PositionLimit(max_net=4.0),
+            stop_loss_offset=1.0,
+            take_profit_offset=2.0,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"trail_atr","atr_timeframe":"5m","stop_loss_mode":"atr","take_profit_mode":"atr"}',
+        )
+    )
+
+    await service.publish_exit_summary_snapshot(symbol="MNQ", force=True)
+
+    events = await service.list_recent_events_for_rule("10")
+    assert len(events) == 1
+    assert events[0].actions
 
 
 class _SinglePayloadPubSub:

@@ -486,6 +486,83 @@ const getRiskTemplateDetail = (templateId: string): TemplateHoverDetail => {
 
 const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
   switch (templateId) {
+    case 'hard_stop.fixed_points':
+      return {
+        summary: 'A fixed-distance protective stop measured directly in price points from the entry.',
+        goal: 'Define the initial 1R risk in absolute points and force a full exit if price crosses that loss boundary.',
+        usage: 'Use when the instrument has stable volatility or the strategy has a known structural invalidation distance.',
+        strategyTypes: 'Works best for scalping, mean reversion, and rules where the stop distance should not expand with volatility.'
+      };
+    case 'hard_stop.atr_multiple':
+      return {
+        summary: 'A volatility-adjusted protective stop: initial stop distance = ATR * Value.',
+        goal: 'Set the maximum tolerated adverse move and seed the trade’s 1R value used by RR, break-even, and trailing rules.',
+        usage: 'Use when stop distance should adapt to current volatility. Wider ATR or larger Value gives trades more room but increases per-contract risk.',
+        strategyTypes: 'Recommended for intraday futures, trend following, breakout, and pullback strategies with changing volatility.'
+      };
+    case 'time_stop.not_profitable':
+      return {
+        summary: 'A holding-time stop that exits only after the trade has failed to become profitable within the allowed bar count.',
+        goal: 'Remove stale positions whose thesis did not work quickly enough, without interrupting trades already in profit.',
+        usage: 'MaxHoldingBars is counted in the EE runtime timeframe. With an EE timeframe of 5m and value 8, the check starts after about 40 minutes.',
+        strategyTypes: 'Useful for mean reversion, opening-range, and short-horizon intraday setups where time-in-trade is part of the edge.'
+      };
+    case 'max_unrealized_loss.points':
+      return {
+        summary: 'A hard cap on open-position loss measured from entry in points.',
+        goal: 'Add a direct loss ceiling independent of ATR calculations or broker-side stop state.',
+        usage: 'Use as a secondary guardrail when you want an absolute maximum loss even if other stop logic is unavailable or misconfigured.',
+        strategyTypes: 'Useful for emergency containment, low-liquidity periods, or strategies with strict per-trade point loss limits.'
+      };
+    case 'stale_data.freeze_or_exit':
+      return {
+        summary: 'A market-data freshness guard that freezes or exits when the price feed is too old.',
+        goal: 'Prevent exit decisions from relying on stale quotes or bars during feed delays.',
+        usage: 'MaxDataAgeSeconds defines the allowed data age. Use freeze for conservative no-new-orders behavior, exit when stale data itself is dangerous.',
+        strategyTypes: 'Recommended for fast intraday systems and live/paper deployments that depend on fresh market data.'
+      };
+    case 'take_profit.rr':
+      return {
+        summary: 'A full take-profit target expressed as reward-to-risk multiple.',
+        goal: 'Exit when profit reaches RR * initial risk, where initial risk is seeded by the hard stop rule.',
+        usage: 'If hard stop risk is 60 points and RR is 2, the target is 120 points from entry in the favorable direction.',
+        strategyTypes: 'Use for strategies that prefer deterministic profit capture instead of letting every winner trail.'
+      };
+    case 'break_even.after_rr':
+      return {
+        summary: 'Moves the active stop toward entry after the trade reaches a configured RR threshold.',
+        goal: 'Reduce or remove downside after the position has proven itself.',
+        usage: 'ActivateAtRR depends on the hard stop’s initial 1R. Offset then places the stop just beyond entry by the chosen unit.',
+        strategyTypes: 'Useful for trend and breakout systems that want to protect capital before trailing starts.'
+      };
+    case 'trailing_stop.atr':
+      return {
+        summary: 'A trailing stop that follows the favorable watermark by an ATR-based distance.',
+        goal: 'Let winners run while continuously tightening risk after the trade reaches the activation RR.',
+        usage: 'ActivateAtRR controls when trailing starts; AtrMultiple controls distance from high/low watermark; Monotonic prevents the stop from loosening.',
+        strategyTypes: 'Best for trend continuation, breakout runners, and trades where profit should be protected without a fixed target.'
+      };
+    case 'profit_giveback.percent':
+      return {
+        summary: 'A profit-retention exit based on how much of maximum favorable excursion has been given back.',
+        goal: 'Close the position when a winner gives back too much of its peak open profit.',
+        usage: 'MinMfeAtrMultiple prevents activation before profit is meaningful; MaxGivebackPercent defines how much peak profit may be surrendered.',
+        strategyTypes: 'Useful for runners, trend exhaustion, and strategies where reversals after peak profit should trigger exit.'
+      };
+    case 'reverse_signal.reduce_then_close':
+      return {
+        summary: 'A state rule for responding to a new signal in the opposite direction.',
+        goal: 'Avoid holding against the strategy’s latest directional signal by reducing or closing the current position.',
+        usage: 'Use when reverse signals should manage existing exposure before any new opposite-side entry is considered.',
+        strategyTypes: 'Relevant for always-in-market, trend-following, and signal-flip workflows.'
+      };
+    case 'emergency_exit.engine_or_order_error':
+      return {
+        summary: 'An emergency rule for runtime, exit-engine, or order-routing failures.',
+        goal: 'Provide a final defensive exit path when normal decision or execution flow becomes unreliable.',
+        usage: 'Enable only when forced liquidation is preferable to staying exposed during engine or broker/order errors.',
+        strategyTypes: 'Recommended for live/paper systems where unmanaged open exposure is the larger risk.'
+      };
     case 'ee_template.scalping_fixed_rr':
       return {
         summary: 'Fixed stop / target profile with a short holding window for quick trades.',
@@ -543,6 +620,210 @@ const getEeTemplateDetail = (templateId: string): TemplateHoverDetail => {
         strategyTypes: 'Reusable across most systematic strategy families.'
       };
   }
+};
+
+const getEeRuleParamDetail = (ruleId: string | undefined, paramKey: string): TemplateHoverDetail => {
+  const key = `${ruleId ?? 'generic'}:${paramKey}`;
+  const details: Record<string, TemplateHoverDetail> = {
+    'hard_stop.fixed_points:value': {
+      summary: 'Stop distance in instrument points.',
+      goal: 'For a long position, stop = entry - Value; for a short position, stop = entry + Value.',
+      usage: 'This value becomes initialRiskPoints, so RR targets and break-even activation are calculated from it.',
+      strategyTypes: 'Set from the strategy’s invalidation distance, not from desired PnL alone.'
+    },
+    'hard_stop.fixed_points:unit': {
+      summary: 'Measurement unit for the fixed hard stop.',
+      goal: 'Defines how Value should be interpreted by the exit engine.',
+      usage: 'Use points for the current fixed-points rule. ATR-based stops should use the Hard stop ATR rule instead.',
+      strategyTypes: 'Keep aligned with the selected hard stop mode.'
+    },
+    'hard_stop.fixed_points:orderType': {
+      summary: 'Order instruction requested when the hard stop needs to close the position.',
+      goal: 'Controls whether the risk exit prioritizes immediacy or price control.',
+      usage: 'Stop Market is appropriate for protective exits because crossing the threshold means risk has already been breached.',
+      strategyTypes: 'Use stricter order types only after reviewing broker support and slippage behavior.'
+    },
+    'hard_stop.atr_multiple:mode': {
+      summary: 'Calculation mode for the hard stop.',
+      goal: 'Tells the engine to derive stop distance from ATR rather than fixed points.',
+      usage: 'Atr Multiple means stop distance = ATR * Value. Changing mode without matching parameters can make the stop ineffective.',
+      strategyTypes: 'Use atr_multiple when volatility-adjusted stops are required.'
+    },
+    'hard_stop.atr_multiple:value': {
+      summary: 'ATR multiplier used to calculate the initial hard stop distance.',
+      goal: 'Defines initial 1R: risk points = current ATR * Value.',
+      usage: 'With ATR 60.75 and Value 1.5, 1R is 91.125 points. Profit RR, break-even, and trailing activation all reference that 1R.',
+      strategyTypes: 'Lower values exit faster; higher values reduce noise exits but increase per-trade risk.'
+    },
+    'hard_stop.atr_multiple:atrPeriod': {
+      summary: 'Number of bars used to calculate ATR for the hard stop.',
+      goal: 'Controls how quickly stop distance adapts to volatility changes.',
+      usage: 'The period is measured on the EE runtime timeframe. On 5m EE, period 14 uses roughly the last 70 minutes of bars.',
+      strategyTypes: 'Shorter periods react faster; longer periods are smoother and less jumpy.'
+    },
+    'hard_stop.atr_multiple:unit': {
+      summary: 'Unit used for the hard stop value.',
+      goal: 'Confirms that Value is interpreted as an ATR multiple.',
+      usage: 'Keep Unit as ATR for this rule. Fixed point stops should use Hard stop points.',
+      strategyTypes: 'Use ATR when instrument volatility changes materially across sessions.'
+    },
+    'hard_stop.atr_multiple:orderType': {
+      summary: 'Order instruction requested for a hard-stop breach.',
+      goal: 'Defines the closing order style once price crosses the protective threshold.',
+      usage: 'Stop Market prioritizes getting flat after the risk boundary is crossed. It may slip during fast moves.',
+      strategyTypes: 'Prefer protective immediacy unless the strategy explicitly requires bounded limit exits.'
+    },
+    'time_stop.not_profitable:maxHoldingBars': {
+      summary: 'Maximum number of EE timeframe bars to hold a non-profitable position.',
+      goal: 'Starts the time-stop check after this many bars have elapsed.',
+      usage: 'The clock uses runtime timeframe. For 5m EE, 8 bars is about 40 minutes. It exits only if the trade is not profitable when checked.',
+      strategyTypes: 'Use lower values for quick mean-reversion setups; higher values for slower trend setups.'
+    },
+    'time_stop.not_profitable:onlyWhenNotProfitable': {
+      summary: 'Limits the time stop to trades that are flat or losing.',
+      goal: 'Avoid closing trades that are already working simply because the time limit was reached.',
+      usage: 'Keep enabled when time is only a failure signal. Disable only if every position must be closed by age regardless of PnL.',
+      strategyTypes: 'Usually enabled for trend and breakout systems.'
+    },
+    'time_stop.not_profitable:action': {
+      summary: 'Action taken when the time-stop condition is met.',
+      goal: 'Defines whether the rule closes the current position or takes a softer action.',
+      usage: 'Exit Position closes the full open position after MaxHoldingBars when the trade is not profitable.',
+      strategyTypes: 'Use full exit when stale losing trades should not remain exposed.'
+    },
+    'max_unrealized_loss.points:value': {
+      summary: 'Maximum open loss allowed in points before forcing an exit.',
+      goal: 'Caps loss directly from current unrealized PnL, independent of ATR stop placement.',
+      usage: 'Use as a secondary absolute safety limit. It should usually be wider than the intended normal stop to avoid duplicate triggers.',
+      strategyTypes: 'Useful for emergency containment and strategies with hard point-loss budgets.'
+    },
+    'max_unrealized_loss.points:unit': {
+      summary: 'Measurement unit for the open-loss cap.',
+      goal: 'Defines how the Value threshold is interpreted.',
+      usage: 'Use points for this rule. Currency-based caps should be implemented in risk policy rather than this EE rule.',
+      strategyTypes: 'Keep consistent with the instrument’s point value and tick size.'
+    },
+    'max_unrealized_loss.points:action': {
+      summary: 'Action taken when unrealized loss breaches the cap.',
+      goal: 'Determines the consequence of exceeding the maximum open loss.',
+      usage: 'Exit Position closes the full position. Use only when a breach should always flatten exposure.',
+      strategyTypes: 'Recommended for strict per-trade loss containment.'
+    },
+    'stale_data.freeze_or_exit:maxDataAgeSeconds': {
+      summary: 'Maximum allowed age of the market data used for EE decisions.',
+      goal: 'Prevents the engine from acting on old prices or bars.',
+      usage: 'Short values are safer for fast strategies but may freeze/exit more often during feed delays.',
+      strategyTypes: 'Use tighter thresholds for intraday futures; looser thresholds for slower workflows.'
+    },
+    'stale_data.freeze_or_exit:action': {
+      summary: 'Response when market data is stale.',
+      goal: 'Chooses between stopping new EE actions and closing exposure.',
+      usage: 'Freeze is conservative when stale data makes exits unreliable; exit is defensive when being exposed without fresh data is worse.',
+      strategyTypes: 'Choose based on whether stale data or open exposure is the larger risk.'
+    },
+    'take_profit.rr:mode': {
+      summary: 'Take-profit calculation mode.',
+      goal: 'Risk Reward means the target is derived from the initial hard-stop risk.',
+      usage: 'Keep this aligned with RR. The rule needs initialRiskPoints from a hard stop or explicit initial risk.',
+      strategyTypes: 'Use risk_reward for payoff-ratio based exits.'
+    },
+    'take_profit.rr:rr': {
+      summary: 'Reward-to-risk multiple for the profit target.',
+      goal: 'Defines target profit distance as RR * initialRiskPoints.',
+      usage: 'If hard stop risk is 91.125 points and RR is 2, the target is 182.25 favorable points from entry.',
+      strategyTypes: 'Higher RR lowers hit rate but increases payoff per winner.'
+    },
+    'take_profit.rr:action': {
+      summary: 'Action when the RR target is reached.',
+      goal: 'Determines whether the rule fully exits or performs another profit action.',
+      usage: 'Exit Position closes the whole position at the RR threshold. For staged exits, use partial take-profit rules instead.',
+      strategyTypes: 'Use full exit for deterministic target-taking strategies.'
+    },
+    'take_profit.rr:orderType': {
+      summary: 'Order type requested for the take-profit exit.',
+      goal: 'Balances fill urgency and price control at the profit target.',
+      usage: 'Limit preserves target price discipline; Market exits faster but may give up some target price.',
+      strategyTypes: 'Use Limit for planned targets, Market when fast exit is more important.'
+    },
+    'break_even.after_rr:activateAtRR': {
+      summary: 'RR threshold that activates break-even protection.',
+      goal: 'Waits until the trade has moved far enough in favor before moving the stop near entry.',
+      usage: 'At 1.0, activation occurs once open profit equals the initial hard-stop risk. This depends on hard stop 1R.',
+      strategyTypes: 'Use around 1.0-1.5 for many intraday systems.'
+    },
+    'break_even.after_rr:offset': {
+      summary: 'Distance from entry used for the break-even stop.',
+      goal: 'Places the new stop slightly beyond entry instead of exactly at entry.',
+      usage: 'For longs, stop = entry + Offset; for shorts, stop = entry - Offset. Unit controls whether Offset means points or another unit.',
+      strategyTypes: 'Use small positive offsets to cover fees/slippage without stopping too tightly.'
+    },
+    'break_even.after_rr:unit': {
+      summary: 'Unit used for the break-even Offset.',
+      goal: 'Defines how far beyond entry the protected stop should move.',
+      usage: 'Use points for direct price distance. ATR units make the offset volatility-based if supported by runtime logic.',
+      strategyTypes: 'Points are easier to reason about for futures tick-size based strategies.'
+    },
+    'break_even.after_rr:onceOnly': {
+      summary: 'Whether break-even should move the stop only once.',
+      goal: 'Prevents repeated break-even updates from competing with trailing-stop updates.',
+      usage: 'Keep enabled when break-even is just a handoff step before trailing. Disable only when repeated recalculation is intentional.',
+      strategyTypes: 'Usually enabled when Trailing ATR is also active.'
+    },
+    'trailing_stop.atr:activateAtRR': {
+      summary: 'RR threshold that starts ATR trailing.',
+      goal: 'Prevents the trailing stop from activating before the trade has enough open profit.',
+      usage: 'At 1.0, trailing starts once profit reaches 1R from the hard stop. It usually pairs with break-even at the same or lower RR.',
+      strategyTypes: 'Set lower for aggressive protection, higher for trend systems that need more room.'
+    },
+    'trailing_stop.atr:atrMultiple': {
+      summary: 'ATR distance between the favorable watermark and the trailing stop.',
+      goal: 'Controls how tightly the stop follows the best price seen since entry.',
+      usage: 'For shorts, stop = lowest price since entry + ATR * AtrMultiple. For longs, stop = highest price since entry - ATR * AtrMultiple.',
+      strategyTypes: 'Lower values protect profit faster; higher values tolerate deeper pullbacks.'
+    },
+    'trailing_stop.atr:monotonic': {
+      summary: 'Prevents the trailing stop from moving in a worse direction.',
+      goal: 'Ensures profit-layer rules can only tighten risk, not loosen the current protective stop.',
+      usage: 'Keep enabled. For longs the stop can only rise; for shorts it can only fall.',
+      strategyTypes: 'Recommended for all live/paper trailing-stop configurations.'
+    },
+    'profit_giveback.percent:maxGivebackPercent': {
+      summary: 'Maximum share of peak open profit that may be given back before exit.',
+      goal: 'Turns maximum favorable excursion into a profit-retention threshold.',
+      usage: 'With 100 points MFE and 35%, the position exits if current profit falls to 65 points or less, after MinMfeAtrMultiple is satisfied.',
+      strategyTypes: 'Lower values exit winners sooner; higher values allow more pullback.'
+    },
+    'profit_giveback.percent:minMfeAtrMultiple': {
+      summary: 'Minimum MFE required before giveback logic can activate.',
+      goal: 'Prevents tiny early profits from triggering giveback exits.',
+      usage: 'Value 1 means the trade must first reach at least 1 ATR of favorable movement before MaxGivebackPercent is considered.',
+      strategyTypes: 'Increase for noisy instruments or strategies that need larger moves before protecting profit.'
+    },
+    'profit_giveback.percent:action': {
+      summary: 'Action when the giveback threshold is breached.',
+      goal: 'Defines the response after a winner gives back too much open profit.',
+      usage: 'Exit Position closes the full position. Use with trailing ATR when you want both stop tightening and peak-profit protection.',
+      strategyTypes: 'Useful for runners and trend exhaustion exits.'
+    },
+    'reverse_signal.reduce_then_close:policy': {
+      summary: 'Policy for handling opposite-direction signals while a position is open.',
+      goal: 'Determines whether the engine reduces exposure before allowing a direction flip.',
+      usage: 'Reduce then close means existing exposure is handled before a new opposite-side position is considered.',
+      strategyTypes: 'Use for workflows where signal reversal should not stack opposite exposure.'
+    },
+    'emergency_exit.engine_or_order_error:action': {
+      summary: 'Action to take when emergency runtime or order errors occur.',
+      goal: 'Defines the final defensive response when normal EE/order handling is unreliable.',
+      usage: 'Exit Position flattens exposure. Enable only after reviewing the operational risk of forced exits.',
+      strategyTypes: 'Use for live/paper workflows where unmanaged exposure is unacceptable.'
+    }
+  };
+  return details[key] ?? {
+    summary: `${humanizeTemplateKey(paramKey)} parameter.`,
+    goal: 'Controls part of the selected runtime rule behavior.',
+    usage: 'Set this together with the other parameters in the same rule; changing one field can change when the rule activates or how aggressively it exits.',
+    strategyTypes: 'Review in the context of the selected rule and instrument volatility.'
+  };
 };
 
 const getOrderTemplateDetail = (templateId: string): TemplateHoverDetail => {
@@ -4638,13 +4919,18 @@ function StudioWorkbenchPage() {
   const renderRuleParamField = (
     paramKey: string,
     paramValue: unknown,
-    onChange: (value: unknown) => void
+    onChange: (value: unknown) => void,
+    ruleId?: string
   ): ReactNode => {
+    const label = humanizeTemplateKey(paramKey);
+    const detail = getEeRuleParamDetail(ruleId, paramKey);
     if (typeof paramValue === 'boolean') {
       return (
         <label key={paramKey} className={styles.ruleParamToggle}>
           <input type="checkbox" checked={Boolean(paramValue)} onChange={(event) => onChange(event.target.checked)} />
-          <span>{humanizeTemplateKey(paramKey)}</span>
+          <TemplateInfoWrap label={label} detail={detail}>
+            <span>{label}</span>
+          </TemplateInfoWrap>
         </label>
       );
     }
@@ -4654,7 +4940,9 @@ function StudioWorkbenchPage() {
       const normalizedOptions = options.includes(currentValue) || !currentValue ? options : [currentValue, ...options];
       return (
         <label key={paramKey} className={styles.ruleParamField}>
-          <span>{humanizeTemplateKey(paramKey)}</span>
+          <TemplateInfoWrap label={label} detail={detail}>
+            <span>{label}</span>
+          </TemplateInfoWrap>
           <select className={styles.formInput} value={currentValue} onChange={(event) => onChange(event.target.value)}>
             {normalizedOptions.map((option) => (
               <option key={option} value={option}>
@@ -4667,7 +4955,9 @@ function StudioWorkbenchPage() {
     }
     return (
       <label key={paramKey} className={styles.ruleParamField}>
-        <span>{humanizeTemplateKey(paramKey)}</span>
+        <TemplateInfoWrap label={label} detail={detail}>
+          <span>{label}</span>
+        </TemplateInfoWrap>
         <input
           className={styles.formInput}
           type={typeof paramValue === 'number' ? 'number' : 'text'}
@@ -5462,8 +5752,14 @@ function StudioWorkbenchPage() {
                             {enabled ? (
                               <div className={styles.ruleParamGrid}>
                                 {Object.entries(params).map(([paramKey, paramValue]) =>
-                                  renderRuleParamField(paramKey, paramValue, (value) =>
-                                    setSpecEditorDraft((current) => updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, { [paramKey]: value }))
+                                  renderRuleParamField(
+                                    paramKey,
+                                    paramValue,
+                                    (value) =>
+                                      setSpecEditorDraft((current) =>
+                                        updateRuntimeRuleParams(current, layer, ruleConfig.ruleId, { [paramKey]: value })
+                                      ),
+                                    ruleConfig.ruleId
                                   )
                                 )}
                               </div>

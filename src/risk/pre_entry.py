@@ -430,7 +430,8 @@ def evaluate_pre_entry_trend_risk(
     actions: dict[str, Any] = {}
     effective_qty = intended_qty
     if decision_value == "degrade":
-        multiplier = _coerce_float(config_map.get("degradePositionMultiplier")) or 0.5
+        configured_multiplier = _coerce_float(config_map.get("degradePositionMultiplier"))
+        multiplier = configured_multiplier if configured_multiplier is not None else 0.5
         effective_qty = max(0.0, intended_qty * max(multiplier, 0.0))
         actions = {
             "max_position_multiplier": multiplier,

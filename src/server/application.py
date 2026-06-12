@@ -1011,6 +1011,20 @@ def create_app(
             install_audit_log_handler(audit_reporter, service="api")
         app.state.audit_reporter = audit_reporter
 
+        subscription_coordinator = getattr(
+            app.state,
+            "market_subscription_coordinator",
+            resources.market_subscription_coordinator,
+        )
+        if subscription_coordinator is not None:
+            try:
+                await subscription_coordinator.ensure_templates_loaded()
+            except Exception:
+                LOGGER.warning(
+                    "Failed to preload market data subscription templates",
+                    exc_info=True,
+                )
+
         if resources.redis_manager is not None:
             try:
                 app.state.redis_client = await resources.redis_manager.init_pool()

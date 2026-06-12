@@ -1004,6 +1004,52 @@ async def test_list_active_exposes_stream_restart_diagnostics() -> None:
     assert diagnostics["source_lag_seconds"] is not None
 
 
+@pytest.mark.asyncio
+async def test_list_active_repairs_missing_bar_timeframe_from_active_key() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    subscription_id = "MNQ|bar_5m"
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="bar_5m",
+    )
+    config.bar_timeframe = None
+    state = SubscriptionFeatureState()
+    state.add_reference(
+        "spec-deployment:4",
+        MarketDataSubscription(
+            symbol="MNQ",
+            sec_type="FUT",
+            exchange="CME",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=True,
+            bar_timeframe="bar_5m",
+            metadata={"timeframe": "bar_5m"},
+        ),
+    )
+    handle = SimpleNamespace(
+        config=config,
+        stream_started_at=lambda stream: monotonic() - 60.0,
+        bar_task=SimpleNamespace(done=lambda: False),
+        dom_task=None,
+        ticker_task=None,
+    )
+    service._subscriptions[subscription_id] = handle
+    service._subscription_owners[subscription_id] = {"spec-deployment:4": state}
+
+    snapshots = await service.list_active(subscription_ids=[subscription_id])
+
+    assert len(snapshots) == 1
+    assert snapshots[0].config.subscription_id == subscription_id
+    assert snapshots[0].config.bar_timeframe == "bar_5m"
+    assert "spec-deployment:4" in snapshots[0].owners
+
+
 def test_subscription_feature_state_keeps_distinct_bar_timeframes_for_same_source() -> None:
     state = SubscriptionFeatureState()
 

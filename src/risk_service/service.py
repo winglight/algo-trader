@@ -338,6 +338,7 @@ class RiskService:
         self._subscription_metrics = SubscriptionHealthMetrics()
         self._subscription_refresh_task: asyncio.Task[None] | None = None
         self._subscription_refresh_requested = False
+        self._position_subscription_targets: set[tuple[str, str | None]] | None = None
         self._subscription_sync_lock = asyncio.Lock()
         self._exit_position_epsilon = max(
             0.0, float(getattr(self.settings, "exit_position_epsilon", 0.0) or 0.0)
@@ -373,6 +374,7 @@ class RiskService:
         )
         self._strategy_targets: dict[tuple[str, str], StrategyTargetState] = {}
         self._exit_summary_last_published_at: datetime | None = None
+        self._exit_summary_position_evaluation_active = False
         self._intent_confirm_cache: dict[str, tuple[int, datetime]] = {}
         self._intent_window_cache: dict[str, deque[datetime]] = {}
         self._intent_cooldown_cache: dict[str, datetime] = {}
@@ -1359,19 +1361,17 @@ class RiskService:
                 and market_price is not None
                 and entry_price is not None
             ):
-                state = self.engine.preview_atr_trailing_state(
-                    summary_rule,
-                    PositionRiskContext(
-                        symbol=rule.symbol or "",
-                        quantity=position_qty,
-                        avg_cost=entry_price,
-                        market_price=market_price,
-                        atr_value=atr_value,
-                    ),
-                )
-                stop_price = self._to_float(state.get("trailing_stop_price")) or stop_price
-                if take_distance is not None:
-                    take_price = self._to_float(state.get("trailing_take_profit_price")) or take_price
+                atr_stop_distance = atr_value * multiplier
+                if position_qty > 0:
+                    stop_price = market_price - atr_stop_distance
+                else:
+                    stop_price = market_price + atr_stop_distance
+                if take_distance is not None and take_distance > 0:
+                    take_distance_value = atr_value * take_distance
+                    if position_qty > 0:
+                        take_price = market_price + take_distance_value
+                    else:
+                        take_price = market_price - take_distance_value
 
         return stop_price, take_price
 
@@ -2235,6 +2235,7 @@ class RiskService:
         publisher = self._publisher
         if publisher is None:
             return
+        await self._evaluate_cached_positions_for_exit_summary(symbol=symbol)
         now = datetime.now(timezone.utc)
         if not force and self._exit_summary_last_published_at is not None:
             if (now - self._exit_summary_last_published_at).total_seconds() < 0.5:
@@ -2249,6 +2250,84 @@ class RiskService:
             payload,
         )
         self._exit_summary_last_published_at = now
+
+    async def _evaluate_cached_positions_for_exit_summary(
+        self,
+        *,
+        symbol: str | None = None,
+    ) -> None:
+        if self._exit_summary_position_evaluation_active:
+            return
+        store = self._state_store
+        if store is None:
+            return
+        normalized_symbol = self._normalize_symbol(symbol)
+        self._exit_summary_position_evaluation_active = True
+        try:
+            positions = await store.list_positions()
+            for position in positions:
+                position_symbol = self._normalize_symbol(position.symbol)
+                if not position_symbol:
+                    continue
+                if normalized_symbol and position_symbol != normalized_symbol:
+                    continue
+                if abs(float(position.quantity or 0.0)) <= self._exit_position_epsilon:
+                    continue
+                price = await store.get_price(
+                    position.symbol,
+                    local_symbol=position.local_symbol,
+                    contract_id=position.contract_id,
+                )
+                if price is None:
+                    continue
+                now = datetime.now(timezone.utc)
+                market_price = price.best_live_price(
+                    now=now,
+                    ticker_stale_seconds=self.settings.price_ticker_stale_seconds,
+                    account_stale_seconds=self.settings.price_account_stale_seconds,
+                )
+                if market_price is None:
+                    continue
+                atr_timeframe = self.active_atr_timeframe_for_symbol(position.symbol)
+                atr_value = (
+                    await store.get_atr(position.symbol, atr_timeframe)
+                    if atr_timeframe is not None
+                    else None
+                )
+                daily_atr = await store.get_atr(position.symbol, "1d")
+                if daily_atr is None:
+                    daily_atr = position.daily_atr
+                    if daily_atr is None:
+                        daily_atr = price.daily_atr
+                unrealized = compute_unrealized_pnl(
+                    position.quantity,
+                    position.avg_cost,
+                    market_price,
+                    symbol=position.symbol,
+                    price_scale=position.price_scale,
+                )
+                session_progress = position.session_progress
+                if session_progress is None:
+                    session_progress = price.session_progress
+                await self.evaluate_position(
+                    PositionRiskContext(
+                        symbol=position.symbol,
+                        quantity=position.quantity,
+                        avg_cost=position.avg_cost,
+                        account=position.account,
+                        market_price=market_price,
+                        unrealized_pnl=unrealized,
+                        atr_value=atr_value,
+                        adx=position.adx,
+                        atr_ratio=position.atr_ratio,
+                        bullish_fractal_count=position.bullish_fractal_count,
+                        bearish_fractal_count=position.bearish_fractal_count,
+                        daily_atr=daily_atr,
+                        session_progress=session_progress,
+                    )
+                )
+        finally:
+            self._exit_summary_position_evaluation_active = False
 
     async def exit_engine_summary(
         self,
@@ -3630,7 +3709,10 @@ class RiskService:
             market_open, next_open = self._market_data_subscription_open(symbol, now)
             if market_open:
                 continue
-            if self._record_closed_subscription_window(symbol, next_open):
+            should_release = self._record_closed_subscription_window(symbol, next_open)
+            if not should_release:
+                continue
+            if should_release:
                 LOGGER.info(
                     "Releasing risk market data subscription for %s (%s); market is closed",
                     symbol,
@@ -3684,7 +3766,12 @@ class RiskService:
                 )
         return released
 
-    async def _sync_market_data_subscriptions_locked(self, *, seed_atr_history: bool = True) -> bool:
+    async def _sync_market_data_subscriptions_locked(
+        self,
+        *,
+        seed_atr_history: bool = True,
+        reconcile_downstream: bool = False,
+    ) -> bool:
         helper = self._market_data_helper
         owner_id = self._market_data_owner_id
         if helper is None or not owner_id:
@@ -3704,8 +3791,9 @@ class RiskService:
             if market_open:
                 open_desired[key] = set(rule_ids)
             else:
-                closed_desired.add(key)
-                if self._record_closed_subscription_window(symbol, next_open):
+                should_release_closed = self._record_closed_subscription_window(symbol, next_open)
+                if should_release_closed:
+                    closed_desired.add(key)
                     LOGGER.info(
                         "Skipping risk market data subscription for %s (%s); market is closed",
                         symbol,
@@ -3719,25 +3807,26 @@ class RiskService:
                             "rule_count": len(rule_ids),
                         },
                     )
-        await self._release_closed_downstream_subscriptions(
-            helper,
-            owner_id,
-            now=now,
-        )
         downstream_statuses: Sequence[object] | None = None
-        try:
-            downstream_statuses = await helper.list_subscriptions()
-        except MarketDataServiceUnavailable:
-            raise
-        except Exception:
-            self.record_subscription_failure()
-            LOGGER.exception(
-                "Failed to list market data subscriptions for risk owner reconciliation",
-                extra={
-                    "event": "risk.market_data.subscription_failure",
-                    "reason": "owner_reconciliation_list_failed",
-                },
+        if reconcile_downstream:
+            await self._release_closed_downstream_subscriptions(
+                helper,
+                owner_id,
+                now=now,
             )
+            try:
+                downstream_statuses = await helper.list_subscriptions()
+            except MarketDataServiceUnavailable:
+                raise
+            except Exception:
+                self.record_subscription_failure()
+                LOGGER.exception(
+                    "Failed to list market data subscriptions for risk owner reconciliation",
+                    extra={
+                        "event": "risk.market_data.subscription_failure",
+                        "reason": "owner_reconciliation_list_failed",
+                    },
+                )
         throttles_cache: dict[tuple[str, str | None], Mapping[str, float | None]] = {}
 
         current_keys = set(self._active_rule_subscriptions.keys())
@@ -3903,6 +3992,14 @@ class RiskService:
                                 target_timeframe=target_token,
                             )
                         if seeded is None and seed_atr_history:
+                            existing_atr = (
+                                await self._state_store.get_atr(symbol, target_token)
+                                if self._state_store is not None
+                                else None
+                            )
+                            if existing_atr is not None:
+                                seeded = existing_atr
+                        if seeded is None and seed_atr_history:
                             await self._seed_atr_from_market_data(
                                 symbol=symbol,
                                 target_timeframe=target_token,
@@ -3929,11 +4026,43 @@ class RiskService:
 
         return not pending
 
-    async def refresh_market_data_subscriptions(self) -> bool:
+    async def refresh_market_data_subscriptions(
+        self,
+        *,
+        seed_atr_history: bool = True,
+        reconcile_downstream: bool = False,
+    ) -> bool:
         async with self._subscription_sync_lock:
-            return await self._sync_market_data_subscriptions_locked()
+            return await self._sync_market_data_subscriptions_locked(
+                seed_atr_history=seed_atr_history,
+                reconcile_downstream=reconcile_downstream,
+            )
 
     def request_market_data_refresh(self) -> None:
+        self._request_market_data_refresh()
+
+    def request_market_data_refresh_for_positions(
+        self,
+        positions: Sequence[object],
+    ) -> None:
+        targets: set[tuple[str, str | None]] = set()
+        epsilon = max(
+            float(getattr(self.settings, "exit_position_epsilon", 1e-4) or 0.0),
+            0.0,
+        )
+        for position in positions:
+            symbol = self._normalize_symbol(getattr(position, "symbol", None))
+            if not symbol:
+                continue
+            quantity = getattr(position, "quantity", None)
+            if not isinstance(quantity, (int, float)) or not math.isfinite(float(quantity)):
+                continue
+            if abs(float(quantity)) < epsilon:
+                continue
+            targets.add((symbol, None))
+        if self._position_subscription_targets == targets:
+            return
+        self._position_subscription_targets = targets
         self._request_market_data_refresh()
 
     def _request_market_data_refresh(self) -> None:
@@ -4295,13 +4424,16 @@ class RiskService:
         remaining = abs(float(position.quantity or 0.0))
         if remaining <= self._exit_position_epsilon:
             return set()
-        params: dict[str, Any] = {
+        base_params: dict[str, Any] = {
             "symbol": position.symbol,
             "status": [OrderStatus.FILLED.value],
             "page": 1,
             "page_size": 100,
             "include_deleted": False,
         }
+        identities: set[str] = set()
+        accumulated = 0.0
+        params = dict(base_params)
         if position.account:
             params["account"] = position.account
         try:
@@ -4315,11 +4447,55 @@ class RiskService:
             return set()
         items = payload.get("items") if isinstance(payload, Mapping) else None
         if not isinstance(items, list):
-            return set()
+            items = []
+        loaded_identities, loaded_quantity = self._collect_open_position_strategy_identities(
+            items=items,
+            side=side,
+            remaining=remaining,
+            account=position.account,
+        )
+        identities.update(loaded_identities)
+        accumulated += loaded_quantity
+        if position.account and (
+            accumulated + self._exit_position_epsilon < remaining
+            or not identities
+        ):
+            try:
+                payload = await list_orders(dict(base_params))
+            except Exception:
+                LOGGER.warning(
+                    "Failed to refresh spec position management cache without account filter for %s",
+                    position.symbol,
+                    exc_info=True,
+                )
+                return identities
+            items = payload.get("items") if isinstance(payload, Mapping) else None
+            if isinstance(items, list):
+                loaded_identities, _ = self._collect_open_position_strategy_identities(
+                    items=items,
+                    side=side,
+                    remaining=remaining,
+                    account=position.account,
+                )
+                identities.update(loaded_identities)
+        return identities
+
+    def _collect_open_position_strategy_identities(
+        self,
+        *,
+        items: Sequence[Mapping[str, Any]],
+        side: str,
+        remaining: float,
+        account: str | None,
+    ) -> tuple[set[str], float]:
         identities: set[str] = set()
         accumulated = 0.0
+        normalized_account = self._normalize_account(account)
         for item in items:
             if not isinstance(item, Mapping):
+                continue
+            item_account = self._normalize_account(self._to_text(item.get("account")))
+            if item_account is not None and normalized_account is not None and item_account != normalized_account:
                 continue
             item_side = str(item.get("side") or item.get("action") or "").strip().upper()
             if item_side != side:
@@ -4332,31 +4508,39 @@ class RiskService:
             accumulated += abs(quantity)
             if accumulated + self._exit_position_epsilon >= remaining:
                 break
-        return identities
+        return identities, accumulated
 
     def _order_strategy_identity_candidates(self, order: Mapping[str, Any]) -> tuple[str, ...]:
         candidates: list[str] = []
-        for key in (
-            "metrics_owner_id",
-            "metricsOwnerId",
-            "strategy",
-            "strategy_id",
-            "strategyId",
-            "strategy_name",
-            "strategyName",
-            "workflow_id",
-            "workflowId",
-        ):
-            value = self._to_text(order.get(key))
-            if value:
-                candidates.append(value)
-        deployment_id = self._to_text(order.get("deployment_id") or order.get("deploymentId"))
-        if deployment_id:
-            candidates.append(deployment_id)
-            candidates.append(f"spec-deployment:{deployment_id}")
-        package_id = self._to_text(order.get("package_id") or order.get("packageId"))
-        if package_id:
-            candidates.append(f"spec-package:{package_id}")
+        sources: list[Mapping[str, Any]] = [order]
+        raw_payload = order.get("raw_payload") or order.get("rawPayload")
+        if isinstance(raw_payload, Mapping):
+            sources.append(raw_payload)
+            metadata = raw_payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                sources.append(metadata)
+        for source in sources:
+            for key in (
+                "metrics_owner_id",
+                "metricsOwnerId",
+                "strategy",
+                "strategy_id",
+                "strategyId",
+                "strategy_name",
+                "strategyName",
+                "workflow_id",
+                "workflowId",
+            ):
+                value = self._to_text(source.get(key))
+                if value:
+                    candidates.append(value)
+            deployment_id = self._to_text(source.get("deployment_id") or source.get("deploymentId"))
+            if deployment_id:
+                candidates.append(deployment_id)
+                candidates.append(f"spec-deployment:{deployment_id}")
+            package_id = self._to_text(source.get("package_id") or source.get("packageId"))
+            if package_id:
+                candidates.append(f"spec-package:{package_id}")
         return tuple(dict.fromkeys(candidates))
 
     def _spec_position_cache_key(self, symbol: str | None, account: str | None) -> tuple[str, str | None]:
@@ -4401,7 +4585,12 @@ class RiskService:
     def _identities_include_spec_position(identities: Sequence[str]) -> bool:
         for identity in identities:
             token = str(identity or "").strip().lower()
-            if token.startswith("spec-deployment:") or token.startswith("spec-package:"):
+            if (
+                token.startswith("spec-deployment:")
+                or token.startswith("spec-package:")
+                or token.startswith("wf-")
+                or "__wf-" in token
+            ):
                 return True
         return False
 

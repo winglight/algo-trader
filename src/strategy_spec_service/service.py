@@ -553,6 +553,39 @@ class StrategySpecService:
                 )
         return synced
 
+    async def synchronize_running_risk_spec_runtime(self) -> bool:
+        if self._risk_client is None:
+            return True
+        synced = True
+        for deployment in await self.repository.list_deployments():
+            if str(deployment.get("status") or "").strip().lower() != "running":
+                continue
+            deployment_id = int(deployment.get("deployment_id") or 0)
+            if deployment_id <= 0:
+                continue
+            try:
+                projected = await self._ensure_runtime_projection(
+                    dict(deployment),
+                    project_events=False,
+                )
+                version_id = self._coerce_int(projected.get("version_id"))
+                if version_id is None:
+                    continue
+                bundle = await self._get_version_bundle_or_raise(version_id)
+                await self._register_risk_spec_runtime(
+                    deployment=projected,
+                    bundle=bundle,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                synced = False
+                LOGGER.exception(
+                    "Failed to synchronize Risk spec runtime for Strategy Spec deployment %s",
+                    deployment_id,
+                )
+        return synced
+
     @classmethod
     def _should_resume_deployment(cls, deployment: Mapping[str, Any]) -> bool:
         status = str(deployment.get("status") or "").strip().lower()
@@ -1160,10 +1193,29 @@ class StrategySpecService:
         signal: Mapping[str, Any] | None = None,
     ) -> float:
         runtime_override = self._normalize_runtime_override(deployment.get("runtime_override"))
-        return self._coerce_positive_float(
+        base_quantity = self._coerce_positive_float(
             runtime_override.get("quantity"),
             1.0,
         )
+        if signal is None:
+            return base_quantity
+        effective_quantity = self._coerce_non_negative_float(signal.get("effectiveQuantity"))
+        if effective_quantity is not None:
+            return effective_quantity
+        quantity_multiplier = self._coerce_non_negative_float(signal.get("quantityMultiplier"))
+        if quantity_multiplier is not None:
+            return base_quantity * quantity_multiplier
+        return base_quantity
+
+    @staticmethod
+    def _coerce_non_negative_float(value: Any) -> float | None:
+        if isinstance(value, bool):
+            return None
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed >= 0 else None
 
     @staticmethod
     def _resolve_entry_cooldown_seconds(deployment: dict[str, Any]) -> float:
@@ -3138,6 +3190,47 @@ class StrategySpecService:
                 "quantity": quantity,
                 "ruleId": risk_rule_id,
             }
+            if quantity <= 0:
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="risk",
+                    event_name="risk.checked",
+                    trace_type="risk",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="info",
+                    payload={
+                        **risk_payload,
+                        "riskDecision": "SKIP",
+                        "reason": "effective quantity is zero",
+                    },
+                )
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=intent_id,
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
+                    severity="info",
+                    payload={
+                        "reason": "effective quantity is zero",
+                        "quantity": quantity,
+                    },
+                )
+                continue
             try:
                 daily_trade_limit = await self._evaluate_daily_trade_limit(
                     deployment=deployment,

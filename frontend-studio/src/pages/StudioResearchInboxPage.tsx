@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   applyResearchSourceAction,
   crawlResearchSource,
@@ -107,6 +107,59 @@ const statusBadgeText = (status: string): string => {
     .filter(Boolean)
     .map((part) => part[0]?.toUpperCase() ?? '')
     .join('');
+};
+const decodeHtmlEntities = (value: string): string =>
+  value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+const trimUrlPunctuation = (value: string): { url: string; trailing: string } => {
+  let url = value;
+  let trailing = '';
+  while (/[),.;:!?]$/.test(url)) {
+    if (url.endsWith(')') && url.includes('(')) {
+      break;
+    }
+    trailing = `${url.slice(-1)}${trailing}`;
+    url = url.slice(0, -1);
+  }
+  return { url, trailing };
+};
+type MediaKind = 'image' | 'video' | 'audio';
+type MediaDescriptor = {
+  kind: MediaKind;
+  url: string;
+  label: string;
+};
+const imageFormats = new Set(['avif', 'gif', 'jpeg', 'jpg', 'png', 'svg', 'webp']);
+const videoFormats = new Set(['m4v', 'mov', 'mp4', 'ogg', 'ogv', 'webm']);
+const audioFormats = new Set(['aac', 'flac', 'm4a', 'mp3', 'oga', 'wav']);
+const mediaDescriptor = (rawUrl: string, label?: string): MediaDescriptor | null => {
+  const decoded = decodeHtmlEntities(rawUrl.trim());
+  if (!isHttpUrl(decoded)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(decoded);
+    const pathnameExtension = parsed.pathname.split('.').pop()?.toLowerCase() ?? '';
+    const formatParam = (parsed.searchParams.get('format') ?? '').toLowerCase();
+    const extension = formatParam || pathnameExtension;
+    const descriptorLabel = label?.trim() || decoded;
+    if (imageFormats.has(extension)) {
+      return { kind: 'image', url: decoded, label: descriptorLabel };
+    }
+    if (videoFormats.has(extension)) {
+      return { kind: 'video', url: decoded, label: descriptorLabel };
+    }
+    if (audioFormats.has(extension)) {
+      return { kind: 'audio', url: decoded, label: descriptorLabel };
+    }
+  } catch {
+    return null;
+  }
+  return null;
 };
 const runKindLabel = (run: StudioResearchCollectRun): string =>
   run.runId.startsWith('crawl_') || run.sourcesRequested.includes('crawl') ? 'Crawl' : 'Collect';
@@ -899,7 +952,9 @@ function StudioResearchInboxPage() {
                     <MarkdownContent blocks={selectedDescriptionBlocks} />
                   </div>
                 ) : (
-                  <p>{String(selected.source.description || '')}</p>
+                  <div className={styles.markdownParagraph}>
+                    <InlineMediaContent text={String(selected.source.description || '')} />
+                  </div>
                 )}
                 {selected.url ? (
                   <p className={styles.sourceLink}>
@@ -920,7 +975,7 @@ function StudioResearchInboxPage() {
                   <div className={styles.mediaLinks}>
                     <span>Media</span>
                     {selectedMediaUrls.map((url) => (
-                      <a key={url} href={url} target="_blank" rel="noreferrer">{url}</a>
+                      <MediaLink key={url} url={url} />
                     ))}
                   </div>
                 ) : null}
@@ -1138,17 +1193,95 @@ function MarkdownContent({ blocks }: { blocks: MarkdownBlock[] }) {
         if (block.kind === 'list') {
           return (
             <ul key={`${block.kind}-${index}`}>
-              {(block.items ?? []).map((item, itemIndex) => <li key={`${item}-${itemIndex}`}>{item}</li>)}
+              {(block.items ?? []).map((item, itemIndex) => (
+                <li key={`${item}-${itemIndex}`}>
+                  <InlineMediaContent text={item} />
+                </li>
+              ))}
             </ul>
           );
         }
         if (block.kind === 'code') {
           return <pre key={`${block.kind}-${index}`}>{block.text}</pre>;
         }
-        return <p key={`${block.kind}-${index}`}>{block.text}</p>;
+        return (
+          <div className={styles.markdownParagraph} key={`${block.kind}-${index}`}>
+            <InlineMediaContent text={block.text} />
+          </div>
+        );
       })}
     </>
   );
+}
+
+function InlineMediaContent({ text }: { text: string }) {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\[([^\]]+)\]\(([^)]+)\)|https?:\/\/[^\s<>\]]+)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const markdownLabel = match[2];
+    const markdownUrl = match[3];
+    const rawToken = markdownUrl ?? match[0];
+    const { url, trailing } = markdownUrl ? { url: rawToken, trailing: '' } : trimUrlPunctuation(rawToken);
+    const decodedUrl = decodeHtmlEntities(url);
+    const descriptor = mediaDescriptor(decodedUrl, markdownLabel);
+    if (descriptor) {
+      nodes.push(<MediaPreview key={`${decodedUrl}-${match.index}`} descriptor={descriptor} />);
+    } else if (isHttpUrl(decodedUrl)) {
+      nodes.push(
+        <a key={`${decodedUrl}-${match.index}`} href={decodedUrl} target="_blank" rel="noreferrer">
+          {markdownLabel || decodedUrl}
+        </a>
+      );
+    } else {
+      nodes.push(match[0]);
+    }
+    if (trailing) {
+      nodes.push(trailing);
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return <>{nodes}</>;
+}
+
+function MediaPreview({ descriptor }: { descriptor: MediaDescriptor }) {
+  if (descriptor.kind === 'image') {
+    return (
+      <figure className={styles.mediaPreview}>
+        <a href={descriptor.url} target="_blank" rel="noreferrer">
+          <img src={descriptor.url} alt={descriptor.label} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+        </a>
+      </figure>
+    );
+  }
+  if (descriptor.kind === 'video') {
+    return (
+      <figure className={styles.mediaPreview}>
+        <video src={descriptor.url} controls preload="metadata" />
+      </figure>
+    );
+  }
+  return (
+    <figure className={styles.mediaPreview}>
+      <audio src={descriptor.url} controls preload="metadata" />
+    </figure>
+  );
+}
+
+function MediaLink({ url }: { url: string }) {
+  const decodedUrl = decodeHtmlEntities(url);
+  const descriptor = mediaDescriptor(decodedUrl);
+  if (descriptor) {
+    return <MediaPreview descriptor={descriptor} />;
+  }
+  return <a href={decodedUrl} target="_blank" rel="noreferrer">{decodedUrl}</a>;
 }
 
 function SourceIcon({ sourceType }: { sourceType: string }) {

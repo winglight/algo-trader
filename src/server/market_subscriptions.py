@@ -45,6 +45,13 @@ _TOPIC_FEATURE = {
     "market.bar": "bars",
 }
 
+_STREAM_STOP_FLAG = {
+    "dom": "enable_dom",
+    "ticker": "enable_ticker",
+    "latest_price": "enable_latest_price",
+    "bars": "enable_bars",
+}
+
 
 def _coerce_bar_timeframe(value: str | None) -> str | None:
     if value is None:
@@ -574,6 +581,7 @@ class MarketSubscriptionCoordinator:
                 self._templates_ready.set()
                 return
             self._templates.clear()
+            templates = await self._purge_stale_websocket_subscribers(templates)
             for config in templates:
                 symbol = (config.symbol or "").strip()
                 if not symbol:
@@ -625,6 +633,132 @@ class MarketSubscriptionCoordinator:
                     self._templates[key] = config
             self._templates_available = True
             self._templates_ready.set()
+
+    async def _purge_stale_websocket_subscribers(
+        self, templates: Sequence[MarketDataSubscriptionConfig]
+    ) -> list[MarketDataSubscriptionConfig]:
+        """Release downstream ws:* owners left behind by a previous gateway process."""
+
+        cleaned_templates: list[MarketDataSubscriptionConfig] = []
+        for config in templates:
+            stale = self._extract_stale_websocket_releases(config)
+            if stale:
+                for stream, subscriber in stale:
+                    await self._stop_stale_websocket_subscriber(config, stream, subscriber)
+                cleaned_templates.append(
+                    self._without_stale_websocket_subscribers(config)
+                )
+            else:
+                cleaned_templates.append(config)
+        return cleaned_templates
+
+    def _extract_stale_websocket_releases(
+        self, config: MarketDataSubscriptionConfig
+    ) -> list[tuple[str, MarketDataSubscriptionSubscriber]]:
+        releases: list[tuple[str, MarketDataSubscriptionSubscriber]] = []
+        for stream, collection in (
+            ("dom", config.dom_subscribers),
+            ("ticker", config.ticker_subscribers),
+            ("latest_price", config.latest_price_subscribers),
+            ("bars", config.bar_subscribers),
+        ):
+            for subscriber in collection or []:
+                owner_id = (subscriber.owner_id or "").strip()
+                if owner_id.startswith("ws:"):
+                    releases.append((stream, subscriber))
+        return releases
+
+    async def _stop_stale_websocket_subscriber(
+        self,
+        config: MarketDataSubscriptionConfig,
+        stream: str,
+        subscriber: MarketDataSubscriptionSubscriber,
+    ) -> None:
+        await self._stop_websocket_subscriber(
+            subscription_id=getattr(config, "subscription_id", None),
+            symbol=config.symbol,
+            stream=stream,
+            subscriber=subscriber,
+            default_timeframe=config.timeframe,
+            reason="stale",
+        )
+
+    async def _stop_websocket_subscriber(
+        self,
+        *,
+        subscription_id: str | None,
+        symbol: str | None,
+        stream: str,
+        subscriber: MarketDataSubscriptionSubscriber,
+        default_timeframe: str | None = None,
+        reason: str,
+    ) -> None:
+        flag = _STREAM_STOP_FLAG.get(stream)
+        symbol = (symbol or "").strip()
+        owner_id = (subscriber.owner_id or "").strip()
+        if not flag or not subscription_id or not symbol or not owner_id:
+            return
+        source = (subscriber.source or owner_id).strip()
+        timeframe = None
+        if stream == "bars":
+            timeframe = getattr(subscriber, "timeframe", None) or default_timeframe
+        request_payload: dict[str, Any] = {
+            "subscription_id": subscription_id,
+            "symbol": symbol,
+            "owner_id": owner_id,
+            "source": source,
+            flag: False,
+        }
+        if stream == "bars" and timeframe:
+            request_payload["bar_timeframe"] = timeframe
+        try:
+            await self._client.stop_subscription(
+                MarketDataSubscriptionStopRequest(**request_payload)
+            )
+            LOGGER.info(
+                "Released %s market data WebSocket subscriber %s from %s (%s)",
+                reason,
+                owner_id,
+                subscription_id,
+                stream,
+            )
+        except MarketDataServiceError as exc:
+            LOGGER.warning(
+                "Failed to release %s market data WebSocket subscriber %s from %s (%s): %s",
+                reason,
+                owner_id,
+                subscription_id,
+                stream,
+                exc,
+            )
+
+    def _without_stale_websocket_subscribers(
+        self, config: MarketDataSubscriptionConfig
+    ) -> MarketDataSubscriptionConfig:
+        def keep(subscriber: MarketDataSubscriptionSubscriber) -> bool:
+            return not (subscriber.owner_id or "").strip().startswith("ws:")
+
+        dom_subscribers = [entry for entry in config.dom_subscribers if keep(entry)]
+        ticker_subscribers = [entry for entry in config.ticker_subscribers if keep(entry)]
+        latest_price_subscribers = [
+            entry for entry in config.latest_price_subscribers if keep(entry)
+        ]
+        bar_subscribers = [entry for entry in config.bar_subscribers if keep(entry)]
+        subscribers = [
+            *dom_subscribers,
+            *ticker_subscribers,
+            *latest_price_subscribers,
+            *bar_subscribers,
+        ]
+        return config.model_copy(
+            update={
+                "subscribers": subscribers,
+                "dom_subscribers": dom_subscribers,
+                "ticker_subscribers": ticker_subscribers,
+                "latest_price_subscribers": latest_price_subscribers,
+                "bar_subscribers": bar_subscribers,
+            }
+        )
 
     async def subscribe(
         self,
@@ -799,6 +933,7 @@ class MarketSubscriptionCoordinator:
 
         if update_response is not None:
             self._apply_response_subscribers(record, update_response)
+            await self._purge_orphaned_websocket_subscribers(record, update_response)
             self._store_template(record.symbol, record)
         else:
             self._synchronise_feature_toggles(record)
@@ -1123,6 +1258,71 @@ class MarketSubscriptionCoordinator:
                 ]
             )
         self._synchronise_feature_toggles(record, response)
+
+    async def _purge_orphaned_websocket_subscribers(
+        self,
+        record: SubscriptionRecord,
+        response: MarketDataSubscriptionResponse,
+    ) -> None:
+        """Release downstream ws:* owners that are no longer tracked by this gateway."""
+
+        active_owners = set(record.owners)
+        releases: list[tuple[str, MarketDataSubscriptionSubscriber]] = []
+        for stream, collection in (
+            ("dom", response.dom_subscribers),
+            ("ticker", response.ticker_subscribers),
+            ("latest_price", response.latest_price_subscribers),
+            ("bars", response.bar_subscribers),
+        ):
+            for subscriber in collection or []:
+                owner_id = (subscriber.owner_id or "").strip()
+                if not owner_id.startswith("ws:"):
+                    continue
+                if owner_id in active_owners:
+                    continue
+                releases.append((stream, subscriber))
+
+        if not releases:
+            return
+
+        for stream, subscriber in releases:
+            await self._stop_websocket_subscriber(
+                subscription_id=response.subscription_id or record.subscription_id,
+                symbol=response.symbol or record.symbol,
+                stream=stream,
+                subscriber=subscriber,
+                default_timeframe=record.timeframe,
+                reason="orphaned",
+            )
+
+        self._drop_orphaned_websocket_subscribers(record, active_owners)
+        self._synchronise_feature_toggles(record)
+
+    def _drop_orphaned_websocket_subscribers(
+        self, record: SubscriptionRecord, active_owners: set[str]
+    ) -> None:
+        def keep(entry: Mapping[str, Any]) -> bool:
+            owner_id = str(entry.get("owner_id") or "").strip()
+            return not owner_id.startswith("ws:") or owner_id in active_owners
+
+        record.dom_subscribers = [
+            entry for entry in record.dom_subscribers if keep(entry)
+        ]
+        record.ticker_subscribers = [
+            entry for entry in record.ticker_subscribers if keep(entry)
+        ]
+        record.latest_price_subscribers = [
+            entry for entry in record.latest_price_subscribers if keep(entry)
+        ]
+        record.bar_subscribers = [
+            entry for entry in record.bar_subscribers if keep(entry)
+        ]
+        record.subscribers = [
+            *record.dom_subscribers,
+            *record.ticker_subscribers,
+            *record.latest_price_subscribers,
+            *record.bar_subscribers,
+        ]
 
     def _synchronise_feature_toggles(
         self,

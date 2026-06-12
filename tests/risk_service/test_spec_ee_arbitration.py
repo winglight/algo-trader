@@ -26,6 +26,14 @@ class _OrdersClient:
         return {"id": len(self.submissions), "status": "Submitted"}
 
 
+class _AccountSparseOrdersClient(_OrdersClient):
+    async def list_orders(self, params):
+        self.list_calls += 1
+        if params.get("account"):
+            return {"items": [], "total": 0}
+        return {"items": list(self.items), "total": len(self.items)}
+
+
 def _strategy_exit_rule() -> RiskRule:
     return RiskRule(
         id="Exit Rule: Trail Atr",
@@ -301,7 +309,7 @@ async def test_spec_strategy_ee_shadows_anonymous_asset_strategy_exit(monkeypatc
     )
 
     assert orders.submissions == []
-    assert orders.list_calls == 1
+    assert orders.list_calls == 2
 
 
 @pytest.mark.asyncio
@@ -868,4 +876,143 @@ async def test_spec_deployment_position_shadows_legacy_exit_when_runtime_registr
     )
 
     assert orders.list_calls == 1
+    assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_spec_strategy_key_position_shadows_legacy_exit_when_runtime_registry_is_empty(monkeypatch) -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "SELL",
+                "quantity": 4,
+                "filled_quantity": 4,
+                "strategy": "guest-default-workspace__wf-179d25a865",
+                "strategy_name": "TrendTracker 2.1 Pro v2",
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -4,
+                    "avg_cost": 28845.75,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=SpecRiskRuntimeRegistry(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+    service.engine.upsert_rule(
+        RiskRule(
+            id="10",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            stop_loss_offset=1.0,
+            take_profit_offset=2.0,
+            notes=(
+                'exit_config: {"template_id":"1388","exit_mode":"trail_atr",'
+                '"atr_timeframe":"5m","stop_loss_mode":"atr","take_profit_mode":"atr",'
+                '"stop_loss_offset":1.0,"take_profit_offset":2.0,'
+                '"trailing_enabled":true,"trailing_offset":5.0}'
+            ),
+        )
+    )
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=-4.0,
+            avg_cost=28845.75,
+            market_price=28888.0,
+            atr_value=43.25,
+        )
+    )
+
+    assert orders.list_calls == 1
+    assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_spec_position_attribution_uses_accountless_entry_order_metadata(monkeypatch) -> None:
+    orders = _AccountSparseOrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "SELL",
+                "quantity": 1,
+                "filled_quantity": 1,
+                "account": None,
+                "strategy": "guest-default-workspace__wf-179d25a865",
+                "raw_payload": {
+                    "metadata": {
+                        "metricsOwnerId": "spec-deployment:8",
+                        "deploymentId": 8,
+                        "strategyId": "guest-default-workspace__wf-179d25a865",
+                    }
+                },
+            },
+            {
+                "symbol": "MNQ",
+                "side": "SELL",
+                "quantity": 1,
+                "filled_quantity": 1,
+                "account": None,
+                "strategy": "guest-default-workspace__wf-179d25a865",
+                "raw_payload": {
+                    "metadata": {
+                        "metricsOwnerId": "spec-deployment:8",
+                        "deploymentId": 8,
+                        "strategyId": "guest-default-workspace__wf-179d25a865",
+                    }
+                },
+            },
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -2,
+                    "avg_cost": 28707.69,
+                    "account": "DU9956252",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=SpecRiskRuntimeRegistry(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+    service.engine.upsert_rule(_strategy_exit_rule())
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU9956252",
+            quantity=-2.0,
+            avg_cost=28707.69,
+            market_price=28911.5,
+            atr_value=173.72,
+        )
+    )
+
+    assert orders.list_calls == 2
     assert orders.submissions == []

@@ -2796,7 +2796,8 @@ class StrategyStudioWorkflowEngine:
             data["reason"] = "trend_guardrails blocked entry"
         elif result.decision == "degrade":
             actions = result.actions
-            multiplier = _coerce_float(actions.get("max_position_multiplier")) or 0.5
+            configured_multiplier = _coerce_float(actions.get("max_position_multiplier"))
+            multiplier = configured_multiplier if configured_multiplier is not None else 0.5
             data["quantityMultiplier"] = multiplier
             data["effectiveQuantity"] = result.effective_qty
             if actions.get("require_limit_order"):

@@ -1159,6 +1159,71 @@ async def test_runtime_order_is_blocked_when_daily_trade_limit_reached() -> None
 
 
 @pytest.mark.asyncio
+async def test_runtime_order_is_skipped_when_workflow_risk_effective_quantity_is_zero() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _FakeOrdersClient()
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "runtimeSignals": [
+                    {
+                        "action": "sell",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-11T11:00:19Z",
+                        "reason": "trend_guardrails degraded entry",
+                        "quantityMultiplier": 0,
+                        "effectiveQuantity": 0,
+                        "preEntryRisk": {
+                            "decision": "degrade",
+                            "effectiveQty": 0,
+                        },
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "star_filtered_signal"  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 9,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {"quantity": 1},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert risk_client.requests == []
+    assert orders_client.intents == []
+    risk_event = next(event for event in repository.events if event["event_name"] == "risk.checked")
+    assert risk_event["payload"]["riskDecision"] == "SKIP"
+    assert risk_event["payload"]["quantity"] == 0.0
+    skipped_event = next(event for event in repository.events if event["event_name"] == "order.submit_skipped")
+    assert skipped_event["payload"]["reason"] == "effective quantity is zero"
+
+
+@pytest.mark.asyncio
 async def test_emit_runtime_signal_flow_records_not_generated_reason() -> None:
     repository = _FakeRepository()
     service = StrategySpecService(repository=repository)
@@ -1971,6 +2036,41 @@ async def test_synchronize_running_market_data_subscriptions_succeeds_after_star
 
     assert await service.synchronize_running_market_data_subscriptions() is True
     assert ensured == [31]
+
+
+@pytest.mark.asyncio
+async def test_synchronize_running_risk_spec_runtime_replays_running_deployments() -> None:
+    deployment = _deployment_row(
+        deployment_id=41,
+        package_id=4,
+        version_id=7,
+        package_key="guest-default-workspace__wf-179d25a865",
+        symbol_override="MNQ",
+    )
+    repository = _ResumeRepository([deployment])
+    service = StrategySpecService(
+        repository=repository,
+        risk_client=_FakeRiskClient(True),
+    )
+    calls: list[str] = []
+
+    async def _ensure_runtime_projection(current: dict, **_kwargs):
+        calls.append("project")
+        return current
+
+    async def _get_bundle(_version_id: int):
+        calls.append("bundle")
+        return SimpleNamespace()
+
+    async def _register_risk_spec_runtime(*, deployment: dict, bundle: object):
+        calls.append(f"risk:{deployment['deployment_id']}")
+
+    service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service._register_risk_spec_runtime = _register_risk_spec_runtime  # type: ignore[method-assign]
+
+    assert await service.synchronize_running_risk_spec_runtime() is True
+    assert calls == ["project", "bundle", "risk:41"]
 
 
 @pytest.mark.asyncio

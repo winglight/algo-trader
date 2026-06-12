@@ -388,12 +388,15 @@
 .readmeContent h4,
 .readmeContent p,
 .readmeContent ul,
+.readmeContent figure,
 .markdownPanel h1,
 .markdownPanel h2,
 .markdownPanel h3,
 .markdownPanel h4,
 .markdownPanel p,
-.markdownPanel ul {
+.markdownPanel ul,
+.markdownPanel figure,
+.markdownParagraph {
   margin: 0;
 }
 
@@ -495,6 +498,46 @@
 .mediaLinks span {
   color: #64748b;
   font-size: 12px;
+}
+
+.markdownParagraph {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.markdownParagraph a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.mediaPreview {
+  display: grid;
+  width: min(760px, 100%);
+  min-width: 0;
+  gap: 6px;
+  overflow: hidden;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.mediaPreview a {
+  display: block;
+  min-width: 0;
+}
+
+.mediaPreview img,
+.mediaPreview video {
+  display: block;
+  width: 100%;
+  max-height: min(560px, 58vh);
+  object-fit: contain;
+  background: #0f172a;
+}
+
+.mediaPreview audio {
+  width: 100%;
 }
 
 .videoEmbed {
