@@ -20,9 +20,11 @@ class _FakeMarketDataClient:
         self.last_request = None
         self.start_requests = []
         self.stop_requests = []
+        self.subscription_templates: list[MarketDataSubscriptionConfig] = []
+        self.extra_start_latest_price_subscribers = []
 
     async def list_subscriptions(self) -> list[MarketDataSubscriptionConfig]:
-        return []
+        return self.subscription_templates
 
     async def start_subscription(self, request):  # type: ignore[no-untyped-def]
         self.last_request = request
@@ -41,7 +43,8 @@ class _FakeMarketDataClient:
                         "owner_id": request.owner_id,
                         "source": request.source,
                         "stream": "latest_price",
-                    }
+                    },
+                    *self.extra_start_latest_price_subscribers,
                 ],
             }
         )
@@ -122,6 +125,78 @@ async def test_duplicate_websocket_market_subscribe_is_released_once() -> None:
     assert len(client.stop_requests) == 1
     assert client.stop_requests[0].subscription_id == "sub-mnq"
     assert await coordinator.get_subscription_record("sub-mnq") is None
+
+
+@pytest.mark.asyncio
+async def test_preload_releases_stale_websocket_latest_price_subscribers() -> None:
+    client = _FakeMarketDataClient()
+    client.subscription_templates = [
+        MarketDataSubscriptionConfig.model_validate(
+            {
+                "subscription_id": "MNQ",
+                "symbol": "MNQ",
+                "enable_latest_price": True,
+                "latest_price_subscribers": [
+                    {
+                        "owner_id": "ws:stale-client",
+                        "source": "frontend",
+                        "stream": "latest_price",
+                    },
+                    {
+                        "owner_id": "risk-service",
+                        "source": "risk-service",
+                        "stream": "latest_price",
+                    },
+                ],
+            }
+        )
+    ]
+    coordinator = MarketSubscriptionCoordinator(
+        client, default_contracts={"MNQ": {"sec_type": "FUT"}}
+    )
+
+    await coordinator.ensure_templates_loaded()
+
+    assert len(client.stop_requests) == 1
+    request = client.stop_requests[0]
+    assert request.subscription_id == "MNQ"
+    assert request.owner_id == "ws:stale-client"
+    assert request.source == "frontend"
+    assert request.enable_latest_price is False
+
+
+@pytest.mark.asyncio
+async def test_subscribe_releases_orphaned_websocket_latest_price_subscribers() -> None:
+    client = _FakeMarketDataClient()
+    client.extra_start_latest_price_subscribers = [
+        {
+            "owner_id": "ws:old-client",
+            "source": "ws:old-client",
+            "stream": "latest_price",
+        }
+    ]
+    coordinator = MarketSubscriptionCoordinator(
+        client, default_contracts={"MNQ": {"sec_type": "FUT"}}
+    )
+
+    details = await coordinator.subscribe(
+        "new-client",
+        symbol="MNQ",
+        timeframe=None,
+        topics=["market.price.latest-MNQ"],
+    )
+
+    assert details is not None
+    assert len(client.stop_requests) == 1
+    request = client.stop_requests[0]
+    assert request.subscription_id == "sub-mnq"
+    assert request.owner_id == "ws:old-client"
+    assert request.source == "ws:old-client"
+    assert request.enable_latest_price is False
+    latest_price_owners = {
+        item["owner_id"] for item in details.streams["latest_price"]["subscribers"]
+    }
+    assert latest_price_owners == {"ws:new-client"}
 
 
 def test_subscription_record_payload_includes_latest_price_stream() -> None:

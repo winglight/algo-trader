@@ -3615,6 +3615,13 @@ class OrderExecutionService:
                 update.client_order_id,
             )
             return None
+        if self._is_unconfirmed_empty_inactive_payload(update):
+            LOGGER.info(
+                "Skipping contextual match for empty Inactive trade update (ib_order_id=%s client_order_id=%s)",
+                update.ib_order_id,
+                update.client_order_id,
+            )
+            return None
         symbol_candidates = self._symbol_candidates_for_match(context)
         account = context.account
         metrics_only = bool(getattr(update, "metrics_only", False))
@@ -3653,7 +3660,10 @@ class OrderExecutionService:
             include_inactive = True
         else:
             status_hint = self._coerce_status(update.status)
-            if status_hint in {OrderStatus.INACTIVE, OrderStatus.REJECTED}:
+            if status_hint in {OrderStatus.INACTIVE, OrderStatus.REJECTED} and not (
+                status_hint is OrderStatus.INACTIVE
+                and self._is_unconfirmed_empty_inactive_payload(update)
+            ):
                 include_inactive = True
         if not include_inactive:
             has_fill_signal = False
@@ -5631,6 +5641,15 @@ class OrderExecutionService:
         order: OrderRecord,
         update: TradeUpdate,
     ) -> bool:
+        if not self._is_unconfirmed_empty_inactive_payload(update):
+            return False
+        if self._has_fill_signal(update=None, order=order):
+            return False
+        return True
+
+    def _is_unconfirmed_empty_inactive_payload(self, update: TradeUpdate | None) -> bool:
+        if update is None:
+            return False
         if self._coerce_status(update.status) is not OrderStatus.INACTIVE:
             return False
         if update.rejection_reason:
@@ -5638,7 +5657,7 @@ class OrderExecutionService:
         source = self._trade_update_source(update)
         if source and source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
             return False
-        if self._has_fill_signal(update=update, order=order):
+        if self._has_fill_signal(update=update):
             return False
         filled_value = self._safe_float(update.filled)
         if filled_value is not None and filled_value > 1e-9:

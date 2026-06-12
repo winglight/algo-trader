@@ -287,6 +287,7 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
             streams: object,
             bar_duration: str | None = None,
             metadata: object = None,
+            force_restart: bool = False,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
             if timeframe is None:
@@ -306,7 +307,33 @@ async def test_subscription_sync_seeds_daily_atr_from_historical_bars() -> None:
                 attempts=1,
                 enabled_streams=frozenset({"bar"}),
                 historical_bars=list(self._bars),
-            )
+                )
+
+        async def list_subscriptions(self) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(
+                    subscription_id="MNQ",
+                    symbol="MNQ",
+                    timeframe=None,
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[{"owner_id": "risk-service"}],
+                    bar_subscribers=[],
+                    historical_bars=[],
+                ),
+                SimpleNamespace(
+                    subscription_id="MNQ|bar_1m",
+                    symbol="MNQ",
+                    timeframe="bar_1m",
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[],
+                    bar_subscribers=[{"owner_id": "risk-service"}],
+                    historical_bars=[],
+                ),
+            ]
 
         async def fetch_historical(
             self,
@@ -383,6 +410,7 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
             streams: object,
             bar_duration: str | None = None,
             metadata: object = None,
+            force_restart: bool = False,
         ) -> SubscriptionEnsureResult:
             self.ensure_calls.append((symbol, timeframe))
             if timeframe is None:
@@ -407,7 +435,25 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
             self.list_calls += 1
             return [
                 SimpleNamespace(
-                    subscription_id="MNQ|BAR_1M",
+                    subscription_id="MNQ",
+                    symbol="MNQ",
+                    timeframe=None,
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[{"owner_id": "risk-service"}],
+                    bar_subscribers=[],
+                    historical_bars=[],
+                ),
+                SimpleNamespace(
+                    subscription_id="MNQ|bar_1m",
+                    symbol="MNQ",
+                    timeframe="bar_1m",
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[],
+                    bar_subscribers=[{"owner_id": "risk-service"}],
                     historical_bars=list(self._bars),
                 )
             ]
@@ -457,6 +503,96 @@ async def test_subscription_sync_seeds_daily_atr_from_live_subscription_cache() 
     assert helper.list_calls >= 1
     assert helper.fetch_calls == 0
     assert await store.get_atr("MNQ", "5m") is not None
+
+
+@pytest.mark.asyncio
+async def test_subscription_sync_does_not_refetch_historical_when_atr_is_cached() -> None:
+    class _FakeMarketDataHelper:
+        def __init__(self, bars: list[dict[str, object]]) -> None:
+            self._bars = bars
+            self.ensure_calls: int = 0
+            self.fetch_calls: int = 0
+
+        async def ensure_subscription(
+            self,
+            owner_id: str,
+            symbol: str,
+            timeframe: str | None,
+            throttles: object = None,
+            *,
+            source: str,
+            streams: object,
+            bar_duration: str | None = None,
+            metadata: object = None,
+            force_restart: bool = False,
+        ) -> SimpleNamespace:
+            self.ensure_calls += 1
+            return SimpleNamespace(
+                success=True,
+                symbol_state="active",
+                subscribers=[{"owner_id": owner_id}],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[],
+                bar_subscribers=[{"owner_id": owner_id}] if timeframe else [],
+                historical_bars=[],
+            )
+
+        async def list_subscriptions(self) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(
+                    subscription_id="MNQ|bar_1m",
+                    symbol="MNQ",
+                    timeframe="bar_1m",
+                    subscribers=[{"owner_id": "risk-service"}],
+                    dom_subscribers=[],
+                    ticker_subscribers=[],
+                    latest_price_subscribers=[],
+                    bar_subscribers=[{"owner_id": "risk-service"}],
+                    historical_bars=[],
+                )
+            ]
+
+        async def fetch_historical(self, **_: object) -> SimpleNamespace:
+            self.fetch_calls += 1
+            return SimpleNamespace(items=list(self._bars))
+
+    start = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    bars: list[dict[str, object]] = []
+    previous_close = 24000.0
+    for index in range(80):
+        close = previous_close + 1.0
+        bars.append(
+            {
+                "timestamp": (start + timedelta(minutes=index)).isoformat(),
+                "high": close + 1.0,
+                "low": close - 1.0,
+                "close": close,
+            }
+        )
+        previous_close = close
+
+    helper = _FakeMarketDataHelper(bars)
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr"}',
+        )
+    )
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.fetch_calls == 1
+    assert await store.get_atr("MNQ", "5m") is not None
+
+    assert await service.refresh_market_data_subscriptions() is True
+    assert helper.fetch_calls == 1
 
 
 @pytest.mark.asyncio

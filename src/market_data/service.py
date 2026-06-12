@@ -1515,6 +1515,63 @@ class ActiveSubscriptionSnapshot:
     streams: dict[str, Any] = field(default_factory=dict)
 
 
+def _bar_timeframe_from_subscription_id(subscription_id: str) -> str | None:
+    token = str(subscription_id or "").strip()
+    if "|bar_" not in token:
+        return None
+    timeframe = token.rsplit("|", 1)[-1]
+    return _coerce_supported_bar_timeframe(timeframe)
+
+
+def _infer_snapshot_bar_timeframe(
+    config: MarketDataSubscription,
+    *,
+    subscription_id: str,
+    owners: Mapping[str, SubscriptionFeatureState],
+) -> str | None:
+    for value in (
+        config.bar_timeframe,
+        (config.metadata or {}).get("bar_timeframe")
+        if isinstance(config.metadata, Mapping)
+        else None,
+        (config.metadata or {}).get("timeframe")
+        if isinstance(config.metadata, Mapping)
+        else None,
+    ):
+        if isinstance(value, str):
+            timeframe = _coerce_supported_bar_timeframe(value)
+            if timeframe:
+                return timeframe
+    for state in owners.values():
+        for attachment in state._references:
+            if not attachment.enable_bars:
+                continue
+            timeframe = _coerce_supported_bar_timeframe(attachment.timeframe)
+            if timeframe:
+                return timeframe
+    return _bar_timeframe_from_subscription_id(subscription_id)
+
+
+def _copy_subscription_config_for_snapshot(
+    config: MarketDataSubscription,
+    *,
+    subscription_id: str,
+    owners: Mapping[str, SubscriptionFeatureState],
+) -> MarketDataSubscription:
+    changes: dict[str, Any] = {}
+    if config.enable_bars and not config.bar_timeframe:
+        inferred_timeframe = _infer_snapshot_bar_timeframe(
+            config,
+            subscription_id=subscription_id,
+            owners=owners,
+        )
+        if inferred_timeframe:
+            changes["bar_timeframe"] = inferred_timeframe
+            if not config.bar_size:
+                changes["bar_size"] = inferred_timeframe
+    return replace(config, **changes)
+
+
 @dataclass(slots=True)
 class SubscriptionUpsertResult:
     """Result returned when provisioning or updating a subscription."""
@@ -4040,18 +4097,28 @@ class MarketDataService:
                 subscription_id: dict(payload)
                 for subscription_id, payload in self._latest_price.items()
             }
-            for handle in self._subscriptions.values():
-                handle_subscription_id = handle.config.subscription_id
+            for active_subscription_id, handle in self._subscriptions.items():
+                handle_subscription_id = str(active_subscription_id or "").strip()
+                config_subscription_id = handle.config.subscription_id
                 handle_symbol = str(handle.config.symbol or "").strip().upper()
-                if requested_subscription_ids and handle_subscription_id not in requested_subscription_ids:
+                if requested_subscription_ids and not (
+                    handle_subscription_id in requested_subscription_ids
+                    or config_subscription_id in requested_subscription_ids
+                ):
                     continue
                 if requested_symbols and handle_symbol not in requested_symbols:
                     continue
-                config_copy = replace(handle.config)
-                owners: dict[str, dict[str, Any]] = {}
                 raw_owners = self._subscription_owners.get(
-                    config_copy.subscription_id, {}
+                    handle_subscription_id,
+                    self._subscription_owners.get(config_subscription_id, {}),
                 )
+                config_copy = _copy_subscription_config_for_snapshot(
+                    handle.config,
+                    subscription_id=handle_subscription_id or config_subscription_id,
+                    owners=raw_owners,
+                )
+                owners: dict[str, dict[str, Any]] = {}
+                snapshot_subscription_id = config_copy.subscription_id
                 streams = _aggregate_owner_metadata(handle, raw_owners)
                 stream_activity = self._active_streams_for_handle(handle, raw_owners)
                 for stream_key, active in stream_activity.items():
@@ -4067,28 +4134,37 @@ class MarketDataService:
                             else None
                         ),
                         "last_pushed_at": _serialize_datetime(
-                            push_snapshot.get(config_copy.subscription_id, {}).get(stream_key)
+                            push_snapshot.get(
+                                handle_subscription_id,
+                                push_snapshot.get(snapshot_subscription_id, {}),
+                            ).get(stream_key)
                         ),
                         "last_restarted_at": _serialize_datetime(
-                            restart_mark_snapshot.get(config_copy.subscription_id, {}).get(
-                                stream_key
-                            )
+                            restart_mark_snapshot.get(
+                                handle_subscription_id,
+                                restart_mark_snapshot.get(snapshot_subscription_id, {}),
+                            ).get(stream_key)
                         ),
                         "restart_count": int(
-                            restart_count_snapshot.get(config_copy.subscription_id, {}).get(
-                                stream_key, 0
-                            )
+                            restart_count_snapshot.get(
+                                handle_subscription_id,
+                                restart_count_snapshot.get(snapshot_subscription_id, {}),
+                            ).get(stream_key, 0)
                         ),
                         "pending_restart_attempts": int(
-                            attempt_snapshot.get(config_copy.subscription_id, {}).get(
-                                stream_key, 0
-                            )
+                            attempt_snapshot.get(
+                                handle_subscription_id,
+                                attempt_snapshot.get(snapshot_subscription_id, {}),
+                            ).get(stream_key, 0)
                         ),
                     }
                     if stream_key == "latest_price":
                         stream_payload["diagnostics"].update(
                             _latest_price_latency_snapshot(
-                                latest_price_snapshot.get(config_copy.subscription_id),
+                                latest_price_snapshot.get(
+                                    handle_subscription_id,
+                                    latest_price_snapshot.get(snapshot_subscription_id),
+                                ),
                                 now=now,
                             )
                         )

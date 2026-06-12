@@ -242,6 +242,7 @@ def create_app(
         app.state.llm_service = None
         app.state.resume_running_deployments_task = None
         app.state.market_data_subscription_sync_task = None
+        app.state.risk_spec_runtime_sync_task = None
 
         if audit_reporter is not None:
             await audit_reporter.start()
@@ -446,6 +447,28 @@ def create_app(
             app.state.resume_running_deployments_task = asyncio.create_task(
                 _resume_running_deployments()
             )
+            if risk_client is not None:
+                async def _sync_risk_spec_runtime_forever() -> None:
+                    try:
+                        retry_interval = max(
+                            _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
+                            float(settings.runtime_heartbeat_interval_seconds),
+                        )
+                    except (TypeError, ValueError):
+                        retry_interval = _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS
+                    while True:
+                        try:
+                            await app.state.strategy_spec_service.synchronize_running_risk_spec_runtime()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            LOGGER.exception("Failed to synchronize Strategy Spec risk runtime")
+                        await asyncio.sleep(retry_interval)
+
+                app.state.risk_spec_runtime_sync_task = asyncio.create_task(
+                    _sync_risk_spec_runtime_forever(),
+                    name="strategy-spec-risk-runtime-sync",
+                )
             if market_data_client is not None:
                 async def _sync_market_data_subscriptions_until_ready() -> None:
                     try:
@@ -501,6 +524,14 @@ def create_app(
                 sync_task.cancel()
             try:
                 await sync_task
+            except asyncio.CancelledError:
+                pass
+        risk_sync_task = getattr(app.state, "risk_spec_runtime_sync_task", None)
+        if isinstance(risk_sync_task, asyncio.Task):
+            if not risk_sync_task.done():
+                risk_sync_task.cancel()
+            try:
+                await risk_sync_task
             except asyncio.CancelledError:
                 pass
         if registrar is not None:

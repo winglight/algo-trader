@@ -699,6 +699,33 @@ async def test_empty_inactive_market_update_without_fill_evidence_is_ignored() -
 
 
 @pytest.mark.asyncio
+async def test_empty_inactive_update_does_not_include_inactive_context_matches() -> None:
+    repository = _ContextMatchRepository()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="5752",
+        status="Inactive",
+        filled=0.0,
+        remaining=0.0,
+        event_time=datetime(2026, 6, 11, 6, 5, 10, tzinfo=timezone.utc),
+        message={
+            "source": "orderStatusEvent",
+            "contract": {"symbol": "MNQ"},
+            "order": {"action": "SELL", "totalQuantity": 1.0, "account": "DU9956252"},
+            "status": {"status": "Inactive", "filled": 0.0, "remaining": 0.0},
+        },
+    )
+
+    matched = await service._match_order_by_context(update)  # noqa: SLF001
+
+    assert matched is None
+    assert repository.include_inactive_flags == []
+
+
+@pytest.mark.asyncio
 async def test_record_order_fill_does_not_reassign_existing_exec_with_side_mismatch() -> None:
     fill = OrderFillRecord(
         order_id=880,

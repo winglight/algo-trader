@@ -938,6 +938,15 @@ def create_app(
         background_tasks.append(task)
         if monitor is not None:
             await monitor.start()
+        else:
+            LOGGER.warning(
+                "Risk data monitor is unavailable; position exits will not be evaluated from Redis price updates",
+                extra={
+                    "event": "risk.data_monitor.unavailable",
+                    "redis_manager_configured": resources.redis_manager is not None,
+                    "pubsub_configured": pubsub_channel is not None,
+                },
+            )
 
         if registrar is not None:
             await registrar.start()

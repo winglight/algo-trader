@@ -176,11 +176,12 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
             )
         return _move_stop_if_tighter(spec, context, rule, stop, "risk", 60)
     if rule.rule_id == "hard_stop.atr_multiple" and market.atr is not None:
-        multiplier = float(
-            params.get("atrMultiplier")
-            or params.get("multiplier")
-            or params.get("value")
-            or 0
+        multiplier = _first_positive_float_param(
+            params,
+            "atrMultiplier",
+            "atrMultiple",
+            "multiplier",
+            "value",
         )
         if multiplier <= 0:
             return None
@@ -306,7 +307,13 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
             return _move_stop_if_tighter(spec, context, rule, stop, "profit", 35)
     if rule.rule_id == "trailing_stop.atr" and market.atr is not None:
         activate = float(params.get("activateAtRR") or 0)
-        multiplier = float(params.get("atrMultiplier") or 0)
+        multiplier = _first_positive_float_param(
+            params,
+            "atrMultiplier",
+            "atrMultiple",
+            "multiplier",
+            "value",
+        )
         if context.risk.current_rr >= activate and multiplier > 0:
             watermark = context.state_metrics.high_watermark if context.position.side == "long" else context.state_metrics.low_watermark
             if watermark is None:
@@ -403,6 +410,20 @@ def _price_at_profit_points(context: EEContext, profit_points: float) -> float:
         if context.position.side == "long"
         else context.position.entry_price - profit_points
     )
+
+
+def _first_positive_float_param(params: dict[str, Any], *keys: str) -> float:
+    for key in keys:
+        value = params.get(key)
+        if value is None:
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            return number
+    return 0.0
 
 
 def _seed_initial_risk(context: EEContext, stop: float, risk_points: float) -> None:
