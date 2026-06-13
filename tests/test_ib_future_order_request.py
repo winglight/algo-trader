@@ -42,3 +42,50 @@ def test_index_future_ignores_stale_explicit_contract_identifiers():
     assert getattr(contract, "symbol", None) == "MNQ"
     assert str(getattr(contract, "lastTradeDateOrContractMonth", ""))[:6] != "202603"
     assert getattr(contract, "localSymbol", None) != "MNQH6"
+
+
+def test_future_stop_order_uses_stop_price_and_existing_order_id():
+    request = FutureOrderRequest(
+        symbol="MNQ",
+        side="SELL",
+        quantity=1,
+        order_type="STP",
+        stop_price=20450.25,
+        order_id=12345,
+    )
+
+    _contract, order = request.build()
+
+    assert getattr(order, "orderType", None) == "STP"
+    assert getattr(order, "auxPrice", None) == 20450.25
+    assert getattr(order, "orderId", None) == 12345
+
+
+def test_future_limit_order_rounds_index_price_to_min_tick():
+    request = FutureOrderRequest(
+        symbol="MNQ",
+        side="BUY",
+        quantity=1,
+        order_type="LMT",
+        limit_price=29371.582857142857,
+    )
+
+    _contract, order = request.build()
+
+    assert getattr(order, "orderType", None) == "LMT"
+    assert getattr(order, "lmtPrice", None) == 29371.5
+
+
+def test_future_stop_order_rounds_index_price_to_min_tick():
+    request = FutureOrderRequest(
+        symbol="MNQ",
+        side="BUY",
+        quantity=1,
+        order_type="STP",
+        stop_price=29488.788214285712,
+    )
+
+    _contract, order = request.build()
+
+    assert getattr(order, "orderType", None) == "STP"
+    assert getattr(order, "auxPrice", None) == 29488.75

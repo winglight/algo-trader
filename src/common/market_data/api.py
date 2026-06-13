@@ -190,7 +190,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     enable_dom: bool = Field(True)
     enable_ticker: bool = Field(True)
     enable_latest_price: bool = Field(False)
-    enable_bars: bool = Field(True)
+    enable_bars: bool = Field(False)
     depth_rows: int | None = Field(None, ge=1)
     dom_channel: str | None = Field(None)
     ticker_channel: str | None = Field(None)
@@ -208,6 +208,12 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     metadata: dict[str, Any] | None = Field(None)
     contract: dict[str, Any] | None = Field(None)
     force_restart: bool = Field(False)
+
+    @model_validator(mode="after")
+    def _validate_bar_timeframe(self) -> "MarketDataSubscriptionStartRequest":
+        if self.enable_bars and not str(self.bar_timeframe or "").strip():
+            raise ValueError("bar_timeframe is required when enable_bars=True")
+        return self
 
     def to_payload(self) -> dict[str, Any]:
         allowed_fields = {

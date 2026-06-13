@@ -8,8 +8,8 @@ import pytest
 from src.common.trade_attribution import FilledOrderSnapshot, build_close_order_attributions
 from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderRecord, OrderSource, OrderStatus
-from src.orders.service import OrderExecutionService
+from src.orders.models import OrderRecord, OrderSource, OrderStatus, OrderType
+from src.orders.service import OrderExecutionService, OrderSubmission
 
 
 def _dt(hour: int, minute: int) -> datetime:
@@ -391,6 +391,15 @@ class _UpdatingRepository:
         return OrderRecord(id=order_id, **fields)
 
 
+class _CreateRepository:
+    def __init__(self) -> None:
+        self.created: OrderRecord | None = None
+
+    async def create(self, record: OrderRecord):
+        self.created = record
+        return record
+
+
 class _BackfillRepository:
     def __init__(self) -> None:
         self.calls: list[bool] = []
@@ -434,6 +443,42 @@ def _service() -> OrderExecutionService:
         repository=_DummyRepository(),
         settings=OrdersServiceSettings(),
     )
+
+
+@pytest.mark.asyncio
+async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -> None:
+    repository = _CreateRepository()
+    service = OrderExecutionService(
+        repository=repository,
+        settings=OrdersServiceSettings(),
+    )
+    submission = OrderSubmission(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        order_type=OrderType.MARKET,
+        order_source=OrderSource.STRATEGY,
+        strategy="guest-default-workspace__wf-179d25a865",
+        strategy_name="TrendTracker 2.1 Pro v2",
+        metrics_owner_id="spec-deployment:8",
+        workflow_id="guest-default-workspace__wf-179d25a865",
+        deployment_id=8,
+    )
+
+    record = await service._create_pending_record(
+        submission,
+        command_id="cmd-1",
+        sec_type="FUT",
+        exchange="CME",
+        tif="DAY",
+        now=_dt(9, 15),
+    )
+
+    assert repository.created is record
+    assert record.strategy == "spec-deployment:8"
+    assert record.metrics_owner_id == "spec-deployment:8"
+    assert record.workflow_id == "guest-default-workspace__wf-179d25a865"
+    assert submission.metrics_owner_id == "spec-deployment:8"
 
 
 @pytest.mark.asyncio

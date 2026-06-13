@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
-from src.orders.models import OrderSource
+from src.orders.models import OrderSource, OrderType
 from src.risk.engine import PositionRiskContext
 from src.risk.models import RiskRule
 from src.risk_service.config import RiskServiceSettings
-from src.risk_service.service import RiskService
+from src.risk_service.service import RiskService, _SpecPositionManagementCacheEntry
 from src.risk_service.state import RiskStateStore
 from src.risk_service.spec_runtime import SpecEEStateStore, SpecRiskRuntimeRegistry, build_spec_runtime_record
 
@@ -15,6 +17,8 @@ class _OrdersClient:
     def __init__(self, items: list[dict[str, object]] | None = None) -> None:
         self.items = items or []
         self.submissions = []
+        self.cancellations = []
+        self.modifications = []
         self.list_calls = 0
 
     async def list_orders(self, params):
@@ -24,6 +28,14 @@ class _OrdersClient:
     async def submit_order(self, submission):
         self.submissions.append(submission)
         return {"id": len(self.submissions), "status": "Submitted"}
+
+    async def cancel_order(self, **payload):
+        self.cancellations.append(payload)
+        return {"id": payload.get("id"), "status": "Cancelled"}
+
+    async def modify_stop_order(self, **payload):
+        self.modifications.append(payload)
+        return {"id": payload.get("id"), "status": "Submitted", "stop_price": payload.get("stop_price")}
 
 
 class _AccountSparseOrdersClient(_OrdersClient):
@@ -237,6 +249,158 @@ def _profit_giveback_registry() -> SpecRiskRuntimeRegistry:
     return registry
 
 
+def _time_stop_registry() -> SpecRiskRuntimeRegistry:
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(
+        build_spec_runtime_record(
+            {
+                "workflowId": "wf-time",
+                "strategyId": "strategy-time",
+                "specHash": "hash-time",
+                "exitEngineSpec": {
+                    "schemaVersion": "ee.v2",
+                    "eeSpecId": "ee.time",
+                    "enabled": True,
+                    "strategyEESpec": {
+                        "scope": "strategy_position",
+                        "runtime": {"timeframe": "5m"},
+                        "layers": {
+                            "risk": [
+                                {
+                                    "ruleId": "hard_stop.fixed_points",
+                                    "type": "hardStop",
+                                    "layer": "risk",
+                                    "enabled": True,
+                                    "params": {"value": 40},
+                                },
+                                {
+                                    "ruleId": "time_stop.not_profitable",
+                                    "type": "timeStop",
+                                    "layer": "risk",
+                                    "enabled": True,
+                                    "params": {
+                                        "maxHoldingBars": 8,
+                                        "onlyWhenNotProfitable": True,
+                                        "action": "exit_position",
+                                    },
+                                },
+                            ],
+                            "profit": [],
+                            "state": [],
+                        },
+                    },
+                    "fallbackPolicy": {},
+                },
+                "metadata": {"deploymentId": 9, "symbolOverride": "MNQ"},
+            }
+        )
+    )
+    return registry
+
+
+def test_collect_open_position_strategy_identities_rebuilds_open_lots() -> None:
+    service = RiskService(RiskServiceSettings())
+    old_opened_at = datetime(2026, 6, 12, 12, 35, 14, tzinfo=timezone.utc)
+    old_closed_at = datetime(2026, 6, 12, 12, 41, 7, tzinfo=timezone.utc)
+    new_opened_at = datetime(2026, 6, 12, 12, 45, 15, tzinfo=timezone.utc)
+
+    identities, accumulated, opened_at = service._collect_open_position_strategy_identities(
+        items=[
+            {
+                "id": 7624,
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 1,
+                "executed_at": old_closed_at.isoformat(),
+                "account": "DU123",
+                "position_effect": "CLOSE",
+            },
+            {
+                "id": 7622,
+                "symbol": "MNQ",
+                "side": "SELL",
+                "filled_quantity": 1,
+                "executed_at": new_opened_at.isoformat(),
+                "account": "DU123",
+                "strategy": "strategy-time",
+                "deployment_id": 9,
+                "position_effect": "OPEN",
+            },
+            {
+                "id": 7617,
+                "symbol": "MNQ",
+                "side": "SELL",
+                "filled_quantity": 1,
+                "executed_at": old_opened_at.isoformat(),
+                "account": "DU123",
+                "strategy": "strategy-time",
+                "deployment_id": 9,
+                "position_effect": "OPEN",
+            },
+        ],
+        side="SELL",
+        remaining=1,
+        account="DU123",
+    )
+
+    assert accumulated == 1
+    assert "spec-deployment:9" in identities
+    assert opened_at == new_opened_at
+
+
+def _trailing_registry() -> SpecRiskRuntimeRegistry:
+    registry = SpecRiskRuntimeRegistry()
+    registry.register(
+        build_spec_runtime_record(
+            {
+                "workflowId": "wf-trail",
+                "strategyId": "strategy-trail",
+                "specHash": "hash-trail",
+                "exitEngineSpec": {
+                    "schemaVersion": "ee.v2",
+                    "eeSpecId": "ee.trail",
+                    "enabled": True,
+                    "strategyEESpec": {
+                        "scope": "strategy_position",
+                        "runtime": {"timeframe": "5m"},
+                        "layers": {
+                            "risk": [
+                                {
+                                    "ruleId": "hard_stop.atr_multiple",
+                                    "type": "hardStop",
+                                    "layer": "risk",
+                                    "enabled": True,
+                                    "params": {"value": 1.5, "orderType": "stop_market"},
+                                }
+                            ],
+                            "profit": [
+                                {
+                                    "ruleId": "take_profit.rr",
+                                    "type": "takeProfit",
+                                    "layer": "profit",
+                                    "enabled": True,
+                                    "params": {"rr": 2.0, "orderType": "limit"},
+                                },
+                                {
+                                    "ruleId": "trailing_stop.atr",
+                                    "type": "trailingStop",
+                                    "layer": "profit",
+                                    "enabled": True,
+                                    "params": {"activateAtRR": 1, "atrMultiple": 1.25},
+                                }
+                            ],
+                            "state": [],
+                        },
+                    },
+                    "fallbackPolicy": {},
+                },
+                "metadata": {"deploymentId": 10, "symbolOverride": "MNQ"},
+            }
+        )
+    )
+    return registry
+
+
 @pytest.mark.asyncio
 async def test_local_asset_strategy_exit_still_runs_without_spec_ee(monkeypatch) -> None:
     orders = _OrdersClient()
@@ -351,7 +515,7 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
     assert len(orders.submissions) == 1
     submission = orders.submissions[0]
     assert submission.order_source is OrderSource.RISK
-    assert submission.strategy == "guest-default-workspace__wf-179d25a865"
+    assert submission.strategy == "spec-deployment:8"
     assert submission.metrics_owner_id == "spec-deployment:8"
     assert submission.deployment_id == 8
     assert submission.workflow_id == "wf-179d25a865"
@@ -367,10 +531,100 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
     assert "strategy_exit_stop_loss" not in (submission.notes or "")
     assert submission.raw_payload is not None
     metadata = submission.raw_payload["metadata"]
+    assert metadata["close_position"] is True
+    assert metadata["reduce_only"] is True
+    assert metadata["metrics_owner_id"] == "spec-deployment:8"
+    assert metadata["strategy_id"] == "spec-deployment:8"
     assert metadata["target_price"] == 101.5
     assert metadata["stop_threshold"] == 101.5
     assert metadata["breach_points"] == 0.5
     assert metadata["rule_value"] == 1.5
+
+
+@pytest.mark.asyncio
+async def test_spec_take_profit_limit_replacements_are_throttled() -> None:
+    orders = _OrdersClient()
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": -1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(
+            spec_take_profit_order_min_interval_seconds=30.0,
+            spec_take_profit_order_min_delta=0.25,
+        ),
+        orders_client=orders,
+        state_store=store,
+    )
+    record = _registry().records_for_symbol("MNQ")[0]
+    context = PositionRiskContext(
+        symbol="MNQ",
+        account="DU123",
+        quantity=-1.0,
+        avg_cost=100.0,
+        market_price=80.0,
+        atr_value=10.0,
+    )
+    initial_decision = {
+        "action": {"type": "PLACE_TAKE_PROFIT", "targetPrice": 70.0, "reason": "initial_take_profit"},
+        "source": {"ruleId": "take_profit.rr"},
+        "explanation": {"currentRR": 2.0, "takeProfitRole": "initial_target"},
+    }
+    move_decision = {
+        "action": {"type": "MOVE_TAKE_PROFIT", "targetPrice": 57.5, "reason": "trail_take_profit"},
+        "source": {"ruleId": "trailing_stop.atr"},
+        "explanation": {"currentRR": 2.0, "takeProfitRole": "trailing_target"},
+    }
+
+    await service._handle_spec_take_profit_decision(
+        record=record,
+        context=context,
+        decision=initial_decision,
+        decision_trace_id="dt-tp",
+    )
+    await service._handle_spec_take_profit_decision(
+        record=record,
+        context=context,
+        decision=move_decision,
+        decision_trace_id="dt-tp",
+    )
+
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].order_type is OrderType.LIMIT
+    assert orders.submissions[0].limit_price == 70.0
+    assert orders.cancellations == []
+
+    key = service._take_profit_target_key(record=record, context=context)
+    service._take_profit_targets[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=31)
+
+    await service._handle_spec_take_profit_decision(
+        record=record,
+        context=context,
+        decision=move_decision,
+        decision_trace_id="dt-tp",
+    )
+
+    assert len(orders.cancellations) == 1
+    assert orders.cancellations[0]["reason"] == "spec_ee_move_take_profit"
+    assert len(orders.submissions) == 2
+    assert orders.submissions[1].order_type is OrderType.LIMIT
+    assert orders.submissions[1].limit_price == 57.5
+    assert orders.submissions[1].strategy == "spec-deployment:8"
+    assert orders.submissions[1].metrics_owner_id == "spec-deployment:8"
+    assert orders.submissions[1].raw_payload["metadata"]["close_position"] is True
+    assert orders.submissions[1].raw_payload["metadata"]["reduce_only"] is True
 
 
 @pytest.mark.asyncio
@@ -419,8 +673,10 @@ async def test_spec_profit_giveback_exit_notes_include_threshold_and_percent(mon
         )
     )
 
-    assert len(orders.submissions) == 1
-    submission = orders.submissions[0]
+    assert len(orders.submissions) == 2
+    assert orders.submissions[0].order_type.value == "STP"
+    assert orders.cancellations
+    submission = orders.submissions[1]
     notes = submission.notes or ""
     assert "Strategy EE profit_giveback.percent requested EXIT_POSITION" in notes
     assert "LONG market price 106 <= giveback threshold 107" in notes
@@ -708,8 +964,8 @@ async def test_spec_managed_position_shadows_strategy_specific_local_exit_after_
         )
     )
 
-    assert orders.list_calls == 1
-    assert orders.submissions == []
+    assert orders.list_calls == 2
+    assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
 
 
 @pytest.mark.asyncio
@@ -1016,3 +1272,255 @@ async def test_spec_position_attribution_uses_accountless_entry_order_metadata(m
 
     assert orders.list_calls == 2
     assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_spec_time_stop_uses_opened_at_to_compute_holding_bars(monkeypatch) -> None:
+    opened_at = datetime.now(timezone.utc) - timedelta(minutes=45)
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 1,
+                "account": "DU123",
+                "strategy": "strategy-time",
+                "deployment_id": 9,
+                "executed_at": opened_at.isoformat(),
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_time_stop_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=99.0,
+        )
+    )
+
+    assert len(orders.submissions) == 1
+    assert "time_stop.not_profitable" in (orders.submissions[0].notes or "")
+    metadata = orders.submissions[0].raw_payload["metadata"]
+    assert metadata["holding_bars"] >= 8
+
+
+@pytest.mark.asyncio
+async def test_spec_time_stop_refreshes_opened_at_even_when_cache_is_fresh(monkeypatch) -> None:
+    old_opened_at = datetime.now(timezone.utc) - timedelta(minutes=45)
+    new_opened_at = datetime.now(timezone.utc) - timedelta(seconds=20)
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 1,
+                "account": "DU123",
+                "strategy": "strategy-time",
+                "deployment_id": 9,
+                "executed_at": new_opened_at.isoformat(),
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_time_stop_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    service._spec_position_cache[("MNQ", "DU123")] = _SpecPositionManagementCacheEntry(
+        identities=("spec-deployment:9",),
+        refreshed_at=datetime.now(timezone.utc),
+        source="orders",
+        opened_at=old_opened_at,
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=99.0,
+        )
+    )
+
+    assert orders.list_calls == 1
+    assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
+    cache_entry = service._spec_position_cache[("MNQ", "DU123")]
+    assert cache_entry.opened_at is not None
+    assert abs((cache_entry.opened_at - new_opened_at).total_seconds()) < 1
+
+
+@pytest.mark.asyncio
+async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monkeypatch) -> None:
+    orders = _OrdersClient([])
+    state_store = SpecEEStateStore()
+    registry = _time_stop_registry()
+    record = registry.records_for_symbol("MNQ")[0]
+    stale_context = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=100,
+        side="long",
+    )
+    stale_context.state_metrics.holding_bars = 101
+    stale_context.state_metrics.holding_seconds = 30
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        spec_runtime_registry=registry,
+        spec_ee_state_store=state_store,
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=99.0,
+        )
+    )
+
+    assert orders.list_calls == 2
+    assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
+    decision = service._evaluate_spec_exit_decision(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=99.0,
+        )
+    )[1]
+    assert decision is not None
+    assert decision["explanation"]["holdingBars"] == 0
+
+
+@pytest.mark.asyncio
+async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 1,
+                "account": "DU123",
+                "strategy": "strategy-trail",
+                "deployment_id": 10,
+                "executed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_trailing_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=100.0,
+            atr_value=10.0,
+        )
+    )
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].order_type.value == "STP"
+    assert orders.submissions[0].stop_price == 85
+    key = next(iter(service._protective_stops))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=120.0,
+            atr_value=10.0,
+        )
+    )
+
+    assert orders.modifications == []
+    assert len(orders.submissions) == 2
+    assert orders.submissions[1].order_type is OrderType.LIMIT
+    assert orders.submissions[1].limit_price == 130
+    service._protective_stops[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=20)
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=120.0,
+            atr_value=10.0,
+        )
+    )
+
+    assert len(orders.submissions) == 2
+    assert orders.modifications
+    assert orders.modifications[0]["id"] == 1
+    assert orders.modifications[0]["stop_price"] == 107.5
+    assert orders.cancellations == []

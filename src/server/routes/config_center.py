@@ -202,6 +202,13 @@ def _default_order_flow_config() -> OrderFlowConfigPayload:
                     "strategy_allowlist": [],
                     "template_allowlist": [],
                     "rollout_percent": 100,
+                    "runtime_simulation_mode": "shadow",
+                    "runtime_max_p_loss": 0.35,
+                    "runtime_min_fill_probability": 0.55,
+                    "runtime_max_expected_slippage": 4.0,
+                    "runtime_degrade_quantity_multiplier": 0.5,
+                    "runtime_degrade_order_type": "LIMIT",
+                    "runtime_degrade_limit_offset_ticks": 1,
                 }
             ),
         },

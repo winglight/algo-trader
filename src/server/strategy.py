@@ -458,6 +458,7 @@ class StrategyServiceClient:
                             coro.close()
                     except Exception:
                         pass
+
                     pass
             else:
                 try:
@@ -469,6 +470,24 @@ class StrategyServiceClient:
                 await _close()
             except Exception:
                 pass
+
+    async def list_runtime_simulations(
+        self,
+        *,
+        limit: int = 50,
+        symbol: str | None = None,
+        strategy: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if symbol:
+            params["symbol"] = symbol
+        if strategy:
+            params["strategy"] = strategy
+        if status:
+            params["status"] = status
+        payload = await self._request("GET", "/strategies/runtime-simulations", params=params)
+        return dict(payload) if isinstance(payload, Mapping) else {}
 
     @property
     def base_url(self) -> str:
@@ -708,6 +727,18 @@ class StrategyServiceClient:
             "GET",
             "/strategies/llm/logs",
             params=params,
+            timeout=self._long_request_timeout,
+        )
+        if not isinstance(payload, Mapping):
+            raise StrategyServiceResponseError(
+                502, "Strategy service returned an unexpected payload"
+            )
+        return dict(payload)
+
+    async def get_llm_log(self, log_id: str) -> Mapping[str, Any]:
+        payload = await self._request(
+            "GET",
+            f"/strategies/llm/logs/{log_id}",
             timeout=self._long_request_timeout,
         )
         if not isinstance(payload, Mapping):

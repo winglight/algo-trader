@@ -60,6 +60,7 @@ from src.strategy_studio_service.schemas import (
 from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
 
 from .repository import StrategySpecRepository
+from .runtime_evaluation_repository import StrategySpecRuntimeEvaluationRepository
 from .schemas import (
     StrategySpecBundleResponse,
     StrategySpecBundleSaveRequest,
@@ -157,6 +158,7 @@ class StrategySpecService:
         market_data_client: MarketDataServiceClient | None = None,
         redis_manager: RedisClientManager | None = None,
         event_publisher: PubSubChannel | None = None,
+        runtime_evaluation_repository: StrategySpecRuntimeEvaluationRepository | None = None,
         runtime_heartbeat_interval_seconds: float = 15.0,
         bundle_signature_key_id: str = "studio-default",
         bundle_signature_secret: str = "strategy-studio-dev-signing-secret",
@@ -170,6 +172,7 @@ class StrategySpecService:
         self._market_data_client = market_data_client
         self._history_bar_cache = RedisHistoryBarCache(redis_manager)
         self._event_publisher = event_publisher
+        self._runtime_evaluation_repository = runtime_evaluation_repository
         self._workflow_engine = StrategyStudioWorkflowEngine(
             market_data_client=market_data_client
         )
@@ -575,6 +578,7 @@ class StrategySpecService:
                 await self._register_risk_spec_runtime(
                     deployment=projected,
                     bundle=bundle,
+                    record_event=False,
                 )
             except asyncio.CancelledError:
                 raise
@@ -3963,6 +3967,14 @@ class StrategySpecService:
         )
         if has_error:
             return response
+        if bundle.runtime_baseline is not None:
+            bundle.manifest.metrics_spec = {
+                **dict(bundle.manifest.metrics_spec or {}),
+                "runtimeBaseline": bundle.runtime_baseline.model_dump(
+                    by_alias=True,
+                    mode="json",
+                ),
+            }
         await self.repository.import_bundle(
             bundle=bundle,
             source=request.source,
@@ -4304,6 +4316,13 @@ class StrategySpecService:
             )
             if isinstance(remote_workflow, str):
                 raise ValueError(remote_workflow)
+            runtime_baseline = await self._fetch_remote_workflow_runtime_baseline(
+                client=client,
+                cloud_base_url=self._resolve_cloud_base_url(request.cloud_base_url),
+                workflow_id=workflow_id,
+                source_workspace_id=source_workspace_id,
+                version=target_version_number,
+            )
         create_request = StrategySpecCreateFromSpecRequest(
             packageKey=package_key,
             versionLabel=remote_version_label,
@@ -4312,6 +4331,7 @@ class StrategySpecService:
             tags=remote_workflow.tags,
             releaseNotes=self._string_or_none(selected_remote.get("changeNote")),
             normalizedSpec=normalized_spec,
+            runtimeBaseline=runtime_baseline,
             overwriteExisting=request.overwrite_existing,
         )
         bundle = self._build_bundle_from_spec(create_request)
@@ -4399,6 +4419,7 @@ class StrategySpecService:
                 "subscriptionBindings": subscription_bindings,
             },
         )
+        await self._save_deployment_runtime_baseline_from_bundle(row, bundle)
         await self.repository.record_event(
             package_id=request.package_id,
             version_id=request.version_id,
@@ -4520,6 +4541,7 @@ class StrategySpecService:
         )
         if row is None:
             raise KeyError("deployment not found")
+        await self._save_deployment_runtime_baseline_from_bundle(row, bundle)
         await self.repository.record_event(
             package_id=int(row["package_id"]),
             version_id=int(row["version_id"]),
@@ -4544,6 +4566,40 @@ class StrategySpecService:
             await self._sync_history_cache_targets(row, clear=True)
         await self._publish_runtime_update(row, reason="deployment_updated")
         return StrategySpecDeploymentSummary.model_validate(row)
+
+    async def _save_deployment_runtime_baseline_from_bundle(
+        self,
+        deployment: Mapping[str, Any],
+        bundle: StrategyPackageBundle,
+    ) -> None:
+        artifact = bundle.runtime_baseline
+        if artifact is None:
+            return
+        baseline = artifact.baseline
+        if not baseline:
+            raise ValueError("runtime baseline artifact does not include baseline metrics")
+        repository = self._runtime_evaluation_repository
+        if repository is None:
+            return
+        deployment_id = int(deployment["deployment_id"])
+        source_type = str(artifact.source_type or "workflow").strip() or "workflow"
+        source_id = str(artifact.source_id or "").strip() or None
+        await repository.save_baseline(
+            {
+                "baseline_id": f"workflow-{deployment_id}-{uuid.uuid4().hex[:12]}",
+                "deployment_id": deployment_id,
+                "package_id": str(deployment.get("package_id") or ""),
+                "version_id": str(deployment.get("version_id") or ""),
+                "workflow_id": artifact.workflow_id or bundle.normalized_spec.metadata.workflow_id,
+                "backtest_run_id": source_id if source_type == "backtest" else None,
+                "source_id": f"{source_type}:{source_id}" if source_id else source_type,
+                "baseline": {
+                    **dict(baseline),
+                    "sourceType": source_type,
+                    **({"sourceId": source_id} if source_id else {}),
+                },
+            }
+        )
 
     @staticmethod
     def _runtime_rule_payload_from_spec(spec: StrategySpecDocument) -> StrategySpecRiskEESpecPayload:
@@ -4668,10 +4724,11 @@ class StrategySpecService:
         spec: StrategySpecDocument,
         status: str,
     ) -> dict[str, Any]:
+        spec_hash = compute_strategy_spec_hash(spec)
         return {
             "workflowId": spec.metadata.workflow_id,
             "strategyId": str(deployment.get("package_key") or ""),
-            "specHash": spec.spec_hash,
+            "specHash": spec_hash,
             "riskManagementSpec": spec.risk_management_spec.model_dump(
                 by_alias=True,
                 exclude_none=True,
@@ -4699,6 +4756,7 @@ class StrategySpecService:
         *,
         deployment: Mapping[str, Any],
         bundle: StrategyPackageBundle,
+        record_event: bool = True,
     ) -> None:
         effective_spec = self._effective_spec_for_deployment(bundle, deployment)
         payload = self._risk_runtime_registration_payload(
@@ -4708,6 +4766,8 @@ class StrategySpecService:
         )
         if self._risk_client is not None:
             await self._risk_client.register_spec_runtime(payload)
+        if not record_event:
+            return
         await self.repository.record_event(
             package_id=int(deployment["package_id"]),
             version_id=int(deployment["version_id"]),
@@ -4734,10 +4794,11 @@ class StrategySpecService:
         bundle: StrategyPackageBundle,
     ) -> None:
         effective_spec = self._effective_spec_for_deployment(bundle, deployment)
+        spec_hash = compute_strategy_spec_hash(effective_spec)
         payload = {
             "workflowId": effective_spec.metadata.workflow_id,
             "strategyId": str(deployment.get("package_key") or ""),
-            "specHash": effective_spec.spec_hash,
+            "specHash": spec_hash,
         }
         if self._risk_client is not None:
             await self._risk_client.unregister_spec_runtime(payload)
@@ -4794,12 +4855,17 @@ class StrategySpecService:
         base = self._runtime_rule_payload_from_spec(bundle.normalized_spec)
         overlay = self._runtime_rule_overlay_from_runtime_override(deployment.get("runtime_override"))
         effective = self._merge_runtime_rule_payload(base, overlay)
+        effective = self._apply_symbol_override_to_runtime_rules(
+            effective,
+            deployment.get("symbol_override"),
+        )
+        effective_spec = self._spec_with_runtime_rule_payload(bundle.normalized_spec, effective)
         validation = self._validate_runtime_rule_payload(bundle.normalized_spec, effective)
         return StrategySpecRiskEESummaryResponse(
             deploymentId=deployment_id,
             deploymentVersion=int(deployment.get("deployment_version") or 1),
             versionId=int(deployment["version_id"]),
-            specHash=bundle.normalized_spec.spec_hash or bundle.release_metadata.spec_hash,
+            specHash=compute_strategy_spec_hash(effective_spec),
             source="deployment_overlay" if overlay is not None else "base_spec",
             supportsHotReload=True,
             requiresDeploymentUpdate=False,
@@ -6569,6 +6635,13 @@ class StrategySpecService:
                 error_prefix="cloud workflow deployment request failed",
                 allowed_status_codes={404},
             )
+            runtime_baseline = await self._fetch_remote_workflow_runtime_baseline(
+                client=client,
+                cloud_base_url=base_url,
+                workflow_id=workflow_id,
+                source_workspace_id=source_workspace_id,
+                version=None,
+            )
 
         normalized_spec = StrategySpecDocument.model_validate(spec_payload)
         remote_workflow = StrategySpecCloudWorkflowSummary.model_validate(
@@ -6605,6 +6678,7 @@ class StrategySpecService:
             tags=remote_workflow.tags,
             releaseNotes=release_notes,
             normalizedSpec=normalized_spec,
+            runtimeBaseline=runtime_baseline,
             overwriteExisting=request.overwrite_existing,
         )
         bundle = self._build_bundle_from_spec(create_request)
@@ -6682,6 +6756,10 @@ class StrategySpecService:
             key_id=self._bundle_signature_key_id,
             secret=self._bundle_signature_secret,
         )
+        runtime_baseline = dict(request.runtime_baseline) if isinstance(request.runtime_baseline, Mapping) else None
+        metrics_spec: dict[str, Any] = {}
+        if runtime_baseline is not None:
+            metrics_spec["runtimeBaseline"] = runtime_baseline
         return StrategyPackageBundle(
             manifest=StrategyPackageManifest(
                 metadata={
@@ -6696,6 +6774,7 @@ class StrategySpecService:
                 signalGraph=spec.stage_graph_spec.model_dump(by_alias=True, mode="json"),
                 runtimeSpecs={},
                 simulationSpec=request.simulation_summary,
+                metricsSpec=metrics_spec,
                 runtimeBindings=spec.execution_wiring_spec.model_dump(by_alias=True, mode="json"),
                 uiLayout=request.ui_layout,
             ),
@@ -6707,6 +6786,7 @@ class StrategySpecService:
             uiLayout=request.ui_layout,
             compileDiagnostics=request.compile_diagnostics,
             simulationSummary=request.simulation_summary,
+            runtimeBaseline=runtime_baseline,
             releaseMetadata=release_metadata,
             compatibilityReports=[
                 StrategySpecCompatibilityReport(
@@ -6871,6 +6951,33 @@ class StrategySpecService:
         except ValidationError as exc:
             return f"cloud workflow version payload validation failed: {exc}"
         return remote_workflow, normalized_spec
+
+    async def _fetch_remote_workflow_runtime_baseline(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        cloud_base_url: str,
+        workflow_id: str,
+        source_workspace_id: str,
+        version: int | None,
+    ) -> dict[str, Any] | None:
+        query: dict[str, Any] = {
+            "workspace_id": source_workspace_id,
+            "workflow_id": workflow_id,
+        }
+        if version is not None:
+            query["version"] = version
+        payload = await self._fetch_json(
+            client,
+            f"{cloud_base_url.rstrip('/')}/strategy-studio/spec/runtime-baseline?{urlencode(query)}",
+            error_prefix="cloud workflow runtime baseline request failed",
+        )
+        runtime_baseline = payload.get("runtimeBaseline")
+        if runtime_baseline is None:
+            return None
+        if not isinstance(runtime_baseline, dict):
+            raise RuntimeError("cloud workflow runtime baseline payload is invalid")
+        return runtime_baseline
 
     def _require_cloud_base_url(self) -> str:
         if not self._cloud_base_url:

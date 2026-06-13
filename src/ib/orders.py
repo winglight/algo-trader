@@ -3,9 +3,10 @@
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal, Tuple
 
-from ib_async import Future, LimitOrder, MarketOrder, Option, Order, Stock
+from ib_async import Future, LimitOrder, MarketOrder, Option, Order, Stock, StopLimitOrder, StopOrder
 
 from .contract_builder import (
     ContractParams,
@@ -17,10 +18,20 @@ from .contract_builder import (
 )
 
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(INDEX_FUTURE_SYMBOLS)
+_INDEX_FUTURE_PRICE_TICKS: dict[str, Decimal] = {
+    "ES": Decimal("0.25"),
+    "MES": Decimal("0.25"),
+    "NQ": Decimal("0.25"),
+    "MNQ": Decimal("0.25"),
+    "YM": Decimal("1"),
+    "MYM": Decimal("1"),
+    "RTY": Decimal("0.1"),
+    "M2K": Decimal("0.1"),
+}
 
 
 OrderSide = Literal["BUY", "SELL"]
-OrderType = Literal["MKT", "LMT"]
+OrderType = Literal["MKT", "LMT", "STP", "STP LMT"]
 
 
 _CONTRACT_FACTORY = IBContractFactory()
@@ -35,6 +46,7 @@ class StockOrderRequest:
     quantity: float
     order_type: OrderType
     limit_price: float | None = None
+    stop_price: float | None = None
     exchange: str = "SMART"
     currency: str = "USD"
     primary_exchange: str | None = None
@@ -45,6 +57,7 @@ class StockOrderRequest:
     client_order_id: str | None = None
     outside_rth: bool | None = None
     open_close: str | None = None
+    order_id: int | None = None
 
     def build(self) -> Tuple[Stock, Order]:
         """Create the :class:`Stock` contract and :class:`Order`."""
@@ -67,11 +80,13 @@ class StockOrderRequest:
             quantity=self.quantity,
             order_type=self.order_type,
             limit_price=self.limit_price,
+            stop_price=self.stop_price,
             tif=self.tif,
             account=self.account,
             client_order_id=self.client_order_id,
             outside_rth=self.outside_rth,
             open_close=self.open_close,
+            order_id=self.order_id,
         )
         return contract, order
 
@@ -85,6 +100,7 @@ class FutureOrderRequest:
     quantity: float
     order_type: OrderType
     limit_price: float | None = None
+    stop_price: float | None = None
     last_trade_date: str = ""
     exchange: str = "CME"
     currency: str = "USD"
@@ -96,6 +112,7 @@ class FutureOrderRequest:
     account: str | None = None
     client_order_id: str | None = None
     open_close: str | None = None
+    order_id: int | None = None
 
     def build(self) -> Tuple[Future, Order]:
         """Create the :class:`Future` contract and :class:`Order`."""
@@ -134,15 +151,19 @@ class FutureOrderRequest:
         )
         result = _CONTRACT_FACTORY.build(params)
         contract = result.contract
+        limit_price = _normalize_future_order_price(symbol, self.limit_price)
+        stop_price = _normalize_future_order_price(symbol, self.stop_price)
         order = _build_order(
             side=self.side,
             quantity=self.quantity,
             order_type=self.order_type,
-            limit_price=self.limit_price,
+            limit_price=limit_price,
+            stop_price=stop_price,
             tif=self.tif,
             account=self.account,
             client_order_id=self.client_order_id,
             open_close=self.open_close,
+            order_id=self.order_id,
         )
         return contract, order
 
@@ -156,6 +177,7 @@ class OptionOrderRequest:
     quantity: float
     order_type: OrderType
     limit_price: float | None = None
+    stop_price: float | None = None
     last_trade_date: str = ""
     strike: float | None = None
     right: str | None = None
@@ -170,6 +192,7 @@ class OptionOrderRequest:
     client_order_id: str | None = None
     outside_rth: bool | None = None
     open_close: str | None = None
+    order_id: int | None = None
 
     def build(self) -> Tuple[Option, Order]:
         """Create the :class:`Option` contract and :class:`Order`."""
@@ -196,11 +219,13 @@ class OptionOrderRequest:
             quantity=self.quantity,
             order_type=self.order_type,
             limit_price=self.limit_price,
+            stop_price=self.stop_price,
             tif=self.tif,
             account=self.account,
             client_order_id=self.client_order_id,
             outside_rth=self.outside_rth,
             open_close=self.open_close,
+            order_id=self.order_id,
         )
         return contract, order
 
@@ -224,11 +249,13 @@ def _build_order(
     quantity: float,
     order_type: OrderType,
     limit_price: float | None,
+    stop_price: float | None,
     tif: str,
     account: str | None,
     client_order_id: str | None = None,
     outside_rth: bool | None = None,
     open_close: str | None = None,
+    order_id: int | None = None,
 ) -> Order:
     action = side.upper()
     if order_type == "MKT":
@@ -237,9 +264,21 @@ def _build_order(
         if limit_price is None:
             raise ValueError("Limit price must be provided for limit orders")
         order = LimitOrder(action, quantity, limit_price)
+    elif order_type == "STP":
+        if stop_price is None:
+            raise ValueError("Stop price must be provided for stop orders")
+        order = StopOrder(action, quantity, stop_price)
+    elif order_type == "STP LMT":
+        if stop_price is None:
+            raise ValueError("Stop price must be provided for stop-limit orders")
+        if limit_price is None:
+            raise ValueError("Limit price must be provided for stop-limit orders")
+        order = StopLimitOrder(action, quantity, limit_price, stop_price)
     else:  # pragma: no cover - defensive guard
         raise ValueError(f"Unsupported order type: {order_type}")
 
+    if order_id is not None:
+        order.orderId = int(order_id)
     order.tif = tif
     if account:
         order.account = account
@@ -250,6 +289,18 @@ def _build_order(
     if open_close:
         order.openClose = str(open_close).strip().upper()
     return order
+
+
+def _normalize_future_order_price(symbol: str, price: float | None) -> float | None:
+    if price is None:
+        return None
+    root = (symbol or "").strip().upper()
+    tick = _INDEX_FUTURE_PRICE_TICKS.get(root)
+    if tick is None:
+        return price
+    value = Decimal(str(price))
+    ticks = (value / tick).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return float(ticks * tick)
 
 
 def _normalize_future_symbol_inputs(

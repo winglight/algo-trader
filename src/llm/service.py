@@ -642,6 +642,15 @@ class LlmLogStore:
             entries = [entry for entry in entries if entry.template_id == normalized_template]
         return entries[: max(limit, 1)]
 
+    def fetch_by_id(self, log_id: str) -> LlmLogEntry | None:
+        normalized = str(log_id or "").strip()
+        if not normalized:
+            return None
+        for entry in self._load_entries():
+            if entry.id == normalized:
+                return entry
+        return None
+
     def fetch_by_request_prefixes(
         self,
         prefixes: set[str],
@@ -1124,6 +1133,39 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "{\"summary\":\"\",\"strengths\":[\"\"],\"weaknesses\":[\"\"],"
                 "\"riskWarnings\":[\"\"],\"overfittingConcerns\":[\"\"],"
                 "\"paperTestRecommendation\":\"needs_more_backtests\",\"confidenceScore\":0,\"nextActions\":[\"\"]}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-simulation-evaluation-default",
+            module="strategy_simulation_evaluation",
+            group="simulation",
+            name="Strategy Simulation AI Evaluation",
+            description="Evaluate a completed Strategy Studio simulation and return structured review JSON.",
+            template=(
+                "You are a senior quantitative strategy simulation reviewer. Return strict JSON only.\n"
+                "Evaluate this completed Strategy Studio simulation using only the supplied deterministic report.\n"
+                "Do not invent results for untested parameters. If a candidate or parameter was not evaluated, label it as a next experiment.\n"
+                "Focus on risk policy, Exit Engine, Order Spec, order pricing, signal frequency, trend stability, and deployment readiness.\n"
+                "Simulation summary JSON: {{simulation}}\n"
+                "Required JSON shape: {"
+                "\"summary\":\"\","
+                "\"strengths\":[\"\"],"
+                "\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],"
+                "\"recommendation\":\"ready|watch|not_ready|needs_more_simulation\","
+                "\"confidenceScore\":0,"
+                "\"configChangeCandidates\":[{\"scope\":\"risk|ee|order|signal|simulation\",\"change\":\"\",\"reason\":\"\",\"verified\":false}],"
+                "\"nextActions\":[\"\"]"
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"strengths\":[\"\"],\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],\"recommendation\":\"needs_more_simulation\","
+                "\"confidenceScore\":0,"
+                "\"configChangeCandidates\":[{\"scope\":\"risk\",\"change\":\"\",\"reason\":\"\",\"verified\":false}],"
+                "\"nextActions\":[\"\"]}"
             ),
             enabled=True,
             updated_at=now,

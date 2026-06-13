@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Mapping
 from uuid import uuid4
+
+from src.common.simulation_model import estimate_asset_execution
 
 from .config import SimulationServiceSettings
 from .repository import SimulationRepository
@@ -56,50 +57,27 @@ class SimulationService:
         now = datetime.now(timezone.utc)
         sim_run_id = f"sr_{uuid4().hex[:12]}"
         exec_plan_id = f"ep_{uuid4().hex[:12]}"
-        quantity = self._to_float(payload.trade_candidate.get("quantity"), default=0.0)
-        entry_price = self._to_float(payload.trade_candidate.get("entry_price"), default=0.0)
-        mark_price = self._to_float(payload.trade_candidate.get("mark_price"), default=entry_price)
-        horizon = self._to_float(payload.payoff_spec.get("horizon_s"), default=30.0)
-        time_in_position = self._to_float(
-            payload.trade_candidate.get("time_in_position_s"),
-            default=0.0,
+        payoff_spec = dict(payload.payoff_spec)
+        if "calibrationProfile" not in payoff_spec and "calibration_profile" not in payoff_spec:
+            min_samples = int(payoff_spec.get("calibrationMinSamples") or payoff_spec.get("calibration_min_samples") or 20)
+            payoff_spec["calibrationProfile"] = await self._repository.build_execution_calibration_profile(
+                trade_candidate=payload.trade_candidate,
+                min_samples=max(1, min_samples),
+            )
+        estimate = estimate_asset_execution(
+            trade_candidate=payload.trade_candidate,
+            payoff_spec=payoff_spec,
+            timeout_ms=payload.timeout_ms,
+            default_timeout_ms=self.settings.default_timeout_ms,
+            evaluated_at=now,
         )
-        price_gap = abs(entry_price - mark_price)
-        expected_slippage = max(1.0, round(0.25 + (quantity * 0.5) + price_gap, 2))
-        p_loss = min(0.95, round(0.08 + min(quantity, 10.0) * 0.03 + price_gap * 0.01, 4))
-        fill_prob = max(0.05, round(0.98 - min(quantity, 10.0) * 0.03, 4))
-        ev_pnl = round((mark_price - entry_price) * quantity - expected_slippage, 2)
-        urgency = "high" if p_loss >= 0.25 or time_in_position > max(60.0, horizon) else "normal"
-
         result = SimEstimateResponse(
             status="ok",
             sim_run_id=sim_run_id,
             cache_hit=False,
-            summary={
-                "ev_pnl": ev_pnl,
-                "p_loss": p_loss,
-                "var_95": round(ev_pnl - expected_slippage * 6.0, 2),
-                "es_95": round(ev_pnl - expected_slippage * 8.0, 2),
-                "expected_slippage": expected_slippage,
-                "fill_prob_30s": fill_prob,
-            },
-            recommendations={
-                "exit_urgency": urgency,
-                "suggested_exec_plan": {
-                    "plan_type": "time_sliced",
-                    "slices": 1 if urgency == "high" else 3,
-                    "slice_interval_s": 3 if urgency == "high" else 5,
-                    "order_type": "MARKET" if urgency == "high" else "LIMIT",
-                    "limit_offset_ticks": 0 if urgency == "high" else 1,
-                    "fallback": {"order_type": "MARKET", "after_s": 8 if urgency == "high" else 12},
-                },
-            },
-            diagnostics={
-                "latency_ms": min(payload.timeout_ms or self.settings.default_timeout_ms, 20),
-                "weights_effective_n": None,
-                "warnings": [],
-                "evaluated_at": now.isoformat(),
-            },
+            summary=estimate.summary,
+            recommendations=estimate.recommendations,
+            diagnostics=estimate.diagnostics,
             exec_plan_id=exec_plan_id,
         )
         await self._repository.create_completed_run(
@@ -172,19 +150,3 @@ class SimulationService:
 
     async def delete_template(self, template_id: str) -> bool:
         return await self._repository.delete_template(template_id)
-
-    @staticmethod
-    def _to_float(value: Any, *, default: float) -> float:
-        if isinstance(value, bool):
-            return float(int(value))
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            text = value.strip()
-            if not text:
-                return default
-            try:
-                return float(text)
-            except ValueError:
-                return default
-        return default

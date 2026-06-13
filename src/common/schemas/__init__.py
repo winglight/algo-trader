@@ -19,6 +19,7 @@ from .strategy_package_bundle import (
     StrategySpecCompatibilityReport,
     StrategySpecReleaseMetadata,
     StrategySpecReleaseSignature,
+    StrategySpecRuntimeBaselineArtifact,
     StrategySpecRuntimeProfile,
 )
 from .strategy_spec import (
@@ -89,6 +90,7 @@ __all__ = [
     "StrategySpecMetadata",
     "StrategySpecReleaseMetadata",
     "StrategySpecReleaseSignature",
+    "StrategySpecRuntimeBaselineArtifact",
     "StrategySpecRuntimeProfile",
     "TradeSignal",
     "build_subscription_item_id",

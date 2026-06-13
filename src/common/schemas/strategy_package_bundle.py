@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .strategy_spec import StrategySpecDocument
 
@@ -35,6 +35,19 @@ class StrategySpecRuntimeProfile(BaseModel):
         default_factory=list,
         alias="supportedMarketStreams",
     )
+
+
+class StrategySpecRuntimeBaselineArtifact(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    source_type: str = Field(alias="sourceType")
+    source_id: str | None = Field(default=None, alias="sourceId")
+    workflow_id: str | None = Field(default=None, alias="workflowId")
+    workflow_version: str | int | None = Field(default=None, alias="workflowVersion")
+    spec_hash: str | None = Field(default=None, alias="specHash")
+    generated_at: str | None = Field(default=None, alias="generatedAt")
+    baseline: dict[str, Any] = Field(default_factory=dict)
+    summary: dict[str, Any] = Field(default_factory=dict)
 
 
 class StrategySpecReleaseSignature(BaseModel):
@@ -96,8 +109,23 @@ class StrategyPackageBundle(BaseModel):
         default_factory=dict,
         alias="simulationSummary",
     )
+    runtime_baseline: StrategySpecRuntimeBaselineArtifact | None = Field(
+        default=None,
+        alias="runtimeBaseline",
+    )
     release_metadata: StrategySpecReleaseMetadata = Field(alias="releaseMetadata")
     compatibility_reports: list[StrategySpecCompatibilityReport] = Field(
         default_factory=list,
         alias="compatibilityReports",
     )
+
+    @model_validator(mode="after")
+    def hydrate_runtime_baseline(self) -> "StrategyPackageBundle":
+        if self.runtime_baseline is not None:
+            return self
+        candidate = self.manifest.metrics_spec.get("runtimeBaseline")
+        if not isinstance(candidate, dict):
+            candidate = self.simulation_summary.get("runtimeBaseline")
+        if isinstance(candidate, dict):
+            self.runtime_baseline = StrategySpecRuntimeBaselineArtifact.model_validate(candidate)
+        return self

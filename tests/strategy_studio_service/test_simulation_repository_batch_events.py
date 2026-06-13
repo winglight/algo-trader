@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from src.strategy_studio_service.simulation_repository import StudioSimulationRepository
+
+
+class _FakeSession:
+    def __init__(self, calls: list[tuple[str, tuple[Any, ...]]]) -> None:
+        self.calls = calls
+        self.entered = 0
+        self.exited = 0
+
+    async def __aenter__(self) -> "_FakeSession":
+        self.entered += 1
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.exited += 1
+
+    async def execute(self, sql: str, parameters: tuple[Any, ...]) -> None:
+        self.calls.append((sql, parameters))
+
+
+@pytest.mark.asyncio
+async def test_append_signal_events_batches_in_one_session() -> None:
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+    sessions: list[_FakeSession] = []
+
+    def session_factory() -> _FakeSession:
+        session = _FakeSession(calls)
+        sessions.append(session)
+        return session
+
+    repository = StudioSimulationRepository(session_factory)  # type: ignore[arg-type]
+
+    await repository.append_signal_events(
+        [
+            {
+                "signal_id": "sig_1",
+                "run_id": "ssim_1",
+                "stage_id": "signal_replay",
+                "event_time": None,
+                "symbol": "MNQ",
+                "side": "BUY",
+                "payload": {"sequence": 1},
+            },
+            {
+                "signal_id": "sig_2",
+                "run_id": "ssim_1",
+                "stage_id": "signal_replay",
+                "event_time": None,
+                "symbol": "MNQ",
+                "side": "SELL",
+                "payload": {"sequence": 2},
+            },
+        ]
+    )
+
+    assert len(sessions) == 1
+    assert sessions[0].entered == 1
+    assert sessions[0].exited == 1
+    assert len(calls) == 2
+    assert "studio_simulation_signal_events" in calls[0][0]
+    assert calls[0][1][0] == "sig_1"
+    assert calls[1][1][0] == "sig_2"
+    assert calls[0][1][6] == '{"sequence":1}'
+
+
+class _RecoverRepository(StudioSimulationRepository):
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
+        self.logs: list[dict[str, Any]] = []
+
+    async def fetch_all(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[dict[str, Any]]:  # type: ignore[override]
+        self.executed.append((sql, parameters))
+        return [{"run_id": "ssim_interrupted"}]
+
+    async def execute(self, sql: str, parameters: tuple[Any, ...] = ()) -> None:  # type: ignore[override]
+        self.executed.append((sql, parameters))
+
+    async def append_log(self, **kwargs: Any) -> None:  # type: ignore[override]
+        self.logs.append(dict(kwargs))
+
+
+@pytest.mark.asyncio
+async def test_recover_interrupted_runs_resets_artifacts_and_requeues() -> None:
+    repository = _RecoverRepository()
+
+    recovered = await repository.recover_interrupted_runs()
+
+    assert recovered == ["ssim_interrupted"]
+    delete_tables = [
+        "studio_simulation_signal_events",
+        "studio_simulation_risk_events",
+        "studio_simulation_exit_events",
+        "studio_simulation_order_events",
+        "studio_simulation_stages",
+        "studio_simulation_reports",
+    ]
+    executed_sql = [sql for sql, _ in repository.executed]
+    for table in delete_tables:
+        assert any(f"DELETE FROM {table}" in sql for sql in executed_sql)
+    update_call = next((call for call in repository.executed if "UPDATE studio_simulation_runs" in call[0]), None)
+    assert update_call is not None
+    assert update_call[1][0] == "queued"
+    assert update_call[1][1] == 0.0
+    assert update_call[1][2] == "Simulation queued after Strategy Studio service restart."
+    assert repository.logs[0]["run_id"] == "ssim_interrupted"
+    assert repository.logs[0]["level"] == "warning"

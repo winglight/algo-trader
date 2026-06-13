@@ -268,9 +268,9 @@ class StrategySpecRuntimeEvaluationService:
         self,
         *,
         now: datetime | None = None,
-    ) -> list[StrategySpecRuntimeReportSummary]:
+    ) -> list[StrategySpecRuntimePeriodReportSummary]:
         started_at = datetime.now(UTC)
-        generated_reports: list[StrategySpecRuntimeReportSummary] = []
+        generated_reports: list[StrategySpecRuntimePeriodReportSummary] = []
         run_details: dict[str, Any] = {"reports": [], "skipped": [], "errors": []}
         try:
             generated_reports, run_details = await self._generate_scheduled_reports_with_details(now=now)
@@ -414,7 +414,7 @@ class StrategySpecRuntimeEvaluationService:
         self,
         *,
         now: datetime | None = None,
-    ) -> list[StrategySpecRuntimeReportSummary]:
+    ) -> list[StrategySpecRuntimePeriodReportSummary]:
         reports, _details = await self._generate_scheduled_reports_with_details(now=now)
         return reports
 
@@ -422,7 +422,7 @@ class StrategySpecRuntimeEvaluationService:
         self,
         *,
         now: datetime | None = None,
-    ) -> tuple[list[StrategySpecRuntimeReportSummary], dict[str, Any]]:
+    ) -> tuple[list[StrategySpecRuntimePeriodReportSummary], dict[str, Any]]:
         settings, _ = await self.get_settings()
         details: dict[str, Any] = {"reports": [], "skipped": [], "errors": [], "claimedPeriods": []}
         if not settings.enabled:
@@ -454,76 +454,70 @@ class StrategySpecRuntimeEvaluationService:
         if not claimed_periods:
             return [], details
 
-        deployment_ids = await self._reportable_deployment_ids()
-        reports: list[StrategySpecRuntimeReportSummary] = []
-        for deployment_id in deployment_ids:
-            for period_type, period_start, period_end, _metadata in claimed_periods:
-                existing = await self._repository.get_report_for_period(
-                    deployment_id=deployment_id,
-                    period_type=period_type,
-                    period_start=period_start.replace(tzinfo=None),
-                    period_end=period_end.replace(tzinfo=None),
+        reports: list[StrategySpecRuntimePeriodReportSummary] = []
+        for period_type, period_start, period_end, _metadata in claimed_periods:
+            try:
+                report = await self.generate_period_report(
+                    StrategySpecRuntimePeriodReportGenerateRequest(
+                        periodType=period_type,
+                        periodStart=period_start.isoformat(),
+                        periodEnd=period_end.isoformat(),
+                        includeLlm=settings.llm_enabled,
+                    )
                 )
-                if existing is not None:
-                    details["skipped"].append(
-                        {
-                            "deploymentId": deployment_id,
-                            "periodType": period_type,
-                            "periodStart": period_start.isoformat(),
-                            "periodEnd": period_end.isoformat(),
-                            "reason": "report_exists",
-                            "reportId": existing.get("reportId"),
-                        }
-                    )
-                    continue
-                try:
-                    report = await self.generate_report(
-                        StrategySpecRuntimeReportGenerateRequest(
-                            deploymentId=deployment_id,
-                            periodType=period_type,
-                            periodStart=period_start.isoformat(),
-                            periodEnd=period_end.isoformat(),
-                            includeLlm=settings.llm_enabled,
-                        )
-                    )
-                except RuntimeError as exc:
-                    message = str(exc)
-                    target = details["skipped"] if "No SPEC paper trades" in message else details["errors"]
-                    target.append(
-                        {
-                            "deploymentId": deployment_id,
-                            "periodType": period_type,
-                            "periodStart": period_start.isoformat(),
-                            "periodEnd": period_end.isoformat(),
-                            "reason": "no_trades" if "No SPEC paper trades" in message else "runtime_error",
-                            "message": message,
-                        }
-                    )
-                    continue
-                except Exception as exc:
-                    # One deployment must not block scheduled reports for others.
-                    details["errors"].append(
-                        {
-                            "deploymentId": deployment_id,
-                            "periodType": period_type,
-                            "periodStart": period_start.isoformat(),
-                            "periodEnd": period_end.isoformat(),
-                            "reason": "unexpected_error",
-                            "message": str(exc),
-                        }
-                    )
-                    continue
-                reports.append(report)
-                details["reports"].append(
+            except RuntimeError as exc:
+                details["errors"].append(
                     {
-                        "reportId": report.report_id,
-                        "deploymentId": report.deployment_id,
+                        "reportType": "period",
+                        "periodType": period_type,
+                        "periodStart": period_start.isoformat(),
+                        "periodEnd": period_end.isoformat(),
+                        "reason": "runtime_error",
+                        "message": str(exc),
+                    }
+                )
+                continue
+            except Exception as exc:
+                details["errors"].append(
+                    {
+                        "reportType": "period",
+                        "periodType": period_type,
+                        "periodStart": period_start.isoformat(),
+                        "periodEnd": period_end.isoformat(),
+                        "reason": "unexpected_error",
+                        "message": str(exc),
+                    }
+                )
+                continue
+
+            if report.status == "skipped" or not report.report_id:
+                details["skipped"].append(
+                    {
+                        "reportType": "period",
                         "periodType": report.period_type,
                         "periodStart": period_start.isoformat(),
                         "periodEnd": period_end.isoformat(),
-                        "llmLogId": report.llm_log_id,
+                        "reason": "no_trades",
+                        "message": report.skip_reason,
                     }
                 )
+                continue
+
+            reports.append(report)
+            details["reports"].append(
+                {
+                    "reportType": "period",
+                    "reportId": report.report_id,
+                    "periodType": report.period_type,
+                    "periodLabel": report.period_label,
+                    "periodStart": period_start.isoformat(),
+                    "periodEnd": period_end.isoformat(),
+                    "llmLogId": report.llm_log_id,
+                    "llmStatus": report.llm_status,
+                    "reportPath": f"/spec/runtime/reports/{report.report_id}",
+                    "pagePath": f"/reports?periodType={report.period_type}&reportId={report.report_id}",
+                }
+            )
         return reports, details
 
     async def list_reports(

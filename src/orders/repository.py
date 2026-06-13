@@ -19,6 +19,7 @@ from .models import (
     OrderRecord,
     OrderSource,
     OrderStatus,
+    OrderType,
     TradeLogRecord,
     TradeLogType,
     PositionEffect,
@@ -419,7 +420,11 @@ class OrderRepository(BaseRepository):
                 value = value.value
             elif column == "order_source" and isinstance(value, OrderSource):
                 value = value.value
+            elif column == "order_type" and isinstance(value, OrderType):
+                value = value.value
             elif column == "position_effect" and isinstance(value, PositionEffect):
+                value = value.value
+            elif isinstance(value, Enum):
                 value = value.value
             elif column in self._JSON_ORDER_COLUMNS and isinstance(value, (Mapping, list, tuple)):
                 value = json.dumps(value)
@@ -538,7 +543,7 @@ class OrderRepository(BaseRepository):
         if "is_deleted" in available:
             conditions.append("is_deleted = 0")
         identifier_clauses: List[str] = []
-        for identifier_column in ("ib_order_id", "ib_perm_id", "client_order_id"):
+        for identifier_column in ("ib_order_id", "ib_perm_id", "client_order_id", "command_id"):
             if identifier_column in available:
                 identifier_clauses.append(
                     f"({identifier_column} IS NOT NULL AND {identifier_column} <> '')"

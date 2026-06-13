@@ -70,6 +70,7 @@ class PositionRiskContext:
     bearish_fractal_count: int | None = None
     session_progress: float | None = None
     account: str | None = None
+    position_opened_at: datetime | None = None
 
 
 @dataclass(slots=True)

@@ -129,6 +129,20 @@ class CancelOrderPayload(BaseModel):
         return values
 
 
+class ModifyStopOrderPayload(BaseModel):
+    id: int | None = None
+    ib_order_id: str | None = None
+    client_order_id: str | None = None
+    stop_price: float
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_identifier(cls, values: Any) -> Any:
+        if not any((values.id, values.ib_order_id, values.client_order_id)):
+            raise ValueError("at least one identifier must be provided")
+        return values
+
+
 def _get_service(request: Request) -> OrderExecutionService:
     service = getattr(request.app.state, "order_service", None)
     if service is None:
@@ -2137,6 +2151,32 @@ async def cancel_order_with_payload(
             id=payload.id,
             ib_order_id=payload.ib_order_id,
             client_order_id=payload.client_order_id,
+            reason=payload.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except OrderNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"order": _record_payload(record)}
+
+
+@router.post(
+    "/orders/modify_stop",
+    summary="Modify an active stop order price",
+)
+async def modify_stop_order(
+    request: Request,
+    payload: ModifyStopOrderPayload,
+) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        record = await service.modify_stop_order(
+            id=payload.id,
+            ib_order_id=payload.ib_order_id,
+            client_order_id=payload.client_order_id,
+            stop_price=payload.stop_price,
             reason=payload.reason,
         )
     except ValueError as exc:

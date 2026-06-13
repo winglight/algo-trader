@@ -182,6 +182,7 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
         cloud_base_url="http://cloud.test",
     )
     captured_release_notes: list[str | None] = []
+    captured_runtime_baselines: list[dict[str, object] | None] = []
 
     async def _resolve_remote_workflow_identity(**kwargs):  # type: ignore[no-untyped-def]
         return ("workflow-a", "workspace-a", "cloud-workflow-a")
@@ -204,8 +205,19 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
             ),
         )
 
+    async def _fetch_remote_workflow_runtime_baseline(**kwargs):  # type: ignore[no-untyped-def]
+        assert kwargs["version"] == 16
+        return {
+            "sourceType": "backtest",
+            "sourceId": "bt-16",
+            "baseline": {"tradeCount": 12},
+        }
+
     async def _import_bundle(request, **kwargs):  # type: ignore[no-untyped-def]
         captured_release_notes.append(request.bundle.release_metadata.release_notes)
+        captured_runtime_baselines.append(
+            request.bundle.manifest.metrics_spec.get("runtimeBaseline")
+        )
         return StrategySpecImportResponse(
             ok=True,
             accepted=True,
@@ -254,6 +266,7 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
     service._resolve_remote_workflow_identity = _resolve_remote_workflow_identity  # type: ignore[method-assign]
     service._fetch_remote_workflow_versions = _fetch_remote_workflow_versions  # type: ignore[method-assign]
     service._fetch_remote_workflow_version_spec = _fetch_remote_workflow_version_spec  # type: ignore[method-assign]
+    service._fetch_remote_workflow_runtime_baseline = _fetch_remote_workflow_runtime_baseline  # type: ignore[method-assign]
     service.import_bundle = _import_bundle  # type: ignore[method-assign]
     service.get_package = _get_package  # type: ignore[method-assign]
 
@@ -268,3 +281,6 @@ async def test_install_update_uses_selected_remote_version_change_note() -> None
 
     assert response.ok is True
     assert captured_release_notes == ["v16 release notes"]
+    assert captured_runtime_baselines == [
+        {"sourceType": "backtest", "sourceId": "bt-16", "baseline": {"tradeCount": 12}}
+    ]

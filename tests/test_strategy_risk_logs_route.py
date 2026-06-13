@@ -110,6 +110,42 @@ async def test_list_llm_logs_initializes_log_store_lazily(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_get_llm_log_returns_exact_entry(tmp_path, monkeypatch) -> None:
+    request = MagicMock()
+    request.app = MagicMock()
+    request.app.state = SimpleNamespace()
+
+    log_path = tmp_path / "llm_requests.log"
+    log_path.write_text(
+        json.dumps(
+            {
+                "id": "log-exact",
+                "timestamp": "2026-06-13T01:02:03+00:00",
+                "module": "strategy_spec_runtime_daily_report",
+                "template_group": None,
+                "template_id": None,
+                "status": "success",
+                "duration_ms": 123,
+                "request_payload": {"periodType": "daily"},
+                "response_payload": {"summary": "ok"},
+                "error": None,
+                "model": "gpt-test",
+                "request_id": "spec-runtime-period-report-daily",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(strategy_routes, "resolve_llm_log_path", lambda: log_path)
+
+    response = await strategy_routes.get_llm_log("log-exact", request)
+
+    assert response["id"] == "log-exact"
+    assert response["request_payload"] == {"periodType": "daily"}
+    assert response["response_payload"] == {"summary": "ok"}
+
+
+@pytest.mark.asyncio
 async def test_list_llm_logs_returns_503_when_lazy_init_fails(monkeypatch) -> None:
     request = MagicMock()
     request.app = MagicMock()

@@ -92,6 +92,22 @@ class CancelOrderRequest(BaseModel):
         return values
 
 
+class ModifyStopOrderRequest(BaseModel):
+    """Payload accepted when modifying an active stop order."""
+
+    id: int | None = None
+    ib_order_id: str | None = None
+    client_order_id: str | None = None
+    stop_price: float
+    reason: str | None = None
+
+    @model_validator(mode="after")
+    def _ensure_identifier(cls, values: "ModifyStopOrderRequest") -> "ModifyStopOrderRequest":
+        if not any((values.id, values.ib_order_id, values.client_order_id)):
+            raise ValueError("at least one identifier must be provided")
+        return values
+
+
 class CancelAllRequest(BaseModel):
     """Payload accepted when cancelling all orders."""
 
@@ -878,6 +894,46 @@ async def cancel_order_alias(
         event_name="order.cancelled",
         symbols=[str(record.symbol).upper()] if getattr(record, "symbol", None) else [],
         params={"order_id": record.id, "status": record.status, "reason": payload.reason},
+    )
+    return OrderResponse(order=record)
+
+
+@router.post(
+    "/modify_stop",
+    response_model=OrderResponse,
+    summary="Modify an active stop order price",
+)
+async def modify_stop_order(
+    request: Request,
+    payload: ModifyStopOrderRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> OrderResponse:
+    client = _get_orders_client(request)
+    try:
+        record = await client.modify_stop_order(
+            id=payload.id,
+            ib_order_id=payload.ib_order_id,
+            client_order_id=payload.client_order_id,
+            stop_price=payload.stop_price,
+            reason=payload.reason,
+        )
+    except OrderServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except OrderServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+    _emit_audit_event(
+        request,
+        event_name="order.stop_modified",
+        symbols=[str(record.symbol).upper()] if getattr(record, "symbol", None) else [],
+        params={
+            "order_id": record.id,
+            "status": record.status,
+            "stop_price": record.stop_price,
+            "reason": payload.reason,
+        },
     )
     return OrderResponse(order=record)
 

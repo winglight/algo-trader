@@ -80,6 +80,9 @@ class OrderRecordPayload(BaseModel):
     exec_plan_id: str | None = Field(
         None, description="Execution plan identifier applied to the order"
     )
+    pricing_trace_json: dict[str, Any] | None = Field(
+        None, description="Runtime pricing/simulation trace associated with the order"
+    )
     execution_kind: str | None = Field(
         None,
         description="Execution path kind derived from runtime objects (intent or exit)",
@@ -486,6 +489,39 @@ class OrderServiceClient:
         if not any(key in body for key in ("id", "ib_order_id", "client_order_id")):
             raise OrderServiceResponseError(400, "Missing order identifier")
         payload = await self._request("POST", "/orders/cancel", json=body)
+        record = payload.get("order") if isinstance(payload, Mapping) else None
+        if not isinstance(record, Mapping):
+            raise OrderServiceResponseError(
+                502,
+                "Orders service returned an unexpected payload",
+            )
+        return OrderRecordPayload.model_validate(record)
+
+    async def modify_stop_order(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | None = None,
+        client_order_id: str | None = None,
+        stop_price: float,
+        reason: str | None = None,
+    ) -> OrderRecordPayload:
+        """Modify an active broker stop order price."""
+
+        body = {
+            key: value
+            for key, value in (
+                ("id", id),
+                ("ib_order_id", ib_order_id),
+                ("client_order_id", client_order_id),
+                ("stop_price", stop_price),
+                ("reason", reason),
+            )
+            if value is not None
+        }
+        if not any(key in body for key in ("id", "ib_order_id", "client_order_id")):
+            raise OrderServiceResponseError(400, "Missing order identifier")
+        payload = await self._request("POST", "/orders/modify_stop", json=body)
         record = payload.get("order") if isinstance(payload, Mapping) else None
         if not isinstance(record, Mapping):
             raise OrderServiceResponseError(

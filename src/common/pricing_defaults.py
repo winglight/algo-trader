@@ -10,7 +10,9 @@ deriving currency-denominated PnL for those futures contracts.
 
 from __future__ import annotations
 
-from typing import Mapping
+import math
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
+from typing import Literal, Mapping
 
 _FUTURE_MONTH_CODES = frozenset("FGHJKMNQUVXZ")
 
@@ -34,6 +36,17 @@ _INDEX_FUTURE_POINT_VALUES: Mapping[str, float] = {
     "IH": 300.0,
     "IC": 200.0,
     "IM": 200.0,
+}
+
+_INDEX_FUTURE_MIN_PRICE_INCREMENTS: Mapping[str, float] = {
+    "MNQ": 0.25,
+    "NQ": 0.25,
+    "ES": 0.25,
+    "MES": 0.25,
+    "MYM": 1.0,
+    "YM": 1.0,
+    "RTY": 0.1,
+    "M2K": 0.1,
 }
 
 # Contract multipliers (underlying units per $1 price move) for major crypto futures.
@@ -92,6 +105,44 @@ def resolve_index_future_point_value(symbol: str | None) -> float | None:
         return None
     return _INDEX_FUTURE_POINT_VALUES.get(root)
 
+
+def resolve_min_price_increment(symbol: str | None, sec_type: str | None = None) -> float | None:
+    """Return the default minimum price increment for order prices."""
+
+    root = extract_index_future_root(symbol)
+    if root:
+        increment = _INDEX_FUTURE_MIN_PRICE_INCREMENTS.get(root)
+        if increment is not None:
+            return increment
+    normalized_sec_type = str(sec_type or "").strip().upper()
+    if normalized_sec_type == "FUT":
+        return None
+    return 0.01
+
+
+def normalize_stop_order_price(
+    price: float,
+    *,
+    symbol: str | None,
+    side: Literal["long", "short"],
+    sec_type: str | None = None,
+) -> float:
+    """Align stop-market trigger prices to the instrument's price increment."""
+
+    value = float(price)
+    if not math.isfinite(value):
+        return value
+    increment = resolve_min_price_increment(symbol, sec_type)
+    if increment is None or increment <= 0:
+        return value
+    value_decimal = Decimal(str(value))
+    increment_decimal = Decimal(str(increment))
+    rounding = ROUND_FLOOR if side == "long" else ROUND_CEILING
+    ticks = (value_decimal / increment_decimal).to_integral_value(rounding=rounding)
+    normalized = ticks * increment_decimal
+    return float(normalized)
+
+
 def resolve_crypto_future_multiplier(symbol: str | None) -> float | None:
     """Return the contract multiplier for crypto futures like BTC/ETH/MBT/MET.
 
@@ -107,6 +158,8 @@ def resolve_crypto_future_multiplier(symbol: str | None) -> float | None:
 __all__ = [
     "DEFAULT_PRICE_NORMALIZATION_RULES",
     "extract_index_future_root",
+    "normalize_stop_order_price",
     "resolve_index_future_point_value",
+    "resolve_min_price_increment",
     "resolve_crypto_future_multiplier",
 ]
