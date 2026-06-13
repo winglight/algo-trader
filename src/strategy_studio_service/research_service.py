@@ -19,12 +19,14 @@ from email.utils import parsedate_to_datetime
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
 from uuid import uuid4
 
 try:
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
     from playwright.sync_api import sync_playwright
 except ModuleNotFoundError:  # pragma: no cover - depends on service image extras
+    PlaywrightTimeoutError = TimeoutError  # type: ignore[assignment]
     sync_playwright = None
 
 from src.common.risk_ee_spec import (
@@ -278,7 +280,7 @@ class StudioResearchService:
         )
         updated = await self._repository.update_source_payload(source_id, source=source_json)
         await self._repository.update_source_status(source_id, "crawl_pending")
-        await self._save_crawl_run(
+        run = await self._save_crawl_run(
             run_id=run_id,
             items=[
                 {
@@ -292,6 +294,17 @@ class StudioResearchService:
                 }
             ],
             logs=[f"queued manual crawl for {source_id}"],
+        )
+        queued_source_row = await self._repository.get_source(source_id)
+        queued_source = await self._source_summary(queued_source_row or updated or source)
+        await self._publish_research_event(
+            "research.crawl.queued",
+            {
+                "sourceId": source_id,
+                "runId": run_id,
+                "run": run,
+                "source": queued_source.model_dump(by_alias=True),
+            },
         )
         self._schedule_source_crawl(source_id, run_id)
         refreshed = await self._repository.get_source(source_id)
@@ -398,7 +411,7 @@ class StudioResearchService:
         run_id: str,
         items: list[dict[str, Any]],
         logs: list[str],
-    ) -> None:
+    ) -> dict[str, Any]:
         now = datetime.now(UTC).replace(tzinfo=None)
         run = {
             "runId": run_id,
@@ -413,7 +426,7 @@ class StudioResearchService:
             "items": items,
             "logs": logs,
         }
-        await self._repository.save_collect_run(run)
+        return await self._repository.save_collect_run(run)
 
     async def _update_crawl_run_item(
         self,
@@ -996,7 +1009,18 @@ class StudioResearchService:
                         viewport={"width": 1440, "height": 1100},
                     )
                 page = context.new_page()
-                page.goto(url, wait_until="domcontentloaded", timeout=45000)
+                page.set_default_timeout(5000 if source_type == "tradingview" else 15000)
+                if source_type == "tradingview":
+                    page.route("**/*", self._route_lightweight_render_request)
+                try:
+                    page.goto(url, wait_until="domcontentloaded", timeout=30000 if source_type == "tradingview" else 45000)
+                except PlaywrightTimeoutError:
+                    if source_type != "tradingview":
+                        raise
+                    LOGGER.warning(
+                        "TradingView detail page timed out before domcontentloaded; continuing with current browser state: %s",
+                        url,
+                    )
                 page.wait_for_timeout(2500)
                 self._expand_rendered_page(page)
                 for _ in range(4):
@@ -1012,9 +1036,9 @@ class StudioResearchService:
                     title=title,
                     body_text=body_text,
                 )
-                html_text = page.content()
+                html_text = "" if source_type == "tradingview" else page.content()
                 summary = body_text or self._extract_html_description(html_text) or title
-                media_urls = self._extract_feed_media_urls(ET.Element("empty"), html_text, url)
+                media_urls = self._extract_feed_media_urls(ET.Element("empty"), html_text, url) if html_text else []
                 candidate: dict[str, Any] = {
                     "url": url,
                     "title": title,
@@ -1049,6 +1073,20 @@ class StudioResearchService:
             "AppleWebKit/537.36 (KHTML, like Gecko) "
             "Chrome/123.0.0.0 Safari/537.36"
         )
+
+    @staticmethod
+    def _route_lightweight_render_request(route: Any) -> None:
+        try:
+            resource_type = route.request.resource_type
+            if resource_type in {"font", "image", "media", "stylesheet"}:
+                route.abort()
+                return
+            route.continue_()
+        except Exception:
+            try:
+                route.continue_()
+            except Exception:
+                pass
 
     @staticmethod
     def _expand_rendered_page(page: Any) -> None:
@@ -1127,8 +1165,13 @@ class StudioResearchService:
         lowered_title = title.lower()
         lowered_body = body_text.lower()
         if source_type == "tradingview":
-            if "help center and support" in lowered_title or "/support/" in final_url.lower():
-                raise RuntimeError("TradingView returned its Help Center instead of the requested idea page")
+            if (
+                "help center and support" in lowered_title
+                or "page not found" in lowered_title
+                or "this isn't the page you're looking for" in lowered_body
+                or "/support/" in final_url.lower()
+            ):
+                raise RuntimeError("TradingView returned a help/not-found page instead of the requested idea page")
             navigation_signature = "search products community markets brokers more"
             if navigation_signature in lowered_body and "pine script" in lowered_body and "terms of use" in lowered_body:
                 raise RuntimeError("TradingView returned site navigation text instead of idea content")
@@ -1319,7 +1362,7 @@ class StudioResearchService:
             full_url = self._normalize_candidate_url(source_type, urljoin(base_url, html.unescape(href)))
             if not self._is_candidate_link(source_type, href, title):
                 continue
-            dedup_key = f"{title}|{full_url}"
+            dedup_key = full_url if source_type == "tradingview" else f"{title}|{full_url}"
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
@@ -1457,6 +1500,12 @@ class StudioResearchService:
         return values[0] if values else None
 
     def _normalize_candidate_url(self, source_type: str, url: str) -> str:
+        if source_type == "tradingview":
+            parsed = urlparse(url)
+            if parsed.hostname and parsed.hostname.endswith("tradingview.com") and parsed.path.startswith("/script/"):
+                path = parsed.path if parsed.path.endswith("/") else f"{parsed.path}/"
+                return urlunparse(("https", "www.tradingview.com", path, "", "", ""))
+            return url
         if source_type != "youtube":
             return url
         video_id = self._youtube_video_id(url)
@@ -1555,7 +1604,9 @@ class StudioResearchService:
         if source_type == "youtube":
             return "/watch" in href and "v=" in href
         if source_type == "tradingview":
-            return re.match(r"^/script/[A-Za-z0-9]+[-/]", href.strip()) is not None
+            parsed = urlparse(href.strip())
+            path = parsed.path if parsed.scheme or parsed.netloc else href.strip()
+            return re.match(r"^/script/[A-Za-z0-9]+[-/]", path) is not None
         return True
 
     @staticmethod

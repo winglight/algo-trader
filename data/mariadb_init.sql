@@ -1571,6 +1571,158 @@ CREATE TABLE IF NOT EXISTS studio_backtest_ai_evaluations (
     KEY idx_studio_backtest_ai_eval_updated_at (updated_at)
 );
 
+CREATE TABLE IF NOT EXISTS studio_simulation_ai_evaluations (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    evaluation_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    template_id VARCHAR(191) NULL,
+    llm_log_id VARCHAR(191) NULL,
+    verdict VARCHAR(64) NULL,
+    recommendation VARCHAR(64) NULL,
+    confidence_score DOUBLE NULL,
+    input_summary_json LONGTEXT NOT NULL,
+    evaluation_json LONGTEXT NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT uq_studio_sim_ai_eval_id UNIQUE KEY (evaluation_id),
+    KEY idx_studio_sim_ai_eval_run_id (run_id),
+    KEY idx_studio_sim_ai_eval_status (status),
+    KEY idx_studio_sim_ai_eval_updated_at (updated_at)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    workflow_id VARCHAR(191) NOT NULL,
+    workflow_version INT NULL,
+    strategy_name VARCHAR(255) NOT NULL,
+    template_id VARCHAR(191) NOT NULL,
+    symbols_json LONGTEXT NOT NULL,
+    timeframe VARCHAR(64) NOT NULL,
+    timeframes_json LONGTEXT NOT NULL,
+    start_time DATETIME NOT NULL,
+    end_time DATETIME NOT NULL,
+    request_json LONGTEXT NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    progress DOUBLE NOT NULL DEFAULT 0,
+    status_message TEXT NULL,
+    verdict VARCHAR(64) NULL,
+    confidence_score DOUBLE NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_runs_run_id UNIQUE KEY (run_id),
+    KEY idx_studio_simulation_runs_workflow (workflow_id),
+    KEY idx_studio_simulation_runs_status (status),
+    KEY idx_studio_simulation_runs_created_at (created_at)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_logs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    log_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    timestamp DATETIME NOT NULL,
+    level VARCHAR(32) NOT NULL,
+    message TEXT NOT NULL,
+    context_json LONGTEXT NOT NULL,
+    CONSTRAINT uq_studio_simulation_logs_log_id UNIQUE KEY (log_id),
+    KEY idx_studio_simulation_logs_run_id (run_id),
+    KEY idx_studio_simulation_logs_timestamp (timestamp)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_stages (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    stage_id VARCHAR(191) NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    progress DOUBLE NOT NULL DEFAULT 0,
+    summary_json LONGTEXT NOT NULL,
+    diagnostics_json LONGTEXT NOT NULL,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_stage UNIQUE KEY (run_id, stage_id),
+    KEY idx_studio_simulation_stages_run_id (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    verdict VARCHAR(64) NOT NULL,
+    confidence_score DOUBLE NOT NULL,
+    report_json LONGTEXT NOT NULL,
+    generated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_reports_run_id UNIQUE KEY (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_signal_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    signal_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    stage_id VARCHAR(191) NULL,
+    event_time DATETIME NULL,
+    symbol VARCHAR(64) NULL,
+    side VARCHAR(32) NULL,
+    payload_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_signal_events_signal_id UNIQUE KEY (signal_id),
+    KEY idx_studio_simulation_signal_events_run_id (run_id),
+    KEY idx_studio_simulation_signal_events_stage_id (stage_id),
+    KEY idx_studio_simulation_signal_events_event_time (event_time)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_risk_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    event_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    stage_id VARCHAR(191) NULL,
+    event_time DATETIME NULL,
+    symbol VARCHAR(64) NULL,
+    side VARCHAR(32) NULL,
+    payload_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_risk_events_event_id UNIQUE KEY (event_id),
+    KEY idx_studio_simulation_risk_events_run_id (run_id),
+    KEY idx_studio_simulation_risk_events_stage_id (stage_id),
+    KEY idx_studio_simulation_risk_events_event_time (event_time)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_exit_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    event_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    stage_id VARCHAR(191) NULL,
+    event_time DATETIME NULL,
+    symbol VARCHAR(64) NULL,
+    side VARCHAR(32) NULL,
+    payload_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_exit_events_event_id UNIQUE KEY (event_id),
+    KEY idx_studio_simulation_exit_events_run_id (run_id),
+    KEY idx_studio_simulation_exit_events_stage_id (stage_id),
+    KEY idx_studio_simulation_exit_events_event_time (event_time)
+);
+
+CREATE TABLE IF NOT EXISTS studio_simulation_order_events (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    event_id VARCHAR(191) NOT NULL,
+    run_id VARCHAR(191) NOT NULL,
+    stage_id VARCHAR(191) NULL,
+    event_time DATETIME NULL,
+    symbol VARCHAR(64) NULL,
+    side VARCHAR(32) NULL,
+    payload_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_simulation_order_events_event_id UNIQUE KEY (event_id),
+    KEY idx_studio_simulation_order_events_run_id (run_id),
+    KEY idx_studio_simulation_order_events_stage_id (stage_id),
+    KEY idx_studio_simulation_order_events_event_time (event_time)
+);
+
 -- Strategy Spec Runtime evaluation tables.
 CREATE TABLE IF NOT EXISTS spec_runtime_backtest_baselines (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -1687,4 +1839,38 @@ CREATE TABLE IF NOT EXISTS spec_runtime_evaluation_settings (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     CONSTRAINT uq_spec_runtime_evaluation_settings_key UNIQUE KEY (settings_key)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_runtime_simulation_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    trace_id VARCHAR(191) NOT NULL,
+    sim_run_id VARCHAR(191) NULL,
+    exec_plan_id VARCHAR(191) NULL,
+    decision_trace_id VARCHAR(191) NULL,
+    workflow_id VARCHAR(191) NULL,
+    spec_hash VARCHAR(191) NULL,
+    strategy_id VARCHAR(191) NULL,
+    strategy_name VARCHAR(255) NULL,
+    symbol VARCHAR(64) NULL,
+    side VARCHAR(32) NULL,
+    quantity DOUBLE NULL,
+    order_type VARCHAR(64) NULL,
+    order_status VARCHAR(64) NULL,
+    status VARCHAR(64) NOT NULL,
+    action VARCHAR(64) NOT NULL,
+    reason VARCHAR(255) NULL,
+    enforcement_mode VARCHAR(64) NULL,
+    summary_json LONGTEXT NOT NULL,
+    recommendations_json LONGTEXT NOT NULL,
+    breaches_json LONGTEXT NOT NULL,
+    logs_json LONGTEXT NOT NULL,
+    trace_json LONGTEXT NOT NULL,
+    evaluated_at DATETIME NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_strategy_runtime_sim_trace UNIQUE KEY (trace_id),
+    KEY idx_strategy_runtime_sim_created (created_at),
+    KEY idx_strategy_runtime_sim_symbol (symbol),
+    KEY idx_strategy_runtime_sim_strategy (strategy_id),
+    KEY idx_strategy_runtime_sim_status (status)
 );

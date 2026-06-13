@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
+from src.common.market_data.api import MarketDataSubscriptionStartRequest
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.service import (
     MarketDataService,
@@ -34,6 +36,17 @@ def test_live_bar_stream_duration_uses_small_runtime_window() -> None:
     assert _live_bar_stream_duration("bar_5m") == "86400 S"
     assert _live_bar_stream_duration("bar_1h") == "86400 S"
     assert _live_bar_stream_duration("bar_1d") == "2 W"
+
+
+def test_start_subscription_request_requires_bar_timeframe_for_bars() -> None:
+    with pytest.raises(ValidationError, match="bar_timeframe is required"):
+        MarketDataSubscriptionStartRequest(
+            source="spec-deployment",
+            symbol="MNQ",
+            enable_dom=False,
+            enable_ticker=False,
+            enable_bars=True,
+        )
 
 
 @pytest.mark.asyncio
@@ -737,6 +750,27 @@ async def test_upsert_subscription_starts_live_bars_immediately(monkeypatch) -> 
     assert result.subscription_id == "MES|bar_1m"
     assert result.created_new_stream is True
     assert start_bars_values == [True]
+
+
+@pytest.mark.asyncio
+async def test_upsert_subscription_rejects_bars_without_timeframe() -> None:
+    service = MarketDataService(MarketDataServiceSettings())
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        enable_dom=False,
+        enable_ticker=False,
+        enable_bars=True,
+        bar_timeframe="bar_5m",
+    )
+    config.bar_timeframe = None
+
+    with pytest.raises(ValueError, match="bar_timeframe must be explicit"):
+        await service.upsert_subscription(config, owner_id="spec-deployment:4")
+
+    assert service._subscriptions == {}
+    assert service._subscription_owners == {}
 
 
 @pytest.mark.asyncio

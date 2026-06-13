@@ -138,6 +138,12 @@ Risk runtime 注册：
   - `riskManagementSpec`
   - `exitEngineSpec`
 
+Spec runtime 身份：
+
+- live/runtime 交易链路中的 canonical owner 固定为 `spec-deployment:<deploymentId>`。
+- `workflowId` 只用于链路追踪和版本定位，不得写入订单 `strategy`，不得作为 Risk/EE owner 或绩效 owner。
+- Risk runtime record 必须携带 `deploymentId`；缺失时 Risk/EE 必须拒绝生成保护止损、止盈、平仓或减仓订单，不能回退到 `workflowId`、旧 `strategyId` 或任何占位 identity。
+
 Order evaluate v2：
 
 - 请求携带 `workflowId / strategyId / specHash` 时优先使用策略级 Risk spec。
@@ -149,15 +155,31 @@ Orders 落库：
 - 订单记录必须保存：
   - `workflow_id`
   - `strategy`
+  - `metrics_owner_id`
   - `spec_hash`
   - `decision_trace_id`
   - 风控降级后的最终订单参数
+- 对 Spec deployment 订单，`strategy` 与 `metrics_owner_id` 必须同时等于 `spec-deployment:<deploymentId>`。
+- Risk/EE 生成的 close/reduce order metadata 必须包含：
+  - `close_position=true`
+  - `reduce_only=true`
+  - `metrics_owner_id=spec-deployment:<deploymentId>`
+  - `strategy_id=spec-deployment:<deploymentId>`
+- 如果提交 payload 同时出现 workflow id 形式的 `strategy` 和 canonical `metrics_owner_id`，Orders 持久化必须以 `metrics_owner_id` 为准；该规则只适用于 live runtime 写入，不代表对历史数据做兼容修复。
+- active exit order 检测必须依赖订单状态、方向、数量、账户和上述 close/reduce metadata。已有 active exit order 时，即使 close guard 已超过短期窗口，也不得重复提交同方向退出单。
 
 示例查询：
 
 ```bash
 curl -sS 'http://127.0.0.1:8101/orders?decision_trace_id=<decisionTraceId>'
 ```
+
+验收断言：
+
+- 查询到的 Spec deployment 订单中，`strategy == metrics_owner_id == spec-deployment:<deploymentId>`。
+- `workflow_id` 保留原 workflow id，但不得出现在 `strategy` 或 `metrics_owner_id` 中。
+- 风控保护单、止盈单和平仓单都带有 close/reduce metadata，可被 active exit order 检测识别。
+- 缺少 `deploymentId` 的 runtime record 不产生 Risk/EE 订单，并记录明确错误日志。
 
 ## 7. Phase 7 验收清单
 
@@ -169,6 +191,8 @@ curl -sS 'http://127.0.0.1:8101/orders?decision_trace_id=<decisionTraceId>'
 - 缺少策略级 EE 且 fallback 允许时走 legacy asset EE。
 - 缺少策略级 EE 且 fallback 不允许时拒绝运行。
 - `/spec-runtime` 可显示并编辑本地 Risk/EE，且必须通过 deployment 生效。
+- Spec deployment 订单身份统一：`strategy`、`metrics_owner_id`、Risk/EE owner、绩效 owner 均为 `spec-deployment:<deploymentId>`。
+- `workflowId` 只用于追踪字段，不参与交易归因。
 - 主页面 spec 策略详情弹窗展示 compact 基础信息、绩效、Risk、EE 与相关日志。
 - 本地修改 symbol 后可生成 overlay 并调整 Risk/EE。
 - 旧 preset/workflow 可迁移，且 migration report 可审查。

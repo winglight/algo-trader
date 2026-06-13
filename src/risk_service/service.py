@@ -119,6 +119,27 @@ class OrdersClient(Protocol):  # pragma: no cover - typing protocol
     ) -> Mapping[str, object]:  # noqa: D401
         """Submit an order to the downstream orders service."""
 
+    async def cancel_order(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | None = None,
+        client_order_id: str | None = None,
+        reason: str | None = None,
+    ) -> Mapping[str, object]:  # noqa: D401
+        """Cancel an order through the downstream orders service."""
+
+    async def modify_stop_order(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | None = None,
+        client_order_id: str | None = None,
+        stop_price: float,
+        reason: str | None = None,
+    ) -> Mapping[str, object]:  # noqa: D401
+        """Modify an active broker stop order."""
+
 
 class SimulationClientProtocol(Protocol):  # pragma: no cover - typing protocol
     async def estimate(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:  # noqa: D401
@@ -202,6 +223,33 @@ class _SpecPositionManagementCacheEntry:
     identities: tuple[str, ...]
     refreshed_at: datetime
     source: str
+    opened_at: datetime | None = None
+
+
+@dataclass(slots=True)
+class _ProtectiveStopState:
+    symbol: str
+    account: str | None
+    side: OrderSide
+    quantity: float
+    stop_price: float
+    client_order_id: str | None
+    order_id: int | None
+    submitted_at: datetime
+    updated_at: datetime
+
+
+@dataclass(slots=True)
+class _TakeProfitTargetState:
+    symbol: str
+    account: str | None
+    side: OrderSide
+    quantity: float
+    target_price: float
+    client_order_id: str | None
+    order_id: int | None
+    submitted_at: datetime
+    updated_at: datetime
 
 
 @dataclass(slots=True)
@@ -357,6 +405,21 @@ class RiskService:
                 or self._exit_order_guard_seconds
             ),
         )
+        self._spec_take_profit_order_min_interval_seconds = max(
+            1.0,
+            float(
+                getattr(
+                    self.settings,
+                    "spec_take_profit_order_min_interval_seconds",
+                    15.0,
+                )
+                or 15.0
+            ),
+        )
+        self._spec_take_profit_order_min_delta = max(
+            0.0,
+            float(getattr(self.settings, "spec_take_profit_order_min_delta", 0.25) or 0.0),
+        )
         self._exit_cooldown_cache: dict[str, datetime] = {}
         self._alert_dedup_seconds = max(
             0.0, float(getattr(self.settings, "alert_dedup_seconds", 0.0) or 0.0)
@@ -381,6 +444,8 @@ class RiskService:
         self._strategy_entry_seen_at: dict[str, datetime] = {}
         self._reduce_order_guards: dict[str, _ReduceOrderGuard] = {}
         self._close_order_guards: dict[str, _CloseOrderGuard] = {}
+        self._protective_stops: dict[str, _ProtectiveStopState] = {}
+        self._take_profit_targets: dict[str, _TakeProfitTargetState] = {}
         self._market_closed_until: dict[str, datetime] = {}
         self._spec_position_cache: dict[
             tuple[str, str | None], _SpecPositionManagementCacheEntry
@@ -4365,11 +4430,12 @@ class RiskService:
         if not spec_records:
             self._spec_position_cache.pop(key, None)
             return
-        identities = await self._load_open_position_strategy_identities(position)
+        identities, opened_at = await self._load_open_position_strategy_identity_snapshot(position)
         self._spec_position_cache[key] = _SpecPositionManagementCacheEntry(
             identities=tuple(sorted(identities)),
             refreshed_at=datetime.now(timezone.utc),
             source="orders",
+            opened_at=opened_at,
         )
 
     async def _ensure_spec_position_management_for_context(
@@ -4392,11 +4458,6 @@ class RiskService:
             return
         cache_key = self._spec_position_cache_key(context.symbol, context.account)
         cache_entry = self._spec_position_cache.get(cache_key)
-        if (
-            cache_entry is not None
-            and datetime.now(timezone.utc) - cache_entry.refreshed_at <= self._spec_position_cache_ttl
-        ):
-            return
         position = PositionState(
             symbol=context.symbol,
             account=context.account,
@@ -4406,24 +4467,37 @@ class RiskService:
         if records:
             await self.refresh_spec_position_management(position)
             return
-        identities = await self._load_open_position_strategy_identities(position)
+        if (
+            cache_entry is not None
+            and datetime.now(timezone.utc) - cache_entry.refreshed_at <= self._spec_position_cache_ttl
+        ):
+            return
+        identities, opened_at = await self._load_open_position_strategy_identity_snapshot(position)
         self._spec_position_cache[cache_key] = _SpecPositionManagementCacheEntry(
             identities=tuple(sorted(identities)),
             refreshed_at=datetime.now(timezone.utc),
             source="orders",
+            opened_at=opened_at,
         )
 
     async def _load_open_position_strategy_identities(self, position: PositionState) -> set[str]:
+        identities, _opened_at = await self._load_open_position_strategy_identity_snapshot(position)
+        return identities
+
+    async def _load_open_position_strategy_identity_snapshot(
+        self,
+        position: PositionState,
+    ) -> tuple[set[str], datetime | None]:
         client = self._orders_client
         if client is None:
-            return set()
+            return set(), None
         list_orders = getattr(client, "list_orders", None)
         if not callable(list_orders):
-            return set()
+            return set(), None
         side = "BUY" if position.quantity > 0 else "SELL"
         remaining = abs(float(position.quantity or 0.0))
         if remaining <= self._exit_position_epsilon:
-            return set()
+            return set(), None
         base_params: dict[str, Any] = {
             "symbol": position.symbol,
             "status": [OrderStatus.FILLED.value],
@@ -4444,11 +4518,11 @@ class RiskService:
                 position.symbol,
                 exc_info=True,
             )
-            return set()
+            return set(), None
         items = payload.get("items") if isinstance(payload, Mapping) else None
         if not isinstance(items, list):
             items = []
-        loaded_identities, loaded_quantity = self._collect_open_position_strategy_identities(
+        loaded_identities, loaded_quantity, opened_at = self._collect_open_position_strategy_identities(
             items=items,
             side=side,
             remaining=remaining,
@@ -4468,17 +4542,21 @@ class RiskService:
                     position.symbol,
                     exc_info=True,
                 )
-                return identities
+                return identities, opened_at
             items = payload.get("items") if isinstance(payload, Mapping) else None
             if isinstance(items, list):
-                loaded_identities, _ = self._collect_open_position_strategy_identities(
+                loaded_identities, _loaded_quantity, fallback_opened_at = self._collect_open_position_strategy_identities(
                     items=items,
                     side=side,
                     remaining=remaining,
                     account=position.account,
                 )
                 identities.update(loaded_identities)
-        return identities
+                if opened_at is None or (
+                    fallback_opened_at is not None and fallback_opened_at > opened_at
+                ):
+                    opened_at = fallback_opened_at
+        return identities, opened_at
 
     def _collect_open_position_strategy_identities(
         self,
@@ -4487,28 +4565,85 @@ class RiskService:
         side: str,
         remaining: float,
         account: str | None,
-    ) -> tuple[set[str], float]:
-        identities: set[str] = set()
-        accumulated = 0.0
+        ) -> tuple[set[str], float, datetime | None]:
         normalized_account = self._normalize_account(account)
-        for item in items:
-            if not isinstance(item, Mapping):
-                continue
+        lots: list[dict[str, Any]] = []
+        ordered_items = sorted(
+            (item for item in items if isinstance(item, Mapping)),
+            key=lambda item: (
+                self._parse_datetime_value(
+                    item.get("executed_at")
+                    or item.get("order_timestamp")
+                    or item.get("created_at")
+                )
+                or datetime.min.replace(tzinfo=timezone.utc),
+                str(item.get("id") or item.get("order_id") or ""),
+            ),
+        )
+        for item in ordered_items:
             item_account = self._normalize_account(self._to_text(item.get("account")))
             if item_account is not None and normalized_account is not None and item_account != normalized_account:
                 continue
             item_side = str(item.get("side") or item.get("action") or "").strip().upper()
-            if item_side != side:
-                continue
             quantity = self._to_float(item.get("filled_quantity") or item.get("quantity"))
             if quantity is None or quantity <= 0:
                 continue
-            for identity in self._order_strategy_identity_candidates(item):
-                identities.add(identity)
-            accumulated += abs(quantity)
+            item_opened_at = self._parse_datetime_value(
+                item.get("position_opened_at")
+                or item.get("positionOpenedAt")
+                or item.get("executed_at")
+                or item.get("order_timestamp")
+                or item.get("created_at")
+            )
+            signed_remaining = quantity if item_side == "BUY" else -quantity if item_side == "SELL" else 0.0
+            if abs(signed_remaining) <= self._exit_position_epsilon:
+                continue
+            while lots and abs(signed_remaining) > self._exit_position_epsilon:
+                lot = lots[0]
+                lot_remaining = float(lot.get("remaining") or 0.0)
+                if lot_remaining == 0 or (lot_remaining > 0) == (signed_remaining > 0):
+                    break
+                matched = min(abs(lot_remaining), abs(signed_remaining))
+                if lot_remaining > 0:
+                    lot["remaining"] = lot_remaining - matched
+                    signed_remaining += matched
+                else:
+                    lot["remaining"] = lot_remaining + matched
+                    signed_remaining -= matched
+                if abs(float(lot.get("remaining") or 0.0)) <= self._exit_position_epsilon:
+                    lots.pop(0)
+            if abs(signed_remaining) > self._exit_position_epsilon:
+                lots.append(
+                    {
+                        "remaining": signed_remaining,
+                        "opened_at": item_opened_at,
+                        "identities": self._order_strategy_identity_candidates(item),
+                    }
+                )
+
+        target_sign = 1.0 if side == "BUY" else -1.0
+        matching_lots = [
+            lot
+            for lot in lots
+            if (float(lot.get("remaining") or 0.0) > 0) == (target_sign > 0)
+        ]
+        identities: set[str] = set()
+        accumulated = 0.0
+        opened_at: datetime | None = None
+        for lot in reversed(matching_lots):
+            lot_quantity = abs(float(lot.get("remaining") or 0.0))
+            if lot_quantity <= self._exit_position_epsilon:
+                continue
+            identities.update(str(identity) for identity in lot.get("identities") or () if str(identity or "").strip())
+            item_opened_at = lot.get("opened_at")
+            if isinstance(item_opened_at, datetime) and (
+                opened_at is None or item_opened_at > opened_at
+            ):
+                opened_at = item_opened_at
+            accumulated += lot_quantity
             if accumulated + self._exit_position_epsilon >= remaining:
                 break
-        return identities, accumulated
+        return identities, accumulated, opened_at
 
     def _order_strategy_identity_candidates(self, order: Mapping[str, Any]) -> tuple[str, ...]:
         candidates: list[str] = []
@@ -4553,6 +4688,24 @@ class RiskService:
     def _normalize_account(account: str | None) -> str | None:
         text = str(account or "").strip().upper()
         return text or None
+
+    @staticmethod
+    def _parse_datetime_value(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            parsed = value
+        elif isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        else:
+            return None
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
 
     def _resolve_spec_exit_record_for_position(self, context: PositionRiskContext):
         registry = self._spec_runtime_registry
@@ -4628,6 +4781,59 @@ class RiskService:
                     dict(params or {}) if isinstance(params, Mapping) else {},
                 )
         return None, None, {}
+
+    def _spec_ee_runtime_timeframe_seconds(self, record: Any) -> int | None:
+        ee_spec = getattr(record, "exit_engine_spec", None)
+        strategy_ee = getattr(ee_spec, "strategy_ee_spec", None) if ee_spec is not None else None
+        runtime = getattr(strategy_ee, "runtime", None) if strategy_ee is not None else None
+        timeframe = getattr(runtime, "timeframe", None) if runtime is not None else None
+        token = normalize_interval_token(str(timeframe or ""))
+        if not token:
+            return None
+        unit = token[-1].lower()
+        try:
+            amount = int(token[:-1])
+        except ValueError:
+            return None
+        if amount <= 0:
+            return None
+        if unit == "s":
+            return amount
+        if unit == "m":
+            return amount * 60
+        if unit == "h":
+            return amount * 3600
+        if unit == "d":
+            return amount * 86400
+        return None
+
+    def _spec_position_opened_at(self, context: PositionRiskContext) -> datetime | None:
+        if context.position_opened_at is not None:
+            return self._parse_datetime_value(context.position_opened_at)
+        cache_key = self._spec_position_cache_key(context.symbol, context.account)
+        cache_entry = self._spec_position_cache.get(cache_key)
+        if (
+            cache_entry is None
+            or datetime.now(timezone.utc) - cache_entry.refreshed_at > self._spec_position_cache_ttl
+        ):
+            return None
+        return cache_entry.opened_at
+
+    def _spec_ee_holding_metrics(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+    ) -> tuple[int | None, int | None]:
+        opened_at = self._spec_position_opened_at(context)
+        if opened_at is None:
+            return 0, None
+        now = datetime.now(timezone.utc)
+        holding_seconds = max(0, int((now - opened_at).total_seconds()))
+        timeframe_seconds = self._spec_ee_runtime_timeframe_seconds(record)
+        if timeframe_seconds is None or timeframe_seconds <= 0:
+            return 0, holding_seconds
+        return holding_seconds // timeframe_seconds, holding_seconds
 
     def _format_spec_exit_message(
         self,
@@ -4938,14 +5144,21 @@ class RiskService:
         )
         return message, metrics
 
-    def _evaluate_spec_exit_event(self, context: PositionRiskContext) -> RiskEvent | None:
+    def _evaluate_spec_exit_decision(
+        self,
+        context: PositionRiskContext,
+    ) -> tuple[Any | None, Mapping[str, Any] | None, str | None]:
         if context.market_price is None:
-            return None
+            return None, None, None
         record = self._resolve_spec_exit_record_for_position(context)
         if record is None:
-            return None
+            return None, None, None
         side = "long" if context.quantity > 0 else "short"
         decision_trace_id = f"spec-ee:{record.strategy_id}:{uuid4().hex[:12]}"
+        holding_bars, holding_seconds = self._spec_ee_holding_metrics(
+            record=record,
+            context=context,
+        )
         try:
             decision = evaluate_exit_v2(
                 record=record,
@@ -4957,6 +5170,8 @@ class RiskService:
                 side=side,
                 decision_trace_id=decision_trace_id,
                 state_store=self._spec_ee_state_store,
+                holding_bars=holding_bars,
+                holding_seconds=holding_seconds,
             )
         except Exception:
             LOGGER.exception(
@@ -4964,19 +5179,38 @@ class RiskService:
                 context.symbol,
                 record.strategy_id,
             )
-            return None
+            return record, None, decision_trace_id
+        return record, decision, decision_trace_id
+
+    def _spec_exit_event_from_decision(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        decision: Mapping[str, Any],
+        decision_trace_id: str,
+    ) -> RiskEvent | None:
         action = decision.get("action") if isinstance(decision, Mapping) else None
         if not isinstance(action, Mapping):
             return None
         action_type = str(action.get("type") or "").strip().upper()
         if action_type not in {"EXIT_POSITION", "PARTIAL_EXIT"}:
             return None
+        side = "long" if context.quantity > 0 else "short"
         quantity = abs(float(context.quantity or 0.0))
         if action_type == "PARTIAL_EXIT":
             close_percent = self._to_float(action.get("closePercent") or action.get("close_percent"))
             if close_percent is not None and close_percent > 0:
                 quantity = quantity * min(close_percent, 100.0) / 100.0
         if quantity <= self._exit_position_epsilon:
+            return None
+        owner_id = self._spec_runtime_owner_id(record)
+        if owner_id is None:
+            LOGGER.error(
+                "Skipping Strategy spec EE exit because deployment identity is missing | symbol=%s strategy_id=%s",
+                context.symbol,
+                getattr(record, "strategy_id", None),
+            )
             return None
         order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
         source = decision.get("source") if isinstance(decision.get("source"), Mapping) else {}
@@ -4998,11 +5232,8 @@ class RiskService:
             rule_params=rule_params,
         )
         metrics: dict[str, float | int | str | None] = {
-            "origin_strategy_id": record.strategy_id,
-            "origin_metrics_owner_id": self._to_text(record.metadata.get("metricsOwnerId"))
-            or self._to_text(record.metadata.get("metrics_owner_id"))
-            or self._to_text(record.metadata.get("deploymentId"))
-            or record.strategy_id,
+            "origin_strategy_id": owner_id,
+            "origin_metrics_owner_id": owner_id,
             "origin_strategy_name": self._to_text(record.metadata.get("strategyName"))
             or self._to_text(record.metadata.get("strategy_name")),
             "workflow_id": record.workflow_id,
@@ -5020,7 +5251,6 @@ class RiskService:
         deployment_id = self._to_int(record.metadata.get("deploymentId") or record.metadata.get("deployment_id"))
         if deployment_id is not None:
             metrics["deployment_id"] = deployment_id
-            metrics["origin_metrics_owner_id"] = f"spec-deployment:{deployment_id}"
         return RiskEvent(
             rule_id=f"spec-ee:{record.strategy_id}:{ee_rule_id}",
             symbol=context.symbol,
@@ -5042,6 +5272,554 @@ class RiskService:
                 ),
             ),
         )
+
+    def _spec_runtime_owner_id(self, record: Any) -> str | None:
+        metadata = getattr(record, "metadata", {})
+        if not isinstance(metadata, Mapping):
+            return None
+        deployment_id = self._to_int(metadata.get("deploymentId") or metadata.get("deployment_id"))
+        if deployment_id is None:
+            return None
+        return f"spec-deployment:{deployment_id}"
+
+    def _protective_stop_key(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+    ) -> str:
+        identity = self._spec_runtime_owner_id(record)
+        if identity is None:
+            raise ValueError("Strategy spec runtime record is missing deployment identity")
+        return ":".join(
+            [
+                self._normalize_account(context.account) or "-",
+                self._normalize_symbol(context.symbol) or "",
+                identity,
+            ]
+        )
+
+    def _take_profit_target_key(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+    ) -> str:
+        return f"{self._protective_stop_key(record=record, context=context)}:tp"
+
+    async def _handle_spec_stop_decision(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        decision: Mapping[str, Any],
+        decision_trace_id: str,
+    ) -> None:
+        action = decision.get("action") if isinstance(decision.get("action"), Mapping) else None
+        if not isinstance(action, Mapping):
+            return
+        action_type = str(action.get("type") or "").strip().upper()
+        if action_type not in {"PLACE_STOP", "MOVE_STOP"}:
+            return
+        target_price = self._to_float(action.get("targetPrice") or action.get("target_price"))
+        if target_price is None or not math.isfinite(target_price):
+            return
+        if abs(context.quantity) <= self._exit_position_epsilon:
+            return
+        client = self._orders_client
+        if client is None:
+            return
+        if self._spec_runtime_owner_id(record) is None:
+            LOGGER.error(
+                "Skipping Strategy spec EE protective stop because deployment identity is missing | symbol=%s strategy_id=%s",
+                context.symbol,
+                getattr(record, "strategy_id", None),
+            )
+            return
+        key = self._protective_stop_key(record=record, context=context)
+        existing = self._protective_stops.get(key)
+        now = datetime.now(timezone.utc)
+        min_delta = 0.25
+        min_interval_seconds = 15.0
+        if existing is not None:
+            if abs(float(target_price) - existing.stop_price) < min_delta:
+                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                return
+            if (now - existing.updated_at).total_seconds() < min_interval_seconds:
+                LOGGER.debug(
+                    "Skipping protective stop move due to throttle | key=%s current=%s target=%s",
+                    key,
+                    existing.stop_price,
+                    target_price,
+                )
+                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                return
+            modify_stop_order = getattr(client, "modify_stop_order", None)
+            if not callable(modify_stop_order):
+                LOGGER.warning(
+                    "Orders client does not support protective stop modification | key=%s",
+                    key,
+                )
+                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                return
+            try:
+                response = await modify_stop_order(
+                    id=existing.order_id,
+                    client_order_id=existing.client_order_id,
+                    stop_price=float(target_price),
+                    reason="spec_ee_move_stop",
+                )
+            except OrdersClientError:
+                LOGGER.exception(
+                    "Failed to modify protective stop | symbol=%s order_id=%s target=%s",
+                    context.symbol,
+                    existing.order_id,
+                    target_price,
+                )
+                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                return
+            order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else existing.order_id
+            status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
+            self._protective_stops[key] = _ProtectiveStopState(
+                symbol=existing.symbol,
+                account=existing.account,
+                side=existing.side,
+                quantity=existing.quantity,
+                stop_price=float(target_price),
+                client_order_id=existing.client_order_id,
+                order_id=order_id or existing.order_id,
+                submitted_at=existing.submitted_at,
+                updated_at=now,
+            )
+            self._append_exit_log(
+                symbol=context.symbol,
+                event="exit.stop.modified",
+                details={
+                    "action": action_type,
+                    "stop_price": target_price,
+                    "order_id": order_id or existing.order_id,
+                    "status": status,
+                },
+            )
+            return
+        position_state = await self._state_store.get_position(context.symbol)
+        submission = self._build_spec_stop_submission(
+            record=record,
+            context=context,
+            decision=decision,
+            decision_trace_id=decision_trace_id,
+            target_price=target_price,
+            position_state=position_state,
+        )
+        try:
+            response = await client.submit_order(submission)
+        except OrdersClientError:
+            LOGGER.exception(
+                "Failed to submit protective stop | symbol=%s rule_id=%s target=%s",
+                context.symbol,
+                submission.rule_id,
+                target_price,
+            )
+            if existing is not None:
+                self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+            return
+        order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else None
+        status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
+        self._protective_stops[key] = _ProtectiveStopState(
+            symbol=submission.symbol,
+            account=submission.account,
+            side=submission.side,
+            quantity=float(submission.quantity),
+            stop_price=float(target_price),
+            client_order_id=submission.client_order_id,
+            order_id=order_id,
+            submitted_at=now,
+            updated_at=now,
+        )
+        self._append_exit_log(
+            symbol=context.symbol,
+            event="exit.stop.submitted",
+            details={
+                "rule_id": submission.rule_id,
+                "action": action_type,
+                "stop_price": target_price,
+                "order_id": order_id,
+                "status": status,
+            },
+        )
+
+    async def _handle_spec_take_profit_decision(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        decision: Mapping[str, Any],
+        decision_trace_id: str,
+    ) -> None:
+        action = decision.get("action") if isinstance(decision.get("action"), Mapping) else None
+        if not isinstance(action, Mapping):
+            return
+        action_type = str(action.get("type") or "").strip().upper()
+        if action_type not in {"PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
+            return
+        target_price = self._to_float(action.get("targetPrice") or action.get("target_price"))
+        if target_price is None or not math.isfinite(target_price):
+            return
+        if abs(context.quantity) <= self._exit_position_epsilon:
+            return
+        client = self._orders_client
+        if client is None:
+            return
+        if self._spec_runtime_owner_id(record) is None:
+            LOGGER.error(
+                "Skipping Strategy spec EE take-profit target because deployment identity is missing | symbol=%s strategy_id=%s",
+                context.symbol,
+                getattr(record, "strategy_id", None),
+            )
+            return
+        key = self._take_profit_target_key(record=record, context=context)
+        existing = self._take_profit_targets.get(key)
+        now = datetime.now(timezone.utc)
+        min_delta = self._spec_take_profit_order_min_delta
+        min_interval_seconds = self._spec_take_profit_order_min_interval_seconds
+        existing_cancelled = False
+        if existing is not None:
+            if abs(float(target_price) - existing.target_price) < min_delta:
+                self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
+                return
+            if (now - existing.updated_at).total_seconds() < min_interval_seconds:
+                LOGGER.debug(
+                    "Skipping take-profit target move due to throttle | key=%s current=%s target=%s",
+                    key,
+                    existing.target_price,
+                    target_price,
+                )
+                self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
+                return
+            try:
+                await client.cancel_order(
+                    id=existing.order_id,
+                    client_order_id=existing.client_order_id,
+                    reason="spec_ee_move_take_profit",
+                )
+            except OrdersClientError:
+                LOGGER.warning(
+                    "Failed to cancel previous take-profit target before replacement | symbol=%s order_id=%s client_order_id=%s",
+                    existing.symbol,
+                    existing.order_id,
+                    existing.client_order_id,
+                    exc_info=True,
+                )
+                self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
+                return
+            existing_cancelled = True
+            self._take_profit_targets.pop(key, None)
+        position_state = await self._state_store.get_position(context.symbol)
+        submission = self._build_spec_take_profit_submission(
+            record=record,
+            context=context,
+            decision=decision,
+            decision_trace_id=decision_trace_id,
+            target_price=target_price,
+            position_state=position_state,
+        )
+        try:
+            response = await client.submit_order(submission)
+        except OrdersClientError:
+            LOGGER.exception(
+                "Failed to submit take-profit target | symbol=%s rule_id=%s target=%s",
+                context.symbol,
+                submission.rule_id,
+                target_price,
+            )
+            if existing is not None and not existing_cancelled:
+                self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
+            return
+        order_id = self._to_int(response.get("id")) if isinstance(response, Mapping) else None
+        status = self._to_text(response.get("status")) if isinstance(response, Mapping) else None
+        self._take_profit_targets[key] = _TakeProfitTargetState(
+            symbol=submission.symbol,
+            account=submission.account,
+            side=submission.side,
+            quantity=float(submission.quantity),
+            target_price=float(target_price),
+            client_order_id=submission.client_order_id,
+            order_id=order_id,
+            submitted_at=now,
+            updated_at=now,
+        )
+        self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=float(target_price))
+        self._append_exit_log(
+            symbol=context.symbol,
+            event="exit.take_profit.submitted",
+            details={
+                "rule_id": submission.rule_id,
+                "action": action_type,
+                "target_price": target_price,
+                "order_id": order_id,
+                "status": status,
+            },
+        )
+
+    async def _cancel_protective_stop(
+        self,
+        client: OrdersClient,
+        state: _ProtectiveStopState,
+    ) -> None:
+        cancel_order = getattr(client, "cancel_order", None)
+        if not callable(cancel_order):
+            return
+        try:
+            await cancel_order(
+                id=state.order_id,
+                client_order_id=state.client_order_id,
+                reason="spec_ee_move_stop",
+            )
+        except OrdersClientError:
+            LOGGER.warning(
+                "Failed to cancel previous protective stop before replacement | symbol=%s order_id=%s client_order_id=%s",
+                state.symbol,
+                state.order_id,
+                state.client_order_id,
+                exc_info=True,
+            )
+
+    async def _cancel_tracked_protective_stop(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        reason: str,
+    ) -> None:
+        client = self._orders_client
+        if client is None:
+            return
+        key = self._protective_stop_key(record=record, context=context)
+        state = self._protective_stops.pop(key, None)
+        if state is None:
+            return
+        LOGGER.info(
+            "Cancelling tracked protective stop | symbol=%s order_id=%s reason=%s",
+            state.symbol,
+            state.order_id,
+            reason,
+        )
+        await self._cancel_protective_stop(client, state)
+
+    async def _cancel_tracked_take_profit_target(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        reason: str,
+    ) -> None:
+        client = self._orders_client
+        if client is None:
+            return
+        key = self._take_profit_target_key(record=record, context=context)
+        state = self._take_profit_targets.pop(key, None)
+        if state is None:
+            return
+        LOGGER.info(
+            "Cancelling tracked take-profit target | symbol=%s order_id=%s reason=%s",
+            state.symbol,
+            state.order_id,
+            reason,
+        )
+        cancel_order = getattr(client, "cancel_order", None)
+        if not callable(cancel_order):
+            return
+        try:
+            await cancel_order(
+                id=state.order_id,
+                client_order_id=state.client_order_id,
+                reason=reason,
+            )
+        except OrdersClientError:
+            LOGGER.warning(
+                "Failed to cancel tracked take-profit target | symbol=%s order_id=%s client_order_id=%s",
+                state.symbol,
+                state.order_id,
+                state.client_order_id,
+                exc_info=True,
+            )
+
+    def _build_spec_stop_submission(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        decision: Mapping[str, Any],
+        decision_trace_id: str,
+        target_price: float,
+        position_state: PositionState | None = None,
+    ) -> "OrderSubmissionRequest":
+        source = decision.get("source") if isinstance(decision.get("source"), Mapping) else {}
+        action = decision.get("action") if isinstance(decision.get("action"), Mapping) else {}
+        explanation = decision.get("explanation") if isinstance(decision.get("explanation"), Mapping) else {}
+        ee_rule_id = self._to_text(source.get("ruleId") or source.get("rule_id")) or "strategy_ee_stop"
+        order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+        metadata = getattr(record, "metadata", {}) if isinstance(getattr(record, "metadata", None), Mapping) else {}
+        owner_id = self._spec_runtime_owner_id(record)
+        if owner_id is None:
+            raise ValueError("Strategy spec runtime record is missing deployment identity")
+        strategy_id = self._to_text(getattr(record, "strategy_id", None))
+        deployment_id = self._to_int(metadata.get("deploymentId") or metadata.get("deployment_id"))
+        workflow_id = self._to_text(getattr(record, "workflow_id", None))
+        spec_hash = self._to_text(getattr(record, "spec_hash", None))
+        command_id = f"risk-stop:{context.symbol}:{uuid4().hex[:20]}"
+        client_order_id = f"risk-stop-{uuid4().hex[:20]}"
+        notes = (
+            f"Strategy EE {ee_rule_id} requested {action.get('type')}: "
+            f"{action.get('reason') or 'protective_stop'}"
+        )
+        extra_kwargs: dict[str, Any] = {}
+        if workflow_id:
+            extra_kwargs["workflow_id"] = workflow_id
+        if spec_hash:
+            extra_kwargs["spec_hash"] = spec_hash
+        if decision_trace_id:
+            extra_kwargs["decision_trace_id"] = decision_trace_id
+            extra_kwargs["correlation_id"] = decision_trace_id
+        if ee_rule_id:
+            extra_kwargs["ee_rule_id"] = ee_rule_id
+        extra_kwargs["deployment_id"] = deployment_id
+        extra_kwargs["metrics_owner_id"] = owner_id
+        extra_kwargs["strategy"] = owner_id
+        if context.account:
+            extra_kwargs["account"] = context.account
+        if position_state is not None:
+            if position_state.sec_type:
+                extra_kwargs["sec_type"] = position_state.sec_type
+            if position_state.currency:
+                extra_kwargs["currency"] = position_state.currency
+        raw_payload = {
+            "metadata": {
+                "close_position": True,
+                "reduce_only": True,
+                "protective_stop": True,
+                "target_price": target_price,
+                "market_price": context.market_price,
+                "avg_cost": context.avg_cost,
+                "position": context.quantity,
+                "current_rr": explanation.get("currentRR"),
+                "mfe_points": explanation.get("mfePoints"),
+                "metrics_owner_id": owner_id,
+                "strategy_id": owner_id,
+            }
+        }
+        submission = OrderSubmissionRequest(
+            symbol=context.symbol,
+            side=order_side,
+            quantity=abs(float(context.quantity)),
+            order_type=OrderType.STOP,
+            stop_price=float(target_price),
+            order_source=OrderSource.RISK,
+            command_id=command_id,
+            client_order_id=client_order_id,
+            rule_id=f"spec-ee:{strategy_id}:{ee_rule_id}" if strategy_id else ee_rule_id,
+            notes=notes,
+            ib_open_close="C",
+            position_effect="CLOSE",
+            raw_payload=raw_payload,
+            **extra_kwargs,
+        )
+        if position_state is not None:
+            self._apply_risk_exit_route(
+                submission,
+                sec_type=position_state.sec_type,
+                exchange=position_state.exchange,
+            )
+        return submission
+
+    def _build_spec_take_profit_submission(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        decision: Mapping[str, Any],
+        decision_trace_id: str,
+        target_price: float,
+        position_state: PositionState | None = None,
+    ) -> "OrderSubmissionRequest":
+        source = decision.get("source") if isinstance(decision.get("source"), Mapping) else {}
+        action = decision.get("action") if isinstance(decision.get("action"), Mapping) else {}
+        explanation = decision.get("explanation") if isinstance(decision.get("explanation"), Mapping) else {}
+        ee_rule_id = self._to_text(source.get("ruleId") or source.get("rule_id")) or "strategy_ee_take_profit"
+        order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+        metadata = getattr(record, "metadata", {}) if isinstance(getattr(record, "metadata", None), Mapping) else {}
+        owner_id = self._spec_runtime_owner_id(record)
+        if owner_id is None:
+            raise ValueError("Strategy spec runtime record is missing deployment identity")
+        strategy_id = self._to_text(getattr(record, "strategy_id", None))
+        deployment_id = self._to_int(metadata.get("deploymentId") or metadata.get("deployment_id"))
+        workflow_id = self._to_text(getattr(record, "workflow_id", None))
+        spec_hash = self._to_text(getattr(record, "spec_hash", None))
+        command_id = f"risk-tp:{context.symbol}:{uuid4().hex[:20]}"
+        client_order_id = f"risk-tp-{uuid4().hex[:20]}"
+        notes = (
+            f"Strategy EE {ee_rule_id} requested {action.get('type')}: "
+            f"{action.get('reason') or 'take_profit_target'}"
+        )
+        extra_kwargs: dict[str, Any] = {}
+        if workflow_id:
+            extra_kwargs["workflow_id"] = workflow_id
+        if spec_hash:
+            extra_kwargs["spec_hash"] = spec_hash
+        if decision_trace_id:
+            extra_kwargs["decision_trace_id"] = decision_trace_id
+            extra_kwargs["correlation_id"] = decision_trace_id
+        if ee_rule_id:
+            extra_kwargs["ee_rule_id"] = ee_rule_id
+        extra_kwargs["deployment_id"] = deployment_id
+        extra_kwargs["metrics_owner_id"] = owner_id
+        extra_kwargs["strategy"] = owner_id
+        if context.account:
+            extra_kwargs["account"] = context.account
+        if position_state is not None:
+            if position_state.sec_type:
+                extra_kwargs["sec_type"] = position_state.sec_type
+            if position_state.currency:
+                extra_kwargs["currency"] = position_state.currency
+        raw_payload = {
+            "metadata": {
+                "close_position": True,
+                "reduce_only": True,
+                "take_profit_target": True,
+                "target_price": target_price,
+                "market_price": context.market_price,
+                "avg_cost": context.avg_cost,
+                "position": context.quantity,
+                "current_rr": explanation.get("currentRR"),
+                "mfe_points": explanation.get("mfePoints"),
+                "take_profit_role": explanation.get("takeProfitRole"),
+                "metrics_owner_id": owner_id,
+                "strategy_id": owner_id,
+            }
+        }
+        submission = OrderSubmissionRequest(
+            symbol=context.symbol,
+            side=order_side,
+            quantity=abs(float(context.quantity)),
+            order_type=OrderType.LIMIT,
+            limit_price=float(target_price),
+            order_source=OrderSource.RISK,
+            command_id=command_id,
+            client_order_id=client_order_id,
+            rule_id=f"spec-ee:{strategy_id}:{ee_rule_id}" if strategy_id else ee_rule_id,
+            notes=notes,
+            ib_open_close="C",
+            position_effect="CLOSE",
+            raw_payload=raw_payload,
+            **extra_kwargs,
+        )
+        if position_state is not None:
+            self._apply_risk_exit_route(
+                submission,
+                sec_type=position_state.sec_type,
+                exchange=position_state.exchange,
+            )
+        return submission
 
     def _shadowed_strategy_exit_rule_ids(self, context: PositionRiskContext) -> tuple[str, ...]:
         registry = self._spec_runtime_registry
@@ -5160,7 +5938,19 @@ class RiskService:
             matched_rules = tuple(
                 rule.id for rule in self.engine.iter_rules_for_symbol(context.symbol)
             )
-            spec_exit_event = self._evaluate_spec_exit_event(context)
+            spec_record, spec_decision, spec_decision_trace_id = self._evaluate_spec_exit_decision(context)
+            spec_exit_event = (
+                self._spec_exit_event_from_decision(
+                    record=spec_record,
+                    context=context,
+                    decision=spec_decision,
+                    decision_trace_id=spec_decision_trace_id,
+                )
+                if spec_record is not None
+                and isinstance(spec_decision, Mapping)
+                and spec_decision_trace_id is not None
+                else None
+            )
             shadowed_rule_ids = self._shadowed_strategy_exit_rule_ids(context)
             legacy_events = tuple(
                 self.engine.evaluate_position(
@@ -5174,6 +5964,17 @@ class RiskService:
             )
 
         if events:
+            if spec_record is not None and spec_exit_event is not None:
+                await self._cancel_tracked_protective_stop(
+                    record=spec_record,
+                    context=context,
+                    reason="spec_ee_exit_position",
+                )
+                await self._cancel_tracked_take_profit_target(
+                    record=spec_record,
+                    context=context,
+                    reason="spec_ee_exit_position",
+                )
             for event in events:
                 LOGGER.info(
                     "Position rule triggered | symbol=%s rule_id=%s message=%s metrics=%s checked_rules=%s",
@@ -5223,6 +6024,24 @@ class RiskService:
                     context.symbol,
                     matched_rules,
                 )
+
+        if (
+            spec_record is not None
+            and isinstance(spec_decision, Mapping)
+            and spec_exit_event is None
+        ):
+            await self._handle_spec_stop_decision(
+                record=spec_record,
+                context=context,
+                decision=spec_decision,
+                decision_trace_id=spec_decision_trace_id or "",
+            )
+            await self._handle_spec_take_profit_decision(
+                record=spec_record,
+                context=context,
+                decision=spec_decision,
+                decision_trace_id=spec_decision_trace_id or "",
+            )
 
         return events
 
@@ -5535,6 +6354,44 @@ class RiskService:
             f"risk-{digest}",
         )
 
+    def _sync_spec_ee_stop_state(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        stop_price: float,
+    ) -> None:
+        if self._spec_ee_state_store is None:
+            return
+        side = "long" if context.quantity > 0 else "short"
+        ee_context = self._spec_ee_state_store.get_or_create(
+            record=record,
+            symbol=context.symbol,
+            quantity=context.quantity,
+            avg_cost=context.avg_cost,
+            side=side,
+        )
+        ee_context.risk.current_stop_price = float(stop_price)
+
+    def _sync_spec_ee_take_profit_state(
+        self,
+        *,
+        record: Any,
+        context: PositionRiskContext,
+        target_price: float,
+    ) -> None:
+        if self._spec_ee_state_store is None:
+            return
+        side = "long" if context.quantity > 0 else "short"
+        ee_context = self._spec_ee_state_store.get_or_create(
+            record=record,
+            symbol=context.symbol,
+            quantity=context.quantity,
+            avg_cost=context.avg_cost,
+            side=side,
+        )
+        ee_context.risk.current_take_profit_price = float(target_price)
+
     async def _list_active_risk_exit_orders(
         self,
         *,
@@ -5695,10 +6552,7 @@ class RiskService:
             metrics = event.metrics or {}
             strategy_id = self._to_text(metrics.get("origin_strategy_id"))
             strategy_name = self._to_text(metrics.get("origin_strategy_name"))
-            metrics_owner_id = (
-                self._to_text(metrics.get("origin_metrics_owner_id"))
-                or strategy_id
-            )
+            metrics_owner_id = self._to_text(metrics.get("origin_metrics_owner_id"))
             workflow_id = self._to_text(metrics.get("workflow_id"))
             spec_hash = self._to_text(metrics.get("spec_hash"))
             decision_trace_id = self._to_text(metrics.get("decision_trace_id"))
@@ -5785,6 +6639,9 @@ class RiskService:
                 )
             if entry_price_hint is not None:
                 metadata["entry_price_hint"] = entry_price_hint
+            if metrics_owner_id:
+                metadata["metrics_owner_id"] = metrics_owner_id
+                metadata["strategy_id"] = metrics_owner_id
         if metadata:
             extra_kwargs["raw_payload"] = {"metadata": metadata}
 

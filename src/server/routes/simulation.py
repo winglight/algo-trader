@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from src.server.license import require_service_license
 from src.server.risk import RiskServiceClient
 from src.server.security import AuthenticatedUser, get_current_user
+from src.server.strategy import StrategyServiceClient
 from src.server.simulation import (
     SimEstimateRequest,
     SimEstimateResponse,
@@ -42,6 +43,13 @@ def _get_simulation_client(request: Request) -> SimulationServiceClient:
 def _get_risk_client(request: Request) -> RiskServiceClient | None:
     client = getattr(request.app.state, "risk_client", None)
     if isinstance(client, RiskServiceClient):
+        return client
+    return None
+
+
+def _get_strategy_client(request: Request) -> StrategyServiceClient | None:
+    client = getattr(request.app.state, "strategy_client", None)
+    if isinstance(client, StrategyServiceClient):
         return client
     return None
 
@@ -172,6 +180,46 @@ async def list_run_details(
         ) from exc
     except SimulationServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/strategy-runtime/runs",
+    summary="List strategy-level runtime simulation records",
+)
+async def list_strategy_runtime_simulations(
+    request: Request,
+    limit: int = Query(50, ge=1, le=500),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    strategy_client = _get_strategy_client(request)
+    if strategy_client is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Strategy service client is not configured",
+        )
+    try:
+        payload = await strategy_client.list_runtime_simulations(
+            limit=limit,
+            symbol=symbol,
+            strategy=strategy,
+            status=status_filter,
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Strategy runtime simulation records are unavailable: {exc}",
+        ) from exc
+
+    if not isinstance(payload, dict) or payload.get("scope") != "strategy_runtime":
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Strategy service returned an invalid runtime simulation payload",
+        )
+    payload.setdefault("ordersScanned", 0)
+    return payload
 
 
 @router.get(

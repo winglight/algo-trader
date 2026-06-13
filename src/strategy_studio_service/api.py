@@ -32,6 +32,7 @@ from .schemas import (
     StrategyStudioStrategyDraftRequest,
     StrategyStudioStrategyDraftResponse,
     StrategyStudioSpecSummaryResponse,
+    StrategyStudioRuntimeBaselineResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
     StrategyStudioWorkflowRunRequest,
@@ -472,6 +473,26 @@ async def get_strategy_spec_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/strategy-studio/spec/runtime-baseline",
+    response_model=StrategyStudioRuntimeBaselineResponse,
+)
+async def get_strategy_spec_runtime_baseline(
+    request: Request,
+    workflow_id: str,
+    workspace_id: str | None = None,
+    version: int | None = None,
+) -> StrategyStudioRuntimeBaselineResponse:
+    try:
+        return await _get_service(request).get_workflow_runtime_baseline(
+            workflow_id=workflow_id,
+            workspace_id=workspace_id,
+            version=version,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace or workflow not found") from exc
 
 
 @router.get(

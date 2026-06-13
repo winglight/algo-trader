@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
 from src.common.orders import OrderSide
 from src.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
 from src.risk.engine import RiskDecision
@@ -44,9 +44,7 @@ class SpecRiskRuntimeRegistry:
             stale_keys = [
                 key
                 for key, existing in self._records.items()
-                if existing.workflow_id == record.workflow_id
-                and existing.strategy_id == record.strategy_id
-                and _normalize_token(
+                if _normalize_token(
                     existing.metadata.get("deploymentId")
                     or existing.metadata.get("deployment_id")
                 )
@@ -105,6 +103,7 @@ class SpecRiskRuntimeRegistry:
         }
         if not normalized_symbol or not identity_set:
             return None
+        matches: list[SpecRuntimeRecord] = []
         for record in self.records_for_symbol(normalized_symbol):
             candidates = {
                 _normalize_token(record.strategy_id).lower(),
@@ -117,12 +116,27 @@ class SpecRiskRuntimeRegistry:
             if deployment_id:
                 candidates.add(f"spec-deployment:{deployment_id}".lower())
             if identity_set.intersection(candidate for candidate in candidates if candidate):
-                return record
-        return None
+                matches.append(record)
+        if not matches:
+            return None
+        return max(matches, key=_record_activated_at_sort_key)
 
 
 def _normalize_token(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _record_activated_at_sort_key(record: SpecRuntimeRecord) -> datetime:
+    token = _normalize_token(record.activated_at)
+    if not token:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def _record_symbol(record: SpecRuntimeRecord) -> str:
@@ -209,6 +223,25 @@ class SpecEEStateStore:
             side=position_side,
         )
         self._states[key] = context
+        return context
+
+    def replace(
+        self,
+        *,
+        record: SpecRuntimeRecord,
+        symbol: str,
+        quantity: float,
+        avg_cost: float,
+        side: str | None,
+    ) -> EEContext:
+        position_side = self._position_side(quantity, side)
+        context = self._build_context(
+            symbol=symbol,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=position_side,
+        )
+        self._states[(record.workflow_id, record.strategy_id, record.spec_hash, symbol.upper())] = context
         return context
 
 
@@ -346,6 +379,32 @@ def evaluate_order_v2(
                         },
                     )
                 )
+        elif rule_type == "max_notional":
+            max_notional = _float_param(params, "maxNotional", "max_notional", "value")
+            notional = abs(quantity * entry_price) if entry_price is not None else None
+            if max_notional is not None and notional is not None and notional > max_notional:
+                events.append(
+                    _event(
+                        rule_id=rule_id,
+                        symbol=symbol,
+                        message=f"order notional {notional:g} exceeds max {max_notional:g}",
+                        level=RiskEventLevel.CRITICAL,
+                        decision_trace_id=decision_trace_id,
+                        metrics={
+                            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+                            "notional": notional,
+                            "maxNotional": max_notional,
+                            "quantity": quantity,
+                            "entryPrice": entry_price,
+                            "side": side.value,
+                        },
+                    )
+                )
+        elif rule_type == "cooldown_after_order":
+            # Strategy Spec service enforces entry cooldown before invoking final
+            # order risk. The Risk runtime must recognize the rule so strict
+            # fallback policies do not reject a spec whose cooldown did not hit.
+            continue
         elif rule_type:
             unsupported.append(rule_id)
     if unsupported and str(spec.fallback_policy.get("whenRuleUnsupported") or "") == "reject_spec":
@@ -396,6 +455,8 @@ def evaluate_exit_v2(
     side: str | None = None,
     decision_trace_id: str | None = None,
     state_store: SpecEEStateStore | None = None,
+    holding_bars: int | None = None,
+    holding_seconds: int | None = None,
 ) -> dict[str, Any]:
     ee_spec = record.exit_engine_spec
     if ee_spec is None or not ee_spec.enabled:
@@ -473,6 +534,24 @@ def evaluate_exit_v2(
             )
         )
     )
+    if context.state == "NEW" and holding_bars == 0 and holding_seconds is None:
+        context.state_metrics = EEStateMetrics()
+    if (
+        state_store is not None
+        and holding_seconds is not None
+        and context.state_metrics.holding_seconds > max(0, int(holding_seconds))
+    ):
+        context = state_store.replace(
+            record=record,
+            symbol=symbol,
+            quantity=quantity,
+            avg_cost=avg_cost,
+            side=side,
+        )
+    if holding_bars is not None:
+        context.state_metrics.holding_bars = max(0, int(holding_bars))
+    if holding_seconds is not None:
+        context.state_metrics.holding_seconds = max(0, int(holding_seconds))
     decision = evaluate_ee(
         ee_spec,
         context,

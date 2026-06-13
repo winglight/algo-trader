@@ -83,6 +83,7 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
         template_id="ee_template.intraday_trend_atr_trailing",
         rules=(
             "hard_stop.atr_multiple",
+            "take_profit.rr",
             "break_even.after_rr",
             "trailing_stop.atr",
             "profit_giveback.percent",
@@ -92,6 +93,7 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
             "timeframe": "5m",
             "atrPeriod": 14,
             "hardStopAtr": 2.0,
+            "takeProfitRR": 2.0,
             "breakEvenAtRR": 1.0,
             "trailActivateAtRR": 1.5,
             "trailAtr": 2.0,
@@ -101,9 +103,10 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
     ),
     "ee_template.breakout_partial_profit": EETemplate(
         template_id="ee_template.breakout_partial_profit",
-        rules=("hard_stop.atr_multiple", "partial_take_profit.rr_ladder", "break_even.after_rr", "trailing_stop.atr"),
+        rules=("hard_stop.atr_multiple", "take_profit.rr", "partial_take_profit.rr_ladder", "break_even.after_rr", "trailing_stop.atr"),
         params={
             "hardStopAtr": 1.8,
+            "takeProfitRR": 2.0,
             "partialLevels": [{"atRR": 1.25, "closePercent": 0.33}, {"atRR": 2.0, "closePercent": 0.33}],
             "breakEvenAtRR": 1.0,
             "trailActivateAtRR": 2.0,
@@ -141,6 +144,10 @@ EE_TEMPLATE_REGISTRY: dict[str, EETemplate] = {
 
 def get_ee_template_registry() -> dict[str, EETemplate]:
     return dict(EE_TEMPLATE_REGISTRY)
+
+
+def get_ee_rule_registry() -> dict[str, dict[str, Any]]:
+    return {rule_id: dict(metadata) for rule_id, metadata in _EE_RULES.items()}
 
 
 def get_risk_rule_registry() -> set[str]:
@@ -426,6 +433,7 @@ def _validate_exit_engine_spec(spec: StrategySpecDocument, issues: list[SpecVali
     _validate_timeframes(spec, ee, rules, issues)
     _validate_initial_risk(rules, issues)
     _validate_profit_monotonic(ee, rules, issues)
+    _validate_trailing_atr_take_profit_dependency(rules, issues)
 
 
 def _iter_ee_rules(ee: ExitEngineSpec) -> list[EERuleSpec]:
@@ -485,3 +493,21 @@ def _validate_profit_monotonic(ee: ExitEngineSpec, rules: list[EERuleSpec], issu
     for rule in rules:
         if rule.rule_id == "trailing_stop.atr" and rule.params.get("monotonic") is False:
             issues.append(SpecValidationIssue(severity="error", path=f"exitEngineSpec.strategyEESpec.layers.profit.{rule.rule_id}.params.monotonic", message="trailing stop must be monotonic"))
+
+
+def _validate_trailing_atr_take_profit_dependency(rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
+    has_trailing_atr = any(rule.enabled and rule.rule_id == "trailing_stop.atr" for rule in rules)
+    if not has_trailing_atr:
+        return
+    has_take_profit = any(
+        rule.enabled and rule.rule_id in {"take_profit.rr", "take_profit.percent"}
+        for rule in rules
+    )
+    if not has_take_profit:
+        issues.append(
+            SpecValidationIssue(
+                severity="error",
+                path="exitEngineSpec.strategyEESpec.layers.profit.trailing_stop.atr",
+                message="trailing ATR requires an enabled take profit rule to define the initial TP target",
+            )
+        )

@@ -65,26 +65,34 @@ class _SpecService:
 
 
 class _TestService(StrategySpecRuntimeEvaluationService):
-    async def generate_report(self, payload: Any) -> Any:
-        return self._report_model(payload.deployment_id, payload.period_type, payload.period_start, payload.period_end)
+    async def generate_period_report(self, payload: Any) -> Any:
+        return self._period_report_model(payload.period_type, payload.period_start, payload.period_end)
 
     @staticmethod
-    def _report_model(deployment_id: int, period_type: str, period_start: str, period_end: str) -> Any:
-        from src.strategy_spec_service.runtime_evaluation_schemas import StrategySpecRuntimeReportSummary
+    def _period_report_model(period_type: str, period_start: str, period_end: str) -> Any:
+        from src.strategy_spec_service.runtime_evaluation_schemas import StrategySpecRuntimePeriodReportSummary
 
-        return StrategySpecRuntimeReportSummary.model_validate(
+        return StrategySpecRuntimePeriodReportSummary.model_validate(
             {
-                "reportId": f"report-{deployment_id}-{period_type}",
-                "deploymentId": deployment_id,
-                "packageId": "pkg",
-                "versionId": "v1",
+                "reportId": f"spec-report-{period_type}",
+                "schemaVersion": "spec-runtime-report-v1",
                 "periodType": period_type,
-                "periodStart": period_start,
-                "periodEnd": period_end,
-                "recommendation": "keep",
-                "driftType": "random_variation",
+                "period": {"label": period_type, "start": period_start, "end": period_end},
+                "periodLabel": period_type,
+                "status": "completed",
+                "dataStatus": "has_trades",
+                "tradeCount": 1,
+                "strategyCount": 1,
+                "netPnl": 100.0,
+                "finalRecommendation": "keep",
+                "llmStatus": "not_requested",
                 "llmLogId": None,
-                "report": {"summary": "ok"},
+                "overall": {},
+                "strategies": [],
+                "comparison": {},
+                "localAnalysis": {},
+                "llmEvaluation": {},
+                "appendix": {},
                 "createdAt": period_end,
             }
         )
@@ -175,6 +183,8 @@ async def test_scheduled_runner_claims_each_due_period_only_once() -> None:
     assert second == []
     assert len(repository.task_runs) == 1
     assert repository.task_runs[0]["generated_count"] == 1
+    assert repository.task_runs[0]["details"]["reports"][0]["reportType"] == "period"
+    assert repository.task_runs[0]["details"]["reports"][0]["reportPath"] == "/spec/runtime/reports/spec-report-daily"
 
 
 def test_scheduler_waits_until_next_day_after_due_time() -> None:

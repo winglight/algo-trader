@@ -133,3 +133,61 @@ def test_crawl_failure_pushes_run_and_source_snapshots() -> None:
         assert event["source"]["source"]["crawlError"] == "render timeout"
 
     asyncio.run(scenario())
+
+
+def test_enqueue_source_crawl_pushes_queued_run_snapshot() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        publisher = _CapturePublisher()
+        service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
+        service._schedule_source_crawl = lambda _source_id, _run_id=None: None  # type: ignore[method-assign]
+
+        source = await service.enqueue_source_crawl("src_realtime")
+
+        queued_events = [
+            payload
+            for channel, payload in publisher.messages
+            if channel == "strategy_studio.research" and payload.get("eventType") == "research.crawl.queued"
+        ]
+        assert len(queued_events) == 1
+        event = queued_events[0]
+        assert event["runId"] == source.source["crawlRunId"]
+        assert event["run"]["runId"] == source.source["crawlRunId"]
+        assert event["run"]["items"][0]["status"] == "queued"
+        assert event["source"]["sourceId"] == "src_realtime"
+        assert event["source"]["processingStatus"] == "crawl_pending"
+
+    asyncio.run(scenario())
+
+
+def test_tradingview_collect_parser_accepts_absolute_script_links() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+    html = """
+    <a href="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/">
+      SMC Confluence + EMA 9/15 + Fib 0.5
+    </a>
+    <a href="https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/#chart-view-comment-form">
+      12 comments
+    </a>
+    <a href="https://www.tradingview.com/chart/SPY/x/">
+      chart link
+    </a>
+    """
+
+    candidates = service._parse_html_candidates(  # type: ignore[attr-defined]
+        "tradingview",
+        "https://www.tradingview.com/scripts/?script_type=indicators",
+        html,
+        10,
+    )
+
+    assert candidates == [
+        {
+            "title": "SMC Confluence + EMA 9/15 + Fib 0.5",
+            "url": "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+            "summary": "SMC Confluence + EMA 9/15 + Fib 0.5",
+            "published_at": None,
+            "author": None,
+            "media_urls": [],
+        }
+    ]

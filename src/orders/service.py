@@ -564,6 +564,16 @@ class OrderExecutionService:
                 return True
         return False
 
+    def _is_empty_terminal_order(self, order: OrderRecord) -> bool:
+        if not self._is_terminal_order_status(order.status):
+            return False
+        if self._order_has_execution_history(order):
+            return False
+        remaining_quantity = self._safe_float(getattr(order, "remaining_quantity", None))
+        if remaining_quantity is not None and remaining_quantity > 1e-9:
+            return False
+        return True
+
     async def _can_reassign_ib_order_id(
         self,
         *,
@@ -638,7 +648,12 @@ class OrderExecutionService:
 
         existing_perm = self._normalise_identifier(existing.ib_perm_id)
         target_perm = self._normalise_identifier(target_perm_id or target.ib_perm_id)
-        active_target_statuses = {OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT}
+        active_target_statuses = {
+            OrderStatus.SUBMITTED,
+            OrderStatus.PENDING_SUBMIT,
+            OrderStatus.PRESUBMITTED,
+            OrderStatus.UNKNOWN,
+        }
         terminal_statuses = {
             OrderStatus.REJECTED,
             OrderStatus.CANCELLED,
@@ -653,6 +668,7 @@ class OrderExecutionService:
                 return None
 
         existing_has_execution_history = self._order_has_execution_history(existing)
+        existing_empty_terminal = self._is_empty_terminal_order(existing)
 
         existing_time = self._ensure_aware_datetime(
             existing.order_timestamp or existing.created_at
@@ -693,6 +709,8 @@ class OrderExecutionService:
                 and existing_symbol != target_symbol
             )
             if target.status in active_target_statuses:
+                if existing_empty_terminal and delta_seconds >= 30:
+                    return "empty_terminal_order_id_recycled_active_target"
                 if cross_symbol_recycle and delta_seconds >= 900:
                     return "cross_symbol_terminal_order_id_recycled_active_target"
                 if cross_symbol_recycle and existing_has_execution_history:
@@ -733,6 +751,8 @@ class OrderExecutionService:
                 return None
             if cross_symbol_recycle and delta_seconds >= 900:
                 return "cross_symbol_terminal_order_id_recycled"
+            if existing_empty_terminal and target.status in terminal_statuses and delta_seconds >= 30:
+                return "empty_terminal_order_id_recycled_terminal_target"
             return "terminal_order_id_recycled"
 
         return None
@@ -1829,7 +1849,12 @@ class OrderExecutionService:
             or self._ib_open_close_from_position_effect(submission.position_effect)
         )
 
-        if order_type not in {OrderType.MARKET, OrderType.LIMIT}:
+        if order_type not in {
+            OrderType.MARKET,
+            OrderType.LIMIT,
+            OrderType.STOP,
+            OrderType.STOP_LIMIT,
+        }:
             raise OrderExecutionError(
                 f"unsupported order type for submission: {order_type.value}"
             )
@@ -1883,66 +1908,13 @@ class OrderExecutionService:
             raise OrderExecutionError("failed to persist order before submission") from exc
 
         try:
-            client = await self._ensure_ib_client()
-            if sec_type == "FUT":
-                request = FutureOrderRequest(
-                    symbol=submission.symbol,
-                    side=submission.side.value,
-                    quantity=submission.quantity,
-                    order_type=submission.order_type.value,
-                    limit_price=submission.limit_price,
-                    last_trade_date=submission.last_trade_date or "",
-                    exchange=exchange,
-                    currency=currency,
-                    multiplier=submission.multiplier,
-                    local_symbol=submission.local_symbol,
-                    trading_class=submission.trading_class,
-                    tif=tif,
-                    account=submission.account,
-                    client_order_id=submission.client_order_id,
-                    open_close=submission.ib_open_close,
-                )
-                result = await client.place_future_order(request)
-            elif sec_type == "OPT":
-                request = OptionOrderRequest(
-                    symbol=submission.underlying_symbol or submission.symbol,
-                    side=submission.side.value,
-                    quantity=submission.quantity,
-                    order_type=submission.order_type.value,
-                    limit_price=submission.limit_price,
-                    last_trade_date=submission.last_trade_date or "",
-                    strike=submission.strike,
-                    right=submission.right,
-                    exchange=exchange,
-                    currency=currency,
-                    multiplier=submission.multiplier,
-                    primary_exchange=submission.primary_exchange,
-                    local_symbol=submission.local_symbol,
-                    trading_class=submission.trading_class,
-                    tif=tif,
-                    account=submission.account,
-                    client_order_id=submission.client_order_id,
-                    outside_rth=submission.outside_rth,
-                    open_close=submission.ib_open_close,
-                )
-                result = await client.place_option_order(request)
-            else:
-                request = StockOrderRequest(
-                    symbol=submission.symbol,
-                    side=submission.side.value,
-                    quantity=submission.quantity,
-                    order_type=submission.order_type.value,
-                    limit_price=submission.limit_price,
-                    exchange=exchange,
-                    currency=currency,
-                    primary_exchange=submission.primary_exchange,
-                    tif=tif,
-                    account=submission.account,
-                    client_order_id=submission.client_order_id,
-                    outside_rth=submission.outside_rth,
-                    open_close=submission.ib_open_close,
-                )
-                result = await client.place_stock_order(request)
+            result = await self._submit_to_ib(
+                submission=submission,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                tif=tif,
+            )
         except IBOrderError as exc:
             await self._handle_ib_gateway_failure(exc, context="submit_order")
             await self._mark_submission_failed(
@@ -1981,6 +1953,227 @@ class OrderExecutionService:
         self._maybe_schedule_market_timeout(final_order)
 
         return final_order
+
+    async def _submit_to_ib(
+        self,
+        *,
+        submission: OrderSubmission,
+        sec_type: str,
+        exchange: str,
+        currency: str,
+        tif: str,
+        ib_order_id: int | None = None,
+    ) -> OrderResult:
+        client = await self._ensure_ib_client()
+        if sec_type == "FUT":
+            request = FutureOrderRequest(
+                symbol=submission.symbol,
+                side=submission.side.value,
+                quantity=submission.quantity,
+                order_type=submission.order_type.value,
+                limit_price=submission.limit_price,
+                stop_price=submission.stop_price,
+                last_trade_date=submission.last_trade_date or "",
+                exchange=exchange,
+                currency=currency,
+                multiplier=submission.multiplier,
+                local_symbol=submission.local_symbol,
+                trading_class=submission.trading_class,
+                tif=tif,
+                account=submission.account,
+                client_order_id=submission.client_order_id,
+                open_close=submission.ib_open_close,
+                order_id=ib_order_id,
+            )
+            return await client.place_future_order(request)
+        if sec_type == "OPT":
+            request = OptionOrderRequest(
+                symbol=submission.underlying_symbol or submission.symbol,
+                side=submission.side.value,
+                quantity=submission.quantity,
+                order_type=submission.order_type.value,
+                limit_price=submission.limit_price,
+                stop_price=submission.stop_price,
+                last_trade_date=submission.last_trade_date or "",
+                strike=submission.strike,
+                right=submission.right,
+                exchange=exchange,
+                currency=currency,
+                multiplier=submission.multiplier,
+                primary_exchange=submission.primary_exchange,
+                local_symbol=submission.local_symbol,
+                trading_class=submission.trading_class,
+                tif=tif,
+                account=submission.account,
+                client_order_id=submission.client_order_id,
+                outside_rth=submission.outside_rth,
+                open_close=submission.ib_open_close,
+                order_id=ib_order_id,
+            )
+            return await client.place_option_order(request)
+        request = StockOrderRequest(
+            symbol=submission.symbol,
+            side=submission.side.value,
+            quantity=submission.quantity,
+            order_type=submission.order_type.value,
+            limit_price=submission.limit_price,
+            stop_price=submission.stop_price,
+            exchange=exchange,
+            currency=currency,
+            primary_exchange=submission.primary_exchange,
+            tif=tif,
+            account=submission.account,
+            client_order_id=submission.client_order_id,
+            outside_rth=submission.outside_rth,
+            open_close=submission.ib_open_close,
+            order_id=ib_order_id,
+        )
+        return await client.place_stock_order(request)
+
+    async def modify_stop_order(
+        self,
+        *,
+        id: int | None = None,
+        ib_order_id: str | None = None,
+        client_order_id: str | None = None,
+        stop_price: float,
+        reason: str | None = None,
+    ) -> OrderRecord:
+        """Modify the stop price of an active broker stop order."""
+
+        if stop_price is None or not math.isfinite(float(stop_price)):
+            raise OrderExecutionError("stop_price must be a finite number")
+        if not any((id, ib_order_id, client_order_id)):
+            raise OrderExecutionError("at least one order identifier must be provided")
+        order = await self._repository.get_by_identifiers(
+            id=id,
+            ib_order_id=ib_order_id,
+            client_order_id=client_order_id,
+        )
+        if order is None:
+            raise OrderNotFoundError("order not found for stop modification")
+        if order.id is None:
+            raise OrderNotFoundError("order is missing a primary key identifier")
+        if order.status in _TERMINAL_STATUSES:
+            raise OrderExecutionError(f"cannot modify terminal order {order.id}")
+
+        order_type = self._normalise_order_type(order.order_type)
+        if order_type not in {OrderType.STOP, OrderType.STOP_LIMIT}:
+            raise OrderExecutionError(
+                f"cannot modify stop price for order type {order_type.value}"
+            )
+
+        identifier = self._resolve_broker_identifier(order)
+        if identifier is None:
+            awaited = await self._await_broker_identifier(
+                order,
+                timeout=self._market_cancel_identifier_timeout,
+                poll_interval=self._market_cancel_identifier_poll_interval,
+            )
+            if awaited is None:
+                raise OrderIdentifierUnavailableError(
+                    f"order {order.id} has no broker identifier for stop modification"
+                )
+            order = awaited
+            identifier = self._resolve_broker_identifier(order)
+        if identifier is None:
+            raise OrderIdentifierUnavailableError(
+                f"order {order.id} has no broker identifier for stop modification"
+            )
+        try:
+            broker_order_id = int(str(identifier))
+        except (TypeError, ValueError) as exc:
+            raise OrderExecutionError("invalid broker order identifier") from exc
+
+        side = self._normalise_side(order.side or order.action)
+        sec_type = (order.sec_type or "STK").strip().upper() or "STK"
+        exchange = self._normalise_exchange(order.symbol, sec_type, order.exchange)
+        if sec_type == "FUT":
+            currency = (order.currency or self._settings.default_future_currency).strip().upper()
+        else:
+            currency = (order.currency or self._settings.default_stock_currency).strip().upper()
+        tif = self._settings.default_time_in_force.strip().upper()
+
+        submission = OrderSubmission(
+            symbol=order.symbol,
+            side=side,
+            quantity=float(order.quantity or 0.0),
+            order_type=order_type,
+            limit_price=order.limit_price,
+            stop_price=float(stop_price),
+            tif=tif,
+            exchange=exchange,
+            currency=currency,
+            account=order.account,
+            sec_type=sec_type,
+            last_trade_date=order.last_trade_date,
+            strike=order.strike,
+            right=order.right,
+            underlying_symbol=order.underlying_symbol,
+            multiplier=None,
+            primary_exchange=order.primary_exchange,
+            local_symbol=order.local_symbol,
+            trading_class=order.trading_class,
+            contract_fingerprint=order.contract_fingerprint,
+            command_id=order.command_id,
+            client_order_id=order.client_order_id,
+            order_source=order.order_source,
+            strategy=order.strategy,
+            strategy_name=order.strategy_name,
+            rule_id=order.rule_id,
+            parent_order_id=order.parent_order_id,
+            notes=self._merge_notes(order.notes, reason) if reason else order.notes,
+            raw_payload=order.raw_payload,
+            workflow_id=order.workflow_id,
+            spec_hash=order.spec_hash,
+            decision_trace_id=order.decision_trace_id,
+            sim_run_id=order.sim_run_id,
+            exec_plan_id=order.exec_plan_id,
+            ib_open_close=order.ib_open_close,
+            position_effect=order.position_effect,
+            package_id=order.package_id,
+            package_version_id=order.package_version_id,
+            deployment_id=order.deployment_id,
+            position_group_id=order.position_group_id,
+            order_spec_id=order.order_spec_id,
+            signal_node_id=order.signal_node_id,
+            ee_rule_id=order.ee_rule_id,
+            intent_type=order.intent_type,
+            intent_id=order.intent_id,
+            correlation_id=order.correlation_id,
+            pricing_policy=order.pricing_policy,
+            pricing_trace_json=order.pricing_trace_json,
+            invoker=order.invoker,
+            invoker_type=order.invoker_type,
+            invoker_price=order.invoker_price,
+            metrics_owner_id=order.metrics_owner_id,
+        )
+        try:
+            result = await self._submit_to_ib(
+                submission=submission,
+                sec_type=sec_type,
+                exchange=exchange,
+                currency=currency,
+                tif=tif,
+                ib_order_id=broker_order_id,
+            )
+        except IBOrderError as exc:
+            await self._handle_ib_gateway_failure(exc, context="modify_stop_order")
+            raise OrderExecutionError(str(exc)) from exc
+        except Exception as exc:
+            await self._handle_ib_gateway_failure(exc, context="modify_stop_order")
+            raise OrderExecutionError("failed to modify stop order") from exc
+
+        updated = await self._finalise_submission(
+            order,
+            submission,
+            result,
+            sec_type,
+            exchange,
+            tif,
+        )
+        self._reset_ib_gateway_failure_streak()
+        return updated
 
     async def cancel_order(
         self,
@@ -2589,6 +2782,8 @@ class OrderExecutionService:
         invoker_value = _truncate_varchar(submission.invoker)
         invoker_type_value = _truncate_varchar(submission.invoker_type)
         metrics_owner_value = _truncate_varchar(metrics_owner_id)
+        if metrics_owner_value:
+            strategy_value = metrics_owner_value
         last_trade_date_value = _truncate_varchar(submission.last_trade_date)
         right_value = _truncate_varchar(submission.right)
         underlying_symbol_value = _truncate_varchar(submission.underlying_symbol)
@@ -2795,6 +2990,10 @@ class OrderExecutionService:
             "status": status,
             "exchange": exchange,
             "sec_type": sec_type,
+            "order_type": submission.order_type,
+            "price": submission.limit_price,
+            "limit_price": submission.limit_price,
+            "stop_price": submission.stop_price,
         }
         if ib_perm_id:
             updates["ib_perm_id"] = ib_perm_id

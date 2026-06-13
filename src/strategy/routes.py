@@ -799,6 +799,15 @@ async def list_llm_logs(
     }
 
 
+@router.get("/llm/logs/{log_id}", summary="Fetch a unified LLM request log")
+async def get_llm_log(log_id: str, request: Request) -> dict[str, Any]:
+    store = _get_llm_log_store(request, required=True)
+    entry = store.fetch_by_id(log_id)
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="LLM log not found")
+    return _serialize_llm_log(entry)
+
+
 @router.post("/llm/run", summary="Run a unified LLM prompt")
 async def run_llm_prompt(payload: LlmRunPayload, request: Request) -> dict[str, Any]:
     service = _get_llm_service(request, required=True)
@@ -1680,6 +1689,14 @@ def _assert_intent_authorized(
 
 def _get_repository(request: Request) -> StrategyRepository | None:
     return getattr(request.app.state, "strategy_repository", None)
+
+
+def _get_runtime_simulation_repository(request: Request) -> Any | None:
+    resources = getattr(request.app.state, "strategy_resources", None)
+    repository = getattr(resources, "runtime_simulation_repository", None)
+    if repository is not None:
+        return repository
+    return getattr(request.app.state, "strategy_runtime_simulation_repository", None)
 
 
 def _get_screener_repository(request: Request) -> ScreenerResultRepository | None:
@@ -5150,6 +5167,28 @@ async def get_strategy_candles(
         "symbol": symbol,
         "candles": candles,
     }
+
+
+@router.get("/runtime-simulations", summary="List strategy-level runtime simulation decisions")
+async def list_runtime_simulations(
+    request: Request,
+    limit: int = Query(50, ge=1, le=500),
+    symbol: str | None = Query(None),
+    strategy: str | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
+) -> dict[str, Any]:
+    repository = _get_runtime_simulation_repository(request)
+    if repository is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Strategy runtime simulation repository unavailable",
+        )
+    return await repository.list_runs(
+        limit=limit,
+        symbol=symbol,
+        strategy=strategy,
+        status=status_filter,
+    )
 
 
 def _resolve_record_symbol(record: StrategyRecord) -> str | None:

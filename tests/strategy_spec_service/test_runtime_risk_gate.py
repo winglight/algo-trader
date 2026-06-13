@@ -8,6 +8,14 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.market_data.api import MarketDataServiceResponseError
+from src.common.schemas import (
+    StrategyPackageBundle,
+    StrategyPackageManifest,
+    StrategySpecDocument,
+    StrategySpecMetadata,
+    StrategySpecReleaseMetadata,
+    compute_strategy_spec_hash,
+)
 from src.common.market_data.history_cache import history_cache_bar_key
 from src.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
@@ -64,6 +72,9 @@ class _FakeRiskClient:
     async def evaluate_order(self, payload):
         self.requests.append(payload)
         return OrderEvaluationResponse(permitted=self.permitted, reason=self.reason, events=())
+
+    async def register_spec_runtime(self, payload):
+        self.requests.append(payload)
 
 
 class _FakeOrdersClient:
@@ -129,6 +140,122 @@ def _deployment_row(**overrides) -> dict:
     }
     row.update(overrides)
     return row
+
+
+def _bundle_with_exit_engine() -> StrategyPackageBundle:
+    spec = StrategySpecDocument.model_validate(
+        {
+            "metadata": {"workflowId": "wf-179d25a865", "name": "Runtime Hash"},
+            "exitEngineSpec": {
+                "schemaVersion": "ee.v2",
+                "eeSpecId": "ee.base",
+                "enabled": True,
+                "strategyEESpec": {
+                    "scope": "strategy_position",
+                    "runtime": {"timeframe": "2s"},
+                    "layers": {"risk": [], "profit": []},
+                },
+                "fallbackPolicy": {},
+            },
+        }
+    )
+    spec.spec_hash = compute_strategy_spec_hash(spec)
+    return StrategyPackageBundle(
+        manifest=StrategyPackageManifest(metadata={"workflowId": spec.metadata.workflow_id}),
+        normalizedSpec=spec,
+        compiledSpec={"workflowId": spec.metadata.workflow_id, "specHash": spec.spec_hash},
+        uiLayout={},
+        releaseMetadata=StrategySpecReleaseMetadata(
+            packageKey="guest-default-workspace__wf-179d25a865",
+            versionLabel="v1",
+            specHash=spec.spec_hash,
+            compilerVersion="test",
+            exportedAt="2026-06-12T00:00:00+00:00",
+            exportedBy="test",
+        ),
+        compatibilityReports=[],
+    )
+
+
+def test_effective_risk_ee_summary_uses_effective_spec_hash() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    bundle = _bundle_with_exit_engine()
+    base_hash = bundle.normalized_spec.spec_hash
+    deployment = _deployment_row(
+        package_key="guest-default-workspace__wf-179d25a865",
+        runtime_override={
+            "riskEeOverlay": {
+                "exitEngineSpec": {
+                    "schemaVersion": "ee.v2",
+                    "eeSpecId": "ee.overlay",
+                    "enabled": True,
+                    "strategyEESpec": {
+                        "scope": "strategy_position",
+                        "runtime": {"timeframe": "5m"},
+                        "layers": {
+                            "risk": [
+                                {
+                                    "ruleId": "time_stop.not_profitable",
+                                    "layer": "risk",
+                                    "type": "timeStop",
+                                    "enabled": True,
+                                    "params": {"maxHoldingBars": 8},
+                                }
+                            ],
+                            "profit": [],
+                        },
+                    },
+                    "fallbackPolicy": {},
+                }
+            }
+        },
+        symbol_override="MNQ",
+    )
+
+    summary = service._build_effective_risk_ee_summary(deployment, bundle)
+    effective_spec = service._effective_spec_for_deployment(bundle, deployment)
+
+    assert summary.spec_hash == compute_strategy_spec_hash(effective_spec)
+    assert summary.spec_hash != base_hash
+    assert summary.effective.exit_engine_spec is not None
+    strategy_ee = summary.effective.exit_engine_spec["strategyEESpec"]
+    assert strategy_ee["runtime"]["timeframe"] == "5m"
+    assert strategy_ee["target"]["symbols"] == ["MNQ"]
+
+
+@pytest.mark.asyncio
+async def test_risk_runtime_registration_uses_effective_spec_hash() -> None:
+    risk_client = _FakeRiskClient(permitted=True)
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository, risk_client=risk_client)
+    bundle = _bundle_with_exit_engine()
+    deployment = _deployment_row(
+        package_key="guest-default-workspace__wf-179d25a865",
+        runtime_override={
+            "riskEeOverlay": {
+                "exitEngineSpec": {
+                    "schemaVersion": "ee.v2",
+                    "eeSpecId": "ee.overlay",
+                    "enabled": True,
+                    "strategyEESpec": {
+                        "scope": "strategy_position",
+                        "runtime": {"timeframe": "5m"},
+                        "layers": {"risk": [], "profit": []},
+                    },
+                    "fallbackPolicy": {},
+                }
+            }
+        },
+        symbol_override="MNQ",
+    )
+
+    await service._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
+
+    payload = risk_client.requests[0]
+    effective_spec = service._effective_spec_for_deployment(bundle, deployment)
+    assert payload["specHash"] == compute_strategy_spec_hash(effective_spec)
+    assert payload["specHash"] != bundle.normalized_spec.spec_hash
+    assert payload["exitEngineSpec"]["strategyEESpec"]["runtime"]["timeframe"] == "5m"
 
 
 @pytest.mark.asyncio
@@ -2062,15 +2189,20 @@ async def test_synchronize_running_risk_spec_runtime_replays_running_deployments
         calls.append("bundle")
         return SimpleNamespace()
 
-    async def _register_risk_spec_runtime(*, deployment: dict, bundle: object):
-        calls.append(f"risk:{deployment['deployment_id']}")
+    async def _register_risk_spec_runtime(
+        *,
+        deployment: dict,
+        bundle: object,
+        record_event: bool = True,
+    ):
+        calls.append(f"risk:{deployment['deployment_id']}:{record_event}")
 
     service._ensure_runtime_projection = _ensure_runtime_projection  # type: ignore[method-assign]
     service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
     service._register_risk_spec_runtime = _register_risk_spec_runtime  # type: ignore[method-assign]
 
     assert await service.synchronize_running_risk_spec_runtime() is True
-    assert calls == ["project", "bundle", "risk:41"]
+    assert calls == ["project", "bundle", "risk:41:False"]
 
 
 @pytest.mark.asyncio

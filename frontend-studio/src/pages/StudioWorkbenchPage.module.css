@@ -474,6 +474,51 @@
   color: #334155;
 }
 
+.runMenu {
+  position: relative;
+}
+
+.runMenu summary {
+  list-style: none;
+}
+
+.runMenu summary::-webkit-details-marker {
+  display: none;
+}
+
+.runMenuItems {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 10;
+  display: grid;
+  min-width: 180px;
+  padding: 6px;
+  border: 1px solid rgba(203, 216, 230, 0.96);
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.14);
+}
+
+.runMenuItems button {
+  border: 0;
+  background: transparent;
+  color: #172033;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.runMenuItems button:hover:not(:disabled) {
+  background: #eef6ff;
+}
+
+.runMenuItems button:disabled {
+  color: #94a3b8;
+  cursor: not-allowed;
+}
+
 .tabButtonActive,
 .nodePillActive {
   color: #0f172a;

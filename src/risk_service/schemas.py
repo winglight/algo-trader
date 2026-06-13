@@ -671,6 +671,8 @@ class OrderEvaluationResponse(BaseModel):
 
 
 class PositionEvaluationPayload(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
     symbol: str
     quantity: float
     avg_cost: float
@@ -684,6 +686,7 @@ class PositionEvaluationPayload(BaseModel):
     bearish_fractal_count: int | None = None
     daily_atr: float | None = None
     session_progress: float | None = None
+    position_opened_at: datetime | None = Field(default=None, alias="positionOpenedAt")
 
     def to_context(
         self,
@@ -711,6 +714,7 @@ class PositionEvaluationPayload(BaseModel):
             bearish_fractal_count=self.bearish_fractal_count,
             daily_atr=self.daily_atr,
             session_progress=self.session_progress,
+            position_opened_at=self.position_opened_at,
         )
 
 

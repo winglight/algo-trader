@@ -36,8 +36,23 @@
    - 引擎在 `_RuleState` 中跟踪最近建仓或调仓时间戳。
    - 当 `max_time_span`（分钟）配置生效且当前持仓持续时间超过阈值时，生成 `CLOSE_POSITION` 风险事件，提醒策略及时离场。
 
+### 3.1 Spec EE 运行时身份与退出单约定
+
+- Spec deployment 的 Risk/EE owner 必须从 runtime record 的 `deploymentId` 派生，格式固定为 `spec-deployment:<deploymentId>`。
+- `workflowId`、旧 `strategyId`、`specHash`、`decisionTraceId` 只用于链路追踪、版本定位和审计，不得作为 Risk/EE owner、订单 `strategy`、绩效 owner 或持仓归因 owner。
+- 缺少 `deploymentId` 属于 Spec runtime 规格错误。Risk/EE 不得生成占位 owner，不得回退到 `workflowId` 或旧 `strategyId` 继续下单。
+- Spec EE 生成的退出事件必须将 `origin_strategy_id` 与 `origin_metrics_owner_id` 同时设置为 canonical owner。
+- Risk/EE 直接提交到 Orders 的保护止损、止盈、平仓、减仓订单必须满足：
+  - `strategy == metrics_owner_id == spec-deployment:<deploymentId>`
+  - metadata 包含 `close_position=true`
+  - metadata 包含 `reduce_only=true`
+  - metadata 包含 `metrics_owner_id` 与 `strategy_id`，且二者均为 canonical owner
+- active exit order 检测必须识别上述 close/reduce metadata。只要同账户、同标的、同方向仍有 active exit order，Risk 服务不得因 close guard 超过短期窗口而重复提交同方向退出单。
+- live runtime 路径不得夹带历史数据兼容或自动修复逻辑；历史订单身份修复只能通过独立、显式、可审计的维护任务完成。
+
 ## 4. 单元测试
 - `tests/risk/test_engine.py` 覆盖仓位阻断、浮亏平仓、追踪止损与止盈等级等关键场景，并对同一套固定止损/止盈偏移在多空场景下的触发结果进行回归验证。
+- Spec Risk/EE 相关测试必须覆盖 canonical owner、退出单 metadata、active exit order 去重以及缺少 `deploymentId` 时拒绝生成订单。
 
 ### 4.1 调试日志
 - 通过在风险服务运行环境（如 `config/risk_service.env.example`）中设置 `LOG_LEVEL=DEBUG`，即可开启新增的调试日志。

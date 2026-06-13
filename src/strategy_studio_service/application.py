@@ -53,6 +53,8 @@ from src.redis_client.service_registry import (
 )
 from src.redis_client.settings import RedisSettings
 from src.server.middleware import RequestIdMiddleware
+from src.sim_service.repository import SimulationRepository
+from src.sim_service.service import SimulationService
 
 from .api import router
 from .backtest_api import router as backtest_router
@@ -85,6 +87,11 @@ from .repository import (
 )
 from .service import StrategyStudioService
 from .schemas import StrategyStudioWorkspace
+from .simulation_api import router as simulation_router
+from .simulation_evaluation_repository import StudioSimulationAiEvaluationRepository
+from .simulation_evaluation_service import StudioSimulationAiEvaluationService
+from .simulation_repository import StudioSimulationRepository
+from .simulation_runner import StudioSimulationRunner
 
 __all__ = ["create_app"]
 
@@ -233,6 +240,7 @@ def create_app(
     settings: StrategyStudioServiceSettings | None = None,
 ) -> FastAPI:
     env_map = _load_strategy_studio_env()
+    worker_mode = _parse_bool(env_map.get("STUDIO_SIMULATION_WORKER_MODE")) is True
     settings = settings or load_strategy_studio_service_settings(env_map)
     logging_config = build_logging_config(
         module_name="strategy_studio_service",
@@ -272,6 +280,7 @@ def create_app(
         market_data_client: MarketDataServiceClient | None = None
         registrar: ServiceRegistrar | None = None
         service_discovery: RedisServiceDiscovery | None = None
+        simulation_runner: StudioSimulationRunner | None = None
         try:
             database_engine = _require_database_engine(env_map)
             workspace_repository = StrategyStudioWorkspaceRepository(
@@ -291,9 +300,14 @@ def create_app(
             )
             research_repository = StudioResearchRepository(database_engine.session_factory())
             backtest_ai_evaluation_repository = StudioBacktestAiEvaluationRepository(database_engine.session_factory())
+            simulation_repository = StudioSimulationRepository(database_engine.session_factory())
+            simulation_ai_evaluation_repository = StudioSimulationAiEvaluationRepository(database_engine.session_factory())
+            asset_sim_repository = SimulationRepository(database_engine.session_factory())
             await research_repository.ensure_schema()
             await backtest_ai_evaluation_repository.ensure_schema()
-
+            await simulation_repository.ensure_schema()
+            await simulation_ai_evaluation_repository.ensure_schema()
+            await asset_sim_repository.ensure_compat_schema()
             workspace_store = StrategyStudioWorkspaceStore(
                 resolve_strategy_studio_workspace_path(settings.workspace_path),
                 repository=workspace_repository,
@@ -374,7 +388,7 @@ def create_app(
                                 registry_key=settings.service_discovery_registry_key,
                             )
                             app.state.service_discovery = service_discovery
-                        if settings.service_registry_enabled:
+                        if settings.service_registry_enabled and not worker_mode:
                             registrar = ServiceRegistrar(
                                 redis_manager,
                                 ServiceRegistrationConfig(
@@ -444,9 +458,27 @@ def create_app(
             app.state.strategy_studio_service = service
             backtest_runner = StudioBacktestRunner(service)
             app.state.strategy_studio_backtest_runner = backtest_runner
+            simulation_runner = StudioSimulationRunner(
+                service,
+                simulation_repository,
+                asset_simulation_service=SimulationService(repository=asset_sim_repository),
+            )
+            app.state.strategy_studio_simulation_runner = simulation_runner
+            if not worker_mode:
+                recovered_simulations = await simulation_runner.recover_interrupted_runs()
+                if recovered_simulations:
+                    logger.warning(
+                        "Requeued %s interrupted Strategy Studio simulation run(s) after service startup",
+                        len(recovered_simulations),
+                    )
             app.state.strategy_studio_backtest_ai_evaluation_service = StudioBacktestAiEvaluationService(
                 backtest_ai_evaluation_repository,
                 runner=backtest_runner,
+                llm_service=llm_service,
+            )
+            app.state.strategy_studio_simulation_ai_evaluation_service = StudioSimulationAiEvaluationService(
+                simulation_ai_evaluation_repository,
+                runner=app.state.strategy_studio_simulation_runner,
                 llm_service=llm_service,
             )
             app.state.strategy_studio_research_service = StudioResearchService(
@@ -462,6 +494,8 @@ def create_app(
             app.state.llm_log_store = llm_log_store
             yield
         finally:
+            if simulation_runner is not None:
+                await simulation_runner.aclose()
             if registrar is not None:
                 await registrar.stop()
             if market_data_client is not None:
@@ -491,6 +525,7 @@ def create_app(
     app.add_middleware(RequestIdMiddleware)
     app.include_router(router, prefix=settings.api_prefix)
     app.include_router(backtest_router, prefix=settings.api_prefix)
+    app.include_router(simulation_router, prefix=settings.api_prefix)
     app.include_router(research_router, prefix=settings.api_prefix)
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app

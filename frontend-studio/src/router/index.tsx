@@ -13,6 +13,10 @@ const routes: RouteObject[] = [
   {
     path: '/backtests',
     element: <Navigate to="/workspace" replace />
+  },
+  {
+    path: '/simulations',
+    element: <Navigate to="/workspace" replace />
   }
 ];
 

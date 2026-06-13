@@ -46,6 +46,74 @@ def _get_spec_registry(request: Request):
     return getattr(request.app.state, "spec_runtime_registry", None)
 
 
+def _parse_exit_payload_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _record_runtime_timeframe_seconds(record: SpecRuntimeRecord) -> int | None:
+    ee_spec = record.exit_engine_spec
+    strategy_ee = ee_spec.strategy_ee_spec if ee_spec is not None else None
+    runtime = strategy_ee.runtime if strategy_ee is not None else None
+    timeframe = str(runtime.timeframe or "").strip().lower() if runtime is not None else ""
+    if len(timeframe) < 2:
+        return None
+    unit = timeframe[-1]
+    try:
+        amount = int(timeframe[:-1])
+    except ValueError:
+        return None
+    if amount <= 0:
+        return None
+    if unit == "s":
+        return amount
+    if unit == "m":
+        return amount * 60
+    if unit == "h":
+        return amount * 3600
+    if unit == "d":
+        return amount * 86400
+    return None
+
+
+def _exit_payload_holding_metrics(
+    *,
+    payload: dict[str, object],
+    record: SpecRuntimeRecord,
+) -> tuple[int | None, int | None]:
+    raw_holding_seconds = payload.get("holdingSeconds") or payload.get("holding_seconds")
+    raw_holding_bars = payload.get("holdingBars") or payload.get("holding_bars")
+    holding_seconds: int | None = None
+    holding_bars: int | None = None
+    if raw_holding_seconds is not None:
+        holding_seconds = max(0, int(float(raw_holding_seconds)))
+    else:
+        opened_at = _parse_exit_payload_datetime(payload.get("positionOpenedAt") or payload.get("position_opened_at"))
+        if opened_at is not None:
+            holding_seconds = max(0, int((datetime.now(timezone.utc) - opened_at).total_seconds()))
+        else:
+            holding_bars = 0
+    if raw_holding_bars is not None:
+        holding_bars = max(0, int(float(raw_holding_bars)))
+    elif holding_seconds is not None:
+        timeframe_seconds = _record_runtime_timeframe_seconds(record)
+        if timeframe_seconds is not None and timeframe_seconds > 0:
+            holding_bars = holding_seconds // timeframe_seconds
+        else:
+            holding_bars = 0
+    return holding_bars, holding_seconds
+
+
 def _runtime_record_from_payload(payload: OrderEvaluationPayload) -> SpecRuntimeRecord | None:
     if not payload.workflow_id or not payload.strategy_id or not payload.spec_hash:
         return None
@@ -358,6 +426,7 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
             record = build_spec_runtime_record(payload)
         else:
             raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Spec runtime is not registered")
+    holding_bars, holding_seconds = _exit_payload_holding_metrics(payload=payload, record=record)
     try:
         return evaluate_exit_v2(
             record=record,
@@ -369,6 +438,8 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
             side=str(payload.get("side") or "") or None,
             decision_trace_id=str(payload.get("decisionTraceId") or "") or None,
             state_store=getattr(request.app.state, "spec_ee_state_store", None),
+            holding_bars=holding_bars,
+            holding_seconds=holding_seconds,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

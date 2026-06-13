@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.ee_engine import SUPPORTED_EE_RULE_IDS, EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.risk_ee_spec import (
     build_legacy_asset_exit_engine_spec,
+    get_ee_rule_registry,
     get_ee_template_registry,
     validate_strategy_spec_risk_ee,
 )
@@ -118,6 +119,10 @@ def test_ee_template_registry_rules_are_supported_by_validator() -> None:
         assert [issue.model_dump() for issue in validate_strategy_spec_risk_ee(spec)] == [], template_id
 
 
+def test_ee_rule_registry_is_supported_by_runtime() -> None:
+    assert set(get_ee_rule_registry()).issubset(SUPPORTED_EE_RULE_IDS)
+
+
 def test_missing_strategy_ee_requires_explicit_legacy_fallback() -> None:
     spec = _spec({"schemaVersion": "ee.v2", "eeSpecId": "ee.invalid", "strategyEESpec": None})
 
@@ -208,6 +213,33 @@ def test_profit_layer_must_be_monotonic() -> None:
     assert any("trailing stop must be monotonic" in issue.message for issue in issues)
 
 
+def test_trailing_atr_requires_take_profit_rule() -> None:
+    spec = _spec(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"atrMultiplier": 2.0},
+                },
+                {
+                    "ruleId": "trailing_stop.atr",
+                    "layer": "profit",
+                    "type": "trailingStop",
+                    "enabled": True,
+                    "params": {"activateAtRR": 1.0, "atrMultiplier": 1.5, "monotonic": True},
+                },
+            ]
+        )
+    )
+
+    issues = validate_strategy_spec_risk_ee(spec)
+
+    assert any("requires an enabled take profit rule" in issue.message for issue in issues)
+
+
 def test_evaluate_ee_outputs_layered_decision_without_live_orders() -> None:
     ee = ExitEngineSpec.model_validate(
         _layered_ee(
@@ -242,6 +274,134 @@ def test_evaluate_ee_outputs_layered_decision_without_live_orders() -> None:
     assert second.action.type == "MOVE_STOP"
     assert second.source.rule_id == "break_even.after_rr"
     assert context.risk.current_stop_price == 101
+
+
+def test_evaluate_ee_supports_percent_hard_stop() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.percent",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"value": 0.01},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
+
+    decision = evaluate_ee(ee, context, EEMarketSnapshot(price=99.5))
+
+    assert decision.action.type == "PLACE_STOP"
+    assert decision.source.rule_id == "hard_stop.percent"
+    assert decision.action.target_price == 99
+
+
+def test_evaluate_ee_aligns_index_future_stop_price_to_min_tick() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"value": 1.0, "orderType": "stop_market"},
+                }
+            ]
+        )
+    )
+    context = EEContext(
+        position=EEPosition(symbol="MNQ", side="short", quantity=1, entryPrice=29423.0)
+    )
+
+    decision = evaluate_ee(
+        ee,
+        context,
+        EEMarketSnapshot(price=29423.0, atr=44.511428571426),
+    )
+
+    assert decision.action.type == "PLACE_STOP"
+    assert decision.action.target_price == 29467.75
+    assert decision.explanation["rawStopThresholdPrice"] == 29467.511428571426
+    assert decision.explanation["priceIncrement"] == 0.25
+
+
+def test_evaluate_ee_aligns_stock_stop_price_to_cent() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"value": 3.0, "orderType": "stop_market"},
+                }
+            ]
+        )
+    )
+    context = EEContext(
+        position=EEPosition(symbol="AAPL", side="long", quantity=10, entryPrice=100.0)
+    )
+
+    decision = evaluate_ee(
+        ee,
+        context,
+        EEMarketSnapshot(price=100.0, atr=0.333),
+    )
+
+    assert decision.action.type == "PLACE_STOP"
+    assert decision.action.target_price == 99.0
+    assert decision.explanation["rawStopThresholdPrice"] == 99.001
+    assert decision.explanation["priceIncrement"] == 0.01
+
+
+def test_evaluate_ee_supports_percent_take_profit_without_initial_risk() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "take_profit.percent",
+                    "layer": "profit",
+                    "type": "takeProfit",
+                    "enabled": True,
+                    "params": {"value": 0.01},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
+
+    decision = evaluate_ee(ee, context, EEMarketSnapshot(price=101.25))
+
+    assert decision.action.type == "EXIT_POSITION"
+    assert decision.source.rule_id == "take_profit.percent"
+    assert decision.action.target_price == 101
+
+
+def test_evaluate_ee_supports_emergency_exit_rule() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "emergency_exit.engine_or_order_error",
+                    "layer": "risk",
+                    "type": "emergencyExit",
+                    "enabled": True,
+                    "params": {"engineError": True},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
+
+    decision = evaluate_ee(ee, context, EEMarketSnapshot(price=100))
+
+    assert decision.action.type == "EXIT_POSITION"
+    assert decision.source.rule_id == "emergency_exit.engine_or_order_error"
 
 
 def test_strategy_studio_export_maps_runtime_ee_spec_to_strategy_spec(tmp_path) -> None:

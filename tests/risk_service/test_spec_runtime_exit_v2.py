@@ -56,10 +56,67 @@ def _runtime_record(spec_hash: str, *, deployment_id: int = 8):
     )
 
 
+def _runtime_record_with_identity(
+    spec_hash: str,
+    *,
+    workflow_id: str,
+    strategy_id: str,
+    deployment_id: int = 8,
+    activated_at: str | None = None,
+):
+    payload = {
+        "workflowId": workflow_id,
+        "strategyId": strategy_id,
+        "specHash": spec_hash,
+        "exitEngineSpec": {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.runtime",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.fixed_points",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"value": 10},
+                        }
+                    ],
+                    "profit": [],
+                },
+            },
+            "fallbackPolicy": {},
+        },
+        "metadata": {
+            "deploymentId": deployment_id,
+            "symbolOverride": "MNQ",
+        },
+    }
+    if activated_at is not None:
+        payload["activatedAt"] = activated_at
+    return build_spec_runtime_record(payload)
+
+
 def test_spec_runtime_registry_replaces_stale_record_for_same_deployment() -> None:
     registry = SpecRiskRuntimeRegistry()
-    registry.register(_runtime_record("old-hash"))
-    registry.register(_runtime_record("new-hash"))
+    registry.register(
+        _runtime_record_with_identity(
+            "old-hash",
+            workflow_id="wf-old",
+            strategy_id="strategy-old",
+            activated_at="2026-06-12T06:00:00+00:00",
+        )
+    )
+    registry.register(
+        _runtime_record_with_identity(
+            "new-hash",
+            workflow_id="wf-new",
+            strategy_id="strategy-new",
+            activated_at="2026-06-12T06:05:00+00:00",
+        )
+    )
 
     matched = registry.resolve_by_strategy_identity(
         symbol="MNQ",
@@ -151,6 +208,13 @@ def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry()
                     ],
                     "profit": [
                         {
+                            "ruleId": "take_profit.rr",
+                            "layer": "profit",
+                            "type": "takeProfit",
+                            "enabled": True,
+                            "params": {"rr": 2},
+                        },
+                        {
                             "ruleId": "trailing_stop.atr",
                             "layer": "profit",
                             "type": "trailingStop",
@@ -211,6 +275,13 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
                     ],
                     "profit": [
                         {
+                            "ruleId": "take_profit.rr",
+                            "layer": "profit",
+                            "type": "takeProfit",
+                            "enabled": True,
+                            "params": {"rr": 2},
+                        },
+                        {
                             "ruleId": "trailing_stop.atr",
                             "layer": "profit",
                             "type": "trailingStop",
@@ -235,7 +306,7 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
         side="short",
         state_store=state_store,
     )
-    decision = evaluate_exit_v2(
+    initial_tp = evaluate_exit_v2(
         record=record,
         symbol="MNQ",
         quantity=-1,
@@ -245,10 +316,46 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
         side="short",
         state_store=state_store,
     )
+    stop_move = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=80,
+        atr=10,
+        side="short",
+        state_store=state_store,
+    )
+    evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=70,
+        atr=10,
+        side="short",
+        state_store=state_store,
+    )
+    take_profit_move = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=70,
+        atr=10,
+        side="short",
+        state_store=state_store,
+    )
 
-    assert decision["action"]["type"] == "MOVE_STOP"
-    assert decision["source"]["ruleId"] == "trailing_stop.atr"
-    assert decision["action"]["targetPrice"] == 92.5
+    assert initial_tp["action"]["type"] == "PLACE_TAKE_PROFIT"
+    assert initial_tp["source"]["ruleId"] == "take_profit.rr"
+    assert initial_tp["action"]["targetPrice"] == 70
+    assert stop_move["action"]["type"] == "MOVE_STOP"
+    assert stop_move["source"]["ruleId"] == "trailing_stop.atr"
+    assert stop_move["action"]["targetPrice"] == 92.5
+    assert take_profit_move["action"]["type"] == "MOVE_TAKE_PROFIT"
+    assert take_profit_move["source"]["ruleId"] == "trailing_stop.atr"
+    assert take_profit_move["action"]["targetPrice"] == 57.5
 
 
 def test_exit_v2_profit_giveback_explains_threshold_and_params() -> None:
@@ -556,6 +663,112 @@ def test_exit_v2_time_stop_and_stale_data_explain_trigger_values() -> None:
     assert stale_decision.explanation["maxDataAgeSeconds"] == 10
     assert stale_decision.explanation["dataAgeSeconds"] == 15
     assert stale_decision.explanation["conclusion"] == "EXIT_POSITION"
+
+
+def test_exit_v2_explicit_holding_bars_override_stale_state_store_metrics() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.time",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "time_stop.not_profitable",
+                            "layer": "risk",
+                            "type": "timeStop",
+                            "enabled": True,
+                            "params": {"maxHoldingBars": 8, "onlyWhenNotProfitable": True},
+                        }
+                    ],
+                    "profit": [],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+    stale_context = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=29512.69,
+        side="short",
+    )
+    stale_context.state_metrics.holding_bars = 258
+    stale_context.state_metrics.holding_seconds = 77400
+    stale_context.state_metrics.mfe_points = 12.44
+
+    decision = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=29512.69,
+        market_price=29515.75,
+        side="short",
+        state_store=state_store,
+        holding_bars=0,
+        holding_seconds=21,
+    )
+
+    assert decision["action"]["type"] == "NO_ACTION"
+    assert decision["explanation"]["holdingBars"] == 0
+    assert decision["explanation"]["holdingSeconds"] == 21
+    assert decision["explanation"]["mfePoints"] == 0
+
+
+def test_exit_v2_missing_opened_at_resets_stale_profit_state() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.giveback",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [],
+                    "profit": [
+                        {
+                            "ruleId": "profit_giveback.percent",
+                            "layer": "profit",
+                            "type": "profitGiveback",
+                            "enabled": True,
+                            "params": {"maxGivebackPercent": 40, "minMfeAtrMultiple": 1},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+    stale_context = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        side="short",
+    )
+    stale_context.state_metrics.mfe_points = 50
+    stale_context.state_metrics.low_watermark = 50
+
+    decision = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=90,
+        atr=1,
+        side="short",
+        state_store=state_store,
+        holding_bars=0,
+        holding_seconds=None,
+    )
+
+    assert decision["action"]["type"] == "NO_ACTION"
+    assert decision["explanation"]["mfePoints"] == 10
 
 
 def test_exit_v2_partial_take_profit_explains_ladder_level() -> None:

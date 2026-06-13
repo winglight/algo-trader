@@ -169,6 +169,7 @@ class StrategySpecDeploymentDetailBundle(BaseModel):
     ui_layout: dict[str, Any] = Field(default_factory=dict, alias="uiLayout")
     compile_diagnostics: dict[str, Any] = Field(default_factory=dict, alias="compileDiagnostics")
     simulation_summary: dict[str, Any] = Field(default_factory=dict, alias="simulationSummary")
+    runtime_baseline: dict[str, Any] | None = Field(default=None, alias="runtimeBaseline")
     release_metadata: dict[str, Any] = Field(default_factory=dict, alias="releaseMetadata")
     compatibility_reports: list[dict[str, Any]] = Field(default_factory=list, alias="compatibilityReports")
 
@@ -208,6 +209,7 @@ class StrategySpecCreateFromSpecRequest(BaseModel):
         default_factory=dict,
         alias="simulationSummary",
     )
+    runtime_baseline: dict[str, Any] | None = Field(default=None, alias="runtimeBaseline")
     overwrite_existing: bool = Field(default=False, alias="overwriteExisting")
 
 

@@ -7,6 +7,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
+from src.common.simulation_model import build_asset_execution_calibration
 from src.database import BaseRepository
 
 from .schemas import (
@@ -202,6 +203,68 @@ class SimulationRepository(BaseRepository):
                     now,
                 ),
             )
+
+    async def build_execution_calibration_profile(
+        self,
+        *,
+        trade_candidate: Mapping[str, Any],
+        min_samples: int = 20,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        symbol = self._clean_text(trade_candidate.get("symbol"))
+        strategy_id = self._clean_text(trade_candidate.get("strategy_id") or trade_candidate.get("strategy"))
+        order_type = self._clean_text(trade_candidate.get("order_type"))
+        if not symbol:
+            return build_asset_execution_calibration([], min_samples=min_samples, source="orders.order_fills")
+        bounded_limit = max(min_samples, min(int(limit or 500), 2000))
+        filters = ["o.is_deleted = 0", "UPPER(o.symbol) = UPPER(?)"]
+        params: list[Any] = [symbol]
+        if strategy_id:
+            filters.append("(o.strategy = ? OR o.metrics_owner_id = ?)")
+            params.extend([strategy_id, strategy_id])
+        if order_type:
+            filters.append("UPPER(o.order_type) = UPPER(?)")
+            params.append(order_type)
+        where_sql = " AND ".join(filters)
+        rows = await self.fetch_all(
+            f"""
+            SELECT
+                o.quantity AS orderedQuantity,
+                o.limit_price AS limit_price,
+                o.price AS price,
+                o.avg_fill_price AS avg_fill_price,
+                o.fill_price AS order_fill_price,
+                o.filled_quantity AS filledQuantity,
+                o.realized_pnl AS realizedPnl,
+                o.pnl AS pnl,
+                f.price AS fillPrice,
+                f.quantity AS fillQuantity,
+                f.realized_pnl AS fillRealizedPnl
+            FROM orders o
+            LEFT JOIN order_fills f ON f.order_id = o.id
+            WHERE {where_sql}
+              AND COALESCE(o.filled_quantity, f.quantity, 0) > 0
+            ORDER BY COALESCE(f.fill_time, o.executed_at, o.updated_at, o.created_at) DESC, o.id DESC
+            LIMIT {bounded_limit}
+            """,
+            tuple(params),
+        )
+        samples: list[dict[str, Any]] = []
+        for row in rows:
+            samples.append(
+                {
+                    "requestedPrice": row.get("limit_price") or row.get("price"),
+                    "fillPrice": row.get("fillPrice") or row.get("avg_fill_price") or row.get("order_fill_price"),
+                    "filledQuantity": row.get("fillQuantity") or row.get("filledQuantity"),
+                    "orderedQuantity": row.get("orderedQuantity"),
+                    "realizedPnl": row.get("fillRealizedPnl") if row.get("fillRealizedPnl") is not None else row.get("realizedPnl") if row.get("realizedPnl") is not None else row.get("pnl"),
+                }
+            )
+        return build_asset_execution_calibration(
+            samples,
+            min_samples=min_samples,
+            source="orders.order_fills",
+        )
 
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
         columns = await self._get_table_columns("sim_runs")

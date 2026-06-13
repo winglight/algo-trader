@@ -1309,7 +1309,7 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     enable_latest_price: bool = Field(
         False, description="Whether to stream latest price updates"
     )
-    enable_bars: bool = Field(True, description="Whether to stream bars")
+    enable_bars: bool = Field(False, description="Whether to stream bars")
     depth_rows: int | None = Field(None, ge=1, description="DOM depth to request")
     dom_channel: str | None = Field(None, description="Override Redis DOM channel")
     ticker_channel: str | None = Field(
@@ -1344,6 +1344,12 @@ class MarketDataSubscriptionStartRequest(BaseModel):
     force_restart: bool = Field(
         False, description="Force restart existing matching streams instead of attaching"
     )
+
+    @model_validator(mode="after")
+    def _validate_bar_timeframe(self) -> "MarketDataSubscriptionStartRequest":
+        if self.enable_bars and not str(self.bar_timeframe or "").strip():
+            raise ValueError("bar_timeframe is required when enable_bars=True")
+        return self
 
     def to_payload(self) -> dict[str, Any]:
         """Serialize the request for downstream HTTP transport."""

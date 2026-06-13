@@ -415,6 +415,102 @@ export interface StudioBacktestRunResponse {
   run: StudioBacktestRunSummary;
 }
 
+export interface StudioSimulationRunSummary {
+  runId: string;
+  workflowId: string;
+  workflowVersion?: number | null;
+  strategyName: string;
+  templateId: string;
+  symbols: string[];
+  timeframe: string;
+  timeframes?: string[];
+  startTime?: string | null;
+  endTime?: string | null;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progress: number;
+  statusMessage?: string | null;
+  verdict?: 'ready' | 'watch' | 'not_ready' | null;
+  confidenceScore?: number | null;
+  createdAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt: string;
+  error?: string | null;
+}
+
+export interface StudioSimulationRunsResponse {
+  items: StudioSimulationRunSummary[];
+  total: number;
+}
+
+export interface StudioSimulationRunResponse {
+  run: StudioSimulationRunSummary;
+}
+
+export interface StudioSimulationLogEntry {
+  logId: string;
+  timestamp: string;
+  level: string;
+  message: string;
+  context: Record<string, unknown>;
+}
+
+export interface StudioSimulationStageResult {
+  stageId: string;
+  status: string;
+  progress: number;
+  summary: Record<string, unknown>;
+  diagnostics: Record<string, unknown>;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface StudioSimulationReport {
+  runId: string;
+  workflow: Record<string, unknown>;
+  window: Record<string, unknown>;
+  template: Record<string, unknown>;
+  verdict: 'ready' | 'watch' | 'not_ready';
+  confidenceScore: number;
+  stageSummaries: Array<Record<string, unknown>>;
+  signalDiagnostics: Record<string, unknown>;
+  riskDiagnostics: Record<string, unknown>;
+  exitDiagnostics: Record<string, unknown>;
+  orderDiagnostics: Record<string, unknown>;
+  recommendations: Array<Record<string, unknown>>;
+  generatedAt: string;
+}
+
+export interface StudioSimulationAiEvaluation {
+  evaluationId?: string;
+  runId: string;
+  status: string;
+  templateId?: string | null;
+  llmLogId?: string | null;
+  verdict?: string | null;
+  recommendation?: string | null;
+  confidenceScore?: number | null;
+  inputSummary?: Record<string, unknown>;
+  evaluation?: Record<string, unknown> | null;
+  error?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  [key: string]: unknown;
+}
+
+export interface StudioSimulationRecommendationPatch {
+  runId: string;
+  workflowId: string;
+  workflowVersion?: number | null;
+  applicable: boolean;
+  reason: string;
+  summary?: string | null;
+  candidate?: Record<string, unknown> | null;
+  patch: Record<string, unknown>;
+  operations: Array<Record<string, unknown>>;
+}
+
 export interface StudioBacktestBar {
   timestamp: string;
   open: number;
@@ -1306,6 +1402,110 @@ export function createBacktestBatch(payload: Record<string, unknown>) {
 
 export function buildBacktestStreamUrl(runId: string) {
   return resolveApiUrl(`/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/stream`);
+}
+
+export function fetchSimulationRuns(params: { workflowId?: string | null } = {}) {
+  return requestJson<StudioSimulationRunsResponse>(
+    `/strategy-studio/simulations/runs${buildQuery({ workflow_id: params.workflowId })}`
+  );
+}
+
+export function createSimulationRun(payload: Record<string, unknown>) {
+  return requestJson<StudioSimulationRunResponse>('/strategy-studio/simulations/runs', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchSimulationRun(runId: string) {
+  return requestJson<StudioSimulationRunResponse>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}`
+  );
+}
+
+export function rerunSimulationRun(runId: string) {
+  return requestJson<StudioSimulationRunResponse>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/rerun`,
+    { method: 'POST' }
+  );
+}
+
+export function cancelSimulationRun(runId: string) {
+  return requestJson<StudioSimulationRunResponse>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/cancel`,
+    { method: 'POST' }
+  );
+}
+
+export function deleteSimulationRun(runId: string) {
+  return fetch(resolveApiUrl(`/strategy-studio/simulations/runs/${encodeURIComponent(runId)}`), {
+    method: 'DELETE',
+    headers: { Accept: 'application/json' }
+  }).then((response) => {
+    if (!response.ok) {
+      return response.text().then((text) => {
+        throw new StudioApiError(parseErrorText(text), response.status);
+      });
+    }
+  });
+}
+
+export function deleteSimulationRuns(runIds: string[]) {
+  return requestJson<{ deleted: string[]; total: number }>('/strategy-studio/simulations/runs/delete', {
+    method: 'POST',
+    body: JSON.stringify({ runIds })
+  });
+}
+
+export function fetchSimulationLogs(runId: string) {
+  return requestJson<{ runId: string; items: StudioSimulationLogEntry[]; total: number }>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/logs`
+  );
+}
+
+export function fetchSimulationStages(runId: string) {
+  return requestJson<{ runId: string; items: StudioSimulationStageResult[]; total: number }>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/stages`
+  );
+}
+
+export function fetchSimulationReportSummary(runId: string) {
+  return requestJson<StudioSimulationReport>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/report/summary`
+  );
+}
+
+export function fetchSimulationRecommendationPatch(runId: string) {
+  return requestJson<StudioSimulationRecommendationPatch>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/recommendation-patch`
+  );
+}
+
+export function fetchSimulationAiEvaluation(runId: string) {
+  return requestJson<{ runId: string; evaluation: StudioSimulationAiEvaluation | null }>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/ai-evaluation`
+  );
+}
+
+export function generateSimulationAiEvaluation(runId: string, payload: { templateId?: string; includeEvents?: number } = {}) {
+  return requestJson<{ ok: boolean; runId: string; evaluation: StudioSimulationAiEvaluation | null; error?: string | null }>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/ai-evaluation`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+}
+
+export function saveManualSimulationAiEvaluation(
+  runId: string,
+  payload: { templateId?: string; evaluation: Record<string, unknown> }
+) {
+  return requestJson<{ ok: boolean; runId: string; evaluation: StudioSimulationAiEvaluation | null; error?: string | null }>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/ai-evaluation/manual`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+}
+
+export function buildSimulationStreamUrl(runId: string) {
+  return resolveApiUrl(`/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/stream`);
 }
 
 export interface StudioResearchSettings {

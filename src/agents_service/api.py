@@ -456,6 +456,14 @@ async def list_llm_logs(
     return {"items": [_serialize_llm_log(item) for item in entries], "total": len(entries), "day": selected_day.isoformat()}
 
 
+@router.get("/agents/llm/logs/{log_id}", summary="Fetch a unified LLM request log")
+async def get_llm_log(log_id: str, request: Request) -> dict[str, object]:
+    entry = _llm_log_store(request).fetch_by_id(log_id)
+    if entry is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="LLM log not found")
+    return _serialize_llm_log(entry)
+
+
 @router.post("/agents/llm/run", summary="Run a unified LLM prompt")
 async def run_llm_prompt(payload: LlmRunRequest, request: Request) -> dict[str, object]:
     service = _llm_service(request)

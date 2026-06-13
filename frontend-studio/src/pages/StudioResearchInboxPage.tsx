@@ -183,6 +183,16 @@ const isResearchCollectRun = (value: unknown): value is StudioResearchCollectRun
   isRecord(value) && typeof value.runId === 'string' && typeof value.status === 'string' && Array.isArray(value.items);
 const isResearchSource = (value: unknown): value is StudioResearchSource =>
   isRecord(value) && typeof value.sourceId === 'string' && typeof value.sourceType === 'string' && typeof value.title === 'string';
+const isResearchEventEnvelope = (envelope: Record<string, unknown>, topic: string): boolean => {
+  const eventName = envelope.event ?? envelope.topic ?? envelope.channel;
+  return eventName === topic;
+};
+const researchEventPayload = (envelope: Record<string, unknown>): Record<string, unknown> => {
+  if (isRecord(envelope.payload)) {
+    return envelope.payload;
+  }
+  return envelope;
+};
 const mergeCollectRun = (items: StudioResearchCollectRun[], run: StudioResearchCollectRun): StudioResearchCollectRun[] => {
   const existingIndex = items.findIndex((item) => item.runId === run.runId);
   if (existingIndex < 0) {
@@ -291,6 +301,7 @@ function StudioResearchInboxPage() {
   const [collectRuns, setCollectRuns] = useState<StudioResearchCollectRun[]>([]);
   const [activeCollectRun, setActiveCollectRun] = useState<StudioResearchCollectRun | null>(null);
   const [sidebarTab, setSidebarTab] = useState<'ideas' | 'runs'>('ideas');
+  const activeCollectRunIdRef = useRef<string | null>(null);
   const manualModalDismiss = useTopModalDismiss(manualModalOpen, () => setManualModalOpen(false));
   const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
@@ -308,6 +319,11 @@ function StudioResearchInboxPage() {
   const [duplicateOfSourceId, setDuplicateOfSourceId] = useState('');
   const [presetDraft, setPresetDraft] = useState({ presetId: '', name: '' });
   const listScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const selectCollectRun = useCallback((run: StudioResearchCollectRun | null) => {
+    activeCollectRunIdRef.current = run?.runId ?? null;
+    setActiveCollectRun(run);
+  }, []);
 
   const selected = useMemo(
     () => sources.find((item) => item.sourceId === selectedId) ?? sources[0] ?? null,
@@ -398,7 +414,9 @@ function StudioResearchInboxPage() {
         if (!current) {
           return current;
         }
-        return collectRunsPayload.items.find((run) => run.runId === current.runId) ?? current;
+        const next = collectRunsPayload.items.find((run) => run.runId === current.runId) ?? current;
+        activeCollectRunIdRef.current = next.runId;
+        return next;
       });
       await loadSources(1, false);
     } catch (nextError) {
@@ -438,13 +456,19 @@ function StudioResearchInboxPage() {
           return;
         }
         const envelope = parsed as Record<string, unknown>;
-        if (envelope.type === 'event' && envelope.event === topic) {
-          const payload = isRecord(envelope.payload) ? envelope.payload : {};
+        if (envelope.type === 'event' && isResearchEventEnvelope(envelope, topic)) {
+          const payload = researchEventPayload(envelope);
           const run = payload.run;
           const source = payload.source;
           if (isResearchCollectRun(run)) {
             setCollectRuns((current) => mergeCollectRun(current, run));
-            setActiveCollectRun((current) => current?.runId === run.runId ? run : current);
+            setActiveCollectRun((current) => {
+              if (current?.runId === run.runId || activeCollectRunIdRef.current === run.runId) {
+                activeCollectRunIdRef.current = run.runId;
+                return run;
+              }
+              return current;
+            });
           }
           if (isResearchSource(source)) {
             setSources((current) => mergeSource(current, source));
@@ -529,7 +553,7 @@ function StudioResearchInboxPage() {
       if (manualInputIsUrlBatch && runId) {
         const runs = await fetchResearchCollectRuns({ pageSize: 5 });
         setCollectRuns(runs.items);
-        setActiveCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
+        selectCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
         setSidebarTab('runs');
         setCollectModalOpen(true);
       }
@@ -543,7 +567,7 @@ function StudioResearchInboxPage() {
     setFeedback(null);
     setCollectModalOpen(true);
     setCollecting(true);
-    setActiveCollectRun({
+    selectCollectRun({
       runId: 'starting',
       status: 'running',
       sourcesRequested: settings.allowedSources.filter((source) => source !== 'manual'),
@@ -560,7 +584,7 @@ function StudioResearchInboxPage() {
         maxSources: settings.maxSourcesPerRun,
         sourceUrls: settings.sourceUrls
       });
-      setActiveCollectRun(result.run);
+      selectCollectRun(result.run);
       setFeedback(`Collect run ${result.run.status}.`);
       await refresh();
     } catch (nextError) {
@@ -707,9 +731,10 @@ function StudioResearchInboxPage() {
       await refresh();
       const runId = sourceString(result.source.source, 'crawlRunId');
       if (runId) {
+        activeCollectRunIdRef.current = runId;
         const runs = await fetchResearchCollectRuns({ pageSize: 5 });
         setCollectRuns(runs.items);
-        setActiveCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
+        selectCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
         setSidebarTab('runs');
         setCollectModalOpen(true);
       }
@@ -935,7 +960,7 @@ function StudioResearchInboxPage() {
             ) : (
               <div className={styles.runHistory}>
                 {collectRuns.length ? collectRuns.map((run) => (
-                  <button key={run.runId} type="button" onClick={() => { setActiveCollectRun(run); setCollectModalOpen(true); }}>
+                  <button key={run.runId} type="button" onClick={() => { selectCollectRun(run); setCollectModalOpen(true); }}>
                     <strong>{runKindLabel(run)} · {run.status}</strong>
                     <span>{runProgressText(run)}</span>
                   </button>

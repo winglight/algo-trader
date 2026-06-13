@@ -44,6 +44,7 @@ from .performance_repository import (
     StrategyPerformanceRepository,
 )
 from .runtime import DomRuntimeTelemetryService
+from .runtime_simulation_repository import StrategyRuntimeSimulationRepository
 from .dom_service import RedisDomService
 from .registry import StrategyConfigModel, StrategyRegistry
 from .repository import (
@@ -4021,6 +4022,7 @@ class StrategyServiceResources:
     watchlist_repository: "WatchlistRepository | None" = None
     risk_repository: StrategyRiskSettingsRepository | None = None
     feedback_repository: StrategyFeedbackRepository | None = None
+    runtime_simulation_repository: StrategyRuntimeSimulationRepository | None = None
     news_trade_execution_repository: NewsTradeExecutionRepository | None = None
     redis_manager: RedisClientManager | None = None
     pubsub_channel: PubSubChannel | None = None
@@ -5973,6 +5975,14 @@ class StrategyServiceResources:
                 self.shared_dependencies.setdefault(
                     "feedback_repository", self.feedback_repository
                 )
+            if self.runtime_simulation_repository is None:
+                self.runtime_simulation_repository = StrategyRuntimeSimulationRepository(
+                    session_factory
+                )
+            self.shared_dependencies.setdefault(
+                "runtime_simulation_repository",
+                self.runtime_simulation_repository,
+            )
             if self.news_trade_execution_repository is not None:
                 self.shared_dependencies.setdefault(
                     "news_trade_execution_repository",
@@ -6083,6 +6093,18 @@ class StrategyServiceResources:
                 exit_intent_recorder = _record_exit_intent
                 if self.stop_handler is not None:
                     self.stop_handler._exit_intent_recorder = _record_exit_intent
+            runtime_simulation_recorder = None
+            if self.runtime_simulation_repository is not None:
+                async def _record_runtime_simulation(payload: Mapping[str, Any]) -> None:
+                    await self.runtime_simulation_repository.record_decision(
+                        strategy_id=str(payload.get("strategy_id") or ""),
+                        strategy_name=payload.get("strategy_name"),
+                        order=payload.get("order") if isinstance(payload.get("order"), Mapping) else {},
+                        decision=payload.get("decision") if isinstance(payload.get("decision"), Mapping) else {},
+                        order_status=str(payload.get("order_status") or ""),
+                    )
+
+                runtime_simulation_recorder = _record_runtime_simulation
             self.order_executor = StrategyOrderExecutor(
                 self.orders_client
                 if self.orders_client is not None
@@ -6102,6 +6124,7 @@ class StrategyServiceResources:
                 news_trade_execution_repository=self.news_trade_execution_repository,
                 exit_position_epsilon=getattr(settings, "exit_position_epsilon", 1e-4),
                 exit_intent_recorder=exit_intent_recorder,
+                strategy_runtime_simulation_recorder=runtime_simulation_recorder,
             )
         if (
             self.stop_handler is None
@@ -6430,6 +6453,25 @@ class StrategyServiceResources:
         description = _normalise(getattr(strategy, "description", None))
         if description is not None and description != display_name:
             metadata["strategy_description"] = description
+        config = self.get_strategy_config(identifier or getattr(strategy, "name", ""))
+        parameters = dict(config.parameters or {}) if config is not None else {}
+        for target, keys in {
+            "workflow_id": ("workflow_id", "workflowId"),
+            "spec_hash": ("spec_hash", "specHash"),
+            "simulationSpec": ("simulationSpec", "simulation_spec"),
+        }.items():
+            for key in keys:
+                value = parameters.get(key)
+                if value is None:
+                    continue
+                if target == "simulationSpec":
+                    if isinstance(value, Mapping):
+                        metadata[target] = dict(value)
+                    continue
+                normalised = _normalise(value)
+                if normalised is not None:
+                    metadata[target] = normalised
+                break
         return metadata
 
     def set_market_data_dependencies(

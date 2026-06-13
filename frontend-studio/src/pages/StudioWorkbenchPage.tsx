@@ -81,6 +81,7 @@ import {
   type StudioSubscriptionTargetDefinition,
   type StudioRiskEEValidateResponse,
   type StudioEffectiveRuntimePreviewResponse,
+  type StudioSimulationRecommendationPatch,
   type StudioSimulationTemplate,
   type StudioSpecTemplateListResponse,
   type StudioSpecSummaryResponse,
@@ -103,6 +104,7 @@ import { setActiveView, type StudioView } from '@store/studioShellSlice';
 import { addToast } from '@store/toastSlice';
 import styles from './StudioWorkbenchPage.module.css';
 import StudioBacktestsPage from './StudioBacktestsPage';
+import StudioSimulationsPage from './StudioSimulationsPage';
 import StudioResearchInboxPage from './StudioResearchInboxPage';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
@@ -247,7 +249,8 @@ const NAV_ITEMS: Array<{ key: StudioView; label: string; short: string }> = [
   { key: 'research', label: 'Research', short: 'RS' },
   { key: 'workflow-market', label: 'Presets', short: 'PR' },
   { key: 'agents', label: 'Agents', short: 'AG' },
-  { key: 'backtests', label: 'Backtests', short: 'BT' }
+  { key: 'backtests', label: 'Backtests', short: 'BT' },
+  { key: 'simulations', label: 'Simulations', short: 'SIM' }
 ];
 
 const WORKFLOW_TABS: Array<{ key: WorkflowDetailTab; label: string }> = [
@@ -328,6 +331,37 @@ const asRecord = (value: unknown): Record<string, unknown> =>
 
 const asArray = (value: unknown): Array<Record<string, unknown>> =>
   Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item))) : [];
+
+const deepMergeRecord = (base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> => {
+  const merged: Record<string, unknown> = { ...base };
+  Object.entries(patch).forEach(([key, value]) => {
+    const current = merged[key];
+    merged[key] = asRecord(current) === current && asRecord(value) === value
+      ? deepMergeRecord(current as Record<string, unknown>, value as Record<string, unknown>)
+      : cloneJson(value);
+  });
+  return merged;
+};
+
+const applySimulationRecommendationOperations = (
+  workflow: StudioWorkflowDefinition,
+  operations: Array<Record<string, unknown>>
+): StudioWorkflowDefinition => {
+  const next = cloneJson(workflow);
+  next.nodes = next.nodes.map((node) => {
+    const nodePatch = operations.find((operation) =>
+      operation.type === 'merge_node_config' && operation.nodeId === node.nodeId && asRecord(operation.configPatch) === operation.configPatch
+    );
+    if (!nodePatch) {
+      return node;
+    }
+    return {
+      ...node,
+      config: deepMergeRecord(asRecord(node.config), asRecord(nodePatch.configPatch))
+    };
+  });
+  return next;
+};
 
 const asString = (value: unknown): string | null => {
   if (typeof value !== 'string') {
@@ -2495,6 +2529,8 @@ function StudioWorkbenchPage() {
   const [selectedEditorNodeId, setSelectedEditorNodeId] = useState<string | null>(null);
   const [backtestWorkflowId, setBacktestWorkflowId] = useState<string | null>(null);
   const [backtestCreateNonce, setBacktestCreateNonce] = useState(0);
+  const [simulationWorkflowId, setSimulationWorkflowId] = useState<string | null>(null);
+  const [simulationCreateNonce, setSimulationCreateNonce] = useState(0);
 
   const [presets, setPresets] = useState<StudioPresetSummary[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
@@ -2842,6 +2878,59 @@ function StudioWorkbenchPage() {
       startTransition(() => {
         dispatch(setActiveView('workspace'));
       });
+    },
+    [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
+  );
+
+  const handleApplySimulationRecommendationPatch = useCallback(
+    async (patch: StudioSimulationRecommendationPatch) => {
+      if (!patch.applicable) {
+        setError(patch.reason || 'Simulation recommendation is not applicable.');
+        return;
+      }
+      const workflowId = patch.workflowId;
+      if (!workflowId) {
+        setError('Simulation recommendation patch is missing workflowId.');
+        return;
+      }
+      if (workflowId !== selectedWorkflowId && isWorkflowDesignerDirty && !window.confirm('Workflow Designer has unsaved changes. Leave without saving the workflow?')) {
+        return;
+      }
+      try {
+        setError(null);
+        setStatus(null);
+        const response = await fetchWorkflowDetail(workflowId);
+        const patchedWorkflow = applySimulationRecommendationOperations(response.workflow, patch.operations);
+        const validation = await validateWorkflow(workflowId, { workflow: patchedWorkflow });
+        setWorkflowDetail(response);
+        setWorkflowDraft(validation.normalizedWorkflow);
+        setWorkflowDesignerBaseline(workflowDesignerSignature(response.workflow, deriveWorkflowSubscriptions(response.workflow)));
+        setSelectedEditorNodeId((previous) =>
+          validation.normalizedWorkflow.nodes.some((item) => item.nodeId === previous)
+            ? previous
+            : validation.normalizedWorkflow.nodes[0]?.nodeId ?? null
+        );
+        setValidationResult(validation);
+        setBindingResolution(null);
+        setNodeDebugResult(null);
+        setWorkflowRun(null);
+        setWorkflowRuns([]);
+        setRunNodes([]);
+        setSelectedRunNodeId(null);
+        setSelectedWorkflowId(workflowId);
+        setDetailTab('designer');
+        startTransition(() => {
+          dispatch(setActiveView('workspace'));
+        });
+        const issueCount = validation.issues.length;
+        setStatus(
+          issueCount
+            ? `Simulation recommendation applied to workflow draft with ${issueCount} validation issue(s). Review and Save Workflow manually.`
+            : 'Simulation recommendation applied to workflow draft. Review and Save Workflow manually.'
+        );
+      } catch (applyError) {
+        setError(applyError instanceof Error ? applyError.message : 'Failed to apply simulation recommendation to workflow draft');
+      }
     },
     [dispatch, isWorkflowDesignerDirty, selectedWorkflowId]
   );
@@ -4258,6 +4347,19 @@ function StudioWorkbenchPage() {
 
   const handleBacktestCreateAutoOpenHandled = useCallback((requestKey: number) => {
     setBacktestCreateNonce((current) => (current === requestKey ? 0 : current));
+  }, []);
+
+  const openSimulationModalForWorkflow = () => {
+    if (!selectedWorkflowId) {
+      return;
+    }
+    setSimulationWorkflowId(selectedWorkflowId);
+    setSimulationCreateNonce((current) => current + 1);
+    switchActiveView('simulations');
+  };
+
+  const handleSimulationCreateAutoOpenHandled = useCallback((requestKey: number) => {
+    setSimulationCreateNonce((current) => (current === requestKey ? 0 : current));
   }, []);
 
   const handleStartStageJob = async (stageId: StageId, action: 'collect' | 'analyze') => {
@@ -6731,12 +6833,20 @@ function StudioWorkbenchPage() {
           <button type="button" className={styles.secondaryButton} onClick={() => updateWorkflowDraft((current) => withNodePositions(current, autoLayoutPositions(current.nodes)))}>
             Auto Layout
           </button>
-          <button type="button" className={styles.secondaryButton} onClick={handleRunWorkflow} disabled={runningWorkflow}>
-            {runningWorkflow ? 'Queueing...' : 'Run Workflow'}
-          </button>
-          <button type="button" className={styles.secondaryButton} onClick={openBacktestModalForWorkflow} disabled={!selectedWorkflowId}>
-            Backtest
-          </button>
+          <details className={styles.runMenu}>
+            <summary className={styles.secondaryButton}>{runningWorkflow ? 'Queueing...' : 'RUN'}</summary>
+            <div className={styles.runMenuItems}>
+              <button type="button" onClick={handleRunWorkflow} disabled={runningWorkflow || !selectedWorkflowId}>
+                Run Workflow
+              </button>
+              <button type="button" onClick={openBacktestModalForWorkflow} disabled={!selectedWorkflowId}>
+                Run Backtest
+              </button>
+              <button type="button" onClick={openSimulationModalForWorkflow} disabled={!selectedWorkflowId}>
+                Run Simulation
+              </button>
+            </div>
+          </details>
           <button
             type="button"
             className={clsx(styles.secondaryButton, isWorkflowDesignerDirty && styles.saveWorkflowDirtyButton)}
@@ -8127,6 +8237,17 @@ function StudioWorkbenchPage() {
             initialWorkflowId={backtestWorkflowId ?? selectedWorkflowId}
             autoOpenCreateKey={backtestCreateNonce}
             onAutoOpenCreateHandled={handleBacktestCreateAutoOpenHandled}
+          />
+        ) : null}
+        {!loading && activeView === 'simulations' ? (
+          <StudioSimulationsPage
+            embedded
+            initialWorkflowId={simulationWorkflowId ?? selectedWorkflowId}
+            initialWorkflowName={workflowDraft?.name ?? workflowDetail?.workflow?.name ?? null}
+            initialWorkflowVersion={workflowDetail?.versionNumber ?? null}
+            autoOpenCreateKey={simulationCreateNonce}
+            onAutoOpenCreateHandled={handleSimulationCreateAutoOpenHandled}
+            onApplyRecommendationPatch={handleApplySimulationRecommendationPatch}
           />
         ) : null}
       </main>

@@ -237,6 +237,54 @@ async def test_evaluate_order_v2_blocks_on_strategy_spec_max_risk_per_trade() ->
 
 
 @pytest.mark.asyncio
+async def test_evaluate_order_v2_recognizes_cooldown_after_order_rule() -> None:
+    risk_service = _RiskServiceV2Stub()
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1.0,
+        entryPrice=29620.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        decisionTraceId="dt-cooldown",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "fallbackPolicy": {"whenRuleUnsupported": "reject_spec"},
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "cooldown_after_order.default",
+                        "type": "cooldown_after_order",
+                        "enabled": True,
+                        "params": {"cooldownSeconds": 300},
+                    }
+                ],
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert response.permitted is True
+    assert response.reason is None
+    assert response.events == []
+    assert risk_service.preview_calls == 1
+    assert risk_service.evaluate_calls == 0
+
+
+@pytest.mark.asyncio
 async def test_evaluate_order_v2_blocks_when_legacy_asset_position_limit_fires() -> None:
     legacy_event = RiskEvent(
         rule_id="asset.spy.position",

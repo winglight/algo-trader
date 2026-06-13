@@ -3097,10 +3097,7 @@ class MarketDataService:
             config.enable_bars = bars_required
             config.metadata = metadata_summary or None
             if config.enable_bars and not config.bar_timeframe:
-                try:
-                    config.bar_timeframe = config.resolved_bar_timeframe(self.settings)
-                except ValueError:
-                    pass
+                config.bar_timeframe = config.resolved_bar_timeframe(self.settings)
 
             if existing_handle is not None:
                 existing_config = existing_handle.config

@@ -1,0 +1,4071 @@
+"""MariaDB-backed runner for Strategy Studio workflow simulations."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import copy
+import os
+import signal
+import subprocess
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Mapping, Sequence
+from uuid import uuid4
+
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
+from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
+from src.sim_service.schemas import SimEstimateRequest
+from src.sim_service.service import SimulationService
+
+from .simulation_repository import StudioSimulationRepository
+from .simulation_schemas import (
+    StudioSimulationRecommendationPatchResponse,
+    StudioSimulationReportResponse,
+    StudioSimulationRunCreateRequest,
+    StudioSimulationRunSummary,
+)
+from .schemas import StrategyStudioWorkflowDefinition
+from .workflow_engine import (
+    StrategyStudioWorkflowEngine,
+    _adx_series,
+    _atr_series,
+    _hma_series,
+    _percentile_linear,
+    _rsi_series,
+)
+
+_ALL_TEMPLATE_IDS = ["deployment_readiness", "signal_diagnostics", "execution_readiness"]
+
+_TEMPLATE_STAGES: dict[str, list[str]] = {
+    "deployment_readiness": [
+        "historical_data_load",
+        "signal_replay",
+        "risk_policy_replay",
+        "exit_engine_replay",
+        "order_spec_replay",
+        "asset_execution_simulation",
+    ],
+    "signal_diagnostics": [
+        "historical_data_load",
+        "signal_replay",
+        "signal_spacing_audit",
+        "multi_timeframe_alignment",
+        "parameter_sweep",
+    ],
+    "execution_readiness": [
+        "historical_data_load",
+        "signal_replay",
+        "exit_engine_replay",
+        "order_spec_replay",
+        "asset_execution_simulation",
+    ],
+}
+
+_STAGE_SCOPES: dict[str, list[str]] = {
+    "historical_data_load": ["market_data"],
+    "signal_replay": ["signals"],
+    "signal_spacing_audit": ["signals", "runtime_spacing"],
+    "multi_timeframe_alignment": ["signals", "market_regime"],
+    "risk_policy_replay": ["signals", "risk"],
+    "exit_engine_replay": ["signals", "exit_engine"],
+    "order_spec_replay": ["signals", "orders"],
+    "asset_execution_simulation": ["orders", "asset_simulation"],
+    "parameter_sweep": ["signals", "parameters", "counterfactual"],
+    "consolidated_report": ["simulation", "recommendations"],
+}
+
+_SIGNAL_ACTIONS = {"BUY", "SELL", "LONG", "SHORT"}
+_EXPERIMENT_HEARTBEAT_SECONDS = 20.0
+
+
+def _run_workflow_replay_in_subprocess(
+    workflow_payload: Mapping[str, Any],
+    request_payload: Mapping[str, Any],
+    replay_payload: Mapping[str, Any],
+) -> Any:
+    workflow = StrategyStudioWorkflowDefinition.model_validate(workflow_payload)
+    request = StudioSimulationRunCreateRequest.model_validate(request_payload)
+    primary_bars = list(replay_payload.get("primaryBars") or [])
+    primary_symbol = str(replay_payload.get("primarySymbol") or (request.symbols[0] if request.symbols else ""))
+    primary_timeframe = str(replay_payload.get("primaryTimeframe") or request.timeframe)
+    bars_by_key = {
+        (str(item.get("symbol") or ""), str(item.get("timeframe") or "")): list(item.get("bars") or [])
+        for item in replay_payload.get("barsByKey") or []
+        if isinstance(item, Mapping)
+    }
+    bars_by_node = {
+        str(node_id): list(bars)
+        for node_id, bars in dict(replay_payload.get("barsByNode") or {}).items()
+    }
+    subscriptions = [
+        {
+            "nodeId": item.get("nodeId"),
+            "symbol": str(item.get("symbol") or primary_symbol),
+            "timeframe": str(item.get("timeframe") or primary_timeframe),
+        }
+        for item in replay_payload.get("subscriptions") or []
+        if isinstance(item, Mapping)
+    ]
+    inputs: dict[str, Any] = {
+        "bars": primary_bars,
+        "bar": primary_bars[-1] if primary_bars else None,
+        "symbol": primary_symbol,
+        "timeframe": primary_timeframe,
+        "barsBySubscription": {
+            f"{symbol}|{timeframe}": bars
+            for (symbol, timeframe), bars in bars_by_key.items()
+        },
+    }
+    for node_id, bars in bars_by_node.items():
+        subscription = next((item for item in subscriptions if item.get("nodeId") == node_id), None)
+        inputs[node_id] = {
+            "symbol": subscription.get("symbol") if subscription else primary_symbol,
+            "timeframe": subscription.get("timeframe") if subscription else primary_timeframe,
+            "bars": bars,
+        }
+    engine = StrategyStudioWorkflowEngine()
+    run = asyncio.run(
+        engine.run(
+            workflow,
+            inputs=inputs,
+            variables={
+                "runtimeMode": "backtest",
+                "simulationReplay": True,
+                "symbol": primary_symbol,
+                "timeframe": primary_timeframe,
+                "timezone": "America/New_York",
+            },
+        )
+    )
+    if getattr(run, "status", None) != "completed":
+        raise RuntimeError(f"Workflow replay failed with status {getattr(run, 'status', None)}")
+    return run.output
+
+
+@dataclass(frozen=True)
+class _BarSubscription:
+    node_id: str | None
+    symbol: str
+    timeframe: str
+
+
+@dataclass
+class _ReplayData:
+    primary_symbol: str
+    primary_timeframe: str
+    primary_bars: list[dict[str, Any]]
+    subscriptions: list[_BarSubscription]
+    bars_by_key: dict[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
+    bars_by_node: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+
+
+@dataclass
+class _ExperimentResult:
+    experiment_id: str
+    label: str
+    kind: str
+    workflow: Any
+    signals: list[dict[str, Any]]
+    signal_metrics: dict[str, Any]
+    risk_events: list[dict[str, Any]]
+    exit_events: list[dict[str, Any]]
+    order_events: list[dict[str, Any]]
+    order_metrics: dict[str, Any]
+    warnings: list[str] = field(default_factory=list)
+
+
+class StudioSimulationRunner:
+    def __init__(
+        self,
+        studio_service: Any,
+        repository: StudioSimulationRepository,
+        *,
+        asset_simulation_service: SimulationService | None = None,
+    ) -> None:
+        self._studio_service = studio_service
+        self._repository = repository
+        self._asset_simulation_service = asset_simulation_service
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._worker_processes: dict[str, subprocess.Popen[Any]] = {}
+        self._cancel_requested: set[str] = set()
+        self._conditions: dict[str, asyncio.Condition] = {}
+        self._stream_versions: dict[str, int] = {}
+        self._run_lock = asyncio.Lock()
+        self._execution_mode = self._resolve_execution_mode(os.getenv("STUDIO_SIM_EXECUTION_MODE"))
+        self._replay_workers = self._coerce_positive_int(os.getenv("STUDIO_SIM_REPLAY_PROCESS_WORKERS"), 1) or 1
+        self._replay_executor = self._new_replay_executor()
+
+    @property
+    def repository(self) -> StudioSimulationRepository:
+        return self._repository
+
+    async def aclose(self) -> None:
+        for task in list(self._tasks.values()):
+            if not task.done():
+                task.cancel()
+        for run_id in list(self._worker_processes):
+            self._terminate_worker(run_id)
+        self._shutdown_replay_executor(terminate=True)
+
+    async def list_runs(self, workflow_id: str | None = None) -> list[StudioSimulationRunSummary]:
+        return await self._repository.list_runs(workflow_id=workflow_id)
+
+    async def get_run(self, run_id: str) -> StudioSimulationRunSummary:
+        run = await self._repository.get_run(run_id)
+        if run is None:
+            raise KeyError(run_id)
+        return run
+
+    async def create_run(self, request: StudioSimulationRunCreateRequest) -> StudioSimulationRunSummary:
+        workflow = self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=None,
+        )
+        workflow_version = request.workflow_version
+        if workflow_version is None:
+            with contextlib.suppress(Exception):
+                detail = await self._studio_service.get_workflow_detail(workflow.workflow_id)
+                workflow_version = getattr(detail, "version_number", None)
+                request.workflow_version = workflow_version
+        template_ids = self._template_ids(request)
+        request.template.template_ids = template_ids
+        request.template.template_id = "all_templates" if len(template_ids) > 1 else template_ids[0]
+        run_id = f"ssim_{uuid4().hex[:12]}"
+        now = datetime.now(UTC)
+        run = await self._repository.create_run(
+            run_id=run_id,
+            request=request,
+            strategy_name=request.name or workflow.name,
+            workflow_version=workflow_version,
+            now=now,
+        )
+        self._condition(run_id)
+        if self._execution_mode == "subprocess":
+            self._spawn_run_worker(run_id)
+        else:
+            self._tasks[run_id] = asyncio.create_task(self._run(run_id))
+        await self._notify(run_id)
+        return run
+
+    async def recover_interrupted_runs(self) -> list[str]:
+        run_ids = await self._repository.recover_interrupted_runs()
+        for run_id in run_ids:
+            self._condition(run_id)
+            if self._execution_mode == "subprocess":
+                self._spawn_run_worker(run_id)
+            else:
+                self._tasks[run_id] = asyncio.create_task(self._run(run_id))
+            await self._notify(run_id)
+        return run_ids
+
+    async def rerun(self, run_id: str) -> StudioSimulationRunSummary:
+        request = await self._repository.get_request(run_id)
+        if request is None:
+            raise KeyError(run_id)
+        return await self.create_run(request)
+
+    async def cancel_run(self, run_id: str) -> StudioSimulationRunSummary:
+        run = await self.get_run(run_id)
+        self._cancel_requested.add(run_id)
+        task = self._tasks.get(run_id)
+        if task is not None and not task.done():
+            task.cancel()
+            self._restart_replay_executor()
+        self._terminate_worker(run_id)
+        if run.status not in {"completed", "failed", "cancelled"}:
+            run = await self._repository.update_run(
+                run_id,
+                status="cancelled",
+                progress=1.0,
+                status_message="Simulation cancelled.",
+                finished_at=datetime.now(UTC),
+            )
+            await self._log(run_id, "info", "Simulation cancelled", {})
+            await self._notify(run_id)
+        return run
+
+    async def delete_run(self, run_id: str) -> bool:
+        task = self._tasks.pop(run_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self._terminate_worker(run_id)
+        self._cancel_requested.discard(run_id)
+        self._conditions.pop(run_id, None)
+        self._stream_versions.pop(run_id, None)
+        return await self._repository.delete_run(run_id)
+
+    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+        deleted: list[str] = []
+        for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip()):
+            if await self.delete_run(run_id):
+                deleted.append(run_id)
+        return deleted
+
+    async def get_logs(self, run_id: str):
+        await self.get_run(run_id)
+        return await self._repository.get_logs(run_id)
+
+    async def get_stages(self, run_id: str):
+        await self.get_run(run_id)
+        return await self._repository.get_stages(run_id)
+
+    async def get_report(self, run_id: str) -> StudioSimulationReportResponse:
+        await self.get_run(run_id)
+        report = await self._repository.get_report(run_id)
+        if report is None:
+            raise KeyError("report_not_ready")
+        return report
+
+    async def build_recommendation_patch(self, run_id: str) -> StudioSimulationRecommendationPatchResponse:
+        run = await self.get_run(run_id)
+        report = await self.get_report(run_id)
+        request = await self._repository.get_request(run_id)
+        if request is None:
+            raise KeyError(run_id)
+        if run.status != "completed":
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason="Simulation run is not completed.",
+                summary="Wait for the simulation to complete before applying recommendations.",
+            )
+        workflow = self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=None,
+        )
+        signal_diagnostics = report.signal_diagnostics if isinstance(report.signal_diagnostics, Mapping) else {}
+        metrics = signal_diagnostics.get("metrics") if isinstance(signal_diagnostics.get("metrics"), Mapping) else {}
+        comparisons = signal_diagnostics.get("candidateComparisons")
+        comparison_items = (
+            [dict(item) for item in comparisons if isinstance(item, Mapping)]
+            if isinstance(comparisons, Sequence) and not isinstance(comparisons, (str, bytes))
+            else []
+        )
+        if not comparison_items:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason="No verified parameter candidate comparisons are available.",
+                summary="Run Phase 3 parameter sweep before applying workflow changes from simulation.",
+            )
+        target = self._coerce_float(metrics.get("targetSignalsPerDay"), 4.0) if isinstance(metrics, Mapping) else 4.0
+        baseline_avg = self._coerce_float(metrics.get("avgSignalsPerDay"), 0.0) if isinstance(metrics, Mapping) else 0.0
+        baseline_gap = abs(baseline_avg - target)
+        best_comparison = min(
+            comparison_items,
+            key=lambda item: abs(self._coerce_float(item.get("avgSignalsPerDay"), 0.0) - target),
+        )
+        best_avg = self._coerce_float(best_comparison.get("avgSignalsPerDay"), 0.0)
+        best_gap = abs(best_avg - target)
+        if best_gap >= baseline_gap:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason="No verified candidate improved the signal-frequency target versus baseline.",
+                summary=(
+                    f"Baseline averaged {round(baseline_avg, 4)} signals/day against target {round(target, 4)}. "
+                    f"Best candidate averaged {round(best_avg, 4)} signals/day."
+                ),
+                candidate=best_comparison,
+            )
+        candidate_id = str(best_comparison.get("experimentId") or "").strip()
+        candidates = [dict(item) for item in self._parameter_candidates(request, workflow) if isinstance(item, Mapping)]
+        candidate_config = next((item for item in candidates if str(item.get("id") or "").strip() == candidate_id), None)
+        if candidate_config is None:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason=f"Verified candidate '{candidate_id}' no longer has an available nodeOverrides patch.",
+                summary="The simulation result cannot be safely applied because the candidate definition is unavailable.",
+                candidate=best_comparison,
+            )
+        node_overrides = candidate_config.get("nodeOverrides")
+        runtime_spec_overrides = candidate_config.get("runtimeSpecOverrides")
+        has_node_overrides = isinstance(node_overrides, Mapping) and bool(node_overrides)
+        has_runtime_spec_overrides = isinstance(runtime_spec_overrides, Mapping) and bool(runtime_spec_overrides)
+        if not has_node_overrides and not has_runtime_spec_overrides:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason=f"Verified candidate '{candidate_id}' does not contain nodeOverrides or runtimeSpecOverrides.",
+                summary="The simulation result has no workflow config patch to apply.",
+                candidate=best_comparison,
+            )
+        workflow_node_ids = {
+            str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "")
+            for node in getattr(workflow, "nodes", []) or []
+        }
+        operations: list[dict[str, Any]] = []
+        valid_overrides: dict[str, dict[str, Any]] = {}
+        if isinstance(node_overrides, Mapping):
+            for node_id, config_patch in node_overrides.items():
+                normalized_node_id = str(node_id).strip()
+                if not normalized_node_id or normalized_node_id not in workflow_node_ids or not isinstance(config_patch, Mapping):
+                    continue
+                valid_overrides[normalized_node_id] = dict(config_patch)
+                operations.append(
+                    {
+                        "type": "merge_node_config",
+                        "nodeId": normalized_node_id,
+                        "configPatch": dict(config_patch),
+                        "source": "simulation_parameter_candidate",
+                        "candidateId": candidate_id,
+                    }
+                )
+        valid_runtime_spec_overrides: dict[str, dict[str, Any]] = {}
+        if isinstance(runtime_spec_overrides, Mapping):
+            for spec_key, config_patch in runtime_spec_overrides.items():
+                normalized_key = str(spec_key).strip()
+                if normalized_key not in {"riskSpec", "eeSpec", "orderSpec"} or not isinstance(config_patch, Mapping):
+                    continue
+                valid_runtime_spec_overrides[normalized_key] = dict(config_patch)
+                operations.append(
+                    {
+                        "type": "merge_runtime_spec",
+                        "specKey": normalized_key,
+                        "configPatch": dict(config_patch),
+                        "source": "simulation_parameter_candidate",
+                        "candidateId": candidate_id,
+                    }
+                )
+        if not operations:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason=f"Verified candidate '{candidate_id}' has no applicable nodeOverrides or runtimeSpecOverrides for the current workflow.",
+                summary="The workflow may have changed since the simulation was run.",
+                candidate=best_comparison,
+            )
+        summary = (
+            f"Apply verified candidate {candidate_id}: baseline {round(baseline_avg, 4)} signals/day, "
+            f"candidate {round(best_avg, 4)} signals/day, target {round(target, 4)}."
+        )
+        candidate_payload = dict(candidate_config)
+        candidate_payload.update(best_comparison)
+        return StudioSimulationRecommendationPatchResponse(
+            runId=run_id,
+            workflowId=run.workflow_id,
+            workflowVersion=run.workflow_version,
+            applicable=True,
+            reason="Verified candidate improved the configured signal-frequency target versus baseline.",
+            summary=summary,
+            candidate=candidate_payload,
+            patch={"nodeOverrides": valid_overrides, "runtimeSpecOverrides": valid_runtime_spec_overrides},
+            operations=operations,
+        )
+
+    async def progress_payload(self, run_id: str) -> dict[str, Any]:
+        run = await self.get_run(run_id)
+        logs = await self._repository.get_logs(run_id)
+        stream_version = max(
+            self._stream_versions.get(run_id, 0),
+            self._version_from_timestamp(run.updated_at),
+        )
+        self._stream_versions[run_id] = stream_version
+        return {
+            "streamVersion": stream_version,
+            "run": run.model_dump(mode="json", by_alias=True),
+            "recentLogs": [item.model_dump(mode="json", by_alias=True) for item in logs[-20:]],
+        }
+
+    async def wait_for_update(self, run_id: str, *, last_version: int, timeout: float = 5.0) -> dict[str, Any]:
+        payload = await self.progress_payload(run_id)
+        if int(payload.get("streamVersion") or 0) > last_version:
+            return payload
+        condition = self._condition(run_id)
+        async with condition:
+            if self._stream_versions.get(run_id, 0) <= last_version:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(condition.wait(), timeout=timeout)
+        return await self.progress_payload(run_id)
+
+    async def _run(self, run_id: str) -> None:
+        async with self._run_lock:
+            await self._run_locked(run_id)
+
+    async def _run_locked(self, run_id: str) -> None:
+        try:
+            request = await self._repository.get_request(run_id)
+            if request is None:
+                raise KeyError(run_id)
+            workflow = self._studio_service._resolve_workflow_definition(
+                workspace=None,
+                workflow_id=request.workflow_id,
+                inline_workflow=None,
+            )
+            template_ids = self._template_ids(request)
+            await self._repository.update_run(
+                run_id,
+                status="running",
+                progress=0.03,
+                status_message="Simulation started.",
+                started_at=datetime.now(UTC),
+            )
+            await self._log(run_id, "info", "Simulation started", {"templateIds": template_ids})
+            await self._notify(run_id)
+
+            candidates = self._parameter_candidates(request, workflow)
+            experiment_total = 1 + len(candidates)
+            replay_data = await self._stage_load_market_data(run_id, request, workflow, template_ids)
+            baseline = await self._run_experiment(
+                run_id=run_id,
+                request=request,
+                workflow=workflow,
+                replay_data=replay_data,
+                experiment_id="baseline",
+                label="Current configuration baseline",
+                kind="baseline",
+                experiment_index=1,
+                experiment_total=experiment_total,
+                progress_start=0.18,
+                progress_end=0.62,
+            )
+            candidate_results: list[_ExperimentResult] = []
+            if candidates:
+                for index, candidate in enumerate(candidates):
+                    candidate_workflow = self._apply_candidate_patch(workflow, candidate)
+                    candidate_results.append(
+                        await self._run_experiment(
+                            run_id=run_id,
+                            request=request,
+                            workflow=candidate_workflow,
+                            replay_data=replay_data,
+                            experiment_id=str(candidate.get("id") or f"candidate_{index + 1}"),
+                            label=str(candidate.get("description") or candidate.get("id") or f"Candidate {index + 1}"),
+                            kind="candidate",
+                            experiment_index=index + 2,
+                            experiment_total=experiment_total,
+                            progress_start=0.62 + (0.24 * index / max(len(candidates), 1)),
+                            progress_end=0.62 + (0.24 * (index + 1) / max(len(candidates), 1)),
+                        )
+                    )
+            await self._save_parameter_stage(run_id, request, template_ids, baseline, candidate_results, candidates)
+            await self._save_template_stages(run_id, request, template_ids, baseline, candidate_results)
+
+            report = self._build_report(run_id, request, workflow, template_ids, replay_data, baseline, candidate_results)
+            await self._repository.save_report(report)
+            baseline_artifact = build_simulation_runtime_baseline_artifact(report, run_id=run_id)
+            await self._studio_service.update_workflow_runtime_baseline(
+                request.workflow_id,
+                baseline_artifact,
+            )
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id="consolidated_report",
+                status="completed",
+                progress=1.0,
+                summary={
+                    "stageId": "consolidated_report",
+                    "templateIds": template_ids,
+                    "experimentId": "consolidated",
+                    "scope": _STAGE_SCOPES["consolidated_report"],
+                },
+                diagnostics={
+                    "verdict": report.verdict,
+                    "confidenceScore": report.confidence_score,
+                    "recommendations": len(report.recommendations),
+                    "note": "Built one consolidated report from baseline replay, template coverage, and configured parameter candidates.",
+                },
+                started_at=datetime.now(UTC),
+                finished_at=datetime.now(UTC),
+            )
+            run = await self._repository.update_run(
+                run_id,
+                status="completed",
+                progress=1.0,
+                status_message="Simulation completed.",
+                verdict=report.verdict,
+                confidence_score=report.confidence_score,
+                finished_at=datetime.now(UTC),
+            )
+            await self._log(
+                run_id,
+                "info",
+                "Simulation completed",
+                {"verdict": run.verdict, "confidenceScore": run.confidence_score},
+            )
+            await self._notify(run_id)
+        except asyncio.CancelledError:
+            await self._repository.update_run(
+                run_id,
+                status="cancelled",
+                progress=1.0,
+                status_message="Simulation cancelled.",
+                finished_at=datetime.now(UTC),
+            )
+            await self._notify(run_id)
+        except Exception as exc:
+            await self._repository.update_run(
+                run_id,
+                status="failed",
+                progress=1.0,
+                status_message="Simulation failed.",
+                error=str(exc),
+                finished_at=datetime.now(UTC),
+            )
+            await self._log(run_id, "error", str(exc), {})
+            await self._notify(run_id)
+
+    async def _stage_load_market_data(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        template_ids: list[str],
+    ) -> _ReplayData:
+        started_at = datetime.now(UTC)
+        await self._repository.update_run(run_id, progress=0.08, status_message="Loading historical market data.")
+        await self._log(run_id, "info", "Loading historical market data", {"symbols": request.symbols, "timeframes": request.timeframes})
+        await self._notify(run_id)
+        subscriptions = self._derive_bar_subscriptions(workflow, request)
+        bars_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        bars_by_node: dict[str, list[dict[str, Any]]] = {}
+        for subscription in subscriptions:
+            bars = await asyncio.to_thread(self._load_cached_bars, subscription.symbol, subscription.timeframe, request.start_time, request.end_time)
+            if not bars:
+                raise ValueError(f"No historical bars available for {subscription.symbol} {subscription.timeframe}.")
+            bars_by_key[(subscription.symbol, subscription.timeframe)] = bars
+            if subscription.node_id:
+                bars_by_node[subscription.node_id] = bars
+        primary_symbol = request.symbols[0]
+        primary_timeframe = request.timeframe
+        primary_bars = bars_by_key.get((primary_symbol, primary_timeframe), [])
+        if not primary_bars:
+            raise ValueError(f"No primary historical bars available for {primary_symbol} {primary_timeframe}.")
+        self._validate_market_data_coverage(
+            primary_symbol=primary_symbol,
+            primary_timeframe=primary_timeframe,
+            bars_by_key=bars_by_key,
+        )
+        replay_data = _ReplayData(
+            primary_symbol=primary_symbol,
+            primary_timeframe=primary_timeframe,
+            primary_bars=primary_bars,
+            subscriptions=subscriptions,
+            bars_by_key=bars_by_key,
+            bars_by_node=bars_by_node,
+        )
+        coverage = {
+            f"{symbol}|{timeframe}": {
+                "bars": len(bars),
+                "start": self._timestamp_iso(bars[0].get("timestamp")) if bars else None,
+                "end": self._timestamp_iso(bars[-1].get("timestamp")) if bars else None,
+            }
+            for (symbol, timeframe), bars in bars_by_key.items()
+        }
+        await self._repository.save_stage(
+            run_id=run_id,
+            stage_id="historical_data_load",
+            status="completed",
+            progress=1.0,
+            summary={
+                "stageId": "historical_data_load",
+                "templateIds": template_ids,
+                "experimentId": "baseline",
+                "scope": _STAGE_SCOPES["historical_data_load"],
+            },
+            diagnostics={
+                "source": "HistoricalDataProvider",
+                "coverage": coverage,
+                "primaryBars": len(primary_bars),
+                "note": f"Loaded {len(primary_bars)} primary bars for {primary_symbol} {primary_timeframe}.",
+            },
+            started_at=started_at,
+            finished_at=datetime.now(UTC),
+        )
+        await self._notify(run_id)
+        return replay_data
+
+    async def _run_experiment(
+        self,
+        *,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        replay_data: _ReplayData,
+        experiment_id: str,
+        label: str,
+        kind: str,
+        experiment_index: int,
+        experiment_total: int,
+        progress_start: float,
+        progress_end: float,
+    ) -> _ExperimentResult:
+        started_at = datetime.now(UTC)
+        stage_id = f"experiment_{self._stable_identifier(experiment_id)}"
+        bar_count = len(replay_data.primary_bars)
+        progress_window = {
+            "start": progress_start,
+            "end": progress_end,
+        }
+        await self._repository.update_run(
+            run_id,
+            progress=progress_start,
+            status_message=f"Experiment {experiment_index}/{experiment_total}: running {experiment_id}.",
+        )
+        await self._repository.save_stage(
+            run_id=run_id,
+            stage_id=stage_id,
+            status="running",
+            progress=0.0,
+            summary={
+                "stageId": stage_id,
+                "phaseLabel": "Experiment",
+                "experimentId": experiment_id,
+                "experimentIndex": experiment_index,
+                "experimentTotal": experiment_total,
+                "kind": kind,
+                "scope": ["simulation", "workflow_replay"],
+            },
+            diagnostics={
+                "label": label,
+                "primaryBars": bar_count,
+                "primarySymbol": replay_data.primary_symbol,
+                "primaryTimeframe": replay_data.primary_timeframe,
+                "progressWindow": progress_window,
+                "heartbeatAt": started_at.isoformat(),
+                "elapsedSeconds": 0,
+                "note": f"Experiment {experiment_index}/{experiment_total} is replaying {bar_count} {replay_data.primary_timeframe} bar(s).",
+            },
+            started_at=started_at,
+            finished_at=None,
+        )
+        await self._log(
+            run_id,
+            "info",
+            f"Experiment {experiment_index}/{experiment_total} started: {experiment_id}",
+            {
+                "kind": kind,
+                "label": label,
+                "experimentId": experiment_id,
+                "experimentIndex": experiment_index,
+                "experimentTotal": experiment_total,
+                "primaryBars": bar_count,
+                "primaryTimeframe": replay_data.primary_timeframe,
+                "progressStart": progress_start,
+                "progressEnd": progress_end,
+            },
+        )
+        await self._notify(run_id)
+        replay_task = asyncio.create_task(self._run_workflow_replay(workflow, request, replay_data))
+        heartbeat_count = 0
+        while not replay_task.done():
+            with contextlib.suppress(asyncio.TimeoutError):
+                output = await asyncio.wait_for(asyncio.shield(replay_task), timeout=_EXPERIMENT_HEARTBEAT_SECONDS)
+                break
+            heartbeat_count += 1
+            now = datetime.now(UTC)
+            elapsed_seconds = int((now - started_at).total_seconds())
+            await self._repository.update_run(
+                run_id,
+                progress=progress_start,
+                status_message=f"Experiment {experiment_index}/{experiment_total}: {experiment_id} still running ({elapsed_seconds}s elapsed).",
+            )
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id=stage_id,
+                status="running",
+                progress=0.0,
+                summary={
+                    "stageId": stage_id,
+                    "phaseLabel": "Experiment",
+                    "experimentId": experiment_id,
+                    "experimentIndex": experiment_index,
+                    "experimentTotal": experiment_total,
+                    "kind": kind,
+                    "scope": ["simulation", "workflow_replay"],
+                },
+                diagnostics={
+                    "label": label,
+                    "primaryBars": bar_count,
+                    "primarySymbol": replay_data.primary_symbol,
+                    "primaryTimeframe": replay_data.primary_timeframe,
+                    "progressWindow": progress_window,
+                    "heartbeatAt": now.isoformat(),
+                    "heartbeatCount": heartbeat_count,
+                    "elapsedSeconds": elapsed_seconds,
+                    "note": f"Heartbeat {heartbeat_count}: replay still running after {elapsed_seconds}s for {bar_count} {replay_data.primary_timeframe} bar(s).",
+                },
+                started_at=started_at,
+                finished_at=None,
+            )
+            await self._log(
+                run_id,
+                "info",
+                f"Experiment {experiment_index}/{experiment_total} heartbeat: {experiment_id}",
+                {
+                    "kind": kind,
+                    "label": label,
+                    "experimentId": experiment_id,
+                    "experimentIndex": experiment_index,
+                    "experimentTotal": experiment_total,
+                    "primaryBars": bar_count,
+                    "primaryTimeframe": replay_data.primary_timeframe,
+                    "elapsedSeconds": elapsed_seconds,
+                    "heartbeatCount": heartbeat_count,
+                    "progressStart": progress_start,
+                    "progressEnd": progress_end,
+                },
+            )
+            await self._notify(run_id)
+        else:
+            output = await replay_task
+        signals = self._normalize_signals(self._extract_replay_signal_rows(output), request, experiment_id)
+        if not self._signals_align_to_replay_bars(signals, replay_data.primary_bars):
+            signals = self._compute_strategy_replay_signals(workflow, replay_data, request, experiment_id)
+        signal_metrics = self._signal_metrics(signals, request, workflow)
+        risk_events = self._build_risk_events(signals, experiment_id, workflow, request)
+        allowed_signals = self._allowed_signals(signals, risk_events)
+        ee_spec = self._resolve_ee_spec(workflow)
+        exit_events = self._build_exit_events(allowed_signals, experiment_id, replay_data.primary_bars, ee_spec)
+        order_events = await self._build_order_events(run_id, allowed_signals, request, workflow, experiment_id)
+        order_metrics = self._order_metrics(order_events)
+
+        await self._repository.append_signal_events(
+            [
+                {
+                    "signal_id": f"sig_{uuid4().hex[:16]}",
+                    "run_id": run_id,
+                    "stage_id": "signal_replay",
+                    "event_time": self._parse_dt(signal.get("timestamp")),
+                    "symbol": str(signal.get("symbol") or request.symbols[0]),
+                    "side": str(signal.get("action") or signal.get("side") or ""),
+                    "payload": {**signal, "experimentId": experiment_id, "sequence": index},
+                }
+                for index, signal in enumerate(signals)
+            ]
+        )
+        await self._repository.append_risk_events(
+            [
+                {
+                    "event_id": f"risk_{uuid4().hex[:16]}",
+                    "run_id": run_id,
+                    "stage_id": "risk_policy_replay",
+                    "event_time": self._parse_dt(event.get("timestamp")),
+                    "symbol": str(event.get("symbol") or request.symbols[0]),
+                    "side": str(event.get("side") or ""),
+                    "payload": event,
+                }
+                for event in risk_events
+            ]
+        )
+        await self._repository.append_exit_events(
+            [
+                {
+                    "event_id": f"exit_{uuid4().hex[:16]}",
+                    "run_id": run_id,
+                    "stage_id": "exit_engine_replay",
+                    "event_time": self._parse_dt(event.get("timestamp")),
+                    "symbol": str(event.get("symbol") or request.symbols[0]),
+                    "side": str(event.get("side") or ""),
+                    "payload": event,
+                }
+                for event in exit_events
+            ]
+        )
+        await self._repository.append_order_events(
+            [
+                {
+                    "event_id": f"ord_{uuid4().hex[:16]}",
+                    "run_id": run_id,
+                    "stage_id": "order_spec_replay",
+                    "event_time": self._parse_dt(event.get("timestamp")),
+                    "symbol": str(event.get("symbol") or request.symbols[0]),
+                    "side": str(event.get("side") or ""),
+                    "payload": event,
+                }
+                for event in order_events
+            ]
+        )
+
+        warnings: list[str] = []
+        if risk_events and not any(
+            event.get("source") in {"workflow_pre_entry_risk", "runtime_risk_spec"}
+            for event in risk_events
+        ):
+            warnings.append("Risk decisions were not present in workflow signal payloads or runtimeSpecs.riskSpec; risk coverage is incomplete.")
+        result = _ExperimentResult(
+            experiment_id=experiment_id,
+            label=label,
+            kind=kind,
+            workflow=workflow,
+            signals=signals,
+            signal_metrics=signal_metrics,
+            risk_events=risk_events,
+            exit_events=exit_events,
+            order_events=order_events,
+            order_metrics=order_metrics,
+            warnings=warnings,
+        )
+        await self._repository.update_run(run_id, progress=progress_end)
+        finished_at = datetime.now(UTC)
+        elapsed_seconds = int((finished_at - started_at).total_seconds())
+        await self._repository.save_stage(
+            run_id=run_id,
+            stage_id=stage_id,
+            status="completed",
+            progress=1.0,
+            summary={
+                "stageId": stage_id,
+                "phaseLabel": "Experiment",
+                "experimentId": experiment_id,
+                "experimentIndex": experiment_index,
+                "experimentTotal": experiment_total,
+                "kind": kind,
+                "scope": ["simulation", "workflow_replay"],
+            },
+            diagnostics={
+                "label": label,
+                "primaryBars": bar_count,
+                "primarySymbol": replay_data.primary_symbol,
+                "primaryTimeframe": replay_data.primary_timeframe,
+                "progressWindow": progress_window,
+                "heartbeatAt": finished_at.isoformat(),
+                "heartbeatCount": heartbeat_count,
+                "elapsedSeconds": elapsed_seconds,
+                "signals": len(signals),
+                "riskEvents": len(risk_events),
+                "orderEvents": len(order_events),
+                "note": f"Experiment {experiment_index}/{experiment_total} completed in {elapsed_seconds}s with {len(signals)} signal(s) and {len(order_events)} order candidate(s).",
+            },
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        await self._log(
+            run_id,
+            "info",
+            f"Experiment {experiment_index}/{experiment_total} completed: {experiment_id}",
+            {
+                "kind": kind,
+                "label": label,
+                "experimentId": experiment_id,
+                "experimentIndex": experiment_index,
+                "experimentTotal": experiment_total,
+                "elapsedSeconds": elapsed_seconds,
+                "signals": len(signals),
+                "riskEvents": len(risk_events),
+                "orderEvents": len(order_events),
+                "progressEnd": progress_end,
+            },
+        )
+        await self._notify(run_id)
+        return result
+
+    @staticmethod
+    def _stable_identifier(value: str) -> str:
+        normalized = "".join(character if character.isalnum() else "_" for character in value.strip().lower())
+        return "_".join(part for part in normalized.split("_") if part) or "unknown"
+
+    async def _run_workflow_replay(self, workflow: Any, request: StudioSimulationRunCreateRequest, replay_data: _ReplayData) -> Any:
+        loop = asyncio.get_running_loop()
+        replay_payload = {
+            "primarySymbol": replay_data.primary_symbol,
+            "primaryTimeframe": replay_data.primary_timeframe,
+            "primaryBars": replay_data.primary_bars,
+            "subscriptions": [
+                {
+                    "nodeId": subscription.node_id,
+                    "symbol": subscription.symbol,
+                    "timeframe": subscription.timeframe,
+                }
+                for subscription in replay_data.subscriptions
+            ],
+            "barsByKey": [
+                {"symbol": symbol, "timeframe": timeframe, "bars": bars}
+                for (symbol, timeframe), bars in replay_data.bars_by_key.items()
+            ],
+            "barsByNode": replay_data.bars_by_node,
+        }
+        return await loop.run_in_executor(
+            self._replay_executor,
+            _run_workflow_replay_in_subprocess,
+            workflow.model_dump(mode="json", by_alias=True),
+            request.model_dump(mode="json", by_alias=True),
+            replay_payload,
+        )
+
+    async def _save_template_stages(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        template_ids: list[str],
+        baseline: _ExperimentResult,
+        candidate_results: list[_ExperimentResult],
+    ) -> None:
+        stages = self._resolve_stages(template_ids)
+        for index, stage_id in enumerate(stages):
+            if stage_id in {"historical_data_load", "parameter_sweep"}:
+                continue
+            started_at = datetime.now(UTC)
+            summary = {
+                "stageId": stage_id,
+                "templateIds": template_ids,
+                "experimentId": "baseline",
+                "candidateExperiments": [item.experiment_id for item in candidate_results],
+                "scope": _STAGE_SCOPES.get(stage_id, ["simulation"]),
+            }
+            diagnostics = self._stage_diagnostics(stage_id, baseline, candidate_results, request)
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id=stage_id,
+                status="completed",
+                progress=1.0,
+                summary=summary,
+                diagnostics=diagnostics,
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+            )
+
+    async def _save_parameter_stage(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        template_ids: list[str],
+        baseline: _ExperimentResult,
+        candidate_results: list[_ExperimentResult],
+        candidates: list[Mapping[str, Any]],
+    ) -> None:
+        if "parameter_sweep" not in self._resolve_stages(template_ids):
+            return
+        started_at = datetime.now(UTC)
+        comparisons = [self._compare_experiment(baseline, item) for item in candidate_results]
+        await self._repository.save_stage(
+            run_id=run_id,
+            stage_id="parameter_sweep",
+            status="completed" if candidates else "not_configured",
+            progress=1.0,
+            summary={
+                "stageId": "parameter_sweep",
+                "templateIds": template_ids,
+                "experimentId": "parameter_sweep",
+                "scope": _STAGE_SCOPES["parameter_sweep"],
+            },
+            diagnostics={
+                "status": "completed" if candidates else "no_candidates_configured",
+                "candidateCount": len(candidates),
+                "comparisons": comparisons,
+                "note": (
+                    f"Compared {len(candidates)} configured parameter candidate(s) against baseline."
+                    if candidates
+                    else "No parameter candidates were configured; report may recommend next experiments but not verified untested parameters."
+                ),
+            },
+            started_at=started_at,
+            finished_at=datetime.now(UTC),
+        )
+
+    def _stage_diagnostics(
+        self,
+        stage_id: str,
+        baseline: _ExperimentResult,
+        candidate_results: list[_ExperimentResult],
+        request: StudioSimulationRunCreateRequest,
+    ) -> dict[str, Any]:
+        if stage_id in {"signal_replay", "signal_spacing_audit", "multi_timeframe_alignment"}:
+            return {
+                "status": "completed",
+                "metrics": baseline.signal_metrics,
+                "candidateComparisons": [self._compare_experiment(baseline, item) for item in candidate_results],
+                "note": f"Replayed {baseline.signal_metrics.get('signalCount', 0)} actual signal event(s) from historical bars.",
+            }
+        if stage_id == "risk_policy_replay":
+            evaluated = [
+                event
+                for event in baseline.risk_events
+                if event.get("source") in {"workflow_pre_entry_risk", "runtime_risk_spec"}
+            ]
+            return {
+                "status": "completed" if evaluated else "incomplete_evaluator_coverage",
+                "metrics": self._risk_metrics(baseline.risk_events),
+                "note": (
+                    f"Evaluated {len(evaluated)} workflow risk decision(s)."
+                    if evaluated
+                    else "Workflow replay did not expose preEntryRisk decisions or runtimeSpecs.riskSpec decisions; risk layer needs evaluator integration for full coverage."
+                ),
+            }
+        if stage_id == "exit_engine_replay":
+            return {
+                "status": "observed_from_signals",
+                "metrics": {"exitEvents": len(baseline.exit_events)},
+                "note": "Exit events are derived from replayed signal/position transitions in this implementation step.",
+            }
+        if stage_id in {"order_spec_replay", "asset_execution_simulation"}:
+            return {
+                "status": "completed",
+                "metrics": baseline.order_metrics,
+                "model": "sim_service.estimate",
+                "note": f"Built {len(baseline.order_events)} order candidate(s) and applied the asset-level simulation estimate model.",
+            }
+        return {"status": "completed", "note": "Simulation stage completed from replay-backed events."}
+
+    def _build_report(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        template_ids: list[str],
+        replay_data: _ReplayData,
+        baseline: _ExperimentResult,
+        candidate_results: list[_ExperimentResult],
+    ) -> StudioSimulationReportResponse:
+        signal_metrics = baseline.signal_metrics
+        order_metrics = baseline.order_metrics
+        risk_metrics = self._risk_metrics(baseline.risk_events)
+        comparisons = [self._compare_experiment(baseline, item) for item in candidate_results]
+        target = float(signal_metrics.get("targetSignalsPerDay") or 4.0)
+        avg_signals = float(signal_metrics.get("avgSignalsPerDay") or 0.0)
+        flip_rate = float(signal_metrics.get("trendFlipRate") or 0.0)
+        expected_slippage = float(order_metrics.get("avgExpectedSlippage") or 0.0)
+        pressure = 0.0
+        if target > 0:
+            pressure += max((avg_signals / target) - 1.0, 0.0)
+        pressure += flip_rate
+        pressure += min(expected_slippage / 10.0, 1.0)
+        verdict = "not_ready" if pressure >= 1.0 else "watch" if pressure >= 0.35 else "ready"
+        if int(signal_metrics.get("signalCount") or 0) == 0:
+            verdict = "watch"
+        confidence = round(max(0.45, min(0.92, 0.86 - pressure * 0.16)), 2)
+        if int(signal_metrics.get("signalCount") or 0) == 0:
+            confidence = min(confidence, 0.58)
+        recommendations = self._recommendations(baseline, candidate_results, verdict)
+        summary = self._executive_summary(baseline, candidate_results, verdict)
+        stage_summaries = [
+            {
+                "stageId": stage_id,
+                "status": "not_configured" if stage_id == "parameter_sweep" and not candidate_results else "completed",
+                "templateIds": template_ids,
+                "scope": _STAGE_SCOPES.get(stage_id, ["simulation"]),
+            }
+            for stage_id in self._resolve_stages(template_ids)
+        ]
+        return StudioSimulationReportResponse(
+            runId=run_id,
+            workflow={
+                "workflowId": request.workflow_id,
+                "workflowVersion": request.workflow_version,
+                "name": getattr(workflow, "name", None),
+            },
+            window={
+                "startTime": request.start_time.isoformat(),
+                "endTime": request.end_time.isoformat(),
+                "symbols": request.symbols,
+                "timeframes": request.timeframes,
+                "primaryBars": len(replay_data.primary_bars),
+            },
+            template={
+                "templateId": "all_templates" if len(template_ids) > 1 else template_ids[0],
+                "templateIds": template_ids,
+                "stages": self._resolve_stages(template_ids),
+                "executionModel": "single_run_consolidated_experiments",
+            },
+            verdict=verdict,
+            confidenceScore=confidence,
+            stageSummaries=stage_summaries,
+            signalDiagnostics={
+                "status": "completed",
+                "summary": summary,
+                "metrics": signal_metrics,
+                "baseline": self._experiment_payload(baseline),
+                "candidateComparisons": comparisons,
+                "trackedMetrics": [
+                    "signalCount",
+                    "avgSignalsPerDay",
+                    "targetSignalsPerDay",
+                    "excessSignalRatio",
+                    "trendFlipRate",
+                    "sameDirectionRepeatRate",
+                ],
+            },
+            riskDiagnostics={
+                "status": "completed" if risk_metrics.get("evaluatedEvents") else "incomplete_evaluator_coverage",
+                **risk_metrics,
+            },
+            exitDiagnostics={
+                "status": "observed_from_signals",
+                "exitEvents": len(baseline.exit_events),
+            },
+            orderDiagnostics={
+                "status": "completed",
+                "model": "sim_service.estimate",
+                **order_metrics,
+            },
+            recommendations=recommendations,
+            generatedAt=datetime.now(UTC),
+        )
+
+    def _derive_bar_subscriptions(self, workflow: Any, request: StudioSimulationRunCreateRequest) -> list[_BarSubscription]:
+        subscriptions: list[_BarSubscription] = []
+        seen: set[tuple[str | None, str, str]] = set()
+        seen_pairs: set[tuple[str, str]] = set()
+        request_symbol = str(request.symbols[0]).strip().upper()
+
+        def append(node_id: str | None, symbol: Any, timeframe: Any) -> None:
+            symbol_text = request_symbol or str(symbol or request_symbol).strip().upper()
+            timeframe_text = str(timeframe or request.timeframe).strip()
+            if not symbol_text or not timeframe_text:
+                return
+            pair = (symbol_text, timeframe_text)
+            if node_id is None and pair in seen_pairs:
+                return
+            key = (node_id, symbol_text, timeframe_text)
+            if key in seen:
+                return
+            seen.add(key)
+            seen_pairs.add(pair)
+            subscriptions.append(_BarSubscription(node_id=node_id, symbol=symbol_text, timeframe=timeframe_text))
+
+        append(None, request_symbol, request.timeframe)
+        for timeframe in request.timeframes:
+            append(None, request_symbol, timeframe)
+        for node in getattr(workflow, "nodes", []) or []:
+            if not getattr(node, "enabled", True):
+                continue
+            if str(getattr(node, "type", "") or "") not in {"input.market_bars", "source.market_bars"}:
+                continue
+            config = dict(getattr(node, "config", {}) or {})
+            append(str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "") or None, config.get("symbol"), config.get("timeframe"))
+        for target in getattr(getattr(workflow, "execution_profile", None), "subscription_targets", []) or []:
+            if str(getattr(target, "stream", "") or "") == "bars":
+                append(None, getattr(target, "symbol", None), getattr(target, "timeframe", None))
+        return subscriptions
+
+    def _validate_market_data_coverage(
+        self,
+        *,
+        primary_symbol: str,
+        primary_timeframe: str,
+        bars_by_key: Mapping[tuple[str, str], list[dict[str, Any]]],
+    ) -> None:
+        primary_bars = bars_by_key.get((primary_symbol, primary_timeframe), [])
+        primary_start, primary_end = self._bar_time_bounds(primary_bars)
+        if primary_start is None or primary_end is None:
+            return
+        for (symbol, timeframe), bars in bars_by_key.items():
+            if (symbol, timeframe) == (primary_symbol, primary_timeframe):
+                continue
+            start, end = self._bar_time_bounds(bars)
+            if start is None or end is None:
+                raise ValueError(f"No historical bars available for {symbol} {timeframe} in the requested date range.")
+            tolerance = timedelta(seconds=max(self._timeframe_seconds(timeframe), 1))
+            if start > primary_start + tolerance:
+                raise ValueError(
+                    f"Incomplete historical bars for {symbol} {timeframe}: first bar {start.isoformat()} "
+                    f"is later than primary {primary_timeframe} first bar {primary_start.isoformat()}."
+                )
+            if end < primary_end - tolerance:
+                raise ValueError(
+                    f"Incomplete historical bars for {symbol} {timeframe}: last bar {end.isoformat()} "
+                    f"is earlier than primary {primary_timeframe} last bar {primary_end.isoformat()}."
+                )
+
+    @classmethod
+    def _bar_time_bounds(cls, bars: list[dict[str, Any]]) -> tuple[datetime | None, datetime | None]:
+        timestamps = [
+            timestamp
+            for timestamp in (cls._parse_dt(item.get("timestamp") or item.get("time")) for item in bars)
+            if timestamp is not None
+        ]
+        if not timestamps:
+            return None, None
+        return min(timestamps), max(timestamps)
+
+    @staticmethod
+    def _timeframe_seconds(timeframe: str) -> int:
+        text = str(timeframe or "").strip().lower()
+        if text.startswith("bar_"):
+            text = text[4:]
+        unit = text[-1:] if text else ""
+        raw_value = text[:-1]
+        if unit not in {"s", "m", "h", "d"} or not raw_value.isdigit():
+            return 60
+        value = max(int(raw_value), 1)
+        if unit == "s":
+            return value
+        if unit == "m":
+            return value * 60
+        if unit == "h":
+            return value * 3600
+        return value * 86400
+
+    def _load_cached_bars(self, symbol: str, timeframe: str, start: datetime, end: datetime) -> list[dict[str, Any]]:
+        base_path = os.environ.get("MARKET_DATA_PERSISTENCE_BASE_PATH", "data/market-data").strip() or "data/market-data"
+        bars_subdir = os.environ.get("MARKET_DATA_PERSISTENCE_BARS_SUBDIR", "").strip()
+        if bars_subdir:
+            base_path = os.path.join(base_path, bars_subdir)
+        provider = HistoricalDataProvider(base_path=base_path)
+        try:
+            records = asyncio.run(provider.fetch_bars(symbol, timeframe, start=start, end=end))
+        except DataUnavailableError as exc:
+            raise ValueError(str(exc)) from exc
+        bars: list[dict[str, Any]] = []
+        for item in records:
+            timestamp = self._parse_dt(item.get("timestamp"))
+            if timestamp is None:
+                continue
+            bars.append(
+                {
+                    "symbol": item.get("symbol", symbol),
+                    "timestamp": timestamp,
+                    "time": timestamp,
+                    "open": float(item.get("open") or 0.0),
+                    "high": float(item.get("high") or 0.0),
+                    "low": float(item.get("low") or 0.0),
+                    "close": float(item.get("close") or 0.0),
+                    "volume": float(item.get("volume") or 0.0),
+                }
+            )
+        return bars
+
+    def _normalize_signals(
+        self,
+        rows: Sequence[Mapping[str, Any]],
+        request: StudioSimulationRunCreateRequest,
+        experiment_id: str,
+    ) -> list[dict[str, Any]]:
+        signals: list[dict[str, Any]] = []
+        for row in rows:
+            action = str(row.get("action") or row.get("side") or "").strip().upper()
+            if action not in _SIGNAL_ACTIONS:
+                continue
+            timestamp = self._timestamp_iso(row.get("timestamp") or row.get("time") or row.get("ts"))
+            signals.append(
+                {
+                    **dict(row),
+                    "timestamp": timestamp,
+                    "symbol": str(row.get("symbol") or request.symbols[0]).strip().upper(),
+                    "action": "BUY" if action == "LONG" else "SELL" if action == "SHORT" else action,
+                    "experimentId": experiment_id,
+                }
+            )
+        signals.sort(key=lambda item: str(item.get("timestamp") or ""))
+        return signals
+
+    def _signals_align_to_replay_bars(self, signals: list[dict[str, Any]], bars: list[dict[str, Any]]) -> bool:
+        if not signals:
+            return False
+        bar_timestamps = {
+            self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
+            for bar in bars
+        }
+        bar_timestamps.discard(None)
+        if not bar_timestamps:
+            return False
+        matched = 0
+        for signal in signals:
+            if self._timestamp_iso(signal.get("timestamp")) in bar_timestamps:
+                matched += 1
+        return matched > 0
+
+    def _compute_strategy_replay_signals(
+        self,
+        workflow: Any,
+        replay_data: _ReplayData,
+        request: StudioSimulationRunCreateRequest,
+        experiment_id: str,
+    ) -> list[dict[str, Any]]:
+        strategy_node = self._find_strategy_node(workflow)
+        if strategy_node is None:
+            return []
+        config = dict(getattr(strategy_node, "config", {}) or {})
+        strategy_type = str(config.get("strategyType") or config.get("strategy") or "").strip().lower()
+        node_type = str(getattr(strategy_node, "type", "") or "")
+        if node_type == "strategy.trend_tracker" or strategy_type == "trendtracker_2_pro":
+            return self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)
+        if node_type == "decision.signal_rule_engine" and strategy_type in {"mnq_trend_tracker_pro", "trendtracker_2_pro"}:
+            return self._compute_signal_rule_engine_replay(workflow, replay_data, request, config, experiment_id)
+        return []
+
+    def _compute_signal_rule_engine_replay(
+        self,
+        workflow: Any,
+        replay_data: _ReplayData,
+        request: StudioSimulationRunCreateRequest,
+        config: Mapping[str, Any],
+        experiment_id: str,
+    ) -> list[dict[str, Any]]:
+        bars = replay_data.primary_bars
+        indicator_config = self._primary_indicator_config(workflow)
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
+        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        volumes = [float(bar.get("volume") or 0.0) for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+        hma_len = self._coerce_positive_int(indicator_config.get("hmaLen"), 55) or 55
+        rsi_len = self._coerce_positive_int(indicator_config.get("rsiLen"), 14) or 14
+        adx_len = self._coerce_positive_int(indicator_config.get("adxLen"), 14) or 14
+        adx_smooth = self._coerce_positive_int(indicator_config.get("adxSmooth"), 14) or 14
+        volume_sma_len = self._coerce_positive_int(indicator_config.get("volumeSmaLen"), 20) or 20
+        hma_values = _hma_series(closes, hma_len)
+        rsi_values = _rsi_series(closes, rsi_len)
+        _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
+        atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
+        volume_sma = self._sma_series(volumes, volume_sma_len)
+        signal_rules = config.get("signalRules") if isinstance(config.get("signalRules"), Mapping) else {}
+        directions = [
+            str(item).strip().upper()
+            for item in config.get("directions", ["BUY", "SELL"])
+            if str(item).strip()
+        ]
+        signals: list[dict[str, Any]] = []
+        previous_action: str | None = None
+        for index, bar in enumerate(bars):
+            close = closes[index]
+            hma_value = hma_values[index]
+            rsi_value = rsi_values[index]
+            adx_value = adx_values[index]
+            atr_value = atr_values[index]
+            vol_sma = volume_sma[index]
+            if hma_value is None or rsi_value is None or adx_value is None or atr_value is None:
+                continue
+            candidates: list[tuple[str, int, list[str]]] = []
+            for action in directions:
+                rule = signal_rules.get(action) if isinstance(signal_rules, Mapping) else None
+                rule_map = dict(rule or {})
+                conditions = [
+                    str(item).strip()
+                    for item in rule_map.get("conditions", [])
+                    if str(item).strip()
+                ]
+                min_score = self._coerce_positive_int(rule_map.get("minScore"), self._coerce_positive_int(config.get("minStarRating"), 4))
+                score = 0
+                passed: list[str] = []
+                for condition in conditions:
+                    ok = self._trendtracker_condition_passed(
+                        condition,
+                        close=close,
+                        hma=hma_value,
+                        rsi=rsi_value,
+                        adx=adx_value,
+                        volume=volumes[index],
+                        volume_sma=vol_sma,
+                        index=index,
+                        hma_values=hma_values,
+                    )
+                    if ok:
+                        score += 1
+                        passed.append(condition)
+                if score >= min_score:
+                    candidates.append((action, score, passed))
+            if not candidates:
+                continue
+            candidates.sort(key=lambda item: item[1], reverse=True)
+            action, score, passed = candidates[0]
+            if previous_action == action:
+                continue
+            previous_action = action
+            timestamp = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
+            risk = self._evaluate_trend_guardrail_for_signal(workflow, replay_data, action, timestamp, close, adx_value)
+            signals.append(
+                {
+                    "timestamp": timestamp,
+                    "symbol": request.symbols[0],
+                    "action": action,
+                    "side": action,
+                    "price": close,
+                    "entryPrice": close,
+                    "reason": "mnq_trend_tracker_pro_signal_rule_engine",
+                    "confidence": round(min(0.95, 0.45 + score * 0.08), 4),
+                    "starScore": score,
+                    "passedConditions": passed,
+                    "rsi": rsi_value,
+                    "adx": adx_value,
+                    "atr": atr_value,
+                    "hma": hma_value,
+                    "preEntryRisk": risk,
+                    "experimentId": experiment_id,
+                    "replaySource": "simulation_runner_signal_rule_engine",
+                }
+            )
+        return signals
+
+    @staticmethod
+    def _trendtracker_condition_passed(
+        condition: str,
+        *,
+        close: float,
+        hma: float,
+        rsi: float,
+        adx: float,
+        volume: float,
+        volume_sma: float | None,
+        index: int,
+        hma_values: list[float | None],
+    ) -> bool:
+        previous_hma = hma_values[index - 1] if index > 0 else None
+        hma_slope = None if previous_hma is None else float(hma) - float(previous_hma)
+        if condition == "hma_slope_positive":
+            return hma_slope is not None and hma_slope > 0
+        if condition == "hma_slope_negative":
+            return hma_slope is not None and hma_slope < 0
+        if condition == "price_above_hma":
+            return close > float(hma)
+        if condition == "price_below_hma":
+            return close < float(hma)
+        if condition == "adx_above_threshold":
+            return float(adx) >= 20.0
+        if condition == "rsi_not_overbought":
+            return float(rsi) <= 70.0
+        if condition == "rsi_not_oversold":
+            return float(rsi) >= 30.0
+        if condition == "volume_above_sma":
+            return volume_sma is not None and float(volume) >= float(volume_sma)
+        return False
+
+    def _evaluate_trend_guardrail_for_signal(
+        self,
+        workflow: Any,
+        replay_data: _ReplayData,
+        action: str,
+        timestamp: str | None,
+        price: float,
+        adx: float | None,
+    ) -> dict[str, Any]:
+        guardrail = self._find_node(workflow, "risk.trend_guardrails")
+        config = dict(getattr(guardrail, "config", {}) or {}) if guardrail is not None else {}
+        min_adx = self._coerce_float(config.get("minAdx"), 20.0)
+        reasons: list[str] = []
+        if adx is None or float(adx) < min_adx:
+            reasons.append(f"ADX below minimum {min_adx}.")
+        expected = "long" if action == "BUY" else "short"
+        if bool(config.get("requireMtfAlignment", False)):
+            confirming = self._required_mtf_timeframes(config, replay_data)
+            feature_configs = self._mtf_feature_configs_by_timeframe(workflow, replay_data)
+            for timeframe in confirming:
+                bias = self._trend_bias_at(
+                    replay_data.bars_by_key.get((replay_data.primary_symbol, timeframe), []),
+                    timestamp,
+                    feature_configs.get(timeframe, {}),
+                )
+                if bias is None:
+                    reasons.append(f"{timeframe} trend unavailable.")
+                elif bias != expected:
+                    reasons.append(f"{timeframe} trend is {bias}, expected {expected}.")
+        decision = "allow" if not reasons else "block"
+        return {
+            "decision": decision,
+            "direction": expected,
+            "score": 1.0 if decision == "allow" else 0.0,
+            "confidence": 1.0 if decision == "allow" else 0.0,
+            "reasons": reasons or ["Trend guardrails passed."],
+            "actions": {},
+            "diagnostics": {
+                "price": price,
+                "adx": adx,
+                "source": "simulation_runner_trend_guardrails",
+            },
+            "effectiveQty": 1.0 if decision == "allow" else 0.0,
+        }
+
+    def _required_mtf_timeframes(self, guardrail_config: Mapping[str, Any], replay_data: _ReplayData) -> list[str]:
+        mtf_config = guardrail_config.get("mtfAlignment")
+        if isinstance(mtf_config, Mapping):
+            required = [
+                str(item).strip()
+                for item in mtf_config.get("requiredTimeframes", [])
+                if str(item).strip()
+            ]
+            if required:
+                return list(dict.fromkeys(required))
+        timeframes_cfg = guardrail_config.get("timeframes")
+        if isinstance(timeframes_cfg, Mapping):
+            confirming = [
+                str(item).strip()
+                for item in timeframes_cfg.get("confirming", [])
+                if str(item).strip()
+            ]
+            if confirming:
+                return list(dict.fromkeys(confirming))
+        return list(
+            dict.fromkeys(
+                item.timeframe
+                for item in replay_data.subscriptions
+                if item.timeframe != replay_data.primary_timeframe
+            )
+        )
+
+    def _mtf_feature_configs_by_timeframe(self, workflow: Any, replay_data: _ReplayData) -> dict[str, Mapping[str, Any]]:
+        node_timeframes = {
+            item.node_id: item.timeframe
+            for item in replay_data.subscriptions
+            if item.node_id
+        }
+        configs: dict[str, Mapping[str, Any]] = {}
+        guardrail = self._find_node(workflow, "risk.trend_guardrails")
+        guardrail_config = dict(getattr(guardrail, "config", {}) or {}) if guardrail is not None else {}
+        mtf_config = guardrail_config.get("mtfAlignment")
+        if isinstance(mtf_config, Mapping):
+            for ref in mtf_config.get("trendFeatureRefs", []):
+                if not isinstance(ref, Mapping):
+                    continue
+                timeframe = str(ref.get("timeframe") or "").strip()
+                node_id = str(ref.get("nodeId") or "").strip()
+                node = self._find_node_by_id(workflow, node_id)
+                if timeframe and node is not None:
+                    configs[timeframe] = dict(getattr(node, "config", {}) or {})
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") != "feature.indicator_pack":
+                continue
+            config_map = dict(getattr(node, "config", {}) or {})
+            node_id = str(getattr(node, "node_id", "") or "")
+            timeframe = str(config_map.get("timeframe") or node_timeframes.get(node_id) or "").strip()
+            if timeframe:
+                configs.setdefault(timeframe, config_map)
+        return configs
+
+    def _compute_trendtracker_2_pro_signals(
+        self,
+        bars: list[dict[str, Any]],
+        request: StudioSimulationRunCreateRequest,
+        config: Mapping[str, Any],
+        experiment_id: str,
+    ) -> list[dict[str, Any]]:
+        if len(bars) < 80:
+            return []
+        closes = [float(bar.get("close") or 0.0) for bar in bars]
+        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
+        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
+        hma_len = self._coerce_positive_int(config.get("hmaLen"), 55) or 55
+        rsi_len = self._coerce_positive_int(config.get("rsiLen"), 14) or 14
+        adx_len = self._coerce_positive_int(config.get("adxLen"), 14) or 14
+        adx_smooth = self._coerce_positive_int(config.get("adxSmooth"), 14) or 14
+        min_bars_confirm = max(self._coerce_positive_int(config.get("minBarsConfirm"), 1), 1)
+        use_adx_filter = bool(config.get("useAdxFilter", True))
+        adx_thresh = self._coerce_float(config.get("adxThresh"), 15.0)
+        slope_lookback = max(self._coerce_positive_int(config.get("slopeLookback"), 4), 1)
+        auto_len = max(self._coerce_positive_int(config.get("autoLen"), 600), 10)
+        auto_pct = self._coerce_float(config.get("autoPct"), 75.0)
+        cap_mult = self._coerce_float(config.get("capMult"), 1.8)
+        cap_floor = self._coerce_float(config.get("capFloor"), 6.0)
+        strong_slope_pct = self._coerce_float(config.get("strongSlopePct"), 10.0)
+        trend_hyst_pct = self._coerce_float(config.get("trendHystPct"), 2.0)
+        hma_values = _hma_series(closes, hma_len)
+        rsi_values = _rsi_series(closes, rsi_len)
+        atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
+        _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
+        signals: list[dict[str, Any]] = []
+        trend = 0
+        up_count = 0
+        dn_count = 0
+        previous_long_ready = False
+        previous_short_ready = False
+        for index, bar in enumerate(bars):
+            close = closes[index]
+            hma_value = hma_values[index]
+            rsi_value = rsi_values[index]
+            adx_value = adx_values[index]
+            atr_value = atr_values[index]
+            if hma_value is None or rsi_value is None or index < slope_lookback:
+                continue
+            previous_hma = hma_values[index - slope_lookback]
+            if previous_hma is None:
+                continue
+            raw_slope = float(hma_value) - float(previous_hma)
+            hma_slope_pct = 0.0 if atr_value in (None, 0) else (raw_slope / float(atr_value)) * 100.0
+            history: list[float] = []
+            for offset in range(max(0, index - auto_len + 1), index + 1):
+                if offset < slope_lookback:
+                    continue
+                offset_hma = hma_values[offset]
+                offset_previous = hma_values[offset - slope_lookback]
+                atr_hist = atr_values[offset]
+                if offset_hma is None or offset_previous is None or atr_hist in (None, 0):
+                    continue
+                history.append(abs(((float(offset_hma) - float(offset_previous)) / float(atr_hist)) * 100.0))
+            auto_threshold = _percentile_linear(history, auto_pct) if len(history) >= auto_len else None
+            median_abs_slope = _percentile_linear(history, 50.0) if len(history) >= auto_len else None
+            slope_threshold = min(
+                auto_threshold if auto_threshold is not None else cap_floor,
+                max(cap_floor, (median_abs_slope or 0.0) * cap_mult),
+            )
+            adx_ok = (not use_adx_filter) or (adx_value is not None and float(adx_value) >= adx_thresh)
+            want_up = hma_slope_pct > slope_threshold and close >= float(hma_value) and float(rsi_value) >= 50.0 and adx_ok
+            want_down = hma_slope_pct < -slope_threshold and close <= float(hma_value) and float(rsi_value) <= 50.0 and adx_ok
+            up_count = up_count + 1 if want_up else 0
+            dn_count = dn_count + 1 if want_down else 0
+            up_confirmed = up_count >= min_bars_confirm
+            dn_confirmed = dn_count >= min_bars_confirm
+            if trend <= 0 and up_confirmed and (trend == 0 or hma_slope_pct > trend_hyst_pct):
+                trend = 2 if abs(hma_slope_pct) >= strong_slope_pct else 1
+            elif trend >= 0 and dn_confirmed and (trend == 0 or hma_slope_pct < -trend_hyst_pct):
+                trend = -2 if abs(hma_slope_pct) >= strong_slope_pct else -1
+            long_ready = up_confirmed and close >= float(hma_value) and hma_slope_pct > slope_threshold and adx_ok
+            short_ready = dn_confirmed and close <= float(hma_value) and hma_slope_pct < -slope_threshold and adx_ok
+            action = None
+            if long_ready and not previous_long_ready:
+                action = "BUY"
+            elif short_ready and not previous_short_ready:
+                action = "SELL"
+            previous_long_ready = long_ready
+            previous_short_ready = short_ready
+            if action is None:
+                continue
+            signals.append(
+                {
+                    "timestamp": self._timestamp_iso(bar.get("timestamp") or bar.get("time")),
+                    "symbol": request.symbols[0],
+                    "action": action,
+                    "side": action,
+                    "price": close,
+                    "entryPrice": close,
+                    "trend": trend,
+                    "rsi": rsi_value,
+                    "adx": adx_value,
+                    "atr": atr_value,
+                    "hma": hma_value,
+                    "hmaSlopePct": hma_slope_pct,
+                    "slopeThreshold": slope_threshold,
+                    "reason": f"trendtracker_{action.lower()}_qualified",
+                    "confidence": 0.79,
+                    "experimentId": experiment_id,
+                    "replaySource": "simulation_runner_trendtracker_2_pro",
+                }
+            )
+        return signals
+
+    @staticmethod
+    def _find_strategy_node(workflow: Any) -> Any | None:
+        fallback = None
+        for node in getattr(workflow, "nodes", []) or []:
+            node_type = str(getattr(node, "type", "") or "")
+            if node_type == "strategy.trend_tracker":
+                return node
+            if node_type == "decision.signal_rule_engine":
+                fallback = node
+        return fallback
+
+    def _extract_replay_signal_rows(self, payload: Any) -> list[dict[str, Any]]:
+        sequences: list[list[dict[str, Any]]] = []
+
+        def visit(value: Any) -> None:
+            if isinstance(value, Mapping):
+                raw = value.get("signals")
+                if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+                    rows = [dict(item) for item in raw if isinstance(item, Mapping)]
+                    historical = [
+                        item
+                        for item in rows
+                        if self._parse_dt(item.get("timestamp") or item.get("time") or item.get("ts")) is not None
+                    ]
+                    if historical:
+                        sequences.append(historical)
+                for child in value.values():
+                    visit(child)
+            elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                for child in value:
+                    visit(child)
+
+        visit(payload)
+        if sequences:
+            sequences.sort(key=len, reverse=True)
+            return sequences[0]
+        latest_rows: list[dict[str, Any]] = []
+        if isinstance(payload, Mapping):
+            for key in ("latestHistoricalSignal", "latestSignal"):
+                item = payload.get(key)
+                if isinstance(item, Mapping):
+                    latest_rows.append(dict(item))
+        return latest_rows
+
+    def _signal_metrics(self, signals: list[dict[str, Any]], request: StudioSimulationRunCreateRequest, workflow: Any) -> dict[str, Any]:
+        days = max((request.end_time - request.start_time).total_seconds() / 86400.0, 1.0)
+        sides = [str(item.get("action") or "").upper() for item in signals if str(item.get("action") or "").upper() in {"BUY", "SELL"}]
+        flips = sum(1 for previous, current in zip(sides, sides[1:], strict=False) if previous != current)
+        repeats = sum(1 for previous, current in zip(sides, sides[1:], strict=False) if previous == current)
+        denominator = max(len(sides) - 1, 1)
+        target, target_source = self._target_signals_per_day(request, workflow)
+        avg = len(signals) / days
+        return {
+            "signalCount": len(signals),
+            "windowDays": round(days, 2),
+            "avgSignalsPerDay": round(avg, 4),
+            "targetSignalsPerDay": target,
+            "targetSignalsSource": target_source,
+            "excessSignalRatio": round(max(avg / target - 1.0, 0.0), 4) if target > 0 else 0.0,
+            "trendFlipRate": round(flips / denominator, 4),
+            "sameDirectionRepeatRate": round(repeats / denominator, 4),
+            "buySignals": sum(1 for side in sides if side == "BUY"),
+            "sellSignals": sum(1 for side in sides if side == "SELL"),
+        }
+
+    def _target_signals_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> tuple[float, str]:
+        explicit = self._first_float_param(request.template.parameter_sweep or {}, "targetSignalsPerDay", "target_signals_per_day")
+        if explicit is not None and explicit > 0:
+            return explicit, "request.template.parameterSweep.targetSignalsPerDay"
+        simulation_spec = getattr(workflow, "simulation_spec", None)
+        spec_target, spec_source = self._find_numeric_config(
+            simulation_spec,
+            ("targetSignalsPerDay", "target_signals_per_day", "dailySignalTarget", "maxSignalsPerDay"),
+            "workflow.simulationSpec",
+        )
+        if spec_target is not None and spec_target > 0:
+            return spec_target, spec_source
+        metadata = getattr(workflow, "metadata", None)
+        baseline_target, baseline_source = self._find_numeric_config(
+            metadata,
+            ("targetSignalsPerDay", "target_signals_per_day", "dailySignalTarget", "maxSignalsPerDay"),
+            "workflow.metadata",
+        )
+        if baseline_target is not None and baseline_target > 0:
+            return baseline_target, baseline_source
+        strategy_node = self._find_strategy_node(workflow)
+        config = dict(getattr(strategy_node, "config", {}) or {}) if strategy_node is not None else {}
+        strategy_type = str(config.get("strategyType") or config.get("strategy") or getattr(strategy_node, "type", "") or "").lower()
+        timeframe_seconds = self._timeframe_seconds(request.timeframe)
+        if "scalp" in strategy_type:
+            return 8.0, "heuristic.strategy_type.scalp"
+        if "swing" in strategy_type or timeframe_seconds >= 86400:
+            return 0.5, "heuristic.strategy_type.swing_or_daily"
+        if timeframe_seconds >= 3600:
+            return 1.5, "heuristic.timeframe.hourly"
+        if timeframe_seconds >= 900:
+            return 2.5, "heuristic.timeframe.intraday_15m_plus"
+        return 4.0, "heuristic.timeframe.intraday_fast"
+
+    def _find_numeric_config(self, value: Any, keys: Sequence[str], prefix: str) -> tuple[float | None, str]:
+        if not isinstance(value, Mapping):
+            return None, ""
+        key_set = set(keys)
+        for key, item in value.items():
+            text_key = str(key)
+            if text_key in key_set:
+                numeric = self._coerce_optional_float(item)
+                if numeric is not None:
+                    return numeric, f"{prefix}.{text_key}"
+            if isinstance(item, Mapping):
+                nested, source = self._find_numeric_config(item, keys, f"{prefix}.{text_key}")
+                if nested is not None:
+                    return nested, source
+        return None, ""
+
+    def _build_risk_events(
+        self,
+        signals: list[dict[str, Any]],
+        experiment_id: str,
+        workflow: Any,
+        request: StudioSimulationRunCreateRequest,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        risk_spec = self._resolve_risk_spec(workflow)
+        ee_risk_inputs = self._risk_inputs_from_ee_spec(workflow)
+        trade_count_by_day: dict[str, int] = {}
+        last_order_by_key: dict[str, datetime] = {}
+        positions_by_symbol: dict[str, float] = {}
+        for signal in signals:
+            risk_signal = self._merge_risk_inputs(signal, ee_risk_inputs)
+            pre_entry = signal.get("preEntryRisk")
+            rule_results: list[dict[str, Any]] = []
+            decision = "allow"
+            source = "runtime_risk_spec"
+            reasons: list[str] = []
+            adjustments: dict[str, Any] = {}
+            if isinstance(pre_entry, Mapping):
+                pre_entry_decision = str(pre_entry.get("decision") or "allow").strip().lower()
+                pre_entry_reasons = pre_entry.get("reasons") if isinstance(pre_entry.get("reasons"), list) else []
+                rule_results.append(
+                    {
+                        "ruleId": "workflow.preEntryRisk",
+                        "type": "workflow_pre_entry_risk",
+                        "decision": pre_entry_decision,
+                        "source": "workflow_pre_entry_risk",
+                        "reasons": pre_entry_reasons,
+                    }
+                )
+                if pre_entry_decision in {"block", "blocked", "reject", "rejected"}:
+                    decision = "block"
+                    source = "workflow_pre_entry_risk"
+                    reasons.extend(str(item) for item in pre_entry_reasons)
+                elif pre_entry_decision in {"degrade", "degraded", "reduce"}:
+                    decision = "degrade"
+                    source = "workflow_pre_entry_risk"
+                    reasons.extend(str(item) for item in pre_entry_reasons)
+            if risk_spec:
+                spec_result = self._evaluate_risk_spec_for_signal(
+                    risk_spec,
+                    signal=risk_signal,
+                    request=request,
+                    trade_count_by_day=trade_count_by_day,
+                    last_order_by_key=last_order_by_key,
+                    positions_by_symbol=positions_by_symbol,
+                )
+                rule_results.extend(spec_result["ruleResults"])
+                if spec_result["decision"] == "block":
+                    decision = "block"
+                    source = "runtime_risk_spec"
+                    reasons.extend(spec_result["reasons"])
+                elif spec_result["decision"] == "degrade" and decision != "block":
+                    decision = "degrade"
+                    source = "runtime_risk_spec"
+                    reasons.extend(spec_result["reasons"])
+                    adjustments.update(spec_result.get("adjustments") or {})
+            elif not isinstance(pre_entry, Mapping):
+                decision = "not_evaluated"
+                source = "missing_workflow_risk_decision"
+                reasons = ["workflow output did not include preEntryRisk"]
+            if decision in {"allow", "allowed", "degrade", "degraded"}:
+                day_key = str(signal.get("timestamp") or "")[:10]
+                if day_key:
+                    trade_count_by_day[day_key] = trade_count_by_day.get(day_key, 0) + 1
+                self._record_risk_allowed_signal(
+                    risk_signal,
+                    request=request,
+                    last_order_by_key=last_order_by_key,
+                    positions_by_symbol=positions_by_symbol,
+                    adjusted_quantity=self._coerce_optional_float(adjustments.get("effectiveQuantity")),
+                )
+            events.append(
+                {
+                    "experimentId": experiment_id,
+                    "timestamp": signal.get("timestamp"),
+                    "symbol": signal.get("symbol"),
+                    "side": signal.get("action"),
+                    "decision": decision,
+                    "source": source,
+                    "reasons": reasons,
+                    "ruleResults": rule_results,
+                    "adjustments": adjustments,
+                    "signal": risk_signal,
+                }
+            )
+        return events
+
+    @staticmethod
+    def _allowed_signals(signals: list[dict[str, Any]], risk_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        allowed: list[dict[str, Any]] = []
+        for signal, risk_event in zip(signals, risk_events, strict=False):
+            decision = str(risk_event.get("decision") or "").strip().lower()
+            if decision in {"allow", "allowed", "degrade", "degraded"}:
+                event_signal = risk_event.get("signal")
+                next_signal = dict(event_signal) if isinstance(event_signal, Mapping) else dict(signal)
+                next_signal["riskDecision"] = decision
+                adjustments = risk_event.get("adjustments")
+                if isinstance(adjustments, Mapping):
+                    next_signal["riskAdjustments"] = dict(adjustments)
+                    effective_quantity = adjustments.get("effectiveQuantity")
+                    if effective_quantity is not None:
+                        next_signal["riskAdjustedQuantity"] = effective_quantity
+                allowed.append(next_signal)
+        return allowed
+
+    def _risk_inputs_from_ee_spec(self, workflow: Any) -> dict[str, float]:
+        ee_spec = self._resolve_raw_ee_spec(workflow)
+        strategy = ee_spec.get("strategyEESpec") or ee_spec.get("strategy_ee_spec")
+        if not isinstance(strategy, Mapping):
+            return {}
+        layers = strategy.get("layers")
+        risk_rules = layers.get("risk") if isinstance(layers, Mapping) else []
+        if not isinstance(risk_rules, Sequence) or isinstance(risk_rules, (str, bytes)):
+            return {}
+        for rule in risk_rules:
+            if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+                continue
+            params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
+            rule_id = str(rule.get("ruleId") or rule.get("rule_id") or "").strip()
+            rule_type = str(rule.get("type") or rule.get("ruleType") or "").strip()
+            mode = str(params.get("mode") or "").strip()
+            unit = str(params.get("unit") or "").strip()
+            atr_multiple = self._first_float_param(params, "atrMultiplier", "atr_multiple", "multiplier")
+            if atr_multiple is None and (rule_id == "hard_stop.atr_multiple" or unit == "atr" or mode == "atr_multiple"):
+                atr_multiple = self._first_float_param(params, "value")
+            if rule_id == "hard_stop.atr_multiple" or unit == "atr" or mode == "atr_multiple":
+                if atr_multiple is not None and atr_multiple > 0:
+                    return {"atrMultiple": atr_multiple}
+                continue
+            stop_distance = self._first_float_param(
+                params,
+                "stopDistancePoints",
+                "stop_distance_points",
+                "hardStopPoints",
+                "initialRiskPoints",
+                "points",
+                "value",
+            )
+            if (rule_type in {"hardStop", "hard_stop"} or rule_id.startswith("hard_stop.")) and stop_distance is not None and stop_distance > 0:
+                return {"stopDistancePoints": stop_distance}
+        return {}
+
+    @staticmethod
+    def _merge_risk_inputs(signal: Mapping[str, Any], risk_inputs: Mapping[str, float]) -> dict[str, Any]:
+        if not risk_inputs:
+            return dict(signal)
+        merged = dict(signal)
+        for key, value in risk_inputs.items():
+            if merged.get(key) is None:
+                merged[key] = value
+        return merged
+
+    def _build_exit_events(
+        self,
+        signals: list[dict[str, Any]],
+        experiment_id: str,
+        bars: list[dict[str, Any]],
+        ee_spec: ExitEngineSpec | None,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        position: dict[str, Any] | None = None
+        ee_context: EEContext | None = None
+        signals_by_time = {
+            self._timestamp_iso(signal.get("timestamp")): signal
+            for signal in signals
+            if self._timestamp_iso(signal.get("timestamp"))
+        }
+        for index, bar in enumerate(bars):
+            bar_time = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
+            close = self._coerce_float(bar.get("close"), 0.0)
+            signal = signals_by_time.get(bar_time)
+            if position is not None and ee_spec is not None and ee_context is not None:
+                ee_context.state_metrics.holding_bars += 1
+                entry_time = self._parse_dt(position.get("entryTime"))
+                current_time = self._parse_dt(bar_time)
+                if entry_time is not None and current_time is not None:
+                    ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
+                decision = evaluate_ee(
+                    ee_spec,
+                    ee_context,
+                    EEMarketSnapshot(
+                        price=close,
+                        timestamp=bar_time,
+                        atr=None,
+                        barIndex=index,
+                    ),
+                )
+                events.append(
+                    {
+                        "experimentId": experiment_id,
+                        "timestamp": bar_time,
+                        "symbol": position.get("symbol"),
+                        "side": position.get("side"),
+                        "decision": decision.model_dump(by_alias=True, mode="json"),
+                        "source": "evaluate_ee",
+                    }
+                )
+                if decision.action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                    position = None
+                    ee_context = None
+                    continue
+            if signal is None:
+                continue
+            side = str(signal.get("action") or "").upper()
+            next_position_side = "LONG" if side == "BUY" else "SHORT" if side == "SELL" else None
+            if next_position_side is None:
+                continue
+            if position is not None and position.get("side") != next_position_side:
+                events.append(
+                    {
+                        "experimentId": experiment_id,
+                        "timestamp": bar_time,
+                        "symbol": signal.get("symbol"),
+                        "side": side,
+                        "decision": {"action": {"type": "EXIT_POSITION", "reason": "opposite_signal"}},
+                        "source": "signal_position_transition",
+                        "previousPosition": position,
+                    }
+                )
+                position = None
+                ee_context = None
+            if position is None:
+                entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price"), close)
+                quantity = self._coerce_float(signal.get("quantity"), 1.0)
+                position = {
+                    "symbol": signal.get("symbol"),
+                    "side": next_position_side,
+                    "quantity": quantity,
+                    "entryPrice": entry_price,
+                    "entryTime": bar_time,
+                }
+                if ee_spec is not None:
+                    ee_context = EEContext(
+                        position=EEPosition(
+                            symbol=str(position["symbol"]),
+                            side="long" if next_position_side == "LONG" else "short",
+                            quantity=quantity,
+                            entryPrice=entry_price,
+                            entryTime=bar_time,
+                        )
+                    )
+        return events
+
+    async def _build_order_events(
+        self,
+        run_id: str,
+        signals: list[dict[str, Any]],
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        experiment_id: str,
+    ) -> list[dict[str, Any]]:
+        if self._asset_simulation_service is None:
+            raise RuntimeError("Asset-level SimulationService is required for order simulation.")
+        events: list[dict[str, Any]] = []
+        order_spec = self._resolve_order_spec(workflow)
+        if order_spec and order_spec.get("enabled") is False:
+            raise RuntimeError("OrderSpec is disabled; order simulation requires an enabled runtimeSpecs.orderSpec.")
+        defaults = order_spec.get("defaults") if isinstance(order_spec.get("defaults"), Mapping) else {}
+        risk_guards = order_spec.get("riskGuards") if isinstance(order_spec.get("riskGuards"), Mapping) else {}
+        base_quantity = self._coerce_float(order_spec.get("defaultQuantity"), self._coerce_float(defaults.get("defaultQuantity"), float(request.execution.default_quantity or 1.0)))
+        order_type = self._resolve_order_type(order_spec, request)
+        time_in_force = str(defaults.get("timeInForce") or order_spec.get("timeInForce") or "DAY").strip().upper() or "DAY"
+        allow_live_orders = self._coerce_bool(defaults.get("allowLiveOrders", order_spec.get("allowLiveOrders", False)), False)
+        requires_human_review = self._coerce_bool(defaults.get("requiresHumanReview", order_spec.get("requiresHumanReview", True)), True)
+        order_mode = self._resolve_order_mode(order_spec)
+        channel = str(defaults.get("channel") or order_spec.get("channel") or "paper").strip() or "paper"
+        default_max_slippage = self._max_configured_slippage_ticks(request)
+        max_slippage_ticks = self._coerce_float(
+            risk_guards.get("maxSlippageTicks", order_spec.get("maxSlippageTicks", default_max_slippage)),
+            default_max_slippage,
+        )
+        reject_stale_quote_seconds = self._coerce_float(
+            risk_guards.get("rejectIfStaleQuoteSeconds", order_spec.get("rejectIfStaleQuoteSeconds", 0.0)),
+            0.0,
+        )
+        order_guard = {
+            "maxSlippageTicks": max_slippage_ticks,
+            "rejectIfStaleQuoteSeconds": reject_stale_quote_seconds,
+        }
+        for signal in signals:
+            price = self._coerce_float(signal.get("price") or signal.get("entryPrice") or signal.get("close"), 0.0)
+            quantity = self._coerce_float(signal.get("riskAdjustedQuantity"), base_quantity)
+            order_pricing = self._order_pricing_decision(order_spec, signal, price, order_type)
+            broker_validation = self._broker_order_validation(
+                order_spec,
+                signal,
+                quantity=quantity,
+                order_type=order_type,
+                time_in_force=time_in_force,
+                channel=channel,
+                allow_live_orders=allow_live_orders,
+                order_pricing=order_pricing,
+                reject_stale_quote_seconds=reject_stale_quote_seconds,
+            )
+            attached_orders = self._attached_order_plan(
+                order_spec,
+                signal,
+                quantity=quantity,
+                entry_price=self._coerce_float(order_pricing.get("effectiveEntryPrice"), price),
+            )
+            common_event = {
+                "experimentId": experiment_id,
+                "timestamp": signal.get("timestamp"),
+                "symbol": signal.get("symbol"),
+                "side": signal.get("action"),
+                "quantity": quantity,
+                "orderType": order_type,
+                "timeInForce": time_in_force,
+                "orderMode": order_mode,
+                "channel": channel,
+                "allowLiveOrders": allow_live_orders,
+                "requiresHumanReview": requires_human_review,
+                "orderGuard": order_guard,
+                "orderPricing": order_pricing,
+                "brokerValidation": broker_validation,
+                "attachedOrders": attached_orders,
+                "orderLifecycle": self._order_lifecycle(
+                    "created",
+                    broker_validation=broker_validation,
+                    signal=signal,
+                    order_type=order_type,
+                    order_pricing=order_pricing,
+                ),
+                "commissionModel": request.execution.commission_model,
+                "fillModel": request.execution.fill_model,
+                "slippageTicks": request.execution.slippage_ticks,
+                "entryPrice": price,
+                "orderSpec": order_spec,
+                "signal": signal,
+            }
+            if str(order_pricing.get("status") or "").startswith("rejected"):
+                events.append(
+                    {
+                        **common_event,
+                        "status": "rejected_by_order_spec",
+                        "rejectionReason": order_pricing.get("reason"),
+                        "assetSimulation": None,
+                    }
+                )
+                continue
+            if broker_validation.get("decision") == "reject":
+                events.append(
+                    {
+                        **common_event,
+                        "status": "rejected_by_broker_simulation",
+                        "rejectionReason": broker_validation.get("reason"),
+                        "assetSimulation": None,
+                        "orderLifecycle": self._order_lifecycle(
+                            "rejected",
+                            broker_validation=broker_validation,
+                            signal=signal,
+                            order_type=order_type,
+                            order_pricing=order_pricing,
+                        ),
+                    }
+                )
+                continue
+            estimate = await self._asset_level_estimate(
+                run_id,
+                signal,
+                request,
+                experiment_id=experiment_id,
+                quantity=quantity,
+                entry_price=self._coerce_float(order_pricing.get("effectiveEntryPrice"), price),
+                mark_price=price,
+                order_type=order_type,
+                time_in_force=time_in_force,
+                allow_live_orders=allow_live_orders,
+                order_mode=order_mode,
+                channel=channel,
+                max_slippage_ticks=max_slippage_ticks,
+                reject_stale_quote_seconds=reject_stale_quote_seconds,
+                order_pricing=order_pricing,
+            )
+            events.append(
+                {
+                    **common_event,
+                    "status": "simulated",
+                    "assetSimulation": estimate,
+                    "orderLifecycle": self._order_lifecycle(
+                        "submitted",
+                        broker_validation=broker_validation,
+                        asset_simulation=estimate,
+                        signal=signal,
+                        order_type=order_type,
+                        order_pricing=order_pricing,
+                    ),
+                }
+            )
+        return events
+
+    async def _asset_level_estimate(
+        self,
+        run_id: str,
+        signal: Mapping[str, Any],
+        request: StudioSimulationRunCreateRequest,
+        *,
+        experiment_id: str,
+        order_type: str,
+        time_in_force: str,
+        allow_live_orders: bool,
+        order_mode: str,
+        channel: str,
+        max_slippage_ticks: float,
+        reject_stale_quote_seconds: float,
+        order_pricing: Mapping[str, Any],
+        quantity: float,
+        entry_price: float,
+        mark_price: float,
+    ) -> dict[str, Any]:
+        if self._asset_simulation_service is None:
+            raise RuntimeError("Asset-level SimulationService is required for order simulation.")
+        side = str(signal.get("action") or signal.get("side") or "").upper()
+        decision_trace_id = f"{run_id}:{experiment_id}:{self._timestamp_iso(signal.get('timestamp')) or 'unknown'}:{side}"
+        payload = SimEstimateRequest(
+            correlation_id=run_id,
+            decision_trace_id=decision_trace_id,
+            run_mode="sync",
+            timeout_ms=250,
+            budget={"source": "strategy_studio_simulation", "experimentId": experiment_id},
+            model_versions={"assetExecution": "sim_service_current"},
+            trade_candidate={
+                "symbol": signal.get("symbol"),
+                "strategy_id": request.workflow_id,
+                "side": side,
+                "quantity": quantity,
+                "entry_price": entry_price,
+                "mark_price": mark_price,
+                "order_type": order_type,
+                "time_in_force": time_in_force,
+                "order_mode": order_mode,
+                "channel": channel,
+                "allow_live_orders": allow_live_orders,
+                "max_slippage_ticks": max_slippage_ticks,
+                "reject_stale_quote_seconds": reject_stale_quote_seconds,
+                "limit_price": order_pricing.get("limitPrice"),
+                "pricing_policy": order_pricing.get("entryMode"),
+                "limit_formula": order_pricing.get("limitFormula"),
+                "pricing_fallback": order_pricing.get("fallback"),
+                "order_pricing": dict(order_pricing),
+                "signal_timestamp": signal.get("timestamp"),
+            },
+            payoff_spec={
+                "horizon_s": 30,
+                "commission_model": request.execution.commission_model,
+                "fill_model": request.execution.fill_model,
+                "slippage_ticks": request.execution.slippage_ticks,
+                "max_slippage_ticks": max_slippage_ticks,
+            },
+        )
+        result = await self._asset_simulation_service.estimate(payload)
+        return {
+            "model": "sim_service.estimate",
+            "simRunId": result.sim_run_id,
+            "execPlanId": result.exec_plan_id,
+            "status": result.status,
+            "cacheHit": result.cache_hit,
+            "summary": dict(result.summary),
+            "recommendations": dict(result.recommendations),
+            "diagnostics": {
+                **dict(result.diagnostics),
+                "source": "src.sim_service.service.SimulationService.estimate",
+                "decisionTraceId": decision_trace_id,
+                "signalTimestamp": signal.get("timestamp"),
+            },
+        }
+
+    def _broker_order_validation(
+        self,
+        order_spec: Mapping[str, Any],
+        signal: Mapping[str, Any],
+        *,
+        quantity: float,
+        order_type: str,
+        time_in_force: str,
+        channel: str,
+        allow_live_orders: bool,
+        order_pricing: Mapping[str, Any],
+        reject_stale_quote_seconds: float,
+    ) -> dict[str, Any]:
+        checks: list[dict[str, Any]] = []
+        reasons: list[str] = []
+
+        def check(name: str, decision: str, reason: str, metrics: Mapping[str, Any] | None = None) -> None:
+            checks.append({"check": name, "decision": decision, "reason": reason, "metrics": dict(metrics or {})})
+            if decision == "reject":
+                reasons.append(reason)
+
+        valid_order_types = {"MKT", "LMT", "STP", "STP LMT", "STOP", "STOP_LIMIT", "MARKET", "LIMIT"}
+        check(
+            "order_type",
+            "allow" if order_type in valid_order_types else "reject",
+            "order type is supported" if order_type in valid_order_types else f"unsupported order type {order_type}",
+        )
+        valid_tifs = {"DAY", "GTC", "IOC", "FOK", "GTD", "OPG"}
+        check(
+            "time_in_force",
+            "allow" if time_in_force in valid_tifs else "reject",
+            "time-in-force is supported" if time_in_force in valid_tifs else f"unsupported time-in-force {time_in_force}",
+        )
+        check(
+            "quantity",
+            "allow" if quantity > 0 else "reject",
+            "quantity is positive" if quantity > 0 else "quantity must be positive",
+            {"quantity": quantity},
+        )
+        live_channel = str(channel or "").strip().lower() in {"live", "broker", "ibkr"}
+        check(
+            "live_permission",
+            "allow" if (not live_channel or allow_live_orders) else "reject",
+            "live order permission passed" if (not live_channel or allow_live_orders) else "live channel requested while allowLiveOrders is false",
+            {"channel": channel, "allowLiveOrders": allow_live_orders},
+        )
+        if order_type in {"LMT", "LIMIT", "STP LMT", "STOP_LIMIT"}:
+            limit_price = self._coerce_optional_float(order_pricing.get("limitPrice"))
+            check(
+                "limit_price",
+                "allow" if limit_price is not None and limit_price > 0 else "reject",
+                "limit price is available" if limit_price is not None and limit_price > 0 else "limit order requires a positive limit price",
+                {"limitPrice": limit_price},
+            )
+        routing = order_spec.get("routing") if isinstance(order_spec.get("routing"), Mapping) else {}
+        route = str(routing.get("route") or order_spec.get("route") or "").strip()
+        venue = str(routing.get("venue") or routing.get("exchange") or order_spec.get("venue") or "").strip()
+        allowed_routes = self._string_set(routing.get("allowedRoutes") or routing.get("allowed_routes"))
+        allowed_venues = self._string_set(routing.get("allowedVenues") or routing.get("allowedExchanges") or routing.get("allowed_venues"))
+        if allowed_routes and route:
+            check(
+                "route_allowed",
+                "allow" if route.lower() in allowed_routes else "reject",
+                "route is allowed" if route.lower() in allowed_routes else f"route {route} is not allowed",
+                {"route": route, "allowedRoutes": sorted(allowed_routes)},
+            )
+        if allowed_venues and venue:
+            check(
+                "venue_allowed",
+                "allow" if venue.lower() in allowed_venues else "reject",
+                "venue is allowed" if venue.lower() in allowed_venues else f"venue {venue} is not allowed",
+                {"venue": venue, "allowedVenues": sorted(allowed_venues)},
+            )
+        freshness = self._quote_freshness_validation(signal, reject_stale_quote_seconds, order_spec)
+        checks.append(freshness)
+        if freshness["decision"] == "reject":
+            reasons.append(str(freshness["reason"]))
+        return {
+            "decision": "reject" if reasons else "allow",
+            "reason": "; ".join(reasons) if reasons else "broker simulation validation passed",
+            "checks": checks,
+            "routing": {"route": route or None, "venue": venue or None},
+        }
+
+    def _quote_freshness_validation(
+        self,
+        signal: Mapping[str, Any],
+        reject_stale_quote_seconds: float,
+        order_spec: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        quote_time = self._parse_dt(signal.get("quoteTimestamp") or signal.get("marketDataTimestamp") or signal.get("sourceTimestamp"))
+        signal_time = self._parse_dt(signal.get("timestamp"))
+        require_fresh_quote = self._coerce_bool(order_spec.get("requireFreshQuote"), False)
+        if reject_stale_quote_seconds <= 0:
+            return {
+                "check": "quote_freshness",
+                "decision": "not_configured",
+                "reason": "quote freshness guard is not configured",
+                "metrics": {"rejectIfStaleQuoteSeconds": reject_stale_quote_seconds},
+            }
+        if quote_time is None or signal_time is None:
+            decision = "reject" if require_fresh_quote else "not_evaluated"
+            return {
+                "check": "quote_freshness",
+                "decision": decision,
+                "reason": "fresh quote timestamp is required but unavailable" if decision == "reject" else "quote freshness not evaluated: quote timestamp unavailable in replay signal",
+                "metrics": {"rejectIfStaleQuoteSeconds": reject_stale_quote_seconds, "requireFreshQuote": require_fresh_quote},
+            }
+        age_seconds = max((signal_time - quote_time).total_seconds(), 0.0)
+        rejected = age_seconds > reject_stale_quote_seconds
+        return {
+            "check": "quote_freshness",
+            "decision": "reject" if rejected else "allow",
+            "reason": f"quote age {age_seconds:g}s exceeds max {reject_stale_quote_seconds:g}s" if rejected else "quote freshness passed",
+            "metrics": {"quoteAgeSeconds": age_seconds, "rejectIfStaleQuoteSeconds": reject_stale_quote_seconds},
+        }
+
+    def _attached_order_plan(
+        self,
+        order_spec: Mapping[str, Any],
+        signal: Mapping[str, Any],
+        *,
+        quantity: float,
+        entry_price: float,
+    ) -> list[dict[str, Any]]:
+        attached_config = order_spec.get("bracket") if isinstance(order_spec.get("bracket"), Mapping) else {}
+        exit_targets = order_spec.get("exitTargets") if isinstance(order_spec.get("exitTargets"), Mapping) else {}
+        stop_price = self._first_float_param(signal, "stopLoss", "stop_loss", "stopPrice", "stop_price")
+        take_profit_values = self._float_list(signal.get("takeProfits") or signal.get("take_profit_targets"))
+        direct_take_profit = self._first_float_param(signal, "takeProfit", "take_profit", "targetPrice", "target_price")
+        if direct_take_profit is not None:
+            take_profit_values.insert(0, direct_take_profit)
+        side = str(signal.get("action") or signal.get("side") or "").upper()
+        direction = 1.0 if side in {"BUY", "LONG"} else -1.0
+        if stop_price is None:
+            stop_cfg = attached_config.get("stopLoss") if isinstance(attached_config.get("stopLoss"), Mapping) else exit_targets.get("stopLoss") if isinstance(exit_targets.get("stopLoss"), Mapping) else {}
+            stop_points = self._first_float_param(stop_cfg, "points", "stopLossPoints", "value")
+            stop_price = entry_price - direction * stop_points if stop_points is not None and direction else None
+        if not take_profit_values:
+            tp_cfg = attached_config.get("takeProfit") if isinstance(attached_config.get("takeProfit"), Mapping) else exit_targets.get("takeProfit") if isinstance(exit_targets.get("takeProfit"), Mapping) else {}
+            tp_points = self._first_float_param(tp_cfg, "points", "takeProfitPoints", "value")
+            tp_rr = self._first_float_param(tp_cfg, "rr", "riskReward")
+            if tp_points is None and tp_rr is not None and stop_price is not None:
+                tp_points = abs(entry_price - stop_price) * tp_rr
+            if tp_points is not None and direction:
+                take_profit_values.append(entry_price + direction * tp_points)
+        attached: list[dict[str, Any]] = []
+        if stop_price is not None:
+            attached.append(
+                {
+                    "role": "STOP_LOSS",
+                    "orderType": "STP",
+                    "triggerPrice": stop_price,
+                    "quantity": quantity,
+                    "state": "planned",
+                    "source": "signal_or_order_spec",
+                }
+            )
+        if take_profit_values:
+            per_target_quantity = quantity / len(take_profit_values)
+            for index, target_price in enumerate(take_profit_values, start=1):
+                attached.append(
+                    {
+                        "role": "TAKE_PROFIT",
+                        "orderType": "LMT",
+                        "limitPrice": target_price,
+                        "quantity": per_target_quantity,
+                        "state": "planned",
+                        "targetIndex": index,
+                        "source": "signal_or_order_spec",
+                    }
+                )
+        return attached
+
+    @staticmethod
+    def _order_lifecycle(
+        state: str,
+        *,
+        broker_validation: Mapping[str, Any],
+        asset_simulation: Mapping[str, Any] | None = None,
+        signal: Mapping[str, Any] | None = None,
+        order_type: str | None = None,
+        order_pricing: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        fillability = StudioSimulationRunner._order_fillability(
+            signal or {},
+            order_type=order_type,
+            order_pricing=order_pricing or {},
+        )
+        if state == "rejected":
+            return {
+                "state": "rejected",
+                "terminal": True,
+                "reason": broker_validation.get("reason"),
+                "source": "broker_simulation_validation",
+                "fillability": fillability,
+            }
+        if state == "submitted":
+            return {
+                "state": "submitted",
+                "terminal": False,
+                "reason": "submitted to asset-level execution estimator",
+                "source": "asset_simulation",
+                "fillability": fillability,
+                "estimateStatus": asset_simulation.get("status") if isinstance(asset_simulation, Mapping) else None,
+                "simRunId": asset_simulation.get("simRunId") if isinstance(asset_simulation, Mapping) else None,
+                "execPlanId": asset_simulation.get("execPlanId") if isinstance(asset_simulation, Mapping) else None,
+            }
+        return {
+            "state": "created",
+            "terminal": False,
+            "reason": "order candidate created from allowed strategy signal",
+            "source": "order_spec_replay",
+            "fillability": fillability,
+        }
+
+    @staticmethod
+    def _order_fillability(
+        signal: Mapping[str, Any],
+        *,
+        order_type: str | None,
+        order_pricing: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        normalized_order_type = str(order_type or "").strip().upper()
+        side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+        bid = StudioSimulationRunner._coerce_optional_float(signal.get("bid") or signal.get("bestBid") or signal.get("best_bid"))
+        ask = StudioSimulationRunner._coerce_optional_float(signal.get("ask") or signal.get("bestAsk") or signal.get("best_ask"))
+        limit_price = StudioSimulationRunner._coerce_optional_float(order_pricing.get("limitPrice"))
+        if normalized_order_type in {"MKT", "MARKET"}:
+            return {
+                "status": "market_order",
+                "reason": "market order is treated as immediately executable by the asset execution estimator",
+                "observedQuote": {"bid": bid, "ask": ask},
+            }
+        if normalized_order_type not in {"LMT", "LIMIT", "STP LMT", "STOP_LIMIT"}:
+            return {
+                "status": "not_evaluated",
+                "reason": "fillability requires market or limit-style order type",
+                "observedQuote": {"bid": bid, "ask": ask},
+            }
+        if limit_price is None:
+            return {
+                "status": "not_evaluated",
+                "reason": "limit fillability requires a limit price",
+                "observedQuote": {"bid": bid, "ask": ask},
+            }
+        if bid is None or ask is None:
+            return {
+                "status": "not_evaluated",
+                "reason": "limit fillability requires bid/ask quote inputs in replay signal",
+                "limitPrice": limit_price,
+                "observedQuote": {"bid": bid, "ask": ask},
+            }
+        marketable = (side in {"BUY", "LONG"} and limit_price >= ask) or (side in {"SELL", "SHORT"} and limit_price <= bid)
+        return {
+            "status": "marketable_at_signal" if marketable else "working_not_marketable_at_signal",
+            "reason": "limit price crosses the replay quote" if marketable else "limit price does not cross the replay quote",
+            "limitPrice": limit_price,
+            "observedQuote": {"bid": bid, "ask": ask},
+        }
+
+    @staticmethod
+    def _float_list(value: Any) -> list[float]:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            result: list[float] = []
+            for item in value:
+                with contextlib.suppress(TypeError, ValueError):
+                    result.append(float(item))
+            return result
+        if value is None:
+            return []
+        with contextlib.suppress(TypeError, ValueError):
+            return [float(value)]
+        return []
+
+    @staticmethod
+    def _order_metrics(order_events: list[dict[str, Any]]) -> dict[str, Any]:
+        summaries = [
+            event.get("assetSimulation", {}).get("summary", {})
+            for event in order_events
+            if isinstance(event.get("assetSimulation"), Mapping)
+        ]
+        rejected = [
+            event
+            for event in order_events
+            if str(event.get("status") or "").startswith("rejected")
+        ]
+        if not summaries:
+            return {
+                "orderEvents": len(order_events),
+                "simulatedOrderEvents": 0,
+                "rejectedOrderEvents": len(rejected),
+                "avgExpectedSlippage": 0.0,
+                "avgFillProbability": 0.0,
+                "avgPLoss": 0.0,
+            }
+        return {
+            "orderEvents": len(order_events),
+            "simulatedOrderEvents": len(summaries),
+            "rejectedOrderEvents": len(rejected),
+            "avgExpectedSlippage": round(sum(float(item.get("expected_slippage") or 0.0) for item in summaries) / len(summaries), 4),
+            "avgFillProbability": round(sum(float(item.get("fill_prob_30s") or 0.0) for item in summaries) / len(summaries), 4),
+            "avgPLoss": round(sum(float(item.get("p_loss") or 0.0) for item in summaries) / len(summaries), 4),
+        }
+
+    @staticmethod
+    def _risk_metrics(risk_events: list[dict[str, Any]]) -> dict[str, Any]:
+        evaluated = [event for event in risk_events if event.get("decision") != "not_evaluated"]
+        blocked = [event for event in evaluated if str(event.get("decision")).lower() == "block"]
+        degraded = [event for event in evaluated if str(event.get("decision")).lower() == "degrade"]
+        allowed = [event for event in evaluated if str(event.get("decision")).lower() in {"allow", "allowed"}]
+        return {
+            "riskEvents": len(risk_events),
+            "evaluatedEvents": len(evaluated),
+            "allowed": len(allowed),
+            "degraded": len(degraded),
+            "blocked": len(blocked),
+            "coverage": round(len(evaluated) / max(len(risk_events), 1), 4),
+        }
+
+    def _evaluate_risk_spec_for_signal(
+        self,
+        risk_spec: Mapping[str, Any],
+        *,
+        signal: Mapping[str, Any],
+        request: StudioSimulationRunCreateRequest,
+        trade_count_by_day: Mapping[str, int],
+        last_order_by_key: Mapping[str, datetime],
+        positions_by_symbol: Mapping[str, float],
+    ) -> dict[str, Any]:
+        if risk_spec.get("enabled") is False:
+            return {
+                "decision": "block",
+                "reasons": ["runtimeSpecs.riskSpec is disabled."],
+                "ruleResults": [
+                    {
+                        "ruleId": str(risk_spec.get("riskSpecId") or "risk.spec.disabled"),
+                        "type": "risk_spec_enabled",
+                        "decision": "block",
+                        "reason": "runtimeSpecs.riskSpec is disabled.",
+                    }
+                ],
+            }
+        rules = risk_spec.get("rules") if isinstance(risk_spec.get("rules"), Mapping) else {}
+        rule_results: list[dict[str, Any]] = []
+        reasons: list[str] = []
+        degrade_reasons: list[str] = []
+        adjustments: dict[str, Any] = {}
+        unsupported: list[str] = []
+        for scope in ("preEntry", "order", "position", "account"):
+            scope_rules = rules.get(scope)
+            if not isinstance(scope_rules, Sequence) or isinstance(scope_rules, (str, bytes)):
+                continue
+            for rule in scope_rules:
+                if not isinstance(rule, Mapping) or rule.get("enabled") is False:
+                    continue
+                result = self._evaluate_risk_rule(
+                    rule,
+                    scope=scope,
+                    signal=signal,
+                    request=request,
+                    trade_count_by_day=trade_count_by_day,
+                    last_order_by_key=last_order_by_key,
+                    positions_by_symbol=positions_by_symbol,
+                )
+                if result is None:
+                    unsupported.append(str(rule.get("ruleId") or rule.get("rule_id") or rule.get("type") or "risk.rule"))
+                    continue
+                rule_results.append(result)
+                if result.get("decision") == "block":
+                    reasons.append(str(result.get("reason") or result.get("message") or result.get("ruleId") or "risk rule blocked"))
+                elif result.get("decision") == "degrade":
+                    degrade_reasons.append(str(result.get("reason") or result.get("message") or result.get("ruleId") or "risk rule degraded"))
+                    adjustment = result.get("adjustment")
+                    if isinstance(adjustment, Mapping):
+                        adjustments.update(adjustment)
+        fallback = risk_spec.get("fallbackPolicy") if isinstance(risk_spec.get("fallbackPolicy"), Mapping) else {}
+        if unsupported and str(fallback.get("whenRuleUnsupported") or "") == "reject_spec":
+            reason = f"unsupported strategy risk rules: {', '.join(unsupported)}"
+            rule_results.append(
+                {
+                    "ruleId": "risk.spec.unsupported_rule",
+                    "type": "unsupported_rule",
+                    "decision": "block",
+                    "reason": reason,
+                    "unsupportedRules": unsupported,
+                }
+            )
+            reasons.append(reason)
+        return {
+            "decision": "block" if reasons else "degrade" if degrade_reasons else "allow",
+            "reasons": reasons or degrade_reasons,
+            "ruleResults": rule_results,
+            "adjustments": adjustments,
+        }
+
+    def _evaluate_risk_rule(
+        self,
+        rule: Mapping[str, Any],
+        *,
+        scope: str,
+        signal: Mapping[str, Any],
+        request: StudioSimulationRunCreateRequest,
+        trade_count_by_day: Mapping[str, int],
+        last_order_by_key: Mapping[str, datetime],
+        positions_by_symbol: Mapping[str, float],
+    ) -> dict[str, Any] | None:
+        rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
+        rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or f"risk.{scope}.rule").strip()
+        params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
+        if scope == "preEntry" and rule_type == "daily_trade_limit":
+            max_trades = self._coerce_float(
+                params.get("maxTradesPerDay", params.get("max_trades_per_day", params.get("value"))),
+                0.0,
+            )
+            day_key = str(signal.get("timestamp") or "")[:10]
+            used = trade_count_by_day.get(day_key, 0)
+            blocked = max_trades > 0 and used >= max_trades
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"daily trade count {used + 1:g} exceeds max {max_trades:g}" if blocked else "daily trade limit passed",
+                "metrics": {"currentTradesForDay": used, "maxTradesPerDay": max_trades, "day": day_key},
+            }
+        if scope == "preEntry" and rule_type == "time_window_gate":
+            allowed, metrics = self._time_window_allows(signal, params)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "allow" if allowed else "block",
+                "reason": "signal timestamp is inside an allowed trading window" if allowed else "signal timestamp is outside allowed trading windows",
+                "metrics": metrics,
+            }
+        if scope == "preEntry" and rule_type == "market_data_freshness_gate":
+            signal_time = self._parse_dt(signal.get("timestamp"))
+            market_time = self._parse_dt(
+                signal.get("marketDataTimestamp")
+                or signal.get("market_data_timestamp")
+                or signal.get("sourceTimestamp")
+                or signal.get("barTimestamp")
+                or signal.get("timestamp")
+            )
+            max_age = self._first_float_param(params, "maxAgeSeconds", "max_age_seconds", "value")
+            require_timestamp = self._coerce_bool(params.get("requireTimestamp"), False)
+            if signal_time is None or market_time is None:
+                blocked = require_timestamp
+                return {
+                    "ruleId": rule_id,
+                    "type": rule_type,
+                    "scope": scope,
+                    "decision": "block" if blocked else "not_evaluated",
+                    "reason": "market data timestamp is required but unavailable" if blocked else "market data freshness not evaluated: missing timestamp input",
+                    "metrics": {"maxAgeSeconds": max_age, "requireTimestamp": require_timestamp},
+                }
+            age_seconds = max((signal_time - market_time).total_seconds(), 0.0)
+            blocked = max_age is not None and age_seconds > max_age
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"market data age {age_seconds:g}s exceeds max {max_age:g}s" if blocked else "market data freshness passed",
+                "metrics": {"ageSeconds": age_seconds, "maxAgeSeconds": max_age},
+            }
+        if scope == "preEntry" and rule_type == "regime_filter_gate":
+            regime = str(signal.get("regime") or signal.get("marketRegime") or signal.get("trendRegime") or "").strip()
+            allowed_regimes = self._string_set(params.get("allowedRegimes") or params.get("allowed_regimes"))
+            blocked_regimes = self._string_set(params.get("blockedRegimes") or params.get("blocked_regimes"))
+            if not regime:
+                return {
+                    "ruleId": rule_id,
+                    "type": rule_type,
+                    "scope": scope,
+                    "decision": "not_evaluated",
+                    "reason": "regime filter not evaluated: signal has no regime input",
+                    "metrics": {"allowedRegimes": sorted(allowed_regimes), "blockedRegimes": sorted(blocked_regimes)},
+                }
+            regime_key = regime.lower()
+            blocked = regime_key in blocked_regimes or (bool(allowed_regimes) and regime_key not in allowed_regimes)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"regime '{regime}' is not allowed" if blocked else "regime filter passed",
+                "metrics": {"regime": regime, "allowedRegimes": sorted(allowed_regimes), "blockedRegimes": sorted(blocked_regimes)},
+            }
+        if scope == "preEntry" and rule_type == "entry_location_gate":
+            result = self._evaluate_entry_location_gate(rule_id, rule_type, scope, signal, request, params)
+            if result is not None:
+                return result
+        if scope == "preEntry" and rule_type in {"trend_alignment_gate", "event_blackout_gate", "loss_streak_gate"}:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "not_evaluated",
+                "reason": f"{rule_type} not evaluated: required historical context is not present in replay signal payload",
+            }
+        if scope == "order" and rule_type == "max_order_quantity":
+            quantity = self._risk_order_quantity(signal, request)
+            max_quantity = self._first_float_param(params, "maxQuantity", "max_quantity", "value")
+            blocked = max_quantity is not None and quantity > max_quantity
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"order quantity {quantity:g} exceeds max {max_quantity:g}" if blocked else "max order quantity passed",
+                "metrics": {"quantity": quantity, "maxQuantity": max_quantity},
+            }
+        if scope == "order" and rule_type == "max_notional":
+            quantity = self._risk_order_quantity(signal, request)
+            entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price") or signal.get("close"), 0.0)
+            notional = abs(quantity * entry_price)
+            max_notional = self._first_float_param(params, "maxNotional", "max_notional", "value")
+            blocked = max_notional is not None and notional > max_notional
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"order notional {notional:g} exceeds max {max_notional:g}" if blocked else "max notional passed",
+                "metrics": {"quantity": quantity, "entryPrice": entry_price, "notional": notional, "maxNotional": max_notional},
+            }
+        if scope == "order" and rule_type == "max_risk_per_trade":
+            quantity = self._risk_order_quantity(signal, request)
+            max_risk = self._first_float_param(params, "maxRiskPerTrade", "max_risk_per_trade", "maxRisk", "value")
+            estimated_risk = self._estimate_signal_order_risk(signal, quantity=quantity, params=params)
+            blocked = max_risk is not None and estimated_risk is not None and estimated_risk > max_risk
+            missing_inputs = max_risk is not None and estimated_risk is None
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked or missing_inputs else "allow",
+                "reason": (
+                    f"estimated order risk {estimated_risk:g} exceeds max {max_risk:g}"
+                    if blocked
+                    else "max risk per trade could not be evaluated: missing stop distance inputs"
+                    if missing_inputs
+                    else "max risk per trade passed"
+                ),
+                "metrics": {"quantity": quantity, "estimatedRisk": estimated_risk, "maxRiskPerTrade": max_risk},
+            }
+        if scope == "order" and rule_type == "duplicate_order_guard":
+            duplicate, metrics = self._recent_order_state_hit(signal, last_order_by_key, params, default_window_seconds=0.0)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if duplicate else "allow",
+                "reason": "duplicate order guard blocked repeated signal" if duplicate else "duplicate order guard passed",
+                "metrics": metrics,
+            }
+        if rule_type == "cooldown_after_order":
+            hit, metrics = self._recent_order_state_hit(signal, last_order_by_key, params, default_window_seconds=0.0)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if hit else "allow",
+                "reason": "cooldown after order blocked signal" if hit else "cooldown after order passed",
+                "metrics": metrics,
+            }
+        if scope == "order" and rule_type in {"slippage_guard", "stale_quote_reject", "limit_price_band"}:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "not_evaluated",
+                "reason": f"{rule_type} is evaluated by OrderSpec/asset execution simulation when quote/order pricing inputs are available",
+            }
+        if scope == "position" and rule_type == "max_open_positions":
+            open_positions = sum(1 for quantity in positions_by_symbol.values() if abs(quantity) > 0)
+            symbol = str(signal.get("symbol") or request.symbols[0]).strip().upper()
+            currently_open = abs(float(positions_by_symbol.get(symbol, 0.0))) > 0
+            proposed_open = open_positions if currently_open else open_positions + 1
+            max_open = self._first_float_param(params, "maxOpenPositions", "max_open_positions", "value")
+            blocked = max_open is not None and proposed_open > max_open
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"open positions {proposed_open:g} exceeds max {max_open:g}" if blocked else "max open positions passed",
+                "metrics": {"currentOpenPositions": open_positions, "proposedOpenPositions": proposed_open, "maxOpenPositions": max_open},
+            }
+        if scope == "position" and rule_type == "max_symbol_position":
+            symbol = str(signal.get("symbol") or request.symbols[0]).strip().upper()
+            current = abs(float(positions_by_symbol.get(symbol, 0.0)))
+            quantity = self._risk_order_quantity(signal, request)
+            proposed = current + quantity
+            max_position = self._first_float_param(params, "maxSymbolPosition", "max_symbol_position", "maxPosition", "value")
+            blocked = max_position is not None and proposed > max_position
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"symbol position {proposed:g} exceeds max {max_position:g}" if blocked else "max symbol position passed",
+                "metrics": {"currentPosition": current, "quantity": quantity, "proposedPosition": proposed, "maxSymbolPosition": max_position},
+            }
+        if scope == "position" and rule_type == "max_strategy_exposure":
+            price = self._coerce_float(signal.get("entryPrice") or signal.get("price") or signal.get("close"), 0.0)
+            quantity = self._risk_order_quantity(signal, request)
+            current_exposure = sum(abs(float(item)) * price for item in positions_by_symbol.values())
+            proposed_exposure = current_exposure + abs(quantity * price)
+            max_exposure = self._first_float_param(params, "maxStrategyExposure", "max_strategy_exposure", "maxExposure", "value")
+            blocked = max_exposure is not None and proposed_exposure > max_exposure
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"strategy exposure {proposed_exposure:g} exceeds max {max_exposure:g}" if blocked else "max strategy exposure passed",
+                "metrics": {"currentExposure": current_exposure, "proposedExposure": proposed_exposure, "maxStrategyExposure": max_exposure},
+            }
+        if scope == "position" and rule_type == "reduce_on_risk_score":
+            return self._evaluate_reduce_on_risk_score(rule_id, rule_type, scope, signal, request, params)
+        if scope == "position" and rule_type in {"max_unrealized_loss", "max_position_age"}:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "not_evaluated",
+                "reason": f"{rule_type} not evaluated: position lifecycle inputs are not present in replay state",
+            }
+        if scope == "account" and rule_type == "daily_max_loss":
+            pnl = self._first_float_param(signal, "dailyPnl", "daily_pnl", "accountDailyPnl", "realizedPnl")
+            max_loss = self._first_float_param(params, "dailyMaxLoss", "maxDailyLoss", "daily_max_loss", "value")
+            require_pnl = self._coerce_bool(params.get("requirePnl"), False)
+            if pnl is None or max_loss is None:
+                return {
+                    "ruleId": rule_id,
+                    "type": rule_type,
+                    "scope": scope,
+                    "decision": "block" if require_pnl else "not_evaluated",
+                    "reason": "daily max loss requires PnL input that is unavailable" if require_pnl else "daily max loss not evaluated: PnL input unavailable",
+                    "metrics": {"dailyPnl": pnl, "dailyMaxLoss": max_loss, "requirePnl": require_pnl},
+                }
+            blocked = pnl <= -abs(max_loss)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block" if blocked else "allow",
+                "reason": f"daily PnL {pnl:g} breaches max loss {max_loss:g}" if blocked else "daily max loss passed",
+                "metrics": {"dailyPnl": pnl, "dailyMaxLoss": max_loss},
+            }
+        if scope == "account" and rule_type in {"max_drawdown", "max_margin_usage", "global_halt", "loss_streak_days"}:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "not_evaluated",
+                "reason": f"{rule_type} not evaluated: account-level history is not present in strategy replay input",
+            }
+        return None
+
+    def _record_risk_allowed_signal(
+        self,
+        signal: Mapping[str, Any],
+        *,
+        request: StudioSimulationRunCreateRequest,
+        last_order_by_key: dict[str, datetime],
+        positions_by_symbol: dict[str, float],
+        adjusted_quantity: float | None,
+    ) -> None:
+        timestamp = self._parse_dt(signal.get("timestamp"))
+        symbol = str(signal.get("symbol") or request.symbols[0]).strip().upper()
+        side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+        if timestamp is not None and symbol and side:
+            last_order_by_key[f"{symbol}|{side}"] = timestamp
+            last_order_by_key[symbol] = timestamp
+        quantity = abs(adjusted_quantity if adjusted_quantity is not None else self._risk_order_quantity(signal, request))
+        if not symbol or quantity <= 0:
+            return
+        signed = quantity if side in {"BUY", "LONG"} else -quantity if side in {"SELL", "SHORT"} else 0.0
+        if signed:
+            positions_by_symbol[symbol] = positions_by_symbol.get(symbol, 0.0) + signed
+
+    def _time_window_allows(self, signal: Mapping[str, Any], params: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
+        timestamp = self._parse_dt(signal.get("timestamp"))
+        if timestamp is None:
+            return False, {"reason": "missingTimestamp"}
+        windows = self._time_windows(params)
+        if not windows:
+            return True, {"time": timestamp.time().isoformat(timespec="minutes"), "windows": []}
+        minutes = timestamp.hour * 60 + timestamp.minute
+        for start_minutes, end_minutes, label in windows:
+            if start_minutes <= end_minutes:
+                matched = start_minutes <= minutes <= end_minutes
+            else:
+                matched = minutes >= start_minutes or minutes <= end_minutes
+            if matched:
+                return True, {"time": timestamp.time().isoformat(timespec="minutes"), "matchedWindow": label}
+        return False, {"time": timestamp.time().isoformat(timespec="minutes"), "windows": [label for _, _, label in windows]}
+
+    def _time_windows(self, params: Mapping[str, Any]) -> list[tuple[int, int, str]]:
+        raw_windows = params.get("windows") or params.get("allowedWindows") or params.get("allowed_windows")
+        windows: list[tuple[int, int, str]] = []
+        if isinstance(raw_windows, Sequence) and not isinstance(raw_windows, (str, bytes)):
+            for item in raw_windows:
+                if not isinstance(item, Mapping):
+                    continue
+                start = str(item.get("start") or item.get("startTime") or "").strip()
+                end = str(item.get("end") or item.get("endTime") or "").strip()
+                parsed = self._parse_time_window(start, end)
+                if parsed is not None:
+                    windows.append((*parsed, f"{start}-{end}"))
+        else:
+            start = str(params.get("startTime") or params.get("start") or "").strip()
+            end = str(params.get("endTime") or params.get("end") or "").strip()
+            parsed = self._parse_time_window(start, end)
+            if parsed is not None:
+                windows.append((*parsed, f"{start}-{end}"))
+        return windows
+
+    @staticmethod
+    def _parse_time_window(start: str, end: str) -> tuple[int, int] | None:
+        def parse(value: str) -> int | None:
+            if not value:
+                return None
+            parts = value.split(":")
+            try:
+                hour = int(parts[0])
+                minute = int(parts[1]) if len(parts) > 1 else 0
+            except (TypeError, ValueError):
+                return None
+            if hour < 0 or hour > 23 or minute < 0 or minute > 59:
+                return None
+            return hour * 60 + minute
+
+        start_minutes = parse(start)
+        end_minutes = parse(end)
+        if start_minutes is None or end_minutes is None:
+            return None
+        return start_minutes, end_minutes
+
+    def _recent_order_state_hit(
+        self,
+        signal: Mapping[str, Any],
+        last_order_by_key: Mapping[str, datetime],
+        params: Mapping[str, Any],
+        *,
+        default_window_seconds: float,
+    ) -> tuple[bool, dict[str, Any]]:
+        timestamp = self._parse_dt(signal.get("timestamp"))
+        symbol = str(signal.get("symbol") or "").strip().upper()
+        side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+        window_seconds = self._first_float_param(
+            params,
+            "windowSeconds",
+            "window_seconds",
+            "cooldownSeconds",
+            "cooldown_seconds",
+            "value",
+        )
+        if window_seconds is None:
+            window_seconds = default_window_seconds
+        key = f"{symbol}|{side}" if self._coerce_bool(params.get("sideAware"), True) else symbol
+        last_timestamp = last_order_by_key.get(key) or last_order_by_key.get(symbol)
+        if timestamp is None or last_timestamp is None:
+            return False, {"key": key, "windowSeconds": window_seconds, "lastTimestamp": self._timestamp_iso(last_timestamp)}
+        elapsed = max((timestamp - last_timestamp).total_seconds(), 0.0)
+        hit = elapsed <= window_seconds
+        return hit, {
+            "key": key,
+            "elapsedSeconds": elapsed,
+            "windowSeconds": window_seconds,
+            "lastTimestamp": self._timestamp_iso(last_timestamp),
+        }
+
+    def _evaluate_entry_location_gate(
+        self,
+        rule_id: str,
+        rule_type: str,
+        scope: str,
+        signal: Mapping[str, Any],
+        request: StudioSimulationRunCreateRequest,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        price = self._first_float_param(signal, "entryPrice", "price", "close")
+        reference = self._first_float_param(params, "referencePrice", "reference_price")
+        reference_source = "params.referencePrice"
+        if reference is None:
+            for key in ("hma", "vwap", "ema", "sma", "referencePrice", "reference_price"):
+                reference = self._first_float_param(signal, key)
+                if reference is not None:
+                    reference_source = f"signal.{key}"
+                    break
+        max_distance = self._first_float_param(
+            params,
+            "maxDistancePoints",
+            "max_distance_points",
+            "maxDistanceFromReference",
+            "maxDistanceFromHma",
+            "maxDistanceFromVWAP",
+            "value",
+        )
+        degrade_distance = self._first_float_param(params, "degradeDistancePoints", "degrade_distance_points")
+        if price is None or reference is None or max_distance is None:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "not_evaluated",
+                "reason": "entry location not evaluated: price, reference, or max distance input unavailable",
+                "metrics": {"price": price, "reference": reference, "maxDistancePoints": max_distance},
+            }
+        distance = abs(price - reference)
+        quantity = self._risk_order_quantity(signal, request)
+        if distance > max_distance:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block",
+                "reason": f"entry distance {distance:g} exceeds max {max_distance:g}",
+                "metrics": {"price": price, "reference": reference, "referenceSource": reference_source, "distancePoints": distance, "maxDistancePoints": max_distance},
+            }
+        if degrade_distance is not None and distance > degrade_distance:
+            multiplier = min(max(self._first_float_param(params, "degradePositionMultiplier", "degrade_position_multiplier") or 0.5, 0.0), 1.0)
+            effective_quantity = max(quantity * multiplier, 0.0)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "degrade",
+                "reason": f"entry distance {distance:g} exceeds degrade threshold {degrade_distance:g}; quantity reduced",
+                "metrics": {
+                    "price": price,
+                    "reference": reference,
+                    "referenceSource": reference_source,
+                    "distancePoints": distance,
+                    "degradeDistancePoints": degrade_distance,
+                    "maxDistancePoints": max_distance,
+                    "originalQuantity": quantity,
+                    "effectiveQuantity": effective_quantity,
+                },
+                "adjustment": {"effectiveQuantity": effective_quantity, "quantityMultiplier": multiplier},
+            }
+        return {
+            "ruleId": rule_id,
+            "type": rule_type,
+            "scope": scope,
+            "decision": "allow",
+            "reason": "entry location passed",
+            "metrics": {"price": price, "reference": reference, "referenceSource": reference_source, "distancePoints": distance, "maxDistancePoints": max_distance},
+        }
+
+    def _evaluate_reduce_on_risk_score(
+        self,
+        rule_id: str,
+        rule_type: str,
+        scope: str,
+        signal: Mapping[str, Any],
+        request: StudioSimulationRunCreateRequest,
+        params: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        risk_score = self._first_float_param(signal, "riskScore", "risk_score")
+        degrade_threshold = self._first_float_param(params, "degradeThreshold", "degrade_threshold", "threshold")
+        block_threshold = self._first_float_param(params, "blockThreshold", "block_threshold")
+        if risk_score is None or (degrade_threshold is None and block_threshold is None):
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "not_evaluated",
+                "reason": "reduce on risk score not evaluated: risk score or thresholds unavailable",
+                "metrics": {"riskScore": risk_score, "degradeThreshold": degrade_threshold, "blockThreshold": block_threshold},
+            }
+        if block_threshold is not None and risk_score >= block_threshold:
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "block",
+                "reason": f"risk score {risk_score:g} breaches block threshold {block_threshold:g}",
+                "metrics": {"riskScore": risk_score, "blockThreshold": block_threshold},
+            }
+        if degrade_threshold is not None and risk_score >= degrade_threshold:
+            quantity = self._risk_order_quantity(signal, request)
+            multiplier = min(max(self._first_float_param(params, "degradePositionMultiplier", "degrade_position_multiplier") or 0.5, 0.0), 1.0)
+            effective_quantity = max(quantity * multiplier, 0.0)
+            return {
+                "ruleId": rule_id,
+                "type": rule_type,
+                "scope": scope,
+                "decision": "degrade",
+                "reason": f"risk score {risk_score:g} breaches degrade threshold {degrade_threshold:g}; quantity reduced",
+                "metrics": {
+                    "riskScore": risk_score,
+                    "degradeThreshold": degrade_threshold,
+                    "originalQuantity": quantity,
+                    "effectiveQuantity": effective_quantity,
+                },
+                "adjustment": {"effectiveQuantity": effective_quantity, "quantityMultiplier": multiplier},
+            }
+        return {
+            "ruleId": rule_id,
+            "type": rule_type,
+            "scope": scope,
+            "decision": "allow",
+            "reason": "risk score reduction rule passed",
+            "metrics": {"riskScore": risk_score, "degradeThreshold": degrade_threshold, "blockThreshold": block_threshold},
+        }
+
+    def _estimate_signal_order_risk(
+        self,
+        signal: Mapping[str, Any],
+        *,
+        quantity: float,
+        params: Mapping[str, Any],
+    ) -> float | None:
+        point_value = self._first_float_param(params, "pointValue", "point_value", "contractMultiplier")
+        symbol = str(signal.get("symbol") or "")
+        if point_value is None:
+            point_value = self._default_point_value(symbol)
+        stop_distance = self._first_float_param(signal, "stopDistancePoints", "stop_distance_points", "stopPoints")
+        if stop_distance is None:
+            stop_distance = self._first_float_param(params, "stopDistancePoints", "stop_distance_points", "stopPoints")
+        entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price") or signal.get("close"), 0.0)
+        stop_price = self._first_float_param(signal, "stopPrice", "stop_price")
+        if stop_distance is None and stop_price is not None:
+            stop_distance = abs(entry_price - stop_price)
+        if stop_distance is None:
+            atr = self._first_float_param(signal, "atr", "ATR")
+            atr_multiple = self._first_float_param(signal, "atrMultiple", "atr_multiple")
+            if atr_multiple is None:
+                atr_multiple = self._first_float_param(params, "atrMultiple", "atr_multiple")
+            if atr is not None and atr_multiple is not None:
+                stop_distance = atr * atr_multiple
+        if stop_distance is None or stop_distance <= 0 or point_value is None or point_value <= 0:
+            return None
+        return abs(quantity) * stop_distance * point_value
+
+    @staticmethod
+    def _risk_order_quantity(signal: Mapping[str, Any], request: StudioSimulationRunCreateRequest) -> float:
+        raw = signal.get("quantity")
+        if raw is None:
+            return float(request.execution.default_quantity or 1.0)
+        try:
+            return abs(float(raw))
+        except (TypeError, ValueError):
+            return float(request.execution.default_quantity or 1.0)
+
+    @staticmethod
+    def _first_float_param(params: Mapping[str, Any], *keys: str) -> float | None:
+        for key in keys:
+            value = params.get(key)
+            if value is None:
+                continue
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    @staticmethod
+    def _string_set(value: Any) -> set[str]:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return {str(item).strip().lower() for item in value if str(item).strip()}
+        if isinstance(value, str):
+            return {item.strip().lower() for item in value.split(",") if item.strip()}
+        return set()
+
+    @staticmethod
+    def _default_point_value(symbol: str) -> float | None:
+        root = "".join(ch for ch in str(symbol or "").upper() if ch.isalpha())
+        return {
+            "MNQ": 2.0,
+            "NQ": 20.0,
+            "MES": 5.0,
+            "ES": 50.0,
+            "M2K": 5.0,
+            "RTY": 50.0,
+            "MYM": 0.5,
+            "YM": 5.0,
+        }.get(root)
+
+    def _parameter_candidates(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> list[Mapping[str, Any]]:
+        sweep = request.template.parameter_sweep if isinstance(request.template.parameter_sweep, Mapping) else {}
+        raw = sweep.get("candidates")
+        if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+            explicit = [dict(item) for item in raw if isinstance(item, Mapping)]
+            if explicit:
+                return explicit
+        if sweep.get("enabled") is False:
+            return []
+        return self._system_generated_candidates(workflow)
+
+    def _system_generated_candidates(self, workflow: Any) -> list[Mapping[str, Any]]:
+        signal_node = self._find_node(workflow, "decision.signal_rule_engine")
+        if signal_node is None:
+            return []
+        signal_node_id = str(getattr(signal_node, "node_id", "") or getattr(signal_node, "nodeId", "") or "")
+        signal_config = dict(getattr(signal_node, "config", {}) or {})
+        strategy_type = str(signal_config.get("strategyType") or "").strip().lower()
+        if strategy_type not in {"mnq_trend_tracker_pro", "trendtracker_2_pro"}:
+            return []
+        risk_node = self._find_node(workflow, "risk.trend_guardrails")
+        risk_node_id = str(getattr(risk_node, "node_id", "") or getattr(risk_node, "nodeId", "") or "") if risk_node is not None else ""
+        signal_rules = signal_config.get("signalRules") if isinstance(signal_config.get("signalRules"), Mapping) else {}
+        buy_rule = dict(signal_rules.get("BUY") or {}) if isinstance(signal_rules, Mapping) else {}
+        sell_rule = dict(signal_rules.get("SELL") or {}) if isinstance(signal_rules, Mapping) else {}
+        buy_min = max(self._coerce_positive_int(buy_rule.get("minScore"), 4), 1)
+        sell_min = max(self._coerce_positive_int(sell_rule.get("minScore"), 5), 1)
+        risk_config = dict(getattr(risk_node, "config", {}) or {}) if risk_node is not None else {}
+        min_adx = self._coerce_float(risk_config.get("minAdx"), 20.0)
+        candidates: list[Mapping[str, Any]] = []
+        if signal_node_id:
+            strict_signal_override = {
+                "signalRules": {
+                    "BUY": {"minScore": min(buy_min + 1, 6)},
+                    "SELL": {"minScore": min(sell_min + 1, 6)},
+                }
+            }
+            candidates.append(
+                {
+                    "id": "system_stricter_signal_score",
+                    "description": "System-generated: require one additional TrendTracker rule point before emitting BUY/SELL signals.",
+                    "generatedBy": "simulation_runner",
+                    "nodeOverrides": {signal_node_id: strict_signal_override},
+                }
+            )
+        if risk_node_id:
+            strict_adx_override = {"minAdx": min_adx + 5.0}
+            candidates.append(
+                {
+                    "id": "system_stricter_trend_guardrail_adx",
+                    "description": "System-generated: raise Trend Guardrails minimum ADX by 5 points.",
+                    "generatedBy": "simulation_runner",
+                    "nodeOverrides": {risk_node_id: strict_adx_override},
+                }
+            )
+        if signal_node_id and risk_node_id:
+            candidates.append(
+                {
+                    "id": "system_strict_signal_and_guardrail",
+                    "description": "System-generated: combine stricter signal score with stricter ADX guardrail.",
+                    "generatedBy": "simulation_runner",
+                    "nodeOverrides": {
+                        signal_node_id: {
+                            "signalRules": {
+                                "BUY": {"minScore": min(buy_min + 1, 6)},
+                                "SELL": {"minScore": min(sell_min + 1, 6)},
+                            }
+                        },
+                        risk_node_id: {"minAdx": min_adx + 5.0},
+                    },
+                }
+            )
+        candidates.extend(self._system_generated_runtime_spec_candidates(workflow))
+        return candidates
+
+    def _system_generated_runtime_spec_candidates(self, workflow: Any) -> list[Mapping[str, Any]]:
+        candidates: list[Mapping[str, Any]] = []
+        risk_spec = self._resolve_risk_spec(workflow)
+        order_spec = self._resolve_order_spec(workflow)
+        ee_spec = self._resolve_raw_ee_spec(workflow)
+        risk_daily = self._risk_spec_param_candidate(
+            risk_spec,
+            scope="preEntry",
+            rule_type="daily_trade_limit",
+            keys=("maxTradesPerDay", "max_trades_per_day"),
+            transform=lambda value: max(1.0, value - 1.0),
+            candidate_id="system_risk_lower_daily_trade_limit",
+            description="System-generated: lower the StrategySpec daily trade limit by one trade to test signal throttling.",
+        )
+        if risk_daily is not None:
+            candidates.append(risk_daily)
+        risk_entry_location = self._risk_spec_param_candidate(
+            risk_spec,
+            scope="preEntry",
+            rule_type="entry_location_gate",
+            keys=("maxDistancePoints", "max_distance_points", "maxDistanceFromReference"),
+            transform=lambda value: max(value * 0.8, 0.0),
+            candidate_id="system_risk_tighter_entry_location",
+            description="System-generated: tighten entry-location distance by 20% to test whether late entries should be blocked earlier.",
+        )
+        if risk_entry_location is not None:
+            candidates.append(risk_entry_location)
+        order_candidate = self._order_spec_slippage_candidate(order_spec)
+        if order_candidate is not None:
+            candidates.append(order_candidate)
+        ee_candidate = self._ee_spec_hard_stop_candidate(ee_spec)
+        if ee_candidate is not None:
+            candidates.append(ee_candidate)
+        return candidates
+
+    def _risk_spec_param_candidate(
+        self,
+        risk_spec: Mapping[str, Any],
+        *,
+        scope: str,
+        rule_type: str,
+        keys: tuple[str, ...],
+        transform: Any,
+        candidate_id: str,
+        description: str,
+    ) -> Mapping[str, Any] | None:
+        if not risk_spec:
+            return None
+        patched = copy.deepcopy(dict(risk_spec))
+        rules = patched.get("rules")
+        if not isinstance(rules, Mapping):
+            return None
+        scope_rules = rules.get(scope)
+        if not isinstance(scope_rules, list):
+            return None
+        for rule in scope_rules:
+            if not isinstance(rule, dict) or str(rule.get("type") or "").strip() != rule_type:
+                continue
+            params = rule.get("params")
+            if not isinstance(params, dict):
+                continue
+            for key in keys:
+                current = self._coerce_optional_float(params.get(key))
+                if current is None:
+                    continue
+                params[key] = transform(current)
+                return {
+                    "id": candidate_id,
+                    "description": description,
+                    "generatedBy": "simulation_runner",
+                    "runtimeSpecOverrides": {"riskSpec": patched},
+                }
+        return None
+
+    def _order_spec_slippage_candidate(self, order_spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        if not order_spec:
+            return None
+        risk_guards = order_spec.get("riskGuards") if isinstance(order_spec.get("riskGuards"), Mapping) else {}
+        current = self._coerce_optional_float(risk_guards.get("maxSlippageTicks"))
+        if current is None or current <= 0:
+            return None
+        patched = copy.deepcopy(dict(order_spec))
+        patched_guards = dict(patched.get("riskGuards") or {})
+        patched_guards["maxSlippageTicks"] = max(current - 1.0, 0.0)
+        patched["riskGuards"] = patched_guards
+        return {
+            "id": "system_order_tighter_slippage_guard",
+            "description": "System-generated: reduce OrderSpec max slippage by one tick to test execution-readiness sensitivity.",
+            "generatedBy": "simulation_runner",
+            "runtimeSpecOverrides": {"orderSpec": patched},
+        }
+
+    def _ee_spec_hard_stop_candidate(self, ee_spec: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        if not ee_spec:
+            return None
+        patched = copy.deepcopy(dict(ee_spec))
+        strategy_spec = patched.get("strategyEESpec")
+        rules = strategy_spec.get("rules") if isinstance(strategy_spec, Mapping) and isinstance(strategy_spec.get("rules"), Mapping) else {}
+        risk_rules = rules.get("risk") if isinstance(rules, Mapping) else None
+        if not isinstance(risk_rules, list):
+            return None
+        for rule in risk_rules:
+            if not isinstance(rule, dict) or str(rule.get("type") or "").strip() != "hardStop":
+                continue
+            params = rule.get("params")
+            if not isinstance(params, dict):
+                continue
+            current = self._coerce_optional_float(params.get("value") or params.get("points"))
+            if current is None or current <= 0:
+                continue
+            if "value" in params:
+                params["value"] = max(current * 0.8, 0.0)
+            else:
+                params["points"] = max(current * 0.8, 0.0)
+            return {
+                "id": "system_ee_tighter_hard_stop",
+                "description": "System-generated: tighten the EE hard-stop distance by 20% to test downside-control sensitivity.",
+                "generatedBy": "simulation_runner",
+                "runtimeSpecOverrides": {"eeSpec": patched},
+            }
+        return None
+
+    def _apply_candidate_patch(self, workflow: Any, candidate: Mapping[str, Any]) -> Any:
+        patched = copy.deepcopy(workflow)
+        node_overrides = candidate.get("nodeOverrides")
+        if isinstance(node_overrides, Mapping):
+            for node in getattr(patched, "nodes", []) or []:
+                node_id = str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "")
+                override = node_overrides.get(node_id)
+                if isinstance(override, Mapping):
+                    config = dict(getattr(node, "config", {}) or {})
+                    config = self._deep_merge_dict(config, dict(override))
+                    node.config = config
+        runtime_spec_overrides = candidate.get("runtimeSpecOverrides")
+        if isinstance(runtime_spec_overrides, Mapping):
+            runtime_specs = getattr(patched, "runtime_specs", None)
+            if runtime_specs is not None:
+                for external_key, attr_name in {
+                    "riskSpec": "risk_spec",
+                    "eeSpec": "ee_spec",
+                    "orderSpec": "order_spec",
+                }.items():
+                    override = runtime_spec_overrides.get(external_key)
+                    if not isinstance(override, Mapping):
+                        continue
+                    current = getattr(runtime_specs, attr_name, None)
+                    merged = self._deep_merge_dict(dict(current) if isinstance(current, Mapping) else {}, dict(override))
+                    setattr(runtime_specs, attr_name, merged)
+        return patched
+
+    @classmethod
+    def _deep_merge_dict(cls, base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+        merged = dict(base)
+        for key, value in override.items():
+            if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+                merged[key] = cls._deep_merge_dict(dict(merged[key]), value)
+            else:
+                merged[key] = value
+        return merged
+
+    def _compare_experiment(self, baseline: _ExperimentResult, candidate: _ExperimentResult) -> dict[str, Any]:
+        candidate_risk = self._risk_metrics(candidate.risk_events)
+        return {
+            "experimentId": candidate.experiment_id,
+            "label": candidate.label,
+            "signalCount": candidate.signal_metrics.get("signalCount", 0),
+            "avgSignalsPerDay": candidate.signal_metrics.get("avgSignalsPerDay", 0.0),
+            "trendFlipRate": candidate.signal_metrics.get("trendFlipRate", 0.0),
+            "riskAllowed": candidate_risk.get("allowed", 0),
+            "riskBlocked": candidate_risk.get("blocked", 0),
+            "orderEvents": candidate.order_metrics.get("orderEvents", 0),
+            "signalCountDelta": candidate.signal_metrics.get("signalCount", 0) - baseline.signal_metrics.get("signalCount", 0),
+            "avgSignalsPerDayDelta": round(float(candidate.signal_metrics.get("avgSignalsPerDay") or 0.0) - float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0), 4),
+            "trendFlipRateDelta": round(float(candidate.signal_metrics.get("trendFlipRate") or 0.0) - float(baseline.signal_metrics.get("trendFlipRate") or 0.0), 4),
+            "expectedSlippageDelta": round(float(candidate.order_metrics.get("avgExpectedSlippage") or 0.0) - float(baseline.order_metrics.get("avgExpectedSlippage") or 0.0), 4),
+        }
+
+    @staticmethod
+    def _experiment_payload(result: _ExperimentResult) -> dict[str, Any]:
+        return {
+            "experimentId": result.experiment_id,
+            "label": result.label,
+            "kind": result.kind,
+            "signalMetrics": result.signal_metrics,
+            "riskMetrics": StudioSimulationRunner._risk_metrics(result.risk_events),
+            "orderMetrics": result.order_metrics,
+            "warnings": result.warnings,
+        }
+
+    def _executive_summary(self, baseline: _ExperimentResult, candidates: list[_ExperimentResult], verdict: str) -> list[str]:
+        metrics = baseline.signal_metrics
+        verdict_labels = {
+            "ready": "ready for paper deployment",
+            "watch": "needs monitoring before deployment",
+            "not_ready": "not ready for deployment",
+        }
+        verdict_text = verdict_labels.get(verdict, verdict)
+        summary = [
+            f"Deployment-readiness verdict is {verdict_text}; the replay emitted {metrics.get('signalCount')} actual signal event(s), averaging {metrics.get('avgSignalsPerDay')} per day versus the configured pacing target of {metrics.get('targetSignalsPerDay')}.",
+            f"Trend direction stability is diagnostic only: flip rate is {metrics.get('trendFlipRate')} and same-direction repeat rate is {metrics.get('sameDirectionRepeatRate')}, computed from replayed signal events rather than external trend labels.",
+        ]
+        if candidates:
+            target = float(metrics.get("targetSignalsPerDay") or 4.0)
+            baseline_gap = abs(float(metrics.get("avgSignalsPerDay") or 0.0) - target)
+            best = min(candidates, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
+            best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
+            best_gap = abs(best_avg - target)
+            if best_gap < baseline_gap:
+                summary.append(f"Best verified candidate by signal-frequency target is {best.label}, averaging {best_avg} signals/day; see candidateComparisons for deltas.")
+            else:
+                summary.append("No configured candidate improved the signal-frequency target versus baseline; candidateComparisons show whether each candidate had no effect or over-tightened signals.")
+            summary.append("Candidate comparisons are only directly comparable when the candidate leaves enough replayed signal events for a stable sample.")
+        else:
+            summary.append("No parameter candidates were configured, so unselected parameter suggestions are next experiments rather than verified conclusions.")
+        return summary
+
+    def _recommendations(self, baseline: _ExperimentResult, candidates: list[_ExperimentResult], verdict: str) -> list[dict[str, Any]]:
+        metrics = baseline.signal_metrics
+        recommendations: list[dict[str, Any]] = []
+        if float(metrics.get("excessSignalRatio") or 0.0) > 0.25:
+            candidate_note = self._candidate_frequency_note(baseline, candidates)
+            recommendations.append(
+                {
+                    "scope": "strategy.signalPolicy",
+                    "priority": "high" if verdict == "not_ready" else "medium",
+                    "change": "Reduce signal frequency, but do not directly apply unbalanced strict-score candidates without additional sweep points.",
+                    "reason": f"Baseline replay produced {metrics.get('avgSignalsPerDay')} signals/day versus target {metrics.get('targetSignalsPerDay')}. {candidate_note}",
+                    "recommendationType": "next_experiment_recommendation" if not candidates else "verified_or_next_experiment",
+                }
+            )
+        if float(metrics.get("trendFlipRate") or 0.0) >= 0.28:
+            recommendations.append(
+                {
+                    "scope": "strategy.trendFilter",
+                    "priority": "high",
+                    "change": "Test ADX threshold, minBarsConfirm, slopeLookback, and multi-timeframe confirmation candidates.",
+                    "reason": f"Baseline trend flip rate is {metrics.get('trendFlipRate')}, indicating unstable direction changes in historical replay.",
+                    "recommendationType": "next_experiment_recommendation" if not candidates else "verified_or_next_experiment",
+                }
+            )
+        if int(metrics.get("signalCount") or 0) == 0:
+            recommendations.append(
+                {
+                    "scope": "strategy.signalPolicy",
+                    "priority": "medium",
+                    "change": "Review TrendTracker signal thresholds and run a parameter sweep before drawing Risk/EE/Order conclusions.",
+                    "reason": "The selected historical window produced zero replayed signal events, so downstream Risk, Exit Engine, and Order behavior could not be meaningfully evaluated.",
+                    "recommendationType": "verified_conclusion",
+                }
+            )
+        risk_metrics = self._risk_metrics(baseline.risk_events)
+        if risk_metrics.get("coverage", 0) < 1:
+            recommendations.append(
+                {
+                    "scope": "riskPolicy",
+                    "priority": "high",
+                    "change": "Expose or wire Risk evaluator outputs into simulation replay before relying on Risk pass/block conclusions.",
+                    "reason": f"Risk evaluator coverage is {risk_metrics.get('coverage')}; missing events are not treated as verified allows.",
+                    "recommendationType": "implementation_required",
+                }
+            )
+        if not recommendations:
+            recommendations.append(
+                {
+                    "scope": "simulation",
+                    "priority": "low",
+                    "change": "Baseline replay is within configured signal/execution thresholds for the tested window.",
+                    "reason": "No high-priority signal or execution pressure was detected from replay-backed diagnostics.",
+                    "recommendationType": "verified_conclusion",
+                }
+            )
+        return recommendations
+
+    @staticmethod
+    def _candidate_frequency_note(baseline: _ExperimentResult, candidates: list[_ExperimentResult]) -> str:
+        if not candidates:
+            return "No parameter candidates were verified in this run."
+        target = float(baseline.signal_metrics.get("targetSignalsPerDay") or 4.0)
+        baseline_avg = float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0)
+        baseline_gap = abs(baseline_avg - target)
+        best = min(candidates, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
+        best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
+        best_gap = abs(best_avg - target)
+        if best_gap < baseline_gap:
+            return f"Verified best candidate is {best.label} at {round(best_avg, 4)} signals/day."
+        zero_like = [
+            item.label
+            for item in candidates
+            if float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) < max(target * 0.25, 0.1)
+        ]
+        if zero_like:
+            return f"At least one stricter candidate over-tightened signals below a usable level: {zero_like[0]}."
+        return "Verified candidates did not improve the signal-frequency target versus baseline."
+
+    def _resolve_stages(self, template_ids: list[str]) -> list[str]:
+        stages: list[str] = []
+        for template_id in template_ids:
+            for stage_id in _TEMPLATE_STAGES.get(template_id, _TEMPLATE_STAGES["deployment_readiness"]):
+                if stage_id not in stages:
+                    stages.append(stage_id)
+        if "consolidated_report" not in stages:
+            stages.append("consolidated_report")
+        return stages
+
+    @staticmethod
+    def _find_node(workflow: Any | None, node_type: str) -> Any | None:
+        if workflow is None:
+            return None
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") == node_type:
+                return node
+        return None
+
+    @staticmethod
+    def _find_node_by_id(workflow: Any | None, node_id: str) -> Any | None:
+        if workflow is None or not node_id:
+            return None
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "node_id", "") or "") == node_id:
+                return node
+        return None
+
+    def _primary_indicator_config(self, workflow: Any) -> Mapping[str, Any]:
+        for node in getattr(workflow, "nodes", []) or []:
+            if str(getattr(node, "type", "") or "") != "feature.indicator_pack":
+                continue
+            config = dict(getattr(node, "config", {}) or {})
+            if not str(config.get("timeframe") or "").strip():
+                return config
+        return {}
+
+    @staticmethod
+    def _sma_series(values: Sequence[float], period: int) -> list[float | None]:
+        result: list[float | None] = []
+        for index in range(len(values)):
+            if index + 1 < period:
+                result.append(None)
+                continue
+            window = values[index - period + 1 : index + 1]
+            result.append(sum(window) / period)
+        return result
+
+    def _trend_bias_at(
+        self,
+        bars: list[dict[str, Any]],
+        timestamp: str | None,
+        config: Mapping[str, Any] | None = None,
+    ) -> str | None:
+        if not bars or not timestamp:
+            return None
+        target = self._parse_dt(timestamp)
+        if target is None:
+            return None
+        selected: list[dict[str, Any]] = []
+        for bar in bars:
+            bar_time = self._parse_dt(bar.get("timestamp") or bar.get("time"))
+            if bar_time is not None and bar_time <= target:
+                selected.append(bar)
+        if len(selected) < 8:
+            return None
+        closes = [float(bar.get("close") or 0.0) for bar in selected]
+        config_map = dict(config or {})
+        hma_len = self._coerce_positive_int(config_map.get("hmaLen"), 55) or 55
+        hma_values = _hma_series(closes, min(hma_len, max(8, len(closes) // 2)))
+        latest = hma_values[-1]
+        previous = hma_values[-5] if len(hma_values) >= 5 else None
+        if latest is None or previous is None:
+            return None
+        return "long" if float(latest) > float(previous) else "short" if float(latest) < float(previous) else None
+
+    @staticmethod
+    def _resolve_risk_spec(workflow: Any) -> dict[str, Any]:
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "risk_spec", None) if runtime_specs is not None else None
+        return dict(raw) if isinstance(raw, Mapping) else {}
+
+    @staticmethod
+    def _resolve_ee_spec(workflow: Any) -> ExitEngineSpec | None:
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "ee_spec", None) if runtime_specs is not None else None
+        if isinstance(raw, Mapping) and raw.get("schemaVersion") == "ee.v2":
+            return ExitEngineSpec.model_validate(raw)
+        return None
+
+    @staticmethod
+    def _resolve_raw_ee_spec(workflow: Any) -> dict[str, Any]:
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "ee_spec", None) if runtime_specs is not None else None
+        return dict(raw) if isinstance(raw, Mapping) else {}
+
+    @staticmethod
+    def _resolve_order_spec(workflow: Any) -> dict[str, Any]:
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "order_spec", None) if runtime_specs is not None else None
+        return dict(raw) if isinstance(raw, Mapping) else {}
+
+    @staticmethod
+    def _resolve_order_type(order_spec: Mapping[str, Any], request: StudioSimulationRunCreateRequest) -> str:
+        defaults = order_spec.get("defaults") if isinstance(order_spec.get("defaults"), Mapping) else {}
+        entry = order_spec.get("entry") if isinstance(order_spec.get("entry"), Mapping) else {}
+        entry_mode = str(entry.get("mode") or "").strip().upper()
+        if entry_mode in {"DIRECT_LIMIT", "MARKETABLE_LIMIT", "PASSIVE_LIMIT"}:
+            return "LMT"
+        raw = defaults.get("orderType") or order_spec.get("orderType")
+        if not raw:
+            raw = "market" if str(request.execution.fill_model).lower() == "next_bar_open" else "limit"
+        normalized = str(raw).strip().lower().replace("-", "_")
+        if normalized in {"market", "mkt"}:
+            return "MKT"
+        if normalized in {"limit", "lmt"}:
+            return "LMT"
+        if normalized in {"stop", "stp", "stop_market"}:
+            return "STP"
+        if normalized in {"stop_limit", "stp_lmt"}:
+            return "STP LMT"
+        return str(raw).strip().upper() or "MKT"
+
+    @staticmethod
+    def _resolve_order_mode(order_spec: Mapping[str, Any]) -> str:
+        raw_modes = order_spec.get("orderModes")
+        if isinstance(raw_modes, Sequence) and not isinstance(raw_modes, (str, bytes)):
+            for item in raw_modes:
+                text = str(item).strip()
+                if text:
+                    return text.upper()
+        raw = order_spec.get("orderMode") or order_spec.get("mode") or "paper_or_research_only"
+        return str(raw).strip().upper() or "PAPER_OR_RESEARCH_ONLY"
+
+    def _order_pricing_decision(
+        self,
+        order_spec: Mapping[str, Any],
+        signal: Mapping[str, Any],
+        fallback_price: float,
+        order_type: str,
+    ) -> dict[str, Any]:
+        entry = order_spec.get("entry") if isinstance(order_spec.get("entry"), Mapping) else {}
+        entry_configured = bool(entry)
+        entry_mode = str(entry.get("mode") or ("MARKET" if order_type == "MKT" else "DIRECT_LIMIT")).strip().upper() or "MARKET"
+        limit_formula = str(entry.get("limitFormula") or ("market" if entry_mode == "MARKET" else "last")).strip().lower() or "last"
+        fallback = str(entry.get("fallback") or "REJECT_IF_NO_PRICE").strip().upper() or "REJECT_IF_NO_PRICE"
+        side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+        bid = self._coerce_optional_float(signal.get("bid") or signal.get("bidPrice"))
+        ask = self._coerce_optional_float(signal.get("ask") or signal.get("askPrice"))
+        source = "historical_last_proxy"
+        limit_price: float | None = None
+        reason = ""
+
+        if entry_mode == "MARKET" and not entry_configured:
+            return {
+                "status": "priced",
+                "entryMode": "MARKET",
+                "limitFormula": None,
+                "fallback": None,
+                "fallbackApplied": False,
+                "limitPrice": None,
+                "effectiveEntryPrice": fallback_price,
+                "pricingSource": "historical_signal_price",
+                "reason": "No entry pricing policy configured; market order uses historical signal price for asset-level simulation.",
+            }
+
+        if limit_formula == "last":
+            limit_price = fallback_price
+        elif limit_formula == "bid_ask_mid":
+            if bid is not None and ask is not None:
+                limit_price = round((bid + ask) / 2.0, 8)
+                source = "signal_bid_ask_mid"
+            else:
+                reason = "bid/ask quote unavailable for bid_ask_mid limit formula"
+        elif limit_formula == "best_bid_or_offer":
+            if side == "BUY" and bid is not None:
+                limit_price = bid
+                source = "signal_best_bid"
+            elif side == "SELL" and ask is not None:
+                limit_price = ask
+                source = "signal_best_ask"
+            else:
+                reason = "required bid/ask side unavailable for best_bid_or_offer limit formula"
+        else:
+            reason = f"unsupported limit formula {limit_formula}"
+
+        fallback_applied = False
+        status = "priced"
+        if limit_price is None:
+            if fallback == "REPRICE_ONCE":
+                limit_price = fallback_price
+                source = "fallback_historical_last_proxy"
+                fallback_applied = True
+                status = "priced_with_fallback"
+            else:
+                status = "rejected_by_order_spec"
+
+        return {
+            "status": status,
+            "entryMode": entry_mode,
+            "limitFormula": limit_formula,
+            "fallback": fallback,
+            "fallbackApplied": fallback_applied,
+            "limitPrice": limit_price,
+            "effectiveEntryPrice": limit_price if limit_price is not None else fallback_price,
+            "pricingSource": source if limit_price is not None else None,
+            "reason": reason or ("Order pricing resolved." if status != "rejected_by_order_spec" else "OrderSpec pricing rejected the candidate."),
+        }
+
+    @classmethod
+    def _max_configured_slippage_ticks(cls, request: StudioSimulationRunCreateRequest) -> float:
+        raw = request.execution.slippage_ticks
+        if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+            values = [cls._coerce_float(item, 0.0) for item in raw]
+            return max(values) if values else 0.0
+        return cls._coerce_float(raw, 0.0)
+
+    @staticmethod
+    def _template_ids(request: StudioSimulationRunCreateRequest) -> list[str]:
+        raw = [str(item).strip() for item in getattr(request.template, "template_ids", []) if str(item).strip()]
+        if not raw:
+            raw = [str(request.template.template_id or "").strip()]
+        if raw == ["all_templates"]:
+            return list(_ALL_TEMPLATE_IDS)
+        return list(dict.fromkeys(raw or _ALL_TEMPLATE_IDS))
+
+    @staticmethod
+    def _parse_dt(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+    @classmethod
+    def _timestamp_iso(cls, value: Any) -> str | None:
+        parsed = cls._parse_dt(value)
+        if parsed is not None:
+            return parsed.astimezone(UTC).isoformat()
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+
+    @staticmethod
+    def _coerce_float(value: Any, default: float) -> float:
+        if isinstance(value, bool):
+            return float(int(value))
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            with contextlib.suppress(ValueError):
+                return float(value.strip())
+        return default
+
+    @staticmethod
+    def _coerce_optional_float(value: Any) -> float | None:
+        if value is None or isinstance(value, bool):
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            with contextlib.suppress(ValueError):
+                return float(value.strip())
+        return None
+
+    @staticmethod
+    def _coerce_bool(value: Any, default: bool) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in {"1", "true", "yes", "y", "on"}:
+                return True
+            if text in {"0", "false", "no", "n", "off"}:
+                return False
+        return default
+
+    @staticmethod
+    def _coerce_positive_int(value: Any, default: int) -> int:
+        try:
+            parsed = int(value)
+        except (TypeError, ValueError):
+            parsed = default
+        return max(parsed, 0)
+
+    @staticmethod
+    def _resolve_execution_mode(value: str | None) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized in {"inline", "in_process", "in-process"}:
+            return "inline"
+        return "subprocess"
+
+    @staticmethod
+    def _version_from_timestamp(value: datetime | None) -> int:
+        if value is None:
+            return 0
+        timestamp = value
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=UTC)
+        return int(timestamp.timestamp() * 1000)
+
+    async def _log(self, run_id: str, level: str, message: str, context: Mapping[str, Any]) -> None:
+        await self._repository.append_log(
+            log_id=f"slog_{uuid4().hex[:16]}",
+            run_id=run_id,
+            level=level,
+            message=message,
+            context=context,
+        )
+
+    def _spawn_run_worker(self, run_id: str) -> None:
+        self._terminate_worker(run_id)
+        env = dict(os.environ)
+        env.update(
+            {
+                "STUDIO_SIMULATION_WORKER_MODE": "1",
+                "STUDIO_SIM_EXECUTION_MODE": "inline",
+                "STUDIO_SIM_SKIP_INTERRUPTED_MARK": "1",
+                "STRATEGY_STUDIO_SERVICE_REGISTRY_ENABLED": "false",
+            }
+        )
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "src.strategy_studio_service.simulation_worker",
+                run_id,
+            ],
+            cwd=os.getcwd(),
+            env=env,
+            start_new_session=True,
+        )
+        self._worker_processes[run_id] = process
+
+    def _terminate_worker(self, run_id: str) -> None:
+        process = self._worker_processes.pop(run_id, None)
+        if process is None:
+            return
+        if process.poll() is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=2)
+
+    def _new_replay_executor(self) -> ProcessPoolExecutor:
+        return ProcessPoolExecutor(max_workers=self._replay_workers)
+
+    def _shutdown_replay_executor(self, *, terminate: bool) -> None:
+        if terminate:
+            processes = getattr(self._replay_executor, "_processes", None) or {}
+            for process in list(processes.values()):
+                if process.is_alive():
+                    process.terminate()
+        self._replay_executor.shutdown(wait=False, cancel_futures=True)
+
+    def _restart_replay_executor(self) -> None:
+        self._shutdown_replay_executor(terminate=True)
+        self._replay_executor = self._new_replay_executor()
+
+    def _condition(self, run_id: str) -> asyncio.Condition:
+        condition = self._conditions.get(run_id)
+        if condition is None:
+            condition = asyncio.Condition()
+            self._conditions[run_id] = condition
+        return condition
+
+    async def _notify(self, run_id: str) -> None:
+        self._stream_versions[run_id] = self._stream_versions.get(run_id, 0) + 1
+        condition = self._condition(run_id)
+        async with condition:
+            condition.notify_all()
+
+
+__all__ = ["StudioSimulationRunner"]

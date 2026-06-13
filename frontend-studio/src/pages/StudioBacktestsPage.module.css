@@ -143,6 +143,15 @@
   color: #52657a;
 }
 
+.fieldHint {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: #64748b;
+  font-weight: 600;
+}
+
 .runList {
   list-style: none;
   padding: 0;
@@ -161,11 +170,19 @@
 }
 
 .runItem {
+  width: 100%;
+  box-sizing: border-box;
   padding: 14px 18px;
   border-bottom: 1px solid #edf2f7;
   cursor: pointer;
   display: flex;
   gap: 10px;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  background: transparent;
+  text-align: left;
+  min-width: 0;
 }
 
 .runItem:hover {
@@ -199,6 +216,16 @@
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.runMeta span,
+.runSummary span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .tag,
@@ -289,6 +316,25 @@
   font-size: 19px;
   font-weight: 850;
   color: #172033;
+  overflow-wrap: anywhere;
+}
+
+.progressDetail {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #dbe7f4;
+  border-radius: 6px;
+  background: #f8fbff;
+  color: #334155;
+  font-size: 12px;
+}
+
+.progressDetail strong {
+  color: #172033;
+  font-size: 13px;
 }
 
 .positive {
@@ -517,6 +563,72 @@
   font-size: 12px;
 }
 
+.logs li {
+  display: grid;
+  grid-template-columns: 160px 64px minmax(0, 1fr);
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.logs small {
+  display: block;
+  color: #93c5fd;
+  margin-top: 2px;
+}
+
+.reportGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.simCodeBlock {
+  max-height: 260px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+  border-radius: 6px;
+  background: #0f172a;
+  color: #dbeafe;
+  font-size: 12px;
+}
+
+.simPlainList {
+  margin: 0;
+  padding-left: 18px;
+  color: #31455c;
+  font-size: 13px;
+}
+
+.simPlanNote {
+  border: 1px solid #d8e2ee;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 12px;
+}
+
+.infoPanel {
+  margin-top: 12px;
+  border: 1px solid #d8e2ee;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 12px;
+}
+
+.simPlanNote h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: #172033;
+}
+
+.simPlanNote ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #40566f;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .progressTrack {
   height: 8px;
   background: #e2e8f0;
@@ -625,6 +737,26 @@
   grid-template-columns: 1fr;
   gap: 10px;
   margin-top: 12px;
+}
+
+.manualEvaluationField {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #52657a;
+}
+
+.manualEvaluationField textarea {
+  width: 100%;
+  border: 1px solid #cbd8e6;
+  border-radius: 6px;
+  padding: 10px;
+  background: #ffffff;
+  color: #172033;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .empty {

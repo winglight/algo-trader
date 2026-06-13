@@ -82,6 +82,7 @@ from .schemas import (
     StrategyStudioSpecNodeSummary,
     StrategyStudioSpecSubscriptionSummary,
     StrategyStudioSpecSummaryResponse,
+    StrategyStudioRuntimeBaselineResponse,
     StrategyStudioStrategySpecValidateRequest,
     StrategyStudioStrategySpecValidateResponse,
     StrategyStudioMountedRiskSummary,
@@ -1850,6 +1851,71 @@ class StrategyStudioService:
             params={"workflow_id": updated.workflow_id, "source_workspace_id": workspace.workspace_id},
         )
         return await self.get_workflow_detail(updated.workflow_id)
+
+    async def update_workflow_runtime_baseline(
+        self,
+        workflow_id: str,
+        runtime_baseline: Mapping[str, Any],
+        *,
+        source_workspace_id: str | None = None,
+    ) -> StrategyStudioWorkflowDetailResponse:
+        workspace, workflow = self._find_workflow(workflow_id)
+        if source_workspace_id:
+            workspace = self._workspace_store.get_workspace(source_workspace_id)
+        baseline_payload = dict(runtime_baseline)
+        if not isinstance(baseline_payload.get("baseline"), Mapping):
+            raise ValueError("runtime baseline payload must include baseline metrics")
+        updated = workflow.model_copy(deep=True)
+        updated.metadata = {
+            **dict(updated.metadata or {}),
+            "runtimeBaseline": baseline_payload,
+            "runtimeBaselineUpdatedAt": datetime.now(UTC).isoformat(),
+        }
+        if self._workflow_store is not None:
+            await self._workflow_store.save_workflow(
+                updated,
+                source_workspace_id=workspace.workspace_id,
+                record_version=False,
+            )
+        workspace.selected_workflow_id = updated.workflow_id
+        workspace.workflow_definitions = []
+        await self._workspace_store.save_workspace(self._hydrate_workspace_strategy_spec(workspace))
+        self._emit_audit_event(
+            "strategy_studio.workflow.runtime_baseline_saved",
+            strategy_id=updated.workflow_id,
+            params={
+                "workflow_id": updated.workflow_id,
+                "source_workspace_id": workspace.workspace_id,
+                "source_type": baseline_payload.get("sourceType"),
+                "source_id": baseline_payload.get("sourceId"),
+            },
+        )
+        return await self.get_workflow_detail(updated.workflow_id)
+
+    async def get_workflow_runtime_baseline(
+        self,
+        *,
+        workflow_id: str,
+        workspace_id: str | None = None,
+        version: int | None = None,
+    ) -> StrategyStudioRuntimeBaselineResponse:
+        if version is not None:
+            detail = await self.get_workflow_version_detail(workflow_id, version)
+            workflow = detail.workflow
+            workflow_version = detail.version_number
+        else:
+            detail = await self.get_workflow_detail(workflow_id)
+            workflow = detail.workflow
+            workflow_version = detail.version_number
+            if workspace_id:
+                self._workspace_store.get_workspace(workspace_id)
+        metadata = workflow.metadata if isinstance(workflow.metadata, Mapping) else {}
+        runtime_baseline = metadata.get("runtimeBaseline")
+        return StrategyStudioRuntimeBaselineResponse(
+            workflowId=workflow.workflow_id,
+            workflowVersion=workflow_version,
+            runtimeBaseline=dict(runtime_baseline) if isinstance(runtime_baseline, Mapping) else None,
+        )
 
     async def delete_workspace(self, workspace_id: str) -> bool:
         deleted = await self._workspace_store.delete_workspace(workspace_id)

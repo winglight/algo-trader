@@ -1643,6 +1643,14 @@ class StrategyStudioSpecSummaryResponse(BaseModel):
     execution_wiring: dict[str, Any] = Field(default_factory=dict, alias="executionWiring")
 
 
+class StrategyStudioRuntimeBaselineResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    workflow_id: str = Field(alias="workflowId")
+    workflow_version: int | None = Field(default=None, alias="workflowVersion")
+    runtime_baseline: dict[str, Any] | None = Field(default=None, alias="runtimeBaseline")
+
+
 class StrategyStudioSpecDeploymentRecord(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

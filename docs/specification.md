@@ -107,6 +107,8 @@
   - Strategy 服务启动时必须从 `StrategySpec.dataSubscriptionSpec.subscriptions` 提取 `bars` 依赖并异步同步到 Market Data history-cache；无法从旧策略直接判定历史 K 线依赖时，不注册该缓存目标，不得阻塞策略启动。
   - Strategy Service 必须消费 `studio.spec.deploy` 并将已部署 `StrategySpec` 挂载为运行中的策略实例；Strategy Studio workflow 不负责直接在工作台侧持续运行并产出实盘信号。
   - Strategy Spec 服务在 deployment start/resume/update/stop/delete 时必须按 deployment owner 同步或清理 Market Data history-cache targets，缓存目标来源为 `StrategySpec.dataSubscriptionSpec.subscriptions` 中的 `bars` 项；运行 workflow 的 `source.market_bars` / `input.market_bars` 节点必须通过 `source=cache&schedule_backfill=false` 读取 Market Data 热缓存，不得因缺少预填充 bars 阻塞 deployment runtime。
+  - Spec 策略运行时的交易归因身份必须以 deployment 为唯一 owner：标准格式为 `spec-deployment:<deploymentId>`。`workflowId` 只表示工作流/版本链路上下文，不能作为订单 `strategy`、Risk/EE owner、绩效 owner 或持仓归因 owner 使用。
+  - Strategy 服务向 Orders 提交 Spec 策略订单时，如存在 `metrics_owner_id`，必须同时将订单 `strategy` 设置为同一个 `metrics_owner_id`；`workflow_id`、`spec_hash`、`decision_trace_id`、`deployment_id` 作为独立追踪字段保存，不得与 `strategy` 混用。
 - **Strategy Studio 服务**：负责 AI 策略 setup 的前两段流程，即“选标的”和“生成 setup”，默认端口 `8112`，主程序通过 `/strategy-studio/*` 代理其接口。
   - Strategy Studio 在 `stage run` 中优先走 `market_data + LLM`；若 `market_data`、历史行情或 LLM 调用失败，则直接返回错误，并继续持久化 `stageRuns / audit / llm log id` 供页面与审计查看。
   - Strategy Studio 的上线链路是“生成/部署 `StrategySpec` -> 发布 `studio.spec.deploy` -> Strategy Service 运行 Spec 策略”；不得再依赖工作台直接持续运行 workflow 并向 `strategy_studio.trade_signals` 推送实盘信号。
@@ -115,7 +117,23 @@
   - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
   - 当前服务最小接口集合包括：`GET /strategy-studio/workspace`、`PUT /strategy-studio/workspace`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
 - **Risk 服务**：执行仓位限制与止损/止盈策略（包含固定阈值与动态追踪），并将风险事件通知主程序。
+  - Risk/EE 处理 Spec deployment 时，必须从 runtime record 的 `deploymentId` 派生 canonical owner：`spec-deployment:<deploymentId>`。缺少 `deploymentId` 属于运行时规格错误，Risk/EE 不得生成占位 owner、不得回退到 `workflowId`、不得回退到旧 `strategyId` 继续下单。
+  - Spec EE 产生的 `origin_strategy_id` 与 `origin_metrics_owner_id` 必须同时使用 canonical owner；`workflow_id` 只能写入链路追踪字段。
+  - Risk 服务直接提交保护止损、止盈、平仓、减仓订单时，订单 payload 必须包含 `metrics_owner_id`，并将 `strategy` 设置为同一 canonical owner。
+  - Risk 生成的退出订单 metadata 必须标记 `close_position=true` 与 `reduce_only=true`，并写入 `metrics_owner_id` 与 `strategy_id`。Orders/Risk 依赖这些字段识别 active exit order，防止 close guard 过期后重复提交退出单。
 - 需要时可扩展其他服务（如通知中心、任务队列），但必须遵循 Redis 消息总线与统一日志规范。
+
+### 5.1 Spec 策略身份与订单归因硬约定
+
+- `spec-deployment:<deploymentId>` 是 Spec live/runtime 交易链路中唯一可用于绩效、订单归因、Risk/EE owner、持仓 owner 的策略身份。
+- `workflowId`、`strategyId`、`specHash`、`decisionTraceId`、`eeRuleId`、`orderSpecId` 等字段只用于追踪、审计、版本定位和日志关联；不得覆盖或替代订单 `strategy` / `metrics_owner_id`。
+- Orders 服务落库时必须以 `metrics_owner_id` 作为最终 `strategy` 值；如果提交 payload 同时携带 workflow id 形式的 `strategy` 与 canonical `metrics_owner_id`，持久化结果必须使用 canonical owner。
+- 新代码不得为历史订单中的身份漂移增加兼容分支或自动修复逻辑。历史数据如需处理，必须通过单独、显式、可审计的数据修复任务完成，不能混入 live runtime 路径。
+- 新增 Risk/EE/Orders/Strategy 链路时，必须在单元测试中覆盖：
+  - Spec 策略订单 `strategy == metrics_owner_id == spec-deployment:<deploymentId>`。
+  - Risk/EE close/reduce order metadata 包含 `close_position`、`reduce_only`、`metrics_owner_id`、`strategy_id`。
+  - 已存在 active exit order 时，close guard 即使超过短期窗口也不得重复提交同方向退出单。
+  - 缺少 `deploymentId` 的 Spec runtime record 不允许生成 Risk/EE 订单。
 
 ## 6. 数据与存储策略
 - MariaDB 存储订单、风险规则、策略配置、日志等结构化数据，初始化可基于 `demo/db.sql` 补全 schema，并通过 `initialize_database()` 在部署脚本中完成建表、缺省配置播种与迁移应用。

@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
+from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.market_data.storage import HistoricalDataProvider
 
@@ -781,6 +782,11 @@ class StudioBacktestRunner:
             state.summary.live_trade_count = len(state.trades)
             state.summary.total_pnl = float(report.execution.get("totalPnl") or 0)
             state.summary.win_rate = float(report.trades.get("winRate") or 0)
+            baseline_artifact = build_backtest_runtime_baseline_artifact(report, run_id=run_id)
+            await self._studio_service.update_workflow_runtime_baseline(
+                request.workflow_id,
+                baseline_artifact,
+            )
             await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
             self._persist_state(run_id, include_report=True)
             state.report = None
@@ -889,11 +895,11 @@ class StudioBacktestRunner:
                             reason=decision.action.reason,
                             ee_rule_id=decision.source.rule_id,
                         )
-                    elif action in {"PLACE_STOP", "MOVE_STOP", "PLACE_TAKE_PROFIT"}:
+                    elif action in {"PLACE_STOP", "MOVE_STOP", "PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
                         if decision.action.target_price is not None:
                             if action in {"PLACE_STOP", "MOVE_STOP"}:
                                 position.stop_loss = float(decision.action.target_price)
-                            elif action == "PLACE_TAKE_PROFIT":
+                            elif action in {"PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
                                 position.take_profit = float(decision.action.target_price)
             if signals is not None:
                 signal = signals[index]

@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from src.common.orders import OrderSide
-from src.orders.models import OrderSource
+from src.orders.models import OrderSource, OrderStatus
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import (
@@ -696,6 +696,60 @@ async def test_close_position_releases_stale_guard_after_extended_timeout() -> N
     assert len(orders.submissions) == 1
     assert orders.submissions[0].side is OrderSide.BUY
     assert orders.submissions[0].quantity == 10.0
+
+
+@pytest.mark.asyncio
+async def test_close_position_keeps_blocking_stale_guard_when_active_exit_order_exists() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": -10,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    orders.orders_payload = {
+        "items": [
+            {
+                "id": 99,
+                "symbol": "M2K",
+                "side": "BUY",
+                "status": OrderStatus.SUBMITTED.value,
+                "quantity": 10.0,
+                "order_source": OrderSource.RISK.value,
+                "raw_payload": {"metadata": {"close_position": True, "reduce_only": True}},
+            }
+        ]
+    }
+    service = RiskService(
+        RiskServiceSettings(
+            exit_order_guard_seconds=30.0,
+            exit_order_guard_stale_seconds=120.0,
+        ),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._close_order_guards[service._close_order_guard_key("M2K", "DU123")] = _CloseOrderGuard(
+        observed_position=-10.0,
+        side=OrderSide.BUY,
+        submitted_at=datetime.now(timezone.utc) - timedelta(seconds=180),
+        submitted_quantity=10.0,
+        account="DU123",
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.BUY, quantity=10.0))
+
+    await service._process_order_queue(orders)
+
+    assert orders.submissions == []
 
 
 @pytest.mark.asyncio

@@ -13,10 +13,13 @@
 
 本轮已修正：当 Strategy 已接入 Risk 评估器时，风控裁决改为 **Risk 服务单点主责（fail-closed）**，Strategy 本地风控仅作为降级路径。
 
+补充硬约定：Spec deployment 的交易身份统一使用 `spec-deployment:<deploymentId>`。`workflowId` 只用于链路追踪和版本定位，不能作为订单 `strategy`、Risk/EE owner、绩效 owner 或持仓归因 owner。
+
 ## 2. 与你给出的职责清单逐条对照
 
 ### 2.1 Strategy 服务
 - 现状：运行策略生命周期、订阅市场数据、触发 `generate_orders`，并将信号交给执行器。
+- Spec 策略下单时，如存在 `metrics_owner_id`，Strategy 必须把订单 `strategy` 设置为相同值；`workflow_id` 单独保留为追踪字段。
 - 代码锚点：
   - `/Users/chenyu/work/opensource/algo-trader/src/strategy/runner.py`
   - `/Users/chenyu/work/opensource/algo-trader/src/strategy/orders_client.py`
@@ -33,12 +36,16 @@
 - 现状：
   - 开仓/加仓等信号：通过 `/risk/evaluate/order` 给出 `permitted/reason`。
   - 退出信号（reverse / close intent）与 Exit Engine：由 Risk 服务处理并可直接向 Orders 下发平仓/减仓单。
+- Spec Risk/EE 的 canonical owner 必须从 runtime `deploymentId` 派生为 `spec-deployment:<deploymentId>`。缺少 `deploymentId` 时不得生成保护止损、止盈、平仓或减仓订单，也不得回退到 `workflowId` 或旧 `strategyId`。
+- Risk/EE 下发的退出订单必须携带 `close_position=true`、`reduce_only=true`、`metrics_owner_id`、`strategy_id` metadata，便于 Orders 归因与 Risk active exit order 检测。
 - 代码锚点：
   - `/Users/chenyu/work/opensource/algo-trader/src/risk_service/routes/evaluation.py`
   - `/Users/chenyu/work/opensource/algo-trader/src/risk_service/service.py`
 
 ### 2.4 Orders 服务职责
 - 现状：负责合约组装与 IB 提交、接收 IB 更新、维护成交与费用/盈亏字段。
+- Orders 落库时以 `metrics_owner_id` 作为最终 `strategy` 身份；如果上游提交的 `strategy` 与 `metrics_owner_id` 不一致，持久化结果必须使用 `metrics_owner_id`，并保留 `workflow_id` 等追踪字段。
+- Orders 不在 live runtime 中兼容或修复历史身份漂移；历史数据如需修复必须走独立数据修复任务。
 - 代码锚点：
   - `/Users/chenyu/work/opensource/algo-trader/src/orders/service.py`
   - `/Users/chenyu/work/opensource/algo-trader/src/orders/repository.py`
@@ -103,9 +110,13 @@ flowchart TD
 
 4. Risk
 - 主责：风控裁决与退出执行；对退出信号可直接下发 Orders。
+- Spec Risk/EE owner：只接受 `spec-deployment:<deploymentId>`。
+- 非主责：在 deployment 身份缺失时猜测或兜底生成交易身份。
 
 5. Orders
 - 主责：交易执行与执行后状态/费用/盈亏事实维护。
+- 主责：强制 `strategy == metrics_owner_id` 的订单归因一致性。
+- 非主责：把 `workflow_id` 当作策略归因 owner。
 
 ## 6. 仍需注意的实现细节
 
