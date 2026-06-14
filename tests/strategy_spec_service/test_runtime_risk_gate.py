@@ -57,7 +57,37 @@ class _FakeRepository:
         return []
 
     async def list_runtime_events(self, **_kwargs):
-        return []
+        event_type = _kwargs.get("event_type")
+        rows = []
+        for index, event in enumerate(self.events, start=1):
+            if event_type is not None and event.get("event_type") != event_type:
+                continue
+            occurred_at = event.get("occurred_at")
+            rows.append(
+                {
+                    "id": index,
+                    "package_id": event.get("package_id"),
+                    "version_id": event.get("version_id"),
+                    "deployment_id": event.get("deployment_id"),
+                    "run_id": event.get("run_id"),
+                    "event_scope": event.get("event_scope"),
+                    "event_type": event.get("event_type"),
+                    "event_name": event.get("event_name"),
+                    "trace_type": event.get("trace_type"),
+                    "trace_id": event.get("trace_id"),
+                    "node_id": event.get("node_id"),
+                    "order_id": event.get("order_id"),
+                    "position_group_id": event.get("position_group_id"),
+                    "correlation_id": event.get("correlation_id"),
+                    "severity": event.get("severity"),
+                    "payload": event.get("payload") or {},
+                    "occurred_at": occurred_at.isoformat()
+                    if isinstance(occurred_at, datetime)
+                    else occurred_at,
+                }
+            )
+        limit = int(_kwargs.get("limit") or len(rows) or 1)
+        return rows[-limit:]
 
     async def count_entry_orders_for_spec(self, **_kwargs):
         return 0
@@ -791,7 +821,7 @@ class _RuntimeTriggerRepository(_FakeRepository):
         return []
 
     async def list_runtime_events(self, **_kwargs):
-        return []
+        return await super().list_runtime_events(**_kwargs)
 
 
 class _ResumeRepository(_FakeRepository):
@@ -987,6 +1017,16 @@ class _UnavailableSubscriptionSnapshotClient:
             dom_subscribers=[],
             historical_bars=[],
         )
+
+
+class _FailingSubscriptionRecoveryClient(_SubscriptionSnapshotClient):
+    def __init__(self) -> None:
+        super().__init__([])
+        self.started: list[object] = []
+
+    async def start_subscription(self, request):
+        self.started.append(request)
+        raise RuntimeError("missing timeframe rejected")
 
 
 def _bundle_stub() -> SimpleNamespace:
@@ -2845,10 +2885,8 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
     assert response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
     assert response.subscription[0].payload["status"] in {"missing", "idle", "active", "stale"}
     if response.subscription[0].payload["status"] in {"missing", "idle", "stale"}:
-        assert response.subscription[0].payload["reason"] == (
-            "market-data 中未找到当前订阅 MNQ|bar_5m，系统已触发自动恢复；"
-            "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
-        )
+        assert response.subscription[0].payload["recoveryStatus"] in {"queued", "in_progress"}
+        assert "自动恢复状态=" in response.subscription[0].payload["reason"]
 
     recovery_tasks = list(service._subscription_recovery_tasks.values())
     if recovery_tasks:
@@ -2865,7 +2903,83 @@ async def test_runtime_log_groups_auto_recovers_missing_market_data_subscription
 
     assert refreshed_response.subscription[0].payload["subscriptionId"] == "MNQ|bar_5m"
     assert refreshed_response.subscription[0].payload["status"] == "active"
+    assert refreshed_response.subscription[0].payload["recoveryStatus"] == "recovered"
     assert refreshed_response.subscription[0].payload["reason"] != response.subscription[0].payload["reason"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_log_groups_surfaces_subscription_start_failed_recovery() -> None:
+    deployment = {
+        "deployment_id": 44,
+        "package_id": 4,
+        "version_id": 4,
+        "package_key": "pkg-key",
+        "package_name": "Runtime Recovery Failure",
+        "runtime_profile_key": "algo-trader-local-default",
+        "runtime_override": {},
+        "runtime_state": {},
+        "status": "running",
+        "symbol_override": "MNQ",
+        "run_id": "spec-deployment-recovery-failure",
+        "last_heartbeat_at": "2026-06-01T00:04:00+00:00",
+        "subscription_bindings": [
+            {
+                "subscriptionId": "MNQ|bar_5m",
+                "symbol": "MNQ",
+                "stream": "bars",
+                "timeframe": "5m",
+                "historyLookback": "300 bars",
+                "realtimeRequired": True,
+                "metadata": {},
+            }
+        ],
+    }
+    repository = _RuntimeTriggerRepository(deployment)
+    market_data_client = _FailingSubscriptionRecoveryClient()
+    service = StrategySpecService(
+        repository=repository,
+        market_data_client=market_data_client,
+    )
+
+    async def _get_bundle(*_args, **_kwargs):
+        return SimpleNamespace()
+
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+
+    response = await service.get_runtime_log_groups(44, limit=4)
+    recovery_tasks = list(service._subscription_recovery_tasks.values())
+    if recovery_tasks:
+        await asyncio.gather(*recovery_tasks)
+    for _ in range(10):
+        recovery_state = repository.deployment.get("runtime_state", {}).get("subscriptionRecovery", {})
+        if recovery_state.get("status") == "start_failed":
+            break
+        await asyncio.sleep(0)
+
+    refreshed_response = await service.get_runtime_log_groups(
+        44,
+        limit=4,
+        recover_market_data=False,
+        load_history_snapshots=False,
+    )
+
+    event_names = [item.event_name for item in refreshed_response.subscription]
+    assert "subscription.start_failed" in event_names
+    live_state = next(
+        item
+        for item in refreshed_response.subscription
+        if item.trace_type == "subscription_state"
+    )
+    failed_event = next(
+        item
+        for item in refreshed_response.subscription
+        if item.event_name == "subscription.start_failed"
+    )
+    assert response.subscription[0].payload["recoveryStatus"] in {"queued", "in_progress"}
+    assert live_state.payload["recoveryStatus"] == "start_failed"
+    assert "start_failed" in live_state.payload["reason"]
+    assert failed_event.payload["recoveryStatus"] == "start_failed"
+    assert "missing timeframe rejected" in failed_event.payload["message"]
 
 
 @pytest.mark.asyncio

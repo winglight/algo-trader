@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from src.common.risk_semantics import evaluate_mtf_alignment
 from src.common.strategy_semantics import (
+    atr_series,
     compute_trend_bias_series,
     emit_trendtracker_state_machine_signals,
     latest_trend_at_or_before,
@@ -92,6 +93,20 @@ def test_trend_bias_context_distinguishes_warmup_from_missing_bars() -> None:
     assert warmup.bias is None
     assert no_bars.status == "no_bars"
     assert no_bars.bias is None
+
+
+def test_atr_series_emits_first_value_at_exact_period_and_ignores_intraday_gap() -> None:
+    start = datetime(2026, 6, 12, 14, 0, tzinfo=timezone.utc)
+    timestamps = [start + timedelta(minutes=5 * index) for index in range(13)]
+    timestamps.append(start + timedelta(days=3))
+
+    highs = [105.0] * 13 + [205.0]
+    lows = [95.0] * 13 + [195.0]
+    closes = [100.0] * 13 + [200.0]
+
+    values = atr_series(highs, lows, closes, 14, timestamps=timestamps)
+
+    assert values[-1] == 10.0
 
 
 def test_shared_mtf_alignment_blocks_missing_htf_only_when_configured() -> None:

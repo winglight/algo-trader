@@ -99,6 +99,7 @@ class _Runner:
         return StudioBacktestReportResponse.model_validate(
             {
                 "runId": run_id,
+                "batchId": "sbtb_phase3",
                 "workflow": {"workflowId": "wf-phase3", "name": "Phase 3 Integration Strategy"},
                 "window": {"startTime": "2026-01-01T00:00:00Z", "endTime": "2026-02-01T00:00:00Z"},
                 "universe": {"symbols": ["SPY"], "timeframe": "1d", "timeframes": ["1d"]},
@@ -115,6 +116,9 @@ class _Runner:
                 "generatedAt": "2026-06-03T00:00:00Z",
             }
         )
+
+    async def get_report_async(self, run_id: str) -> StudioBacktestReportResponse:
+        return self.get_report(run_id)
 
     def get_trades(self, run_id: str) -> list[StudioBacktestTradeRecord]:
         self.get_run(run_id)
@@ -136,14 +140,94 @@ class _Runner:
             )
         ]
 
+    async def get_trades_async(self, run_id: str) -> list[StudioBacktestTradeRecord]:
+        return self.get_trades(run_id)
+
     def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
         self.get_run(run_id)
         return {"equity": [{"time": "2026-01-01T00:00:00Z", "value": 100000}], "drawdown": []}
+
+    async def get_curves_async(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
+        return self.get_curves(run_id)
 
 
 class _FailingLlm:
     async def run(self, **_: Any) -> Any:
         return type("Result", (), {"ok": False, "log_id": "phase3-llm-log", "error": "LLM request failed", "json_payload": None})()
+
+
+class _MemoryEvaluationRepository:
+    def __init__(self) -> None:
+        self.saved: dict[str, Any] | None = None
+
+    async def latest_for_run(self, run_id: str) -> dict[str, Any] | None:
+        return self.saved if self.saved and self.saved.get("runId") == run_id else None
+
+    async def save_evaluation(self, **kwargs: Any) -> dict[str, Any]:
+        evaluation = kwargs.get("evaluation")
+        self.saved = {
+            "evaluationId": kwargs["evaluation_id"],
+            "runId": kwargs["run_id"],
+            "status": kwargs["status"],
+            "templateId": kwargs["template_id"],
+            "llmLogId": kwargs["llm_log_id"],
+            "inputSummary": kwargs["input_summary"],
+            "evaluation": evaluation,
+            "error": kwargs.get("error_message"),
+        }
+        if isinstance(evaluation, dict):
+            self.saved.update(evaluation)
+        return self.saved
+
+
+class _MonteCarloRepository:
+    async def latest_report_for_source(self, source_type: str, source_run_id: str | None) -> dict[str, Any] | None:
+        if source_type == "backtest" and source_run_id:
+            return {"analysisId": "mc_run", "verdict": "watch", "reliabilityScore": 0.7}
+        if source_type == "backtest_batch" and source_run_id:
+            return {"analysisId": "mc_batch", "verdict": "ready", "overfit": {"risk": "low"}}
+        return None
+
+
+class _CapturingLlm:
+    def __init__(self) -> None:
+        self.variables: dict[str, Any] | None = None
+
+    async def run(self, **kwargs: Any) -> Any:
+        self.variables = kwargs["variables"]
+        return type(
+            "Result",
+            (),
+            {
+                "ok": True,
+                "log_id": "llm-log",
+                "error": None,
+                "json_payload": {
+                    "recommendation": "paper_test",
+                    "confidenceScore": 0.8,
+                    "summary": "MC evidence is included.",
+                },
+            },
+        )()
+
+
+@pytest.mark.asyncio
+async def test_backtest_ai_evaluation_sends_monte_carlo_context_to_llm() -> None:
+    run_id = "phase3_unit_run"
+    llm = _CapturingLlm()
+    service = StudioBacktestAiEvaluationService(
+        _MemoryEvaluationRepository(),  # type: ignore[arg-type]
+        runner=_Runner(run_id),  # type: ignore[arg-type]
+        llm_service=llm,  # type: ignore[arg-type]
+        monte_carlo_repository=_MonteCarloRepository(),  # type: ignore[arg-type]
+    )
+
+    result = await service.generate(run_id, StudioBacktestAiEvaluationGenerateRequest(includeTrades=1))
+
+    assert result["status"] == "evaluated"
+    assert llm.variables is not None
+    assert llm.variables["monteCarlo"]["backtest"]["analysisId"] == "mc_run"
+    assert llm.variables["monteCarlo"]["batch"]["analysisId"] == "mc_batch"
 
 
 @pytest.mark.integration

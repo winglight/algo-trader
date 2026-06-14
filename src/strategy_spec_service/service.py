@@ -120,6 +120,13 @@ _MARKET_DATA_SUBSCRIPTION_REENSURE_INTERVAL_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MIN_SECONDS = 60.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_MAX_SECONDS = 900.0
 _MARKET_DATA_SUBSCRIPTION_RECOVERY_INTERVAL_FACTOR = 0.6
+_SUBSCRIPTION_RECOVERY_STATE_KEY = "subscriptionRecovery"
+_SUBSCRIPTION_RECOVERY_NONE = "none"
+_SUBSCRIPTION_RECOVERY_QUEUED = "queued"
+_SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN = "skipped_by_cooldown"
+_SUBSCRIPTION_RECOVERY_IN_PROGRESS = "in_progress"
+_SUBSCRIPTION_RECOVERY_START_FAILED = "start_failed"
+_SUBSCRIPTION_RECOVERY_RECOVERED = "recovered"
 LOGGER = logging.getLogger(__name__)
 _MARKET_DATA_SUBSCRIPTION_SOURCE = "strategy_spec_runtime"
 _TRADING_TIMEZONE = ZoneInfo("America/New_York")
@@ -186,6 +193,7 @@ class StrategySpecService:
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
+        self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
         self._package_list_cache: StrategySpecPackageListResponse | None = None
         self._package_list_cache_expires_at = 0.0
         self._package_list_cache_lock = asyncio.Lock()
@@ -516,6 +524,85 @@ class StrategySpecService:
                 subscription_bindings=subscription_bindings,
             )
         ) or updated_deployment
+
+    @staticmethod
+    def _subscription_recovery_payload(
+        *,
+        status: str,
+        reason: str | None = None,
+        subscription_ids: Iterable[str] | None = None,
+        cooldown_seconds: float | None = None,
+        next_allowed_at: datetime | None = None,
+        message: str | None = None,
+    ) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        payload: dict[str, Any] = {
+            "status": status,
+            "reason": reason,
+            "updatedAt": now.isoformat(),
+        }
+        ids = [str(item).strip() for item in (subscription_ids or []) if str(item).strip()]
+        if ids:
+            payload["subscriptionIds"] = ids
+        if cooldown_seconds is not None:
+            payload["cooldownSeconds"] = float(cooldown_seconds)
+        if next_allowed_at is not None:
+            payload["nextAllowedAt"] = next_allowed_at.astimezone(timezone.utc).isoformat()
+        if message:
+            payload["message"] = message
+        return payload
+
+    @staticmethod
+    def _subscription_recovery_state_from_deployment(
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        runtime_state = deployment.get("runtime_state")
+        if not isinstance(runtime_state, Mapping):
+            return {"status": _SUBSCRIPTION_RECOVERY_NONE}
+        recovery = runtime_state.get(_SUBSCRIPTION_RECOVERY_STATE_KEY)
+        if isinstance(recovery, Mapping):
+            return dict(recovery)
+        return {"status": _SUBSCRIPTION_RECOVERY_NONE}
+
+    def _subscription_recovery_state_for_deployment(
+        self,
+        deployment: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        persisted = self._subscription_recovery_state_from_deployment(deployment)
+        if deployment_id <= 0:
+            return persisted
+        live = self._subscription_recovery_states.get(deployment_id)
+        if isinstance(live, Mapping):
+            return dict(live)
+        return persisted
+
+    def _set_subscription_recovery_state_memory(
+        self,
+        deployment_id: int,
+        state: Mapping[str, Any],
+    ) -> None:
+        if deployment_id > 0:
+            self._subscription_recovery_states[deployment_id] = dict(state)
+
+    async def _persist_subscription_recovery_state(
+        self,
+        deployment: Mapping[str, Any],
+        state: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        if deployment_id <= 0:
+            return dict(deployment)
+        runtime_state = dict(deployment.get("runtime_state") or {})
+        runtime_state[_SUBSCRIPTION_RECOVERY_STATE_KEY] = dict(state)
+        self._set_subscription_recovery_state_memory(deployment_id, state)
+        updated = await self.repository.update_deployment_runtime(
+            deployment_id,
+            runtime_state=runtime_state,
+        )
+        if updated is not None:
+            return updated
+        return {**dict(deployment), "runtime_state": runtime_state}
 
     async def synchronize_running_market_data_subscriptions(self) -> bool:
         if self._market_data_client is None:
@@ -2324,6 +2411,7 @@ class StrategySpecService:
                         "symbol": symbol,
                         "stream": canonical_stream,
                         "timeframe": binding.get("timeframe"),
+                        "recoveryStatus": _SUBSCRIPTION_RECOVERY_START_FAILED,
                         "message": str(exc),
                     },
                     occurred_at=event_occurred_at,
@@ -5247,18 +5335,36 @@ class StrategySpecService:
         has_live_push: bool,
         sibling_push_detected: bool,
         update_due: bool = True,
+        recovery_status: str = _SUBSCRIPTION_RECOVERY_NONE,
     ) -> str | None:
         stream = str(binding.get("stream") or "").strip().lower()
         timeframe = str(binding.get("timeframe") or "").strip() or "unknown"
         subscription_id = str(binding.get("subscriptionId") or "").strip() or "unknown"
+        recovery_label = {
+            _SUBSCRIPTION_RECOVERY_QUEUED: "queued",
+            _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN: "skipped_by_cooldown",
+            _SUBSCRIPTION_RECOVERY_IN_PROGRESS: "in_progress",
+            _SUBSCRIPTION_RECOVERY_START_FAILED: "start_failed",
+            _SUBSCRIPTION_RECOVERY_RECOVERED: "recovered",
+        }.get(recovery_status, _SUBSCRIPTION_RECOVERY_NONE)
         if snapshot is None:
             if not snapshots_available:
                 return (
-                    f"market-data 订阅快照暂时不可用，系统正在重新确认并恢复 {subscription_id}；"
+                    f"market-data 订阅快照暂时不可用，恢复状态={recovery_label}，系统正在重新确认 {subscription_id}；"
                     "这不代表 market-data 已丢失该订阅。若持续出现，请检查 market-data /subscription 接口响应耗时。"
                 )
+            if recovery_status == _SUBSCRIPTION_RECOVERY_START_FAILED:
+                return (
+                    f"market-data 中未找到当前订阅 {subscription_id}，自动恢复状态=start_failed；"
+                    "请查看 subscription.start_failed 事件中的错误详情。"
+                )
+            if recovery_status == _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN:
+                return (
+                    f"market-data 中未找到当前订阅 {subscription_id}，自动恢复状态=skipped_by_cooldown；"
+                    "系统仍在恢复冷却窗口内，避免重复重启订阅流。"
+                )
             return (
-                f"market-data 中未找到当前订阅 {subscription_id}，系统已触发自动恢复；"
+                f"market-data 中未找到当前订阅 {subscription_id}，自动恢复状态={recovery_label}；"
                 "若持续缺失，请检查 market-data 服务是否已丢失该订阅。"
             )
         if stream != "bars":
@@ -5268,7 +5374,7 @@ class StrategySpecService:
         if historical_count <= 0 and not has_live_push:
             reason = (
                 f"{timeframe} 未加载到历史 bars，且尚未收到实时 bar push。"
-                f"系统已触发 market-data 自动恢复；若持续缺失，请检查 {subscription_id} 的历史 bootstrap / bar stream。"
+                f"自动恢复状态={recovery_label}；若持续缺失，请检查 {subscription_id} 的历史 bootstrap / bar stream。"
             )
             if sibling_push_detected:
                 reason += " 同 symbol 的其他周期已有实时 push，因此问题集中在当前周期本身。"
@@ -5299,6 +5405,10 @@ class StrategySpecService:
         bindings = list(deployment.get("subscription_bindings") or [])
         summaries: list[dict[str, Any]] = []
         sibling_push_by_symbol: dict[str, bool] = defaultdict(bool)
+        recovery_state = self._subscription_recovery_state_for_deployment(deployment)
+        recovery_status = str(
+            recovery_state.get("status") or _SUBSCRIPTION_RECOVERY_NONE
+        ).strip() or _SUBSCRIPTION_RECOVERY_NONE
 
         for binding in bindings:
             stream = str(binding.get("stream") or "").strip().lower()
@@ -5409,6 +5519,7 @@ class StrategySpecService:
                 has_live_push=has_live_push,
                 sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
                 update_due=bar_update_due,
+                recovery_status=recovery_status,
             )
             status = (
                 "unknown"
@@ -5464,6 +5575,11 @@ class StrategySpecService:
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
                         "status": status,
                         "reason": reason,
+                        "recoveryStatus": recovery_status,
+                        "recoveryReason": recovery_state.get("reason"),
+                        "recoveryUpdatedAt": recovery_state.get("updatedAt"),
+                        "recoveryNextAllowedAt": recovery_state.get("nextAllowedAt"),
+                        "recoveryMessage": recovery_state.get("message"),
                         "inferredFromProcessedBar": inferred_from_processed_bar,
                     },
                     "occurred_at": occurred_at.isoformat(),
@@ -5506,6 +5622,8 @@ class StrategySpecService:
             for row in rows
             if not (
                 str(row.get("event_type") or "").strip().lower() == "subscription"
+                and str(row.get("event_name") or "").strip().lower()
+                != "subscription.start_failed"
                 and cls._subscription_ids_for_runtime_event(row) & live_subscription_ids
             )
         ]
@@ -5552,19 +5670,19 @@ class StrategySpecService:
         deployment: dict[str, Any],
         *,
         snapshots: Mapping[str, Mapping[str, Any]],
-    ) -> bool:
+    ) -> str:
         if self._market_data_client is None:
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         if str(deployment.get("status") or "").strip().lower() != "running":
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         if self._deployment_market_data_subscriptions_present(
             deployment,
             snapshots=snapshots,
         ):
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         return self._queue_market_data_subscription_recovery(deployment)
 
     def _trigger_missing_historical_bars_recovery(
@@ -5573,14 +5691,14 @@ class StrategySpecService:
         *,
         snapshots: Mapping[str, Mapping[str, Any]],
         history_snapshots: Mapping[str, Mapping[str, Any]],
-    ) -> bool:
+    ) -> str:
         if self._market_data_client is None:
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         if str(deployment.get("status") or "").strip().lower() != "running":
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         owner_id = self._deployment_owner_id(deployment_id)
         for binding in list(deployment.get("subscription_bindings") or []):
             if not isinstance(binding, Mapping):
@@ -5617,20 +5735,32 @@ class StrategySpecService:
             ):
                 continue
             return self._queue_market_data_subscription_recovery(deployment)
-        return False
+        return _SUBSCRIPTION_RECOVERY_NONE
 
     def _queue_market_data_subscription_recovery(
         self,
         deployment: Mapping[str, Any],
-    ) -> bool:
+    ) -> str:
         if self._market_data_client is None:
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
         deployment_id = int(deployment.get("deployment_id") or 0)
         if deployment_id <= 0:
-            return False
+            return _SUBSCRIPTION_RECOVERY_NONE
+        subscription_ids: list[str] = []
+        for binding in list(deployment.get("subscription_bindings") or []):
+            if isinstance(binding, Mapping):
+                subscription_id = self._canonical_market_data_subscription_id(binding)
+                if subscription_id and subscription_id not in subscription_ids:
+                    subscription_ids.append(subscription_id)
         existing = self._subscription_recovery_tasks.get(deployment_id)
         if existing is not None and not existing.done():
-            return True
+            state = self._subscription_recovery_payload(
+                status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
+                reason="recovery_task_already_running",
+                subscription_ids=subscription_ids,
+            )
+            self._set_subscription_recovery_state_memory(deployment_id, state)
+            return _SUBSCRIPTION_RECOVERY_IN_PROGRESS
         now = datetime.now(timezone.utc)
         cooldown_seconds = self._market_data_subscription_recovery_interval_seconds(
             deployment
@@ -5639,8 +5769,24 @@ class StrategySpecService:
         if last_queued_at is not None:
             elapsed = (now - last_queued_at).total_seconds()
             if elapsed < cooldown_seconds:
-                return False
+                next_allowed_at = last_queued_at + timedelta(seconds=cooldown_seconds)
+                state = self._subscription_recovery_payload(
+                    status=_SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN,
+                    reason="recovery_cooldown_active",
+                    subscription_ids=subscription_ids,
+                    cooldown_seconds=cooldown_seconds,
+                    next_allowed_at=next_allowed_at,
+                )
+                self._set_subscription_recovery_state_memory(deployment_id, state)
+                return _SUBSCRIPTION_RECOVERY_SKIPPED_BY_COOLDOWN
         self._subscription_recovery_queued_at[deployment_id] = now
+        state = self._subscription_recovery_payload(
+            status=_SUBSCRIPTION_RECOVERY_QUEUED,
+            reason="missing_or_stale_subscription",
+            subscription_ids=subscription_ids,
+            cooldown_seconds=cooldown_seconds,
+        )
+        self._set_subscription_recovery_state_memory(deployment_id, state)
         LOGGER.warning(
             "Queueing recovery for Strategy Spec market-data subscriptions for deployment %s",
             deployment_id,
@@ -5660,7 +5806,7 @@ class StrategySpecService:
                 self._subscription_recovery_tasks.pop(deployment_id, None)
 
         task.add_done_callback(_forget_completed_subscription_recovery)
-        return True
+        return _SUBSCRIPTION_RECOVERY_QUEUED
 
     @classmethod
     def _market_data_subscription_recovery_interval_seconds(
@@ -5719,6 +5865,21 @@ class StrategySpecService:
             if str(deployment.get("status") or "").strip().lower() != "running":
                 return
             subscription_bindings = list(deployment.get("subscription_bindings") or [])
+            subscription_ids = [
+                subscription_id
+                for binding in subscription_bindings
+                if isinstance(binding, Mapping)
+                for subscription_id in [self._canonical_market_data_subscription_id(binding)]
+                if subscription_id
+            ]
+            deployment = await self._persist_subscription_recovery_state(
+                deployment,
+                self._subscription_recovery_payload(
+                    status=_SUBSCRIPTION_RECOVERY_IN_PROGRESS,
+                    reason="recovery_task_started",
+                    subscription_ids=subscription_ids,
+                ),
+            )
             snapshots = await self._load_market_data_subscription_snapshots_for_bindings(
                 subscription_bindings,
                 owner_id=self._deployment_owner_id(deployment_id),
@@ -5734,27 +5895,90 @@ class StrategySpecService:
                     collect_history_snapshot=False,
                     force=True,
                 )
+                latest = await self.repository.get_deployment(deployment_id) or deployment
+                await self._persist_subscription_recovery_state(
+                    latest,
+                    self._subscription_recovery_payload(
+                        status=_SUBSCRIPTION_RECOVERY_RECOVERED,
+                        reason="forced_recovery_completed_without_snapshot",
+                        subscription_ids=subscription_ids,
+                    ),
+                )
                 return
             if self._deployment_market_data_subscriptions_current(
                 deployment,
                 snapshots=snapshots,
             ):
-                await self._mark_market_data_subscriptions_ensured(
+                deployment = await self._mark_market_data_subscriptions_ensured(
                     deployment,
                     subscription_bindings=[
                         dict(item) for item in subscription_bindings if isinstance(item, Mapping)
                     ],
                 )
+                await self._persist_subscription_recovery_state(
+                    deployment,
+                    self._subscription_recovery_payload(
+                        status=_SUBSCRIPTION_RECOVERY_RECOVERED,
+                        reason="subscriptions_already_current",
+                        subscription_ids=subscription_ids,
+                    ),
+                )
                 return
-            await self._ensure_market_data_subscriptions(
+            deployment = await self._ensure_market_data_subscriptions(
                 deployment,
                 raise_on_failure=True,
                 collect_history_snapshot=False,
                 force=True,
             )
+            await self._persist_subscription_recovery_state(
+                deployment,
+                self._subscription_recovery_payload(
+                    status=_SUBSCRIPTION_RECOVERY_RECOVERED,
+                    reason="subscription_start_completed",
+                    subscription_ids=subscription_ids,
+                ),
+            )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            latest = await self.repository.get_deployment(deployment_id)
+            if latest is not None:
+                subscription_bindings = list(latest.get("subscription_bindings") or [])
+                subscription_ids = [
+                    subscription_id
+                    for binding in subscription_bindings
+                    if isinstance(binding, Mapping)
+                    for subscription_id in [self._canonical_market_data_subscription_id(binding)]
+                    if subscription_id
+                ]
+                await self._persist_subscription_recovery_state(
+                    latest,
+                    self._subscription_recovery_payload(
+                        status=_SUBSCRIPTION_RECOVERY_START_FAILED,
+                        reason="recovery_task_failed",
+                        subscription_ids=subscription_ids,
+                        message=str(exc),
+                    ),
+                )
+                await self.repository.record_event(
+                    package_id=int(latest.get("package_id") or 0),
+                    version_id=int(latest.get("version_id") or 0),
+                    deployment_id=deployment_id,
+                    run_id=latest.get("run_id"),
+                    event_scope="runtime",
+                    event_type="subscription",
+                    event_name="subscription.start_failed",
+                    trace_type="subscription_recovery",
+                    trace_id=f"{deployment_id}:subscription-recovery:failed",
+                    severity="error",
+                    payload={
+                        "subscriptionId": subscription_ids[0] if subscription_ids else None,
+                        "subscriptionIds": subscription_ids,
+                        "recoveryStatus": _SUBSCRIPTION_RECOVERY_START_FAILED,
+                        "message": str(exc),
+                    },
+                    occurred_at=datetime.now(timezone.utc),
+                )
             LOGGER.exception(
                 "Failed to recover missing Strategy Spec market-data subscriptions for deployment %s",
                 deployment_id,

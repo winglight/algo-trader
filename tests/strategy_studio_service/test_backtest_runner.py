@@ -8,6 +8,7 @@ import pytest
 
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunner
+from src.strategy_studio_service.monte_carlo_inputs import build_backtest_monte_carlo_input
 from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
 from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription
 from src.strategy_studio_service.backtest_schemas import (
@@ -1012,6 +1013,62 @@ def test_compare_rejects_non_completed_runs() -> None:
             runner,
             StudioBacktestCompareRequest(runIds=["sbt_completed", "sbt_running"]),
         )
+
+
+@pytest.mark.asyncio
+async def test_backtest_monte_carlo_input_uses_persisted_async_report_data() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_run = lambda run_id: SimpleNamespace(
+        status="completed",
+        workflow_id="wf_test",
+        workflow_version=14,
+        strategy_name="Strategy persisted",
+        symbols=["MNQ"],
+        timeframe="5m",
+        start_time=datetime(2026, 1, 1, tzinfo=UTC),
+        end_time=datetime(2026, 1, 2, tzinfo=UTC),
+    )
+    runner.get_report_summary = lambda run_id: pytest.fail("Monte Carlo input should use async report summary")
+    runner.get_curves = lambda run_id: pytest.fail("Monte Carlo input should use async curves")
+    runner.get_trades = lambda run_id: pytest.fail("Monte Carlo input should use async trades")
+
+    async def _get_report_summary_async(run_id: str) -> StudioBacktestReportSummaryResponse:
+        return _compare_summary(run_id, "Strategy persisted")
+
+    async def _get_curves_async(run_id: str) -> dict[str, list[dict[str, object]]]:
+        return {
+            "dailyPnl": [{"date": "2026-01-01", "pnl": 120.0}],
+            "equity": [{"time": "2026-01-01T00:00:00Z", "equity": 100120.0}],
+        }
+
+    async def _get_trades_async(run_id: str) -> list[StudioBacktestTradeRecord]:
+        return [
+            StudioBacktestTradeRecord(
+                tradeId="trade_1",
+                symbol="MNQ",
+                side="LONG",
+                quantity=1.0,
+                entryTime=datetime(2026, 1, 1, tzinfo=UTC),
+                exitTime=datetime(2026, 1, 1, 1, tzinfo=UTC),
+                entryPrice=100.0,
+                exitPrice=110.0,
+                exitReason="take_profit",
+                holdingSeconds=3600,
+                pnl=120.0,
+            )
+        ]
+
+    runner.get_report_summary_async = _get_report_summary_async
+    runner.get_curves_async = _get_curves_async
+    runner.get_trades_async = _get_trades_async
+
+    input_set = await build_backtest_monte_carlo_input(runner=runner, run_id="sbt_persisted")
+
+    assert input_set.source_type == "backtest"
+    assert input_set.source_run_id == "sbt_persisted"
+    assert input_set.workflow_id == "wf_test"
+    assert len(input_set.trades) == 1
+    assert input_set.daily_pnl == [{"date": "2026-01-01", "pnl": 120.0}]
 
 
 @pytest.mark.asyncio
