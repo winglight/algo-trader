@@ -1145,10 +1145,17 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             description="Evaluate a completed Strategy Studio simulation and return structured review JSON.",
             template=(
                 "You are a senior quantitative strategy simulation reviewer. Return strict JSON only.\n"
-                "Evaluate this completed Strategy Studio simulation using only the supplied deterministic report.\n"
+                "Evaluate this completed Strategy Studio simulation using only the brief and attached deterministic analysis JSON.\n"
                 "Do not invent results for untested parameters. If a candidate or parameter was not evaluated, label it as a next experiment.\n"
                 "Focus on risk policy, Exit Engine, Order Spec, order pricing, signal frequency, trend stability, and deployment readiness.\n"
-                "Simulation summary JSON: {{simulation}}\n"
+                "Review brief: {{review_brief}}\n"
+                "Attachment instructions: {{attachment_context_hint}}\n"
+                "Attached files: {{files}}\n"
+                "Do not ask for or rely on raw event rows; use the local aggregate analysis in the attachment.\n"
+                "Separate conclusions into simulation/code issues, strategy-parameter issues, and external paper/live validation gaps. "
+                "Do not treat missing broker-realized PnL as missing simulation input when order-level expected PnL and exit aggregates are attached.\n"
+                "If candidateDesignRequest.needed is true, return concrete structural workflowCandidates with nodeOverrides or runtimeSpecOverrides. "
+                "Do not answer with another mechanical HMA/ADX-only sweep.\n"
                 "Required JSON shape: {"
                 "\"summary\":\"\","
                 "\"strengths\":[\"\"],"
@@ -1157,6 +1164,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "\"recommendation\":\"ready|watch|not_ready|needs_more_simulation\","
                 "\"confidenceScore\":0,"
                 "\"configChangeCandidates\":[{\"scope\":\"risk|ee|order|signal|simulation\",\"change\":\"\",\"reason\":\"\",\"verified\":false}],"
+                "\"workflowCandidates\":[{\"id\":\"\",\"description\":\"\",\"rationale\":\"\",\"nodeOverrides\":{},\"runtimeSpecOverrides\":{},\"validationFocus\":[\"\"]}],"
                 "\"nextActions\":[\"\"]"
                 "}"
             ),
@@ -1165,6 +1173,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "\"riskWarnings\":[\"\"],\"recommendation\":\"needs_more_simulation\","
                 "\"confidenceScore\":0,"
                 "\"configChangeCandidates\":[{\"scope\":\"risk\",\"change\":\"\",\"reason\":\"\",\"verified\":false}],"
+                "\"workflowCandidates\":[{\"id\":\"\",\"description\":\"\",\"rationale\":\"\",\"nodeOverrides\":{},\"runtimeSpecOverrides\":{},\"validationFocus\":[\"\"]}],"
                 "\"nextActions\":[\"\"]}"
             ),
             enabled=True,
@@ -1181,6 +1190,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "Explain this local SPEC Runtime paper daily report. The user will make the final action manually.\n"
                 "Period type: {{periodType}}\n"
                 "Performance JSON: {{performance}}\n"
+                "Order details are attached as files when available; use orders.json instead of expecting raw orders in Performance JSON.\n"
+                "Attached files: {{files}}\n"
                 "Deterministic drift JSON: {{drift}}\n"
                 "Deterministic recommendation: {{recommendation}}\n"
                 "Evaluation settings JSON: {{settings}}\n"
@@ -1211,6 +1222,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "Explain this local SPEC Runtime paper periodic report. The user will make the final action manually.\n"
                 "Period type: {{periodType}}\n"
                 "Performance JSON: {{performance}}\n"
+                "Order details are attached as files when available; use orders.json instead of expecting raw orders in Performance JSON.\n"
+                "Attached files: {{files}}\n"
                 "Deterministic drift JSON: {{drift}}\n"
                 "Deterministic recommendation: {{recommendation}}\n"
                 "Evaluation settings JSON: {{settings}}\n"

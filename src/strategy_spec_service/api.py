@@ -46,6 +46,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeDriftResponse,
     StrategySpecRuntimeEvaluationSettings,
     StrategySpecRuntimeEvaluationSettingsResponse,
+    StrategySpecRuntimeManualLlmEvaluationRequest,
     StrategySpecRuntimePeriodReportGenerateRequest,
     StrategySpecRuntimePeriodReportListResponse,
     StrategySpecRuntimePeriodReportPreviewResponse,
@@ -871,6 +872,23 @@ async def get_runtime_period_report(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
 
 
+@router.put(
+    "/spec/runtime/reports/{report_id}/manual-llm-evaluation",
+    response_model=StrategySpecRuntimePeriodReportSummary,
+)
+async def save_runtime_period_report_manual_llm_evaluation(
+    report_id: str,
+    payload: StrategySpecRuntimeManualLlmEvaluationRequest,
+    request: Request,
+) -> StrategySpecRuntimePeriodReportSummary:
+    try:
+        return await _get_evaluation_service(request).save_period_report_manual_llm_evaluation(report_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 @router.post(
     "/spec/runtime/evaluation/reports/generate",
     response_model=StrategySpecRuntimeReportSummary,
@@ -920,6 +938,23 @@ async def get_runtime_evaluation_report(
         return await _get_evaluation_service(request).get_report(report_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+
+
+@router.put(
+    "/spec/runtime/evaluation/reports/{report_id}/manual-llm-evaluation",
+    response_model=StrategySpecRuntimeReportSummary,
+)
+async def save_runtime_evaluation_report_manual_llm_evaluation(
+    report_id: str,
+    payload: StrategySpecRuntimeManualLlmEvaluationRequest,
+    request: Request,
+) -> StrategySpecRuntimeReportSummary:
+    try:
+        return await _get_evaluation_service(request).save_report_manual_llm_evaluation(report_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Report not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get(

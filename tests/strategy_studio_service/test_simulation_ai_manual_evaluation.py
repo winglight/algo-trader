@@ -5,7 +5,12 @@ from typing import Any
 
 import pytest
 
-from src.strategy_studio_service.simulation_evaluation_schemas import StudioSimulationAiEvaluationManualRequest
+import json
+
+from src.strategy_studio_service.simulation_evaluation_schemas import (
+    StudioSimulationAiEvaluationGenerateRequest,
+    StudioSimulationAiEvaluationManualRequest,
+)
 from src.strategy_studio_service.simulation_evaluation_service import StudioSimulationAiEvaluationService
 
 
@@ -30,13 +35,58 @@ class _EventRepository:
         return []
 
     async def get_risk_events(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
-        return []
+        return [
+            {
+                "payload": {
+                    "reasons": ["1d trend unavailable.", "max risk per trade passed"],
+                    "ruleResults": [
+                        {"ruleId": "workflow.preEntryRisk", "decision": "block"},
+                        {"ruleId": "max_risk_per_trade.default", "decision": "allow"},
+                    ],
+                }
+            }
+        ]
 
     async def get_exit_events(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
-        return []
+        return [
+            {
+                "payload": {
+                    "experimentId": "baseline",
+                    "decision": {
+                        "action": {"type": "NO_ACTION", "reason": "no_rule_triggered"},
+                        "source": {"ruleId": None},
+                        "explanation": {
+                            "unrealizedPnLPoints": 4.5,
+                            "mfePoints": 5.0,
+                            "maePoints": -1.0,
+                            "currentRR": 0.4,
+                            "holdingBars": 3,
+                            "holdingSeconds": 900,
+                        },
+                    },
+                }
+            }
+        ]
 
     async def get_order_events(self, *_: Any, **__: Any) -> list[dict[str, Any]]:
-        return []
+        return [
+            {
+                "payload": {
+                    "experimentId": "baseline",
+                    "status": "simulated",
+                    "assetSimulation": {
+                        "summary": {
+                            "ev_pnl": -1.0,
+                            "p_loss": 0.11,
+                            "fill_prob_30s": 0.95,
+                            "expected_slippage": 1.0,
+                            "var_95": -7.0,
+                            "es_95": -9.0,
+                        }
+                    },
+                }
+            }
+        ]
 
 
 class _Runner:
@@ -53,13 +103,63 @@ class _Runner:
             verdict="watch",
             confidence_score=0.56,
             stage_summaries=[],
-            signal_diagnostics={},
+            signal_diagnostics={
+                "metrics": {
+                    "trendFlipRate": 1.0,
+                    "sameDirectionRepeatRate": 0.0,
+                    "avgSignalsPerDay": 7.5,
+                    "targetSignalsPerDay": 2.8,
+                },
+                "candidateComparisons": [{"experimentId": "candidate-1", "comparable": True}],
+            },
             risk_diagnostics={},
             exit_diagnostics={},
             order_diagnostics={},
             recommendations=[],
             generated_at=SimpleNamespace(isoformat=lambda: "2026-06-13T00:00:00+00:00"),
         )
+
+
+class _LlmService:
+    def __init__(self) -> None:
+        self.variables: dict[str, Any] | None = None
+
+    async def run(self, **kwargs: Any) -> SimpleNamespace:
+        self.variables = kwargs["variables"]
+        return SimpleNamespace(
+            ok=True,
+            log_id="llm-log-1",
+            json_payload={"summary": "Reviewed", "recommendation": "watch", "confidenceScore": 0.5},
+            error=None,
+        )
+
+
+class _MonteCarloRepository:
+    async def latest_report_for_source(self, source_type: str, source_run_id: str) -> dict[str, Any] | None:
+        assert source_type == "studio_simulation"
+        assert source_run_id == "run-1"
+        return {
+            "analysisId": "mc-1",
+            "verdict": "ready",
+            "reliabilityScore": 0.72,
+            "sampleQuality": {"status": "usable", "orderEventCount": 4124},
+            "reliability": {
+                "executionReadinessScore": 0.72,
+                "baseline": {"orderEvents": 4124, "avgFillProbability": 0.95},
+                "worstScenario": {"fillProbability": 0.8725, "expectedSlippage": 5.25},
+            },
+            "recommendations": [
+                {
+                    "type": "risk_config",
+                    "severity": "medium",
+                    "title": "Promote simulation-derived daily stop candidates",
+                    "details": {"sampleEventIds": ["risk_1", "risk_2"]},
+                }
+            ],
+        }
+
+    async def latest_for_source(self, *_: Any, **__: Any) -> None:
+        return None
 
 
 @pytest.mark.asyncio
@@ -101,3 +201,46 @@ async def test_manual_simulation_ai_evaluation_requires_recommendation() -> None
             "run-1",
             StudioSimulationAiEvaluationManualRequest.model_validate({"evaluation": {"summary": "Missing action"}}),
         )
+
+
+@pytest.mark.asyncio
+async def test_generate_simulation_ai_evaluation_sends_analysis_as_attachment() -> None:
+    repository = _Repository()
+    llm_service = _LlmService()
+    service = StudioSimulationAiEvaluationService(
+        repository,
+        runner=_Runner(),
+        llm_service=llm_service,
+        monte_carlo_repository=_MonteCarloRepository(),  # type: ignore[arg-type]
+    )  # type: ignore[arg-type]
+
+    result = await service.generate(
+        "run-1",
+        StudioSimulationAiEvaluationGenerateRequest.model_validate({"includeEvents": 40}),
+    )
+
+    assert result["status"] == "evaluated"
+    assert llm_service.variables is not None
+    assert "review_brief" in llm_service.variables
+    assert "simulation" not in llm_service.variables
+    files = llm_service.variables["files"]
+    assert files[0]["name"] == "simulation_analysis.json"
+    attached = json.loads(files[0]["content"])
+    assert attached["llmInputMode"] == "brief_prompt_with_json_attachment"
+    assert attached["monteCarloStress"]["analysisId"] == "mc-1"
+    assert attached["monteCarloStress"]["verdict"] == "ready"
+    assert attached["monteCarloStress"]["reliability"]["worstScenario"]["expectedSlippage"] == 5.25
+    assert attached["candidateDesignRequest"]["needed"] is True
+    assert "single-parameter HMA length sweeps" in attached["candidateDesignRequest"]["avoid"]
+    assert "workflowCandidates" in llm_service.variables["attachment_context_hint"]
+    assert "sampleEventIds" not in json.dumps(attached["monteCarloStress"])
+    assert "eventSamples" not in attached
+    assert attached["localAnalysis"]["topRiskBlockReasons"][0]["reason"] == "1d trend unavailable."
+    performance = attached["localAnalysis"]["tradeAndExitPerformance"]
+    assert performance["availability"]["orderLevelExpectedPnl"] is True
+    assert performance["availability"]["exitStateSnapshots"] is True
+    assert performance["orderExecutionByExperiment"][0]["expectedPnl"]["avg"] == -1.0
+    assert performance["exitEngineByExperiment"][0]["unrealizedPnlPoints"]["avg"] == 4.5
+    assert performance["exitEngineByRule"][0]["topReasons"][0]["reason"] == "no_rule_triggered"
+    assert repository.saved is not None
+    assert "eventSamples" not in repository.saved["input_summary"]

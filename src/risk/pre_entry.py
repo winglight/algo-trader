@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
+from src.common.risk_semantics import evaluate_mtf_alignment
+
 DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
     "trend_alignment": 0.30,
     "regime_quality": 0.20,
@@ -239,26 +241,21 @@ def evaluate_pre_entry_trend_risk(
 
     require_alignment = _coerce_bool(config_map.get("requireMtfAlignment"), default=True)
     block_on_misalignment = _coerce_bool(config_map.get("blockOnMtfMisalignment"), default=True)
+    block_on_missing_htf = _coerce_bool(config_map.get("blockOnMissingHtf"), default=False)
     primary_bias = _resolve_bias(primary)
     higher_bias = _resolve_bias(trend) or _resolve_bias(context_latest)
-    alignment_score = 0.55
-    alignment_state = "neutral"
-    if require_alignment:
-        if primary_bias == direction and (higher_bias in {direction, None}):
-            alignment_score = 0.95 if higher_bias == direction else 0.75
-            alignment_state = "pass"
-            reasons.append("MTF trend alignment passed.")
-        elif primary_bias is None and higher_bias is None:
-            alignment_score = 0.55
-            alignment_state = "unknown"
-            reasons.append("MTF trend inputs missing; alignment treated as neutral.")
-        else:
-            alignment_score = 0.15
-            alignment_state = "fail"
-            hard_reason = "MTF trend alignment conflicts with entry direction."
-            reasons.append(hard_reason)
-            if block_on_misalignment:
-                hard_failures.append(hard_reason)
+    alignment = evaluate_mtf_alignment(
+        direction=direction,
+        primary_bias=primary_bias,
+        higher_bias=higher_bias,
+        require_alignment=require_alignment,
+        block_on_misalignment=block_on_misalignment,
+        block_on_missing_htf=block_on_missing_htf,
+    )
+    alignment_score = alignment.score
+    alignment_state = alignment.state
+    reasons.extend(alignment.reasons)
+    hard_failures.extend(alignment.hard_failures)
     scores["trend_alignment"] = alignment_score
     rule_results["mtf_alignment"] = alignment_state
 

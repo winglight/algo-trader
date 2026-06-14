@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request, status
 
+from src.common.monte_carlo import run_monte_carlo
+from src.common.monte_carlo.schemas import MonteCarloReport
+
 from .schemas import (
+    LocalMonteCarloAnalysisRequest,
     SimEstimateRequest,
     SimEstimateResponse,
     SimRunCreateRequest,
@@ -37,6 +41,22 @@ async def healthz() -> dict[str, object]:
 async def readyz(request: Request) -> dict[str, object]:
     service = _service(request)
     return {"status": "ready", "dry_run_default": service.settings.dry_run_default}
+
+
+@router.post(
+    "/sim/monte-carlo/analyze",
+    response_model=MonteCarloReport,
+    summary="Run local Monte Carlo analysis with the shared engine",
+)
+async def run_local_monte_carlo(payload: LocalMonteCarloAnalysisRequest) -> MonteCarloReport:
+    analysis_id = payload.analysisId or f"local_mc_{payload.inputSet.source_run_id}"
+    if payload.inputSet.source_type not in {"local_simulation", "studio_simulation", "backtest"}:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unsupported Monte Carlo source type")
+    return run_monte_carlo(
+        analysis_id=analysis_id,
+        input_set=payload.inputSet,
+        config=payload.config,
+    )
 
 
 @router.post("/sim/estimate", response_model=SimEstimateResponse, summary="Estimate simulation outcome")
