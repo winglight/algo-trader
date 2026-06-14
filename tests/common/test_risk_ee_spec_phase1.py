@@ -276,6 +276,42 @@ def test_evaluate_ee_outputs_layered_decision_without_live_orders() -> None:
     assert context.risk.current_stop_price == 101
 
 
+def test_evaluate_ee_trailing_atr_moves_stop_without_take_profit_rule() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.atr_multiple",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"atrMultiplier": 1.0, "orderType": "stop_market"},
+                },
+                {
+                    "ruleId": "trailing_stop.atr",
+                    "layer": "profit",
+                    "type": "trailingStop",
+                    "enabled": True,
+                    "params": {"activateAtRR": 0.5, "atrMultiplier": 0.5, "monotonic": True},
+                },
+            ]
+        )
+    )
+    context = EEContext(
+        eeId="ee.phase1",
+        position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100),
+    )
+
+    first = evaluate_ee(ee, context, EEMarketSnapshot(price=100, atr=5))
+    second = evaluate_ee(ee, context, EEMarketSnapshot(price=110, atr=5))
+
+    assert first.action.type == "PLACE_STOP"
+    assert first.action.target_price == 95
+    assert second.action.type == "MOVE_STOP"
+    assert second.source.rule_id == "trailing_stop.atr"
+    assert second.action.target_price == 107.5
+
+
 def test_evaluate_ee_supports_percent_hard_stop() -> None:
     ee = ExitEngineSpec.model_validate(
         _layered_ee(

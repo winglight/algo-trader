@@ -618,90 +618,124 @@ class StudioBacktestRunner:
         return self.progress_payload(run_id)
 
     def compare(self, request: StudioBacktestCompareRequest) -> StudioBacktestCompareResponse:
+        return self._compare_from_reports(request, self.get_report_summary)
+
+    async def compare_async(self, request: StudioBacktestCompareRequest) -> StudioBacktestCompareResponse:
+        async def load_report(run_id: str) -> StudioBacktestReportSummaryResponse:
+            return await self.get_report_summary_async(run_id)
+
+        return await self._compare_from_reports_async(request, load_report)
+
+    def _compare_from_reports(
+        self,
+        request: StudioBacktestCompareRequest,
+        load_report: Callable[[str], StudioBacktestReportSummaryResponse],
+    ) -> StudioBacktestCompareResponse:
         entries: list[StudioBacktestCompareEntry] = []
         for run_id in request.run_ids:
             run = self.get_run(run_id)
             if run.status != "completed":
                 raise ValueError(f"Backtest run {run_id} is not completed and cannot be compared")
-            report = self.get_report_summary(run_id)
-            execution = report.execution
-            trades = report.trades
-            initial_cash = float(execution.get("initialCash") or 0.0)
-            ending_equity = float(execution.get("endingEquity") or 0.0)
-            total_return = float(execution.get("totalReturn") or 0.0)
-            duration_days = max(self._report_duration_days(report), 0.0)
-            annualized_return = execution.get("annualizedReturn")
-            if annualized_return is None:
-                annualized_return = self._annualized_return(
-                    initial_cash=initial_cash,
-                    ending_equity=ending_equity,
-                    total_return=total_return,
-                    duration_days=duration_days,
-                )
-            max_drawdown_pct = execution.get("maxDrawdownPct")
-            if max_drawdown_pct is None:
-                max_drawdown_pct = (
-                    float(execution.get("maxDrawdown") or 0.0) / initial_cash
-                    if initial_cash > 0
-                    else 0.0
-                )
-            calmar_ratio = execution.get("calmarRatio")
-            if calmar_ratio is None:
-                calmar_ratio = self._calmar_ratio(float(annualized_return or 0.0), float(max_drawdown_pct or 0.0))
-            sharpe_ratio = float(execution.get("sharpeRatio") or 0.0)
-            sortino_ratio = float(execution.get("sortinoRatio") or 0.0)
-            commission_to_pnl_ratio = execution.get("commissionToPnlRatio")
-            if commission_to_pnl_ratio is None:
-                commission_to_pnl_ratio = self._commission_to_pnl_ratio(
-                    float(execution.get("commission") or 0.0),
-                    float(execution.get("totalPnl") or 0.0),
-                )
-            trades_per_year = trades.get("tradesPerYear")
-            if trades_per_year is None:
-                trades_per_year = int(trades.get("total") or 0) * 365.25 / duration_days if duration_days > 0 else 0.0
-            expectancy_per_trade = trades.get("expectancyPerTrade")
-            if expectancy_per_trade is None:
-                total_trades = int(trades.get("total") or 0)
-                expectancy_per_trade = float(execution.get("totalPnl") or 0.0) / total_trades if total_trades > 0 else 0.0
-            largest_loss_pct = trades.get("largestLossPct")
-            if largest_loss_pct is None:
-                largest_loss_pct = (
-                    float(trades.get("largestLoss") or 0.0) / initial_cash
-                    if initial_cash > 0
-                    else 0.0
-                )
-            entries.append(
-                StudioBacktestCompareEntry(
-                    runId=run_id,
-                    workflowId=str(report.workflow.get("workflowId") or ""),
-                    workflowVersion=(
-                        report.workflow.get("workflowVersion")
-                        or getattr(run, "workflow_version", None)
-                        or report.request.get("workflowVersion")
-                    ),
-                    strategyName=str(report.workflow.get("name") or ""),
-                    symbols=list(report.universe.get("symbols") or []),
-                    timeframe=str(report.universe.get("timeframe") or ""),
-                    eeVariantId=report.exit_engine.get("variantId"),
-                    annualizedReturn=float(annualized_return or 0.0),
-                    calmarRatio=float(calmar_ratio or 0.0),
-                    sharpeRatio=sharpe_ratio,
-                    sortinoRatio=sortino_ratio,
-                    totalPnl=float(execution.get("totalPnl") or 0),
-                    commissionToPnlRatio=float(commission_to_pnl_ratio or 0.0),
-                    maxDrawdownPct=float(max_drawdown_pct or 0.0),
-                    winRate=float(trades.get("winRate") or 0),
-                    profitFactor=float(trades.get("profitFactor") or 0),
-                    tradesPerYear=float(trades_per_year or 0.0),
-                    expectancyPerTrade=float(expectancy_per_trade or 0.0),
-                    avgHoldingSeconds=float(trades.get("avgHoldingSeconds") or 0),
-                    largestWin=float(trades.get("largestWin") or 0),
-                    largestLossPct=float(largest_loss_pct or 0.0),
-                    eeTriggerCounts=dict(report.exit_engine.get("triggerCounts") or {}),
-                )
-            )
+            report = load_report(run_id)
+            entries.append(self._compare_entry(run_id, run, report))
         best = max(entries, key=lambda item: item.annualized_return, default=None)
         return StudioBacktestCompareResponse(items=entries, bestRunId=best.run_id if best else None)
+
+    async def _compare_from_reports_async(
+        self,
+        request: StudioBacktestCompareRequest,
+        load_report: Callable[[str], Awaitable[StudioBacktestReportSummaryResponse]],
+    ) -> StudioBacktestCompareResponse:
+        entries: list[StudioBacktestCompareEntry] = []
+        for run_id in request.run_ids:
+            run = self.get_run(run_id)
+            if run.status != "completed":
+                raise ValueError(f"Backtest run {run_id} is not completed and cannot be compared")
+            report = await load_report(run_id)
+            entries.append(self._compare_entry(run_id, run, report))
+        best = max(entries, key=lambda item: item.annualized_return, default=None)
+        return StudioBacktestCompareResponse(items=entries, bestRunId=best.run_id if best else None)
+
+    def _compare_entry(
+        self,
+        run_id: str,
+        run: StudioBacktestRunSummary,
+        report: StudioBacktestReportSummaryResponse,
+    ) -> StudioBacktestCompareEntry:
+        execution = report.execution
+        trades = report.trades
+        initial_cash = float(execution.get("initialCash") or 0.0)
+        ending_equity = float(execution.get("endingEquity") or 0.0)
+        total_return = float(execution.get("totalReturn") or 0.0)
+        duration_days = max(self._report_duration_days(report), 0.0)
+        annualized_return = execution.get("annualizedReturn")
+        if annualized_return is None:
+            annualized_return = self._annualized_return(
+                initial_cash=initial_cash,
+                ending_equity=ending_equity,
+                total_return=total_return,
+                duration_days=duration_days,
+            )
+        max_drawdown_pct = execution.get("maxDrawdownPct")
+        if max_drawdown_pct is None:
+            max_drawdown_pct = (
+                float(execution.get("maxDrawdown") or 0.0) / initial_cash
+                if initial_cash > 0
+                else 0.0
+            )
+        calmar_ratio = execution.get("calmarRatio")
+        if calmar_ratio is None:
+            calmar_ratio = self._calmar_ratio(float(annualized_return or 0.0), float(max_drawdown_pct or 0.0))
+        sharpe_ratio = float(execution.get("sharpeRatio") or 0.0)
+        sortino_ratio = float(execution.get("sortinoRatio") or 0.0)
+        commission_to_pnl_ratio = execution.get("commissionToPnlRatio")
+        if commission_to_pnl_ratio is None:
+            commission_to_pnl_ratio = self._commission_to_pnl_ratio(
+                float(execution.get("commission") or 0.0),
+                float(execution.get("totalPnl") or 0.0),
+            )
+        trades_per_year = trades.get("tradesPerYear")
+        if trades_per_year is None:
+            trades_per_year = int(trades.get("total") or 0) * 365.25 / duration_days if duration_days > 0 else 0.0
+        expectancy_per_trade = trades.get("expectancyPerTrade")
+        if expectancy_per_trade is None:
+            total_trades = int(trades.get("total") or 0)
+            expectancy_per_trade = float(execution.get("totalPnl") or 0.0) / total_trades if total_trades > 0 else 0.0
+        largest_loss_pct = trades.get("largestLossPct")
+        if largest_loss_pct is None:
+            largest_loss_pct = (
+                float(trades.get("largestLoss") or 0.0) / initial_cash
+                if initial_cash > 0
+                else 0.0
+            )
+        return StudioBacktestCompareEntry(
+            runId=run_id,
+            workflowId=str(report.workflow.get("workflowId") or ""),
+            workflowVersion=(
+                report.workflow.get("workflowVersion")
+                or getattr(run, "workflow_version", None)
+                or report.request.get("workflowVersion")
+            ),
+            strategyName=str(report.workflow.get("name") or ""),
+            symbols=list(report.universe.get("symbols") or []),
+            timeframe=str(report.universe.get("timeframe") or ""),
+            eeVariantId=report.exit_engine.get("variantId"),
+            annualizedReturn=float(annualized_return or 0.0),
+            calmarRatio=float(calmar_ratio or 0.0),
+            sharpeRatio=sharpe_ratio,
+            sortinoRatio=sortino_ratio,
+            totalPnl=float(execution.get("totalPnl") or 0),
+            commissionToPnlRatio=float(commission_to_pnl_ratio or 0.0),
+            maxDrawdownPct=float(max_drawdown_pct or 0.0),
+            winRate=float(trades.get("winRate") or 0),
+            profitFactor=float(trades.get("profitFactor") or 0),
+            tradesPerYear=float(trades_per_year or 0.0),
+            expectancyPerTrade=float(expectancy_per_trade or 0.0),
+            avgHoldingSeconds=float(trades.get("avgHoldingSeconds") or 0),
+            largestWin=float(trades.get("largestWin") or 0),
+            largestLossPct=float(largest_loss_pct or 0.0),
+            eeTriggerCounts=dict(report.exit_engine.get("triggerCounts") or {}),
+        )
 
     def preview_batch(self, request: StudioBacktestBatchPreviewRequest) -> StudioBacktestBatchPreviewResponse:
         symbols = [item.strip().upper() for item in request.symbols if item.strip()]

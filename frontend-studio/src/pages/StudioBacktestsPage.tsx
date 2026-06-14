@@ -714,6 +714,13 @@ const buildExitEngineSpec = (type: ExitScenarioType, params: Record<string, unkn
     type === 'trail_atr'
       ? [
           {
+            ruleId: 'take_profit.rr',
+            layer: 'profit',
+            type: 'takeProfit',
+            enabled: true,
+            params: { rr: profitLossRatio, action: 'exit_position', orderType: 'limit' }
+          },
+          {
             ruleId: 'trailing_stop.atr',
             layer: 'profit',
             type: 'trailingStop',

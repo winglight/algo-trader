@@ -436,8 +436,6 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
             stop = context.position.entry_price + offset if context.position.side == "long" else context.position.entry_price - offset
             return _move_stop_if_tighter(spec, context, rule, stop, "profit", 35)
     if rule.rule_id == "trailing_stop.atr" and market.atr is not None:
-        if not _has_enabled_take_profit(spec):
-            return None
         activate = float(params.get("activateAtRR") or 0)
         multiplier = _first_positive_float_param(
             params,
@@ -454,6 +452,8 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
             stop_decision = _move_stop_if_tighter(spec, context, rule, stop, "profit", 30)
             if stop_decision is not None:
                 return stop_decision
+            if context.risk.current_take_profit_price is None:
+                return None
             take_profit = watermark + market.atr * multiplier if context.position.side == "long" else watermark - market.atr * multiplier
             return _move_take_profit_if_tighter(
                 spec,
@@ -635,16 +635,6 @@ def _has_enabled_trailing_atr(spec: ExitEngineSpec) -> bool:
     if strategy is None:
         return False
     return any(rule.enabled and rule.rule_id == "trailing_stop.atr" for rule in strategy.layers.profit)
-
-
-def _has_enabled_take_profit(spec: ExitEngineSpec) -> bool:
-    strategy = spec.strategy_ee_spec
-    if strategy is None:
-        return False
-    return any(
-        rule.enabled and rule.rule_id in {"take_profit.rr", "take_profit.percent"}
-        for rule in strategy.layers.profit
-    )
 
 
 def _normalize_stop_price(context: EEContext, price: float) -> float:

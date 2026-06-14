@@ -289,7 +289,7 @@ async def compare_backtests(
     request: Request,
 ) -> StudioBacktestCompareResponse:
     try:
-        response = _runner(request).compare(payload)
+        response = await _runner(request).compare_async(payload)
         mc_runner = _monte_carlo_runner(request)
         if mc_runner is not None:
             response = await mc_runner.enrich_backtest_compare(response)

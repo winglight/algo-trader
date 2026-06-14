@@ -980,6 +980,28 @@ def test_compare_uses_report_summary_without_loading_full_report() -> None:
     assert response.items[0].workflow_version == 14
 
 
+@pytest.mark.asyncio
+async def test_compare_async_uses_persisted_report_summary() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_run = lambda run_id: SimpleNamespace(status="completed", workflow_version=14)
+    runner.get_report = lambda run_id: pytest.fail("compare should not read full report.json")
+    runner.get_report_summary = lambda run_id: pytest.fail("compare_async should use async report summary")
+
+    async def _get_report_summary_async(run_id: str) -> StudioBacktestReportSummaryResponse:
+        return _compare_summary(run_id, f"Strategy {run_id}")
+
+    runner.get_report_summary_async = _get_report_summary_async
+
+    response = await StudioBacktestRunner.compare_async(
+        runner,
+        StudioBacktestCompareRequest(runIds=["sbt_compare_a", "sbt_compare_b"]),
+    )
+
+    assert [item.run_id for item in response.items] == ["sbt_compare_a", "sbt_compare_b"]
+    assert response.best_run_id == "sbt_compare_a"
+    assert response.items[0].workflow_version == 14
+
+
 def test_compare_rejects_non_completed_runs() -> None:
     runner = object.__new__(StudioBacktestRunner)
     runner.get_run = lambda run_id: SimpleNamespace(status="running" if run_id == "sbt_running" else "completed")
