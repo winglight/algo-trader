@@ -1953,6 +1953,39 @@ CREATE TABLE IF NOT EXISTS studio_backtest_reports (
     CONSTRAINT uq_studio_backtest_reports_run_id UNIQUE KEY (run_id)
 );
 
+CREATE TABLE IF NOT EXISTS studio_backtest_chart_chunks (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    chunk_index INT NOT NULL,
+    bars_json LONGTEXT NOT NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_backtest_chart_chunks_run_index UNIQUE KEY (run_id, chunk_index),
+    KEY idx_studio_backtest_chart_chunks_run_id (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_backtest_curve_chunks (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    curve_name VARCHAR(64) NOT NULL,
+    chunk_index INT NOT NULL,
+    points_json LONGTEXT NOT NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_backtest_curve_chunks_run_name_index UNIQUE KEY (run_id, curve_name, chunk_index),
+    KEY idx_studio_backtest_curve_chunks_run_id (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_backtest_signal_cache_chunks (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    cache_key VARCHAR(191) NOT NULL,
+    chunk_index INT NOT NULL,
+    signals_json LONGTEXT NOT NULL,
+    signal_count INT NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_backtest_signal_cache_key_index UNIQUE KEY (cache_key, chunk_index),
+    KEY idx_studio_backtest_signal_cache_key (cache_key)
+);
+
 CREATE TABLE IF NOT EXISTS studio_monte_carlo_runs (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     analysis_id VARCHAR(191) NOT NULL,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Mapping
 
 from src.database.repository import BaseRepository
 
@@ -20,6 +20,12 @@ _RUNS = "studio_backtest_runs"
 _LOGS = "studio_backtest_logs"
 _TRADES = "studio_backtest_trades"
 _REPORTS = "studio_backtest_reports"
+_CHART_CHUNKS = "studio_backtest_chart_chunks"
+_CURVE_CHUNKS = "studio_backtest_curve_chunks"
+_SIGNAL_CACHE_CHUNKS = "studio_backtest_signal_cache_chunks"
+_CHART_CHUNK_SIZE = 100
+_CURVE_CHUNK_SIZE = 500
+_SIGNAL_CHUNK_SIZE = 1000
 
 
 def _json_dumps(value: Any) -> str:
@@ -131,6 +137,48 @@ class StudioBacktestRepository(BaseRepository):
             )
             """
         )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_CHART_CHUNKS} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(191) NOT NULL,
+                chunk_index INT NOT NULL,
+                bars_json LONGTEXT NOT NULL,
+                updated_at DATETIME NOT NULL,
+                CONSTRAINT uq_studio_backtest_chart_chunks_run_index UNIQUE KEY (run_id, chunk_index),
+                KEY idx_studio_backtest_chart_chunks_run_id (run_id)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_CURVE_CHUNKS} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                run_id VARCHAR(191) NOT NULL,
+                curve_name VARCHAR(64) NOT NULL,
+                chunk_index INT NOT NULL,
+                points_json LONGTEXT NOT NULL,
+                updated_at DATETIME NOT NULL,
+                CONSTRAINT uq_studio_backtest_curve_chunks_run_name_index UNIQUE KEY (run_id, curve_name, chunk_index),
+                KEY idx_studio_backtest_curve_chunks_run_id (run_id)
+            )
+            """
+        )
+        await self.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_SIGNAL_CACHE_CHUNKS} (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                cache_key VARCHAR(191) NOT NULL,
+                chunk_index INT NOT NULL,
+                signals_json LONGTEXT NOT NULL,
+                signal_count INT NOT NULL,
+                created_at DATETIME NOT NULL,
+                updated_at DATETIME NOT NULL,
+                CONSTRAINT uq_studio_backtest_signal_cache_key_index UNIQUE KEY (cache_key, chunk_index),
+                KEY idx_studio_backtest_signal_cache_key (cache_key)
+            )
+            """
+        )
 
     async def load_states(self) -> list[tuple[StudioBacktestRunCreateRequest, StudioBacktestRunSummary]]:
         rows = await self.fetch_all(
@@ -159,6 +207,19 @@ class StudioBacktestRepository(BaseRepository):
         logs: list[StudioBacktestLogEntry],
         trades: list[StudioBacktestTradeRecord],
         report: StudioBacktestReportResponse | None,
+    ) -> None:
+        await self.save_run(request=request, summary=summary)
+        for index, log in enumerate(logs):
+            await self.save_log(summary.run_id, index, log)
+        await self.save_trades(summary.run_id, trades)
+        if report is not None:
+            await self.save_report(summary.run_id, report)
+
+    async def save_run(
+        self,
+        *,
+        request: StudioBacktestRunCreateRequest,
+        summary: StudioBacktestRunSummary,
     ) -> None:
         await self.execute(
             f"""
@@ -223,84 +284,115 @@ class StudioBacktestRepository(BaseRepository):
                 summary.updated_at,
             ),
         )
-        for index, log in enumerate(logs):
-            await self.execute(
-                f"""
-                INSERT INTO {_LOGS}
-                    (run_id, log_index, timestamp, level, message, context_json)
-                VALUES (?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    timestamp = VALUES(timestamp),
-                    level = VALUES(level),
-                    message = VALUES(message),
-                    context_json = VALUES(context_json)
-                """,
-                (
-                    summary.run_id,
-                    index,
-                    log.timestamp,
-                    log.level,
-                    log.message,
-                    _json_dumps(log.context),
-                ),
-            )
+
+    async def save_log(self, run_id: str, log_index: int, log: StudioBacktestLogEntry) -> None:
+        await self.execute(
+            f"""
+            INSERT INTO {_LOGS}
+                (run_id, log_index, timestamp, level, message, context_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                timestamp = VALUES(timestamp),
+                level = VALUES(level),
+                message = VALUES(message),
+                context_json = VALUES(context_json)
+            """,
+            (
+                run_id,
+                log_index,
+                log.timestamp,
+                log.level,
+                log.message,
+                _json_dumps(log.context),
+            ),
+        )
+
+    async def save_trade(self, run_id: str, trade: StudioBacktestTradeRecord) -> None:
+        await self.execute(
+            f"""
+            INSERT INTO {_TRADES}
+                (run_id, trade_id, symbol, side, quantity, entry_time, exit_time, pnl, payload_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                symbol = VALUES(symbol),
+                side = VALUES(side),
+                quantity = VALUES(quantity),
+                entry_time = VALUES(entry_time),
+                exit_time = VALUES(exit_time),
+                pnl = VALUES(pnl),
+                payload_json = VALUES(payload_json)
+            """,
+            (
+                run_id,
+                trade.trade_id,
+                trade.symbol,
+                trade.side,
+                trade.quantity,
+                trade.entry_time,
+                trade.exit_time,
+                trade.pnl,
+                _json_dumps(trade.model_dump(mode="json", by_alias=True)),
+            ),
+        )
+
+    async def save_trades(self, run_id: str, trades: list[StudioBacktestTradeRecord]) -> None:
         for trade in trades:
+            await self.save_trade(run_id, trade)
+
+    async def save_report(self, run_id: str, report: StudioBacktestReportResponse) -> None:
+        report_payload = report.model_dump(mode="json", by_alias=True)
+        summary_payload = {
+            key: value
+            for key, value in report_payload.items()
+            if key not in {"curves", "chart", "tradeList", "logs"}
+        }
+        chart_payload = dict(report_payload.get("chart") or {})
+        bars = list(chart_payload.pop("bars", []) or [])
+        curves = dict(report_payload.get("curves") or {})
+        now = datetime.now(UTC)
+        await self.execute(f"DELETE FROM {_REPORTS} WHERE run_id = ?", (run_id,))
+        await self.execute(f"DELETE FROM {_CHART_CHUNKS} WHERE run_id = ?", (run_id,))
+        await self.execute(f"DELETE FROM {_CURVE_CHUNKS} WHERE run_id = ?", (run_id,))
+        for chunk_index, start in enumerate(range(0, len(bars), _CHART_CHUNK_SIZE)):
             await self.execute(
                 f"""
-                INSERT INTO {_TRADES}
-                    (run_id, trade_id, symbol, side, quantity, entry_time, exit_time, pnl, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    symbol = VALUES(symbol),
-                    side = VALUES(side),
-                    quantity = VALUES(quantity),
-                    entry_time = VALUES(entry_time),
-                    exit_time = VALUES(exit_time),
-                    pnl = VALUES(pnl),
-                    payload_json = VALUES(payload_json)
+                INSERT INTO {_CHART_CHUNKS} (run_id, chunk_index, bars_json, updated_at)
+                VALUES (?, ?, ?, ?)
                 """,
-                (
-                    summary.run_id,
-                    trade.trade_id,
-                    trade.symbol,
-                    trade.side,
-                    trade.quantity,
-                    trade.entry_time,
-                    trade.exit_time,
-                    trade.pnl,
-                    _json_dumps(trade.model_dump(mode="json", by_alias=True)),
-                ),
+                (run_id, chunk_index, _json_dumps(bars[start : start + _CHART_CHUNK_SIZE]), now),
             )
-        if report is not None:
-            report_payload = report.model_dump(mode="json", by_alias=True)
-            summary_payload = {
-                key: value
-                for key, value in report_payload.items()
-                if key not in {"curves", "chart", "tradeList", "logs"}
-            }
-            await self.execute(
-                f"""
-                INSERT INTO {_REPORTS}
-                    (run_id, report_json, report_summary_json, curves_json, chart_json, generated_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON DUPLICATE KEY UPDATE
-                    report_json = VALUES(report_json),
-                    report_summary_json = VALUES(report_summary_json),
-                    curves_json = VALUES(curves_json),
-                    chart_json = VALUES(chart_json),
-                    generated_at = VALUES(generated_at),
-                    updated_at = VALUES(updated_at)
-                """,
-                (
-                    summary.run_id,
-                    _json_dumps(report_payload),
-                    _json_dumps(summary_payload),
-                    _json_dumps(report_payload.get("curves") or {}),
-                    _json_dumps(report_payload.get("chart") or {}),
-                    report.generated_at,
-                    datetime.now(UTC),
-                ),
-            )
+        for curve_name, points_raw in curves.items():
+            points = list(points_raw or []) if isinstance(points_raw, list) else []
+            for chunk_index, start in enumerate(range(0, len(points), _CURVE_CHUNK_SIZE)):
+                await self.execute(
+                    f"""
+                    INSERT INTO {_CURVE_CHUNKS} (run_id, curve_name, chunk_index, points_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        run_id,
+                        str(curve_name)[:64],
+                        chunk_index,
+                        _json_dumps(points[start : start + _CURVE_CHUNK_SIZE]),
+                        now,
+                    ),
+                )
+        await self.execute(
+            f"""
+            INSERT INTO {_REPORTS}
+                (run_id, report_json, report_summary_json, curves_json, chart_json, generated_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                _json_dumps(summary_payload),
+                _json_dumps(summary_payload),
+                _json_dumps({}),
+                _json_dumps(chart_payload),
+                report.generated_at,
+                now,
+            ),
+        )
 
     async def get_logs(self, run_id: str) -> list[StudioBacktestLogEntry]:
         rows = await self.fetch_all(
@@ -325,10 +417,94 @@ class StudioBacktestRepository(BaseRepository):
         return [StudioBacktestTradeRecord.model_validate(_json_loads(row.get("payload_json"), {})) for row in rows]
 
     async def get_report(self, run_id: str) -> StudioBacktestReportResponse | None:
-        row = await self.fetch_one(f"SELECT report_json FROM {_REPORTS} WHERE run_id = ?", (run_id,))
-        if not row or not row.get("report_json"):
+        row = await self.fetch_one(
+            f"SELECT report_json, report_summary_json, curves_json, chart_json FROM {_REPORTS} WHERE run_id = ?",
+            (run_id,),
+        )
+        if not row or not (row.get("report_json") or row.get("report_summary_json")):
             return None
-        return StudioBacktestReportResponse.model_validate(_json_loads(row.get("report_json"), {}))
+        payload = _json_loads(row.get("report_json") or row.get("report_summary_json"), {})
+        payload["curves"] = await self.get_curves(run_id)
+        chart = _json_loads(row.get("chart_json"), {})
+        chart["bars"] = await self.get_chart_bars(run_id)
+        payload["chart"] = chart
+        payload["tradeList"] = [item.model_dump(mode="json", by_alias=True) for item in await self.get_trades(run_id)]
+        payload["logs"] = [item.model_dump(mode="json", by_alias=True) for item in await self.get_logs(run_id)]
+        return StudioBacktestReportResponse.model_validate(payload)
+
+    async def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
+        rows = await self.fetch_all(
+            f"""
+            SELECT curve_name, points_json
+            FROM {_CURVE_CHUNKS}
+            WHERE run_id = ?
+            ORDER BY curve_name ASC, chunk_index ASC
+            """,
+            (run_id,),
+        )
+        curves: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            name = str(row.get("curve_name") or "")
+            if not name:
+                continue
+            chunk = _json_loads(row.get("points_json"), [])
+            if isinstance(chunk, list):
+                curves.setdefault(name, []).extend(item for item in chunk if isinstance(item, dict))
+        return curves
+
+    async def get_chart_bars(self, run_id: str) -> list[dict[str, Any]]:
+        rows = await self.fetch_all(
+            f"SELECT bars_json FROM {_CHART_CHUNKS} WHERE run_id = ? ORDER BY chunk_index ASC",
+            (run_id,),
+        )
+        bars: list[dict[str, Any]] = []
+        for row in rows:
+            chunk = _json_loads(row.get("bars_json"), [])
+            if isinstance(chunk, list):
+                bars.extend(item for item in chunk if isinstance(item, dict))
+        return bars
+
+    async def get_cached_signals(self, cache_key: str) -> list[Mapping[str, Any] | None] | None:
+        rows = await self.fetch_all(
+            f"""
+            SELECT signals_json
+            FROM {_SIGNAL_CACHE_CHUNKS}
+            WHERE cache_key = ?
+            ORDER BY chunk_index ASC
+            """,
+            (cache_key,),
+        )
+        if not rows:
+            return None
+        signals: list[Mapping[str, Any] | None] = []
+        for row in rows:
+            chunk = _json_loads(row.get("signals_json"), [])
+            if not isinstance(chunk, list):
+                return None
+            for item in chunk:
+                signals.append(item if isinstance(item, Mapping) else None)
+        return signals
+
+    async def save_cached_signals(self, cache_key: str, signals: list[Mapping[str, Any] | None]) -> None:
+        now = datetime.now(UTC)
+        await self.execute(f"DELETE FROM {_SIGNAL_CACHE_CHUNKS} WHERE cache_key = ?", (cache_key,))
+        total = len(signals)
+        for chunk_index, start in enumerate(range(0, total, _SIGNAL_CHUNK_SIZE)):
+            await self.execute(
+                f"""
+                INSERT INTO {_SIGNAL_CACHE_CHUNKS}
+                    (cache_key, chunk_index, signals_json, signal_count, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cache_key,
+                    chunk_index,
+                    _json_dumps(signals[start : start + _SIGNAL_CHUNK_SIZE]),
+                    total,
+                    now,
+                    now,
+                ),
+            )
 
     async def soft_delete(self, run_id: str, *, now: datetime | None = None) -> None:
         timestamp = now or datetime.now(UTC)

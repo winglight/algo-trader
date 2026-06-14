@@ -1674,32 +1674,6 @@ export default function StudioBacktestsPage({
   const reportWorkflowVersion = reportWorkflow ? workflowVersionLabel(reportWorkflow, selectedRun?.workflowVersion) : null;
   const reportTitle = `${String(reportWorkflow?.name ?? selectedRun?.strategyName ?? 'Backtest')}${reportWorkflowVersion ? ` - ${reportWorkflowVersion}` : ''}`;
   useEffect(() => {
-    if (!report) return;
-    // #region debug-point B:report-title-version
-    fetch("http://127.0.0.1:7777/event", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sessionId: "studio-backtest-failure",
-        runId: "pre-fix",
-        hypothesisId: "B",
-        location: "StudioBacktestsPage.tsx:reportTitle",
-        msg: "[DEBUG] report title/version payload",
-        data: {
-          runId: selectedRun?.runId ?? null,
-          workflowName: String(reportWorkflow?.name ?? selectedRun?.strategyName ?? ""),
-          versionLabel: typeof reportWorkflow?.versionLabel === "string" ? reportWorkflow.versionLabel : null,
-          versionNumber: reportWorkflow?.versionNumber ?? null,
-          version: reportWorkflow?.version ?? null,
-          workflowVersion: selectedRun?.workflowVersion ?? null,
-          computedVersion: reportWorkflowVersion,
-          reportTitle,
-        },
-      }),
-    }).catch(() => {});
-    // #endregion
-  }, [report, reportTitle, reportWorkflow, reportWorkflowVersion, selectedRun?.runId, selectedRun?.strategyName, selectedRun?.workflowVersion]);
-  useEffect(() => {
     if (compare) return;
     setCompareExpanded(false);
   }, [compare]);

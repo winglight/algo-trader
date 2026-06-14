@@ -142,6 +142,8 @@ class _RunState:
     buy_and_hold_curve: list[dict[str, Any]] = field(default_factory=list)
     daily_pnl: list[dict[str, Any]] = field(default_factory=list)
     stream_version: int = 0
+    next_log_index: int = 0
+    persisted_trade_count: int = 0
     condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     task: asyncio.Task[None] | None = None
 
@@ -193,11 +195,34 @@ class StudioBacktestRunner:
             return list(state.logs)
         return []
 
+    async def get_logs_async(self, run_id: str) -> list[StudioBacktestLogEntry]:
+        state = self._state(run_id)
+        if state.logs:
+            return list(state.logs)
+        if self._repository is not None:
+            return await self._repository.get_logs(run_id)
+        return []
+
     def get_trades(self, run_id: str) -> list[StudioBacktestTradeRecord]:
         state = self._state(run_id)
         if state.trades:
             return list(state.trades)
         return []
+
+    async def get_trades_page_async(
+        self,
+        run_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 200,
+        sort_by: str = "index",
+        sort_order: str = "asc",
+    ) -> tuple[list[StudioBacktestTradeRecord], int]:
+        state = self._state(run_id)
+        items = list(state.trades)
+        if not items and self._repository is not None:
+            items = await self._repository.get_trades(run_id)
+        return self._slice_sorted_trades(items, offset=offset, limit=limit, sort_by=sort_by, sort_order=sort_order)
 
     def get_trades_page(
         self,
@@ -209,6 +234,17 @@ class StudioBacktestRunner:
         sort_order: str = "asc",
     ) -> tuple[list[StudioBacktestTradeRecord], int]:
         items = self.get_trades(run_id)
+        return self._slice_sorted_trades(items, offset=offset, limit=limit, sort_by=sort_by, sort_order=sort_order)
+
+    @staticmethod
+    def _slice_sorted_trades(
+        items: list[StudioBacktestTradeRecord],
+        *,
+        offset: int = 0,
+        limit: int = 200,
+        sort_by: str = "index",
+        sort_order: str = "asc",
+    ) -> tuple[list[StudioBacktestTradeRecord], int]:
         normalized_sort = str(sort_by or "index").strip().lower()
         accessor = _TRADE_SORT_ACCESSORS.get(normalized_sort)
         if accessor is None:
@@ -227,11 +263,25 @@ class StudioBacktestRunner:
             return state.report
         raise KeyError("report_not_ready")
 
+    async def get_report_async(self, run_id: str) -> StudioBacktestReportResponse:
+        state = self._state(run_id)
+        if state.report is not None:
+            return state.report
+        if self._repository is None:
+            raise KeyError("report_not_ready")
+        report = await self._repository.get_report(run_id)
+        if report is None:
+            raise KeyError("report_not_ready")
+        return report
+
     def get_report_summary(self, run_id: str) -> StudioBacktestReportSummaryResponse:
         state = self._state(run_id)
         if state.report is not None:
             return self._report_summary_from_report(state.report)
         return self._report_summary_from_report(self.get_report(run_id))
+
+    async def get_report_summary_async(self, run_id: str) -> StudioBacktestReportSummaryResponse:
+        return self._report_summary_from_report(await self.get_report_async(run_id))
 
     def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
         state = self._state(run_id)
@@ -244,6 +294,18 @@ class StudioBacktestRunner:
             return self._compact_curves(self._curves_with_buy_and_hold(run_id, curves))
         return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(self.get_report(run_id).curves)))
 
+    async def get_curves_async(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
+        state = self._state(run_id)
+        if state.report is not None:
+            return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(state.report.curves)))
+        legacy_path = self._legacy_run_file(run_id, "curves.json")
+        if legacy_path is not None and legacy_path.exists():
+            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
+            curves = dict(payload if isinstance(payload, dict) else {})
+            return self._compact_curves(self._curves_with_buy_and_hold(run_id, curves))
+        report = await self.get_report_async(run_id)
+        return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(report.curves)))
+
     def get_chart(self, run_id: str, *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
         state = self._state(run_id)
         if state.report is not None:
@@ -253,6 +315,17 @@ class StudioBacktestRunner:
             payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             return self._slice_chart(dict(payload if isinstance(payload, dict) else {}), offset=offset, limit=limit)
         return self._slice_chart(dict(self.get_report(run_id).chart), offset=offset, limit=limit)
+
+    async def get_chart_async(self, run_id: str, *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
+        state = self._state(run_id)
+        if state.report is not None:
+            return self._slice_chart(dict(state.report.chart), offset=offset, limit=limit)
+        legacy_path = self._legacy_run_file(run_id, "chart.json")
+        if legacy_path is not None and legacy_path.exists():
+            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
+            return self._slice_chart(dict(payload if isinstance(payload, dict) else {}), offset=offset, limit=limit)
+        report = await self.get_report_async(run_id)
+        return self._slice_chart(dict(report.chart), offset=offset, limit=limit)
 
     @staticmethod
     def _compact_curves(curves: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
@@ -410,7 +483,7 @@ class StudioBacktestRunner:
         )
         state = _RunState(request=request, summary=summary)
         self._runs[run_id] = state
-        self._persist_state(run_id, include_request=True)
+        await self._persist_run_now(run_id)
         state.task = asyncio.create_task(self._run(run_id))
         return summary
 
@@ -726,11 +799,9 @@ class StudioBacktestRunner:
             state.summary.status_message = f"Loaded {len(bars)} bars."
             state.summary.progress = 0.08
             state.summary.updated_at = datetime.now(UTC)
+            await self._persist_run_now(run_id)
             await self._notify(run_id)
             ee_spec = self._resolve_ee_spec(workflow, request)
-            # #region debug-point D:backtest-request
-            import json, urllib.request; _p=".dbg/spy-qqq-fee.env"; _u,_s="http://127.0.0.1:7777/event","spy-qqq-fee"; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n urllib.request.urlopen(urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre','hypothesisId':'D','location':'backtest_runner.py:_run_locked','msg':'[DEBUG] backtest request loaded','data':{'backtestRunId':run_id,'workflowId':request.workflow_id,'workflowVersion':request.workflow_version,'symbols':request.symbols,'commissionModel':request.execution.commission_model,'commissionPerContract':request.execution.commission_per_contract,'defaultQuantity':request.execution.default_quantity,'initialCash':request.execution.initial_cash},'ts':int(datetime.now(UTC).timestamp()*1000)}).encode(), headers={'Content-Type':'application/json'}), timeout=1).read()\nexcept Exception:\n pass")
-            # #endregion
             await self._append_log(
                 run_id,
                 "info",
@@ -747,23 +818,7 @@ class StudioBacktestRunner:
                     ],
                 },
             )
-            replay_done = asyncio.Event()
-            replay_heartbeat = asyncio.create_task(
-                self._heartbeat_status(
-                    run_id,
-                    replay_done,
-                    "Replaying workflow bars",
-                    start_progress=0.08,
-                    end_progress=0.95,
-                    estimate_progress=False,
-                )
-            )
-            try:
-                await self._replay(run_id, workflow, market_data, ee_spec)
-            finally:
-                replay_done.set()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await replay_heartbeat
+            await self._replay(run_id, workflow, market_data, ee_spec)
             report = self._build_report(run_id, workflow)
             state.report = report
             state.summary.status = "completed"
@@ -775,12 +830,17 @@ class StudioBacktestRunner:
             state.summary.total_pnl = float(report.execution.get("totalPnl") or 0)
             state.summary.win_rate = float(report.trades.get("winRate") or 0)
             baseline_artifact = build_backtest_runtime_baseline_artifact(report, run_id=run_id)
-            await self._studio_service.update_workflow_runtime_baseline(
-                request.workflow_id,
-                baseline_artifact,
-            )
-            await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
-            self._persist_state(run_id, include_report=True)
+            await self._persist_pending_trades(run_id)
+            if self._repository is not None:
+                await self._repository.save_report(run_id, report)
+                await self._repository.save_run(request=state.request, summary=state.summary)
+            with contextlib.suppress(Exception):
+                await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
+            with contextlib.suppress(Exception):
+                await self._studio_service.update_workflow_runtime_baseline(
+                    request.workflow_id,
+                    baseline_artifact,
+                )
             await self._run_completion_callback(run_id, request)
             state.report = None
             await self._notify(run_id)
@@ -789,7 +849,7 @@ class StudioBacktestRunner:
             state.summary.finished_at = datetime.now(UTC)
             state.summary.updated_at = state.summary.finished_at
             state.summary.status_message = "Backtest cancelled."
-            self._persist_state(run_id)
+            await self._persist_run_now(run_id)
             await self._notify(run_id)
         except Exception as exc:
             state.summary.status = "failed"
@@ -799,7 +859,7 @@ class StudioBacktestRunner:
             state.summary.status_message = "Backtest failed."
             state.summary.error = str(exc)
             await self._append_log(run_id, "error", str(exc), {})
-            self._persist_state(run_id)
+            await self._persist_run_now(run_id)
             await self._notify(run_id)
 
     async def _run_completion_callback(self, run_id: str, request: StudioBacktestRunCreateRequest) -> None:
@@ -808,12 +868,13 @@ class StudioBacktestRunner:
         try:
             await self._completion_callback(run_id, request)
         except Exception as exc:  # noqa: BLE001
-            await self._append_log(
-                run_id,
-                "warning",
-                "Post-run analysis scheduling failed",
-                {"error": str(exc), "analysis": "monte_carlo"},
-            )
+            with contextlib.suppress(Exception):
+                await self._append_log(
+                    run_id,
+                    "warning",
+                    "Post-run analysis scheduling failed",
+                    {"error": str(exc), "analysis": "monte_carlo"},
+                )
 
     async def _replay(
         self,
@@ -837,10 +898,46 @@ class StudioBacktestRunner:
         signals: list[Mapping[str, Any] | None] | None = None
         if cached_signals is not None and len(cached_signals) == len(bars):
             signals = cached_signals
+            await self._append_log(
+                run_id,
+                "info",
+                "Using cached workflow signals.",
+                {"source": "memory", "bars": len(signals)},
+            )
         else:
-            signals = await asyncio.to_thread(self._try_compute_fast_signals, workflow, bars, request, market_data)
-            if signals is not None:
-                self._signal_cache[signal_key] = signals
+            if self._repository is not None:
+                persisted_signals = await self._repository.get_cached_signals(signal_key)
+                if persisted_signals is not None and len(persisted_signals) == len(bars):
+                    signals = persisted_signals
+                    self._signal_cache[signal_key] = persisted_signals
+                    await self._append_log(
+                        run_id,
+                        "info",
+                        "Using cached workflow signals.",
+                        {"source": "database", "bars": len(signals)},
+                    )
+            if signals is None:
+                signal_done = asyncio.Event()
+                signal_heartbeat = asyncio.create_task(
+                    self._heartbeat_status(
+                        run_id,
+                        signal_done,
+                        "Computing workflow signals",
+                        start_progress=0.08,
+                        end_progress=0.15,
+                        include_bars=False,
+                    )
+                )
+                try:
+                    signals = await asyncio.to_thread(self._try_compute_fast_signals, workflow, bars, request, market_data)
+                finally:
+                    signal_done.set()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await signal_heartbeat
+                if signals is not None:
+                    self._signal_cache[signal_key] = signals
+                    if self._repository is not None:
+                        await self._repository.save_cached_signals(signal_key, signals)
         if signals is not None:
             await self._append_log(
                 run_id,
@@ -931,6 +1028,8 @@ class StudioBacktestRunner:
             if index % notify_interval == 0 or index == len(bars) - 1:
                 state.summary.status_message = f"Replayed {index + 1}/{len(bars)} bars."
                 state.summary.updated_at = datetime.now(UTC)
+                await self._persist_pending_trades(run_id)
+                await self._persist_run_now(run_id)
                 await self._notify(run_id)
         if position is not None and request.execution.flatten_at_end:
             _, cash = self._close_position(
@@ -943,6 +1042,7 @@ class StudioBacktestRunner:
                 reason="flatten_at_end",
                 ee_rule_id=None,
             )
+            await self._persist_pending_trades(run_id)
 
     def _build_buy_and_hold_curve(self, state: _RunState) -> list[dict[str, Any]]:
         return self._build_buy_and_hold_curve_from_inputs(state.bars, state.trades, state.request)
@@ -1135,9 +1235,6 @@ class StudioBacktestRunner:
             entry_price=position.entry_price,
             exit_price=price,
         )
-        # #region debug-point B:commission-branch
-        import json, urllib.request; _p=".dbg/spy-qqq-fee.env"; _u,_s="http://127.0.0.1:7777/event","spy-qqq-fee"; _future_point_value=resolve_index_future_point_value(position.symbol); _future_root=extract_index_future_root(position.symbol); exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n urllib.request.urlopen(urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre','hypothesisId':'B','location':'backtest_runner.py:_close_position','msg':'[DEBUG] commission evaluated','data':{'backtestRunId':state.summary.run_id,'symbol':position.symbol,'quantity':position.quantity,'entryPrice':position.entry_price,'exitPrice':price,'commissionModel':state.request.execution.commission_model,'commissionPerContract':state.request.execution.commission_per_contract,'commissionKind':commission_kind,'commissionRate':commission_rate,'commission':commission,'pointValue':point_value,'futurePointValue':_future_point_value,'futureRoot':_future_root},'ts':int(datetime.now(UTC).timestamp()*1000)}).encode(), headers={'Content-Type':'application/json'}), timeout=1).read()\nexcept Exception:\n pass")
-        # #endregion
         pnl = gross_pnl - commission
         trade = StudioBacktestTradeRecord(
             tradeId=f"trade_{len(state.trades) + 1:04d}",
@@ -1519,9 +1616,6 @@ class StudioBacktestRunner:
                 trigger_counts[trade.ee_rule_id] = trigger_counts.get(trade.ee_rule_id, 0) + 1
         generated_at = datetime.now(UTC)
         state.buy_and_hold_curve = self._build_buy_and_hold_curve(state)
-        # #region debug-point C:report-commission-summary
-        import json, urllib.request; _p=".dbg/spy-qqq-fee.env"; _u,_s="http://127.0.0.1:7777/event","spy-qqq-fee"; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n urllib.request.urlopen(urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre','hypothesisId':'C','location':'backtest_runner.py:_build_report','msg':'[DEBUG] report commission summarized','data':{'backtestRunId':run_id,'symbols':state.summary.symbols,'tradeCount':len(state.trades),'totalCommission':total_commission,'totalPnl':total_pnl,'commissionModel':request.execution.commission_model},'ts':int(generated_at.timestamp()*1000)}).encode(), headers={'Content-Type':'application/json'}), timeout=1).read()\nexcept Exception:\n pass")
-        # #endregion
         return StudioBacktestReportResponse(
             runId=run_id,
             batchId=state.summary.batch_id,
@@ -1866,10 +1960,12 @@ class StudioBacktestRunner:
     def _signal_cache_key(self, workflow: Any, request: StudioBacktestRunCreateRequest) -> str:
         return self._fingerprint(
             {
-                "workflow": workflow.model_dump(mode="json", by_alias=True),
+                "workflowId": request.workflow_id,
+                "workflowVersion": request.workflow_version,
                 "bars": self._bars_cache_key(request),
                 "timeframes": request.timeframes,
                 "parameters": request.parameters.model_dump(mode="json", by_alias=True),
+                "signalCacheVersion": 3,
             }
         )
 
@@ -2002,9 +2098,6 @@ class StudioBacktestRunner:
         if run.status != "completed":
             return None
         rows = _engine_extract_signal_rows(run.output)
-        # #region debug-point D:full-workflow-signal-extraction
-        import json, urllib.request; _p='.dbg/studio-backtest-failure.env'; _u,_s='http://host.docker.internal:7777/event','studio-backtest-failure'; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u).replace('127.0.0.1','host.docker.internal'); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n _req=urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre-fix','hypothesisId':'D','location':'backtest_runner.py:_try_compute_full_workflow_signal_rows','msg':'[DEBUG] full workflow signal extraction summary','data':{'status':run.status,'outputType':type(run.output).__name__,'rows':len(rows),'bars':len(bars),'firstRowTimestamp':(rows[0].get('timestamp') or rows[0].get('time')) if rows else None,'lastBarTimestamp':self._normalize_signal_timestamp(bars[-1].get('timestamp') or bars[-1].get('time')) if bars else None}}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(_req, timeout=1).read()\nexcept Exception:\n pass")
-        # #endregion
         if not rows:
             return None
         by_timestamp: dict[str, Mapping[str, Any]] = {}
@@ -2022,9 +2115,6 @@ class StudioBacktestRunner:
             if signal is not None:
                 matched += 1
             signals.append(signal)
-        # #region debug-point D:full-workflow-signal-match
-        import json, urllib.request; _p='.dbg/studio-backtest-failure.env'; _u,_s='http://host.docker.internal:7777/event','studio-backtest-failure'; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u).replace('127.0.0.1','host.docker.internal'); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n _req=urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre-fix','hypothesisId':'D','location':'backtest_runner.py:_try_compute_full_workflow_signal_rows','msg':'[DEBUG] full workflow signal match result','data':{'matched':matched,'bars':len(bars),'signalRows':len(rows),'timestampKeys':len(by_timestamp)}}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(_req, timeout=1).read()\nexcept Exception:\n pass")
-        # #endregion
         return signals if matched > 0 else None
 
     def _build_vector_workflow_inputs(
@@ -2604,21 +2694,25 @@ class StudioBacktestRunner:
         state.summary.updated_at = now
         if state.summary.started_at is None:
             state.summary.started_at = now
+        await self._persist_run_now(run_id)
         await self._append_log(run_id, "info", message, {})
         await self._notify(run_id)
 
     async def _append_log(self, run_id: str, level: str, message: str, context: dict[str, Any]) -> None:
         state = self._state(run_id)
-        state.logs.append(
-            StudioBacktestLogEntry(
-                timestamp=datetime.now(UTC),
-                level=level,
-                message=message,
-                context=context,
-            )
+        log = StudioBacktestLogEntry(
+            timestamp=datetime.now(UTC),
+            level=level,
+            message=message,
+            context=context,
         )
+        log_index = state.next_log_index
+        state.next_log_index += 1
+        state.logs.append(log)
         if len(state.logs) > 500:
             state.logs = state.logs[-500:]
+        if self._repository is not None:
+            await self._repository.save_log(run_id, log_index, log)
         await self._notify(run_id)
 
     async def _heartbeat_status(
@@ -2630,6 +2724,7 @@ class StudioBacktestRunner:
         start_progress: float,
         end_progress: float,
         estimate_progress: bool = True,
+        include_bars: bool = True,
     ) -> None:
         started = datetime.now(UTC)
         while not done.is_set():
@@ -2643,16 +2738,16 @@ class StudioBacktestRunner:
                     progress = min(end_progress, start_progress + (elapsed / 120.0) * (end_progress - start_progress))
                     state.summary.progress = max(state.summary.progress, progress)
                 suffix = ""
-                if state.summary.total_bars:
+                if include_bars and state.summary.total_bars:
                     suffix = f" {state.summary.processed_bars}/{state.summary.total_bars} bars."
                 state.summary.status_message = f"{label} ({int(elapsed)}s elapsed).{suffix}"
                 state.summary.updated_at = datetime.now(UTC)
+                await self._persist_run_now(run_id)
                 await self._append_log(run_id, "info", state.summary.status_message, {})
 
     async def _notify(self, run_id: str) -> None:
         state = self._state(run_id)
         state.stream_version += 1
-        self._persist_state(run_id)
         async with state.condition:
             state.condition.notify_all()
 
@@ -2685,18 +2780,17 @@ class StudioBacktestRunner:
                 summary.end_time = summary.end_time or request.end_time
                 if not summary.timeframes:
                     summary.timeframes = request.timeframes or [request.timeframe]
-                persisted_logs = await self._repository.get_logs(summary.run_id)
-                persisted_trades = await self._repository.get_trades(summary.run_id)
-                persisted_report = await self._repository.get_report(summary.run_id)
                 self._runs[summary.run_id] = _RunState(
                     request=request,
                     summary=summary,
-                    logs=[*persisted_logs, *logs],
-                    trades=persisted_trades,
-                    report=persisted_report,
+                    logs=logs,
+                    trades=[],
+                    report=None,
+                    next_log_index=len(logs),
+                    persisted_trade_count=0,
                 )
                 if interrupted:
-                    self._persist_state(summary.run_id)
+                    await self._persist_run_now(summary.run_id)
             except Exception:
                 continue
 
@@ -2720,6 +2814,24 @@ class StudioBacktestRunner:
             return
         self._persist_tasks.add(task)
         task.add_done_callback(self._persist_tasks.discard)
+
+    async def _persist_run_now(self, run_id: str) -> None:
+        state = self._runs.get(run_id)
+        repository = getattr(self, "_repository", None)
+        if state is None or repository is None:
+            return
+        await repository.save_run(request=state.request, summary=state.summary)
+
+    async def _persist_pending_trades(self, run_id: str) -> None:
+        state = self._runs.get(run_id)
+        repository = getattr(self, "_repository", None)
+        if state is None or repository is None:
+            return
+        pending = state.trades[state.persisted_trade_count :]
+        if not pending:
+            return
+        await repository.save_trades(run_id, pending)
+        state.persisted_trade_count = len(state.trades)
 
     def _schedule_delete(self, run_id: str) -> None:
         if self._repository is None:

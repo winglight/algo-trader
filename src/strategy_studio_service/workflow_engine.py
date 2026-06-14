@@ -3312,9 +3312,6 @@ class StrategyStudioWorkflowEngine:
             else:
                 signal_rows = _extract_signal_rows(strategy_payload)
                 latest_signal = signal_rows[-1] if signal_rows else None
-        # #region debug-point C:trade-plan-signal-selection
-        import json, urllib.request; _p='.dbg/studio-backtest-failure.env'; _u,_s='http://host.docker.internal:7777/event','studio-backtest-failure'; exec("try:\n with open(_p) as f: c=f.read(); _u=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SERVER_URL=')),_u).replace('127.0.0.1','host.docker.internal'); _s=next((l.split('=',1)[1] for l in c.split('\\n') if l.startswith('DEBUG_SESSION_ID=')),_s)\nexcept: pass\ntry:\n _req=urllib.request.Request(_u, data=json.dumps({'sessionId':_s,'runId':'pre-fix','hypothesisId':'C','location':'workflow_engine.py:_execute_trade_plan','msg':'[DEBUG] trade_plan selected signal state','data':{'runtimeMode':str(context.variables.get('runtimeMode') or ''),'hasLatestSignal':isinstance(strategy_payload.get('latestSignal'), Mapping),'runtimeSignals':len(_extract_runtime_signal_rows(strategy_payload)),'signals':len(_extract_signal_rows(strategy_payload)),'hasLatestHistoricalSignal':isinstance(strategy_payload.get('latestHistoricalSignal'), Mapping),'selectedAction':latest_signal.get('action') if isinstance(latest_signal, Mapping) else None}}).encode(), headers={'Content-Type':'application/json'}); urllib.request.urlopen(_req, timeout=1).read()\nexcept Exception:\n pass")
-        # #endregion
         if not isinstance(latest_signal, Mapping):
             return {
                 "status": "no_signal",
