@@ -13,6 +13,7 @@ import {
   fetchBacktestCurves,
   fetchBacktestLogs,
   fetchBacktestReportSummary,
+  fetchBacktestRun,
   fetchBacktestRuns,
   fetchBacktestTrades,
   fetchMonteCarloAnalyses,
@@ -1248,16 +1249,6 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
   return undefined;
 }
 
-const mcBadgeLabel = (analysis?: StudioMonteCarloAnalysisSummary | null): string | null => {
-  if (!analysis) return null;
-  if (analysis.status === 'blocked') return 'MC blocked';
-  if (analysis.status === 'failed' || analysis.verdict === 'not_ready') return 'MC warning';
-  if (analysis.status === 'queued' || analysis.status === 'running') return 'MC running';
-  if (analysis.status === 'completed' && analysis.verdict === 'ready') return 'MC ready';
-  if (analysis.status === 'completed') return 'MC warning';
-  return null;
-};
-
 export default function StudioBacktestsPage({
   embedded = false,
   initialWorkflowId = null,
@@ -1267,6 +1258,8 @@ export default function StudioBacktestsPage({
   const [searchParams] = useSearchParams();
   const lastAutoOpenCreateKey = useRef(0);
   const suppressWorkflowDefaultsRef = useRef(false);
+  const loadedAiEvaluationRunRef = useRef<string | null>(null);
+  const loadedMonteCarloRunRef = useRef<string | null>(null);
   const initialDates = useMemo(() => defaultDateRange(), []);
   const [runs, setRuns] = useState<StudioBacktestRunSummary[]>([]);
   const [workflows, setWorkflows] = useState<StudioWorkflowSummary[]>([]);
@@ -1289,7 +1282,6 @@ export default function StudioBacktestsPage({
   const [batchMcReport, setBatchMcReport] = useState<Record<string, unknown> | null>(null);
   const [batchMcLoading, setBatchMcLoading] = useState(false);
   const [batchMcSubmitting, setBatchMcSubmitting] = useState(false);
-  const [mcBadges, setMcBadges] = useState<Record<string, StudioMonteCarloAnalysisSummary | null>>({});
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
   const [compareExpanded, setCompareExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -1336,10 +1328,7 @@ export default function StudioBacktestsPage({
   const loadRuns = useCallback(async () => {
     const response = await fetchBacktestRuns();
     setRuns(response.items);
-    if (!selectedRunId && response.items[0]) {
-      setSelectedRunId(response.items[0].runId);
-    }
-  }, [selectedRunId]);
+  }, []);
 
   useEffect(() => {
     void Promise.all([loadRuns(), fetchWorkflows().then((response) => setWorkflows(response.items))]).catch((err: unknown) => {
@@ -1512,7 +1501,7 @@ export default function StudioBacktestsPage({
     setAiEvaluation(null);
     setMcAnalyses([]);
     setMcReport(null);
-    if (selected?.status === 'failed' || selected?.status === 'cancelled') {
+    if (selected?.status === 'failed' || selected?.status === 'cancelled' || selected?.reportAvailable === false) {
       setReport(null);
       setLoading(false);
       return;
@@ -1524,35 +1513,12 @@ export default function StudioBacktestsPage({
   }, [runs, selectedRunId]);
 
   useEffect(() => {
-    const completedRuns = runs.filter((run) => run.status === 'completed');
-    if (!completedRuns.length) {
-      setMcBadges({});
-      return;
-    }
-    let cancelled = false;
-    Promise.all(
-      completedRuns.map(async (run) => {
-        try {
-          const response = await fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: run.runId });
-          return [run.runId, response.items[0] ?? null] as const;
-        } catch {
-          return [run.runId, null] as const;
-        }
-      })
-    ).then((items) => {
-      if (!cancelled) setMcBadges(Object.fromEntries(items));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [runs]);
-
-  useEffect(() => {
     if (!selectedRunId) {
       setMcAnalyses([]);
       setMcReport(null);
       setBatchMcAnalyses([]);
       setBatchMcReport(null);
+      loadedMonteCarloRunRef.current = null;
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
@@ -1561,8 +1527,14 @@ export default function StudioBacktestsPage({
       setMcReport(null);
       setBatchMcAnalyses([]);
       setBatchMcReport(null);
+      loadedMonteCarloRunRef.current = null;
       return;
     }
+    const loadKey = `${selectedRunId}:${selected.batchId ?? ''}`;
+    if (loadedMonteCarloRunRef.current === loadKey) {
+      return;
+    }
+    loadedMonteCarloRunRef.current = loadKey;
     setMcLoading(true);
     fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: selectedRunId })
       .then(async (response) => {
@@ -1607,13 +1579,19 @@ export default function StudioBacktestsPage({
   useEffect(() => {
     if (!selectedRunId) {
       setAiEvaluation(null);
+      loadedAiEvaluationRunRef.current = null;
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
     if (selected?.status !== 'completed') {
       setAiEvaluation(null);
+      loadedAiEvaluationRunRef.current = null;
       return;
     }
+    if (loadedAiEvaluationRunRef.current === selectedRunId) {
+      return;
+    }
+    loadedAiEvaluationRunRef.current = selectedRunId;
     setAiEvaluationLoading(true);
     fetchBacktestAiEvaluation(selectedRunId)
       .then((response) => setAiEvaluation(response.evaluation))
@@ -1912,8 +1890,17 @@ export default function StudioBacktestsPage({
     await loadRuns();
   };
 
-  const backtestAgain = () => {
-    const request = asRecord(report?.request);
+  const backtestAgain = async () => {
+    let request = asRecord(report?.request);
+    if (!Object.keys(request).length && selectedRunId) {
+      try {
+        const latestRun = await fetchBacktestRun(selectedRunId);
+        request = asRecord(latestRun.request);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
     if (!Object.keys(request).length) {
       setError('Current backtest request is not available for prefill.');
       return;
@@ -1957,6 +1944,12 @@ export default function StudioBacktestsPage({
     setError(null);
     setAiEvaluationLoading(true);
     try {
+      const latestRun = await fetchBacktestRun(selectedRunId);
+      setRuns((current) => current.map((item) => (item.runId === latestRun.run.runId ? latestRun.run : item)));
+      if (latestRun.run.status !== 'completed') {
+        setError('Backtest AI evaluation requires a completed run.');
+        return;
+      }
       const response = await generateBacktestAiEvaluation(selectedRunId, {
         templateId: 'strategy-backtest-evaluation-default',
         includeTrades: 40,
@@ -2007,11 +2000,20 @@ export default function StudioBacktestsPage({
       });
       setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
       setMcReport(null);
+      if (response.analysis.status === 'failed' && response.analysis.error) {
+        setError(response.analysis.error);
+      }
       window.setTimeout(() => {
         if (selectedRunId) {
           fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: selectedRunId })
-            .then((payload) => setMcAnalyses(payload.items))
-            .catch(() => undefined);
+            .then((payload) => {
+              setMcAnalyses(payload.items);
+              const latest = payload.items[0];
+              if (latest?.status === 'failed' && latest.error) {
+                setError(latest.error);
+              }
+            })
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
         }
       }, 1500);
     } catch (err) {
@@ -2211,7 +2213,6 @@ export default function StudioBacktestsPage({
                       <span className={styles.tag}>{run.symbols.join(',')}</span>
                       <span className={styles.tag}>{runTimeframeLabel(run)}</span>
                       <span className={styles.tag}>{run.eeVariantId ?? 'ee'}</span>
-                      {mcBadgeLabel(mcBadges[run.runId]) ? <span className={styles.tag}>{mcBadgeLabel(mcBadges[run.runId])}</span> : null}
                     </div>
                     <div className={styles.runSummary}>
                       <span>{formatTime(run.createdAt)}</span>
@@ -2325,7 +2326,7 @@ export default function StudioBacktestsPage({
                   <button className={styles.secondaryButton} type="button" onClick={() => void exportTrades()}>
                     Export Trades
                   </button>
-                  <button className={styles.secondaryButton} type="button" onClick={backtestAgain}>
+                  <button className={styles.secondaryButton} type="button" onClick={() => void backtestAgain()}>
                     Backtest Again
                   </button>
                 </div>
@@ -2505,7 +2506,13 @@ export default function StudioBacktestsPage({
                 );
               })() : (
                 <div className={styles.empty}>
-                  {mcLoading ? 'Loading Monte Carlo analysis...' : mcAnalyses[0]?.status === 'running' || mcAnalyses[0]?.status === 'queued' ? 'Monte Carlo analysis is running.' : 'No Monte Carlo report generated yet.'}
+                  {mcAnalyses[0]?.status === 'failed' && mcAnalyses[0].error
+                    ? mcAnalyses[0].error
+                    : mcLoading
+                      ? 'Loading Monte Carlo analysis...'
+                      : mcAnalyses[0]?.status === 'running' || mcAnalyses[0]?.status === 'queued'
+                        ? 'Monte Carlo analysis is running.'
+                        : 'No Monte Carlo report generated yet.'}
                 </div>
               )}
             </div>
@@ -2683,6 +2690,11 @@ export default function StudioBacktestsPage({
                     <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
                   </div>
                 </div>
+                <div className={styles.headerActions}>
+                  <button className={styles.secondaryButton} type="button" onClick={() => void backtestAgain()}>
+                    Backtest Again
+                  </button>
+                </div>
               </div>
               <p className={styles.subtitle}>{selectedRun.error ?? selectedRun.statusMessage ?? 'Backtest did not produce a report.'}</p>
             </div>
@@ -2692,6 +2704,27 @@ export default function StudioBacktestsPage({
                 {selectedLogs.map((item) => `[${formatTime(item.timestamp)}] ${item.level.toUpperCase()} ${item.message}`).join('\n') || 'No logs.'}
               </pre>
             </div>
+          </div>
+        ) : selectedRun?.status === 'completed' && selectedRun.reportAvailable === false ? (
+          <div className={styles.card}>
+            <div className={styles.cardHeader}>
+              <div>
+                <div className={styles.cardTitle}>{selectedRun.strategyName}</div>
+                <div className={styles.runMeta}>
+                  <span className={clsx(styles.statusTag, runStatusClass(selectedRun.status))}>{selectedRun.status}</span>
+                  <span className={styles.tag}>{selectedRun.symbols.join(',')}</span>
+                  <span className={styles.tag}>{runTimeframeLabel(selectedRun)}</span>
+                  {selectedRunRange ? <span className={styles.tag}>{selectedRunRange}</span> : null}
+                  <span className={styles.tag}>Run {compact(selectedRun.runId)}</span>
+                </div>
+              </div>
+              <div className={styles.headerActions}>
+                <button className={styles.secondaryButton} type="button" onClick={() => void backtestAgain()}>
+                  Backtest Again
+                </button>
+              </div>
+            </div>
+            <p className={styles.subtitle}>This completed backtest has no persisted report artifact.</p>
           </div>
         ) : (
           <div className={styles.card}>

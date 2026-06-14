@@ -398,6 +398,7 @@ export interface StudioBacktestRunSummary {
   statusMessage?: string | null;
   totalPnl?: number | null;
   winRate?: number | null;
+  reportAvailable?: boolean;
   specHash?: string | null;
   createdAt: string;
   startedAt?: string | null;
@@ -413,6 +414,7 @@ export interface StudioBacktestRunsResponse {
 
 export interface StudioBacktestRunResponse {
   run: StudioBacktestRunSummary;
+  request?: Record<string, unknown> | null;
 }
 
 export interface StudioSimulationRunSummary {
