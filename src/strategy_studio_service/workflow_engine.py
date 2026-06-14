@@ -16,7 +16,14 @@ from zoneinfo import ZoneInfo
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
-from src.common.strategy_semantics import hma_series as _shared_hma_series
+from src.common.strategy_semantics import (
+    adx_series as _shared_adx_series,
+    atr_series as _shared_atr_series,
+    emit_trendtracker_state_machine_signals,
+    hma_series as _shared_hma_series,
+    percentile_linear as _shared_percentile_linear,
+    rsi_series as _shared_rsi_series,
+)
 
 from .builtin_nodes import (
     AnalysisMarketRegimeNode,
@@ -355,27 +362,7 @@ def _hma_series(values: Sequence[float | None], period: int) -> list[float | Non
 
 
 def _rsi_series(values: Sequence[float | None], period: int) -> list[float | None]:
-    result: list[float | None] = [None] * len(values)
-    if period <= 0 or len(values) <= period:
-        return result
-    gains: list[float] = []
-    losses: list[float] = []
-    for previous, current in zip(values[:-1], values[1:], strict=False):
-        if previous is None or current is None:
-            gains.append(0.0)
-            losses.append(0.0)
-            continue
-        delta = float(current) - float(previous)
-        gains.append(max(delta, 0.0))
-        losses.append(max(-delta, 0.0))
-    avg_gain = sum(gains[:period]) / float(period)
-    avg_loss = sum(losses[:period]) / float(period)
-    result[period] = 100.0 if avg_loss == 0 else 100.0 - (100.0 / (1.0 + (avg_gain / avg_loss)))
-    for offset, (gain, loss) in enumerate(zip(gains[period:], losses[period:], strict=False), start=period + 1):
-        avg_gain = ((avg_gain * (period - 1)) + gain) / float(period)
-        avg_loss = ((avg_loss * (period - 1)) + loss) / float(period)
-        result[offset] = 100.0 if avg_loss == 0 else 100.0 - (100.0 / (1.0 + (avg_gain / avg_loss)))
-    return result
+    return _shared_rsi_series(values, period)
 
 
 def _atr_series(
@@ -387,53 +374,14 @@ def _atr_series(
     timestamps: Sequence[Any] | None = None,
     interval_seconds: int | None = None,
 ) -> list[float | None]:
-    result: list[float | None] = [None] * len(closes)
-    if period <= 0 or len(closes) <= period:
-        return result
-    parsed_timestamps = (
-        [_parse_timestamp(value) for value in timestamps]
-        if timestamps is not None
-        else []
+    return _shared_atr_series(
+        highs,
+        lows,
+        closes,
+        period,
+        timestamps=timestamps,
+        interval_seconds=interval_seconds,
     )
-    resolved_interval_seconds = interval_seconds
-    if resolved_interval_seconds is None and timestamps is not None:
-        resolved_interval_seconds = _infer_interval_seconds_from_timestamps(timestamps)
-    true_ranges: list[float] = []
-    previous_close: float | None = None
-    previous_timestamp: datetime | None = None
-    for index, (high, low, close) in enumerate(zip(highs, lows, closes, strict=False)):
-        timestamp = parsed_timestamps[index] if index < len(parsed_timestamps) else None
-        if high is None or low is None or close is None:
-            true_ranges.append(0.0)
-        elif previous_close is None:
-            true_ranges.append(high - low)
-            previous_close = close
-            previous_timestamp = timestamp
-        else:
-            gap_exceeds_interval = False
-            if (
-                resolved_interval_seconds is not None
-                and resolved_interval_seconds > 0
-                and resolved_interval_seconds < 86400
-                and timestamp is not None
-                and previous_timestamp is not None
-            ):
-                gap_exceeds_interval = (
-                    timestamp.astimezone(UTC) - previous_timestamp.astimezone(UTC)
-                ).total_seconds() > (resolved_interval_seconds * 2)
-            if gap_exceeds_interval:
-                true_ranges.append(high - low)
-            else:
-                true_ranges.append(max(high - low, abs(high - previous_close), abs(low - previous_close)))
-            previous_close = close
-            previous_timestamp = timestamp
-    initial = sum(true_ranges[:period]) / float(period)
-    result[period - 1] = initial
-    running = initial
-    for index in range(period, len(true_ranges)):
-        running = ((running * (period - 1)) + true_ranges[index]) / float(period)
-        result[index] = running
-    return result
 
 
 def _adx_series(
@@ -443,82 +391,11 @@ def _adx_series(
     di_len: int,
     adx_smoothing: int,
 ) -> tuple[list[float | None], list[float | None], list[float | None]]:
-    length = len(closes)
-    plus_di: list[float | None] = [None] * length
-    minus_di: list[float | None] = [None] * length
-    adx: list[float | None] = [None] * length
-    if di_len <= 0 or adx_smoothing <= 0 or length <= di_len:
-        return plus_di, minus_di, adx
-
-    tr_values: list[float] = [0.0] * length
-    plus_dm_values: list[float] = [0.0] * length
-    minus_dm_values: list[float] = [0.0] * length
-    for index in range(1, length):
-        prev_high = highs[index - 1]
-        prev_low = lows[index - 1]
-        prev_close = closes[index - 1]
-        high = highs[index]
-        low = lows[index]
-        if None in {prev_high, prev_low, prev_close, high, low}:
-            continue
-        up_move = float(high) - float(prev_high)
-        down_move = float(prev_low) - float(low)
-        plus_dm_values[index] = up_move if up_move > down_move and up_move > 0 else 0.0
-        minus_dm_values[index] = down_move if down_move > up_move and down_move > 0 else 0.0
-        tr_values[index] = max(
-            float(high) - float(low),
-            abs(float(high) - float(prev_close)),
-            abs(float(low) - float(prev_close)),
-        )
-
-    tr_smooth = sum(tr_values[1 : di_len + 1])
-    plus_dm_smooth = sum(plus_dm_values[1 : di_len + 1])
-    minus_dm_smooth = sum(minus_dm_values[1 : di_len + 1])
-    dx_values: list[float | None] = [None] * length
-
-    for index in range(di_len, length):
-        if index > di_len:
-            tr_smooth = tr_smooth - (tr_smooth / float(di_len)) + tr_values[index]
-            plus_dm_smooth = plus_dm_smooth - (plus_dm_smooth / float(di_len)) + plus_dm_values[index]
-            minus_dm_smooth = minus_dm_smooth - (minus_dm_smooth / float(di_len)) + minus_dm_values[index]
-        if tr_smooth <= 0:
-            continue
-        plus_value = 100.0 * (plus_dm_smooth / tr_smooth)
-        minus_value = 100.0 * (minus_dm_smooth / tr_smooth)
-        plus_di[index] = plus_value
-        minus_di[index] = minus_value
-        total = plus_value + minus_value
-        if total > 0:
-            dx_values[index] = 100.0 * (abs(plus_value - minus_value) / total)
-
-    valid_dx = [value for value in dx_values[di_len:] if value is not None]
-    if len(valid_dx) < adx_smoothing:
-        return plus_di, minus_di, adx
-    first_adx_index = di_len + adx_smoothing - 1
-    adx_value = sum(valid_dx[:adx_smoothing]) / float(adx_smoothing)
-    adx[first_adx_index] = adx_value
-    for index in range(first_adx_index + 1, length):
-        dx = dx_values[index]
-        if dx is None:
-            continue
-        adx_value = ((adx_value * (adx_smoothing - 1)) + dx) / float(adx_smoothing)
-        adx[index] = adx_value
-    return plus_di, minus_di, adx
+    return _shared_adx_series(highs, lows, closes, di_len, adx_smoothing)
 
 
 def _percentile_linear(values: Sequence[float], percentile: float) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    if len(ordered) == 1:
-        return ordered[0]
-    rank = (len(ordered) - 1) * max(0.0, min(percentile, 100.0)) / 100.0
-    lower_index = int(rank)
-    upper_index = min(lower_index + 1, len(ordered) - 1)
-    lower = ordered[lower_index]
-    upper = ordered[upper_index]
-    fraction = rank - lower_index
-    return lower + ((upper - lower) * fraction)
+    return _shared_percentile_linear(values, percentile)
 
 
 @dataclass
@@ -3355,173 +3232,23 @@ class StrategyStudioWorkflowEngine:
         if not bars:
             raise RuntimeError("TrendTracker received empty bars input.")
         config = dict(node.config)
-        closes = [_coerce_float(bar.get("close")) for bar in bars]
-        highs = [_coerce_float(bar.get("high")) for bar in bars]
-        lows = [_coerce_float(bar.get("low")) for bar in bars]
-        volumes = [_coerce_float(bar.get("volume")) or 0.0 for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-
         hma_len = max(_coerce_int(config.get("hmaLen"), default=30), 1)
-        rsi_len = max(_coerce_int(config.get("rsiLen"), default=14), 1)
-        rsi_mid = _coerce_float(config.get("rsiMid")) or 50.0
-        min_bars_confirm = max(_coerce_int(config.get("minBarsConfirm"), default=1), 1)
-        use_adx_filter = _coerce_bool(config.get("useAdxFilter"), default=True)
         adx_len = max(_coerce_int(config.get("adxLen"), default=14), 1)
         adx_smooth = max(_coerce_int(config.get("adxSmooth"), default=14), 1)
-        adx_thresh = _coerce_float(config.get("adxThresh")) or 15.0
-        use_atr_norm_slope = _coerce_bool(config.get("useAtrNormSlope"), default=True)
         slope_lookback = max(_coerce_int(config.get("slopeLookback"), default=4), 1)
-        atr_len_slope = max(_coerce_int(config.get("atrLenSlope"), default=14), 1)
-        auto_slope_thresh = _coerce_bool(config.get("autoSlopeThresh"), default=True)
         auto_len = max(_coerce_int(config.get("autoLen"), default=600), 10)
-        auto_pct = _coerce_float(config.get("autoPct")) or 75.0
-        cap_mult = _coerce_float(config.get("capMult")) or 1.8
-        cap_floor = _coerce_float(config.get("capFloor")) or 6.0
-        strong_slope_pct = _coerce_float(config.get("strongSlopePct")) or 10.0
-        trend_hyst_pct = _coerce_float(config.get("trendHystPct")) or 2.0
         atr_len_trade = max(_coerce_int(config.get("atrLenTrade"), default=14), 1)
-        tp1_mult = _coerce_float(config.get("tp1Mult")) or 0.8
-        tp2_mult = _coerce_float(config.get("tp2Mult")) or 1.6
-        tp3_mult = _coerce_float(config.get("tp3Mult")) or 2.4
-        sl_mult = _coerce_float(config.get("slMult")) or 0.6
-
         minimum_bars = max(auto_len + 5, hma_len + slope_lookback + 5, adx_len + adx_smooth + 5, atr_len_trade + 5)
         if len(bars) < minimum_bars:
             raise RuntimeError(f"TrendTracker requires at least {minimum_bars} bars, received {len(bars)}.")
 
-        hma = _hma_series(closes, hma_len)
-        rsi = _rsi_series(closes, rsi_len)
-        atr_slope = _atr_series(highs, lows, closes, atr_len_slope, timestamps=timestamps)
-        atr_trade = _atr_series(highs, lows, closes, atr_len_trade, timestamps=timestamps)
-        _, _, adx = _adx_series(highs, lows, closes, adx_len, adx_smooth)
-
-        vol_base: list[float | None] = []
-        for index in range(len(volumes)):
-            if index + 1 < 20:
-                vol_base.append(None)
-            else:
-                window = volumes[index - 19 : index + 1]
-                vol_base.append(sum(window) / 20.0)
-
-        trend = 0
-        up_count = 0
-        dn_count = 0
-        signals: list[dict[str, Any]] = []
-        previous_long_ready = False
-        previous_short_ready = False
-
-        for index, bar in enumerate(bars):
-            close = closes[index]
-            high = highs[index]
-            low = lows[index]
-            hma_value = hma[index]
-            rsi_value = rsi[index]
-            adx_value = adx[index]
-            atr_s = atr_slope[index]
-            atr_t = atr_trade[index]
-            timestamp = _timestamp_to_iso(bar.get("time")) or _timestamp_to_iso(bar.get("timestamp")) or f"bar-{index}"
-            if None in {close, high, low, hma_value, rsi_value}:
-                continue
-            adx_ok = (not use_adx_filter) or (adx_value is not None and adx_value >= adx_thresh)
-            raw_slope = None
-            if index >= slope_lookback and hma[index - slope_lookback] is not None:
-                raw_slope = float(hma_value) - float(hma[index - slope_lookback])
-            hma_slope_pct = 0.0
-            if raw_slope is not None:
-                if use_atr_norm_slope and atr_s not in (None, 0):
-                    hma_slope_pct = (raw_slope / float(atr_s)) * 100.0
-                elif index > 0 and hma[index - 1] not in (None, 0):
-                    hma_slope_pct = ((float(hma_value) - float(hma[index - 1])) / float(hma[index - 1])) * 100.0
-            abs_slope = abs(hma_slope_pct)
-            history = []
-            for offset in range(max(0, index - auto_len + 1), index + 1):
-                if hma[offset] is None:
-                    continue
-                historical_raw = None
-                if offset >= slope_lookback and hma[offset - slope_lookback] is not None:
-                    historical_raw = float(hma[offset]) - float(hma[offset - slope_lookback])
-                if historical_raw is None:
-                    continue
-                atr_hist = atr_slope[offset]
-                if use_atr_norm_slope and atr_hist not in (None, 0):
-                    history.append(abs((historical_raw / float(atr_hist)) * 100.0))
-                elif offset > 0 and hma[offset - 1] not in (None, 0):
-                    history.append(abs(((float(hma[offset]) - float(hma[offset - 1])) / float(hma[offset - 1])) * 100.0))
-            auto_t = _percentile_linear(history, auto_pct) if len(history) >= auto_len else None
-            med_abs_slope = _percentile_linear(history, 50.0) if len(history) >= auto_len else None
-            cap_value = max(cap_floor, (med_abs_slope or 0.0) * cap_mult)
-            slope_thresh_eff_raw = auto_t if auto_slope_thresh and auto_t is not None else cap_floor
-            slope_thresh_eff = min(slope_thresh_eff_raw, cap_value)
-            want_up = (hma_slope_pct > slope_thresh_eff) and (close >= hma_value) and (rsi_value >= rsi_mid) and adx_ok
-            want_down = (hma_slope_pct < -slope_thresh_eff) and (close <= hma_value) and (rsi_value <= rsi_mid) and adx_ok
-            up_count = min(up_count + 1, 100000) if want_up else 0
-            dn_count = min(dn_count + 1, 100000) if want_down else 0
-            up_confirmed = up_count >= min_bars_confirm
-            dn_confirmed = dn_count >= min_bars_confirm
-            hyst_up_ok = hma_slope_pct > trend_hyst_pct
-            hyst_dn_ok = hma_slope_pct < -trend_hyst_pct
-            cand_up_strong = up_confirmed and (abs_slope >= strong_slope_pct) and (adx_value is not None and adx_value >= adx_thresh)
-            cand_dn_strong = dn_confirmed and (abs_slope >= strong_slope_pct) and (adx_value is not None and adx_value >= adx_thresh)
-
-            if trend <= 0:
-                if up_confirmed and (trend == 0 or hyst_up_ok):
-                    trend = 2 if cand_up_strong else 1
-            else:
-                if dn_confirmed and hyst_dn_ok:
-                    trend = -2 if cand_dn_strong else -1
-            if trend >= 0:
-                if dn_confirmed and (trend == 0 or hyst_dn_ok):
-                    trend = -2 if cand_dn_strong else -1
-            else:
-                if up_confirmed and hyst_up_ok:
-                    trend = 2 if cand_up_strong else 1
-
-            long_ready = up_confirmed and adx_ok and close >= hma_value and hma_slope_pct > slope_thresh_eff
-            short_ready = dn_confirmed and adx_ok and close <= hma_value and hma_slope_pct < -slope_thresh_eff
-            entry_long_signal = long_ready and not previous_long_ready
-            entry_short_signal = short_ready and not previous_short_ready
-            previous_long_ready = long_ready
-            previous_short_ready = short_ready
-
-            latest_signal_type = None
-            if entry_long_signal:
-                latest_signal_type = "BUY"
-            elif entry_short_signal:
-                latest_signal_type = "SELL"
-            if latest_signal_type:
-                stop_loss = None
-                take_profits: list[float] = []
-                if atr_t not in (None, 0) and close is not None:
-                    stop_loss = close - (float(atr_t) * sl_mult) if latest_signal_type == "BUY" else close + (float(atr_t) * sl_mult)
-                    if latest_signal_type == "BUY":
-                        take_profits = [
-                            close + (float(atr_t) * tp1_mult),
-                            close + (float(atr_t) * tp2_mult),
-                            close + (float(atr_t) * tp3_mult),
-                        ]
-                    else:
-                        take_profits = [
-                            close - (float(atr_t) * tp1_mult),
-                            close - (float(atr_t) * tp2_mult),
-                            close - (float(atr_t) * tp3_mult),
-                        ]
-                signals.append(
-                    {
-                        "timestamp": timestamp,
-                        "symbol": _normalize_symbol(context.variables.get("symbol") or context.workflow.execution_profile.symbol),
-                        "action": latest_signal_type,
-                        "price": close,
-                        "trend": trend,
-                        "rsi": rsi_value,
-                        "adx": adx_value,
-                        "hma": hma_value,
-                        "hmaSlopePct": hma_slope_pct,
-                        "slopeThreshold": slope_thresh_eff,
-                        "stopLoss": stop_loss,
-                        "takeProfits": take_profits,
-                        "volumeSpike": bool(vol_base[index] and volumes[index] >= float(vol_base[index]) * (_coerce_float(config.get("volSpikeMult")) or 1.5)),
-                    }
-                )
+        symbol = _normalize_symbol(context.variables.get("symbol") or context.workflow.execution_profile.symbol)
+        signals = emit_trendtracker_state_machine_signals(
+            bars,
+            config,
+            symbol=symbol,
+            replay_source="workflow_engine_trendtracker",
+        )
 
         event_timestamp = _timestamp_to_iso(context.variables.get("eventTimestamp"))
         latest_bar = bars[-1] if bars else {}

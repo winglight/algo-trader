@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from src.common.risk_semantics import evaluate_mtf_alignment
 from src.common.strategy_semantics import (
     compute_trend_bias_series,
+    emit_trendtracker_state_machine_signals,
     latest_trend_at_or_before,
     trend_bias_context_at,
 )
@@ -24,6 +26,29 @@ def _convex_up_bars(count: int, *, start: datetime, step: timedelta) -> list[dic
                 "open": close - 0.5,
                 "high": close + 1.0,
                 "low": close - 1.0,
+                "close": close,
+                "volume": 1000 + index,
+            }
+        )
+    return bars
+
+
+def _trend_reversal_bars(count: int, *, start: datetime, step: timedelta) -> list[dict[str, object]]:
+    bars: list[dict[str, object]] = []
+    midpoint = max(count // 2, 1)
+    for index in range(count):
+        if index < midpoint:
+            close = 100.0 + (index * 0.75)
+        else:
+            close = 100.0 + (midpoint * 0.75) - ((index - midpoint) * 0.75)
+        timestamp = start + (step * index)
+        bars.append(
+            {
+                "timestamp": timestamp,
+                "time": timestamp,
+                "open": close - 0.25,
+                "high": close + 0.5,
+                "low": close - 0.5,
                 "close": close,
                 "volume": 1000 + index,
             }
@@ -91,3 +116,48 @@ def test_shared_mtf_alignment_blocks_missing_htf_only_when_configured() -> None:
     assert neutral.hard_failures == ()
     assert blocked.state == "missing"
     assert blocked.hard_failures == ("MTF higher-timeframe trend input missing.",)
+
+
+def test_trendtracker_signal_emission_matches_simulation_and_backtest_adapters() -> None:
+    bars = _trend_reversal_bars(
+        220,
+        start=datetime(2026, 4, 13, tzinfo=timezone.utc),
+        step=timedelta(minutes=5),
+    )
+    config = {
+        "hmaLen": 10,
+        "rsiLen": 6,
+        "adxLen": 6,
+        "adxSmooth": 6,
+        "useAdxFilter": False,
+        "autoLen": 20,
+        "capFloor": 0.01,
+        "minBarsConfirm": 1,
+        "slopeLookback": 2,
+    }
+    request = SimpleNamespace(symbols=["MNQ"])
+    common = emit_trendtracker_state_machine_signals(
+        bars,
+        config,
+        symbol="MNQ",
+        replay_source="test",
+    )
+    simulation = object.__new__(StudioSimulationRunner)._compute_trendtracker_2_pro_signals(
+        bars,
+        request,
+        config,
+        "baseline",
+    )
+    backtest = object.__new__(StudioBacktestRunner)._compute_trendtracker_2_pro_signals(
+        bars,
+        request,
+        config,
+        "long_short",
+    )
+    backtest_compact = [dict(item) for item in backtest if item is not None]
+
+    assert [item["action"] for item in common] == ["BUY", "SELL"]
+    assert [item["action"] for item in simulation] == [item["action"] for item in common]
+    assert [item["barIndex"] for item in simulation] == [item["barIndex"] for item in common]
+    assert [item["action"] for item in backtest_compact] == [item["action"] for item in common]
+    assert [item["barIndex"] for item in backtest_compact] == [item["barIndex"] for item in common]

@@ -22,6 +22,7 @@ from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
+    emit_trendtracker_state_machine_signals,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
 )
 from src.market_data.storage import HistoricalDataProvider
@@ -2160,107 +2161,21 @@ class StudioBacktestRunner:
         direction: str,
     ) -> list[Mapping[str, Any] | None]:
         signals: list[Mapping[str, Any] | None] = [None] * len(bars)
-        if len(bars) < 80:
-            return signals
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
-        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
-        hma_len = self._coerce_positive_int(strategy_config.get("hmaLen"), 55) or 55
-        rsi_len = self._coerce_positive_int(strategy_config.get("rsiLen"), 14) or 14
-        adx_len = self._coerce_positive_int(strategy_config.get("adxLen"), 14) or 14
-        adx_smooth = self._coerce_positive_int(strategy_config.get("adxSmooth"), 14) or 14
-        slope_filter_cfg = dict(strategy_config.get("slopeFilter") or {})
-        auto_window = max(self._coerce_positive_int(slope_filter_cfg.get("autoWindowBars"), 600), 50)
-        slope_percentile = self._coerce_numeric_value(slope_filter_cfg.get("percentile"), 75.0)
-        cap_floor = self._coerce_numeric_value(slope_filter_cfg.get("capFloor"), 6.0)
-        cap_multiplier = self._coerce_numeric_value(slope_filter_cfg.get("capMultiplier"), 1.8)
-        min_stars = max(
-            self._coerce_positive_int(dict(strategy_config.get("signalPolicy") or {}).get("minStars"), 4),
-            1,
+        emitted = emit_trendtracker_state_machine_signals(
+            bars,
+            strategy_config,
+            symbol=request.symbols[0] if request.symbols else None,
+            replay_source="backtest_runner_trendtracker_2_pro",
         )
-        slope_lookback = 4
-        hma_values = _engine_hma_series(closes, hma_len)
-        rsi_values = _engine_rsi_series(closes, rsi_len)
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        atr_values = _engine_atr_series(highs, lows, closes, 14, timestamps=timestamps)
-        _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
-
-        for index, bar in enumerate(bars):
-            hma_value = hma_values[index]
-            rsi_value = rsi_values[index]
-            adx_value = adx_values[index]
-            atr_value = atr_values[index]
-            if hma_value is None or rsi_value is None or adx_value is None or index < slope_lookback:
-                continue
-            previous_hma = hma_values[index - slope_lookback]
-            if previous_hma is None:
-                continue
-            raw_slope = float(hma_value) - float(previous_hma)
-            hma_slope_pct = 0.0 if atr_value in (None, 0) else (raw_slope / float(atr_value)) * 100.0
-            history: list[float] = []
-            history_start = max(0, index - auto_window + 1)
-            for offset in range(history_start, index + 1):
-                if offset < slope_lookback:
-                    continue
-                offset_hma = hma_values[offset]
-                offset_prev_hma = hma_values[offset - slope_lookback]
-                atr_hist = atr_values[offset]
-                if offset_hma is None or offset_prev_hma is None or atr_hist in (None, 0):
-                    continue
-                hist_slope = float(offset_hma) - float(offset_prev_hma)
-                history.append(abs((hist_slope / float(atr_hist)) * 100.0))
-            auto_threshold = _engine_percentile_linear(history, slope_percentile) if history else cap_floor
-            median_abs_slope = _engine_percentile_linear(history, 50.0) if history else 0.0
-            slope_threshold = min(
-                auto_threshold if auto_threshold is not None else cap_floor,
-                max(cap_floor, (median_abs_slope or 0.0) * cap_multiplier),
-            )
-
-            close = closes[index]
-            long_stars = 0
-            short_stars = 0
-            if hma_slope_pct > 0:
-                long_stars += 1
-            if hma_slope_pct < 0:
-                short_stars += 1
-            if close >= float(hma_value):
-                long_stars += 1
-            if close <= float(hma_value):
-                short_stars += 1
-            if hma_slope_pct > slope_threshold:
-                long_stars += 1
-            if hma_slope_pct < -slope_threshold:
-                short_stars += 1
-            if float(rsi_value) >= 50.0:
-                long_stars += 1
-            if float(rsi_value) <= 50.0:
-                short_stars += 1
-            if float(adx_value) >= 15.0:
-                long_stars += 1
-                short_stars += 1
-
-            action = None
-            if long_stars >= min_stars and long_stars >= short_stars + 1:
-                action = "BUY"
-            elif short_stars >= min_stars and short_stars >= long_stars + 1:
-                action = "SELL"
-            if action is None:
-                continue
+        for signal in emitted:
+            action = str(signal.get("action") or "").upper()
             if direction == "long_only" and action == "SELL":
                 continue
             if direction == "short_only" and action == "BUY":
                 continue
-            timestamp = bar["timestamp"]
-            signals[index] = {
-                "symbol": request.symbols[0],
-                "action": action,
-                "side": action,
-                "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
-                "price": close,
-                "entryPrice": close,
-                "reason": f"trendtracker_{action.lower()}_qualified",
-                "confidence": 0.79,
-            }
+            index = int(signal.get("barIndex") or -1)
+            if 0 <= index < len(signals):
+                signals[index] = dict(signal)
         return signals
 
     def _apply_trend_guardrails_to_signals(

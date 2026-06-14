@@ -20,7 +20,10 @@ from uuid import uuid4
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
-from src.common.strategy_semantics import trend_bias_context_at as _shared_trend_bias_context_at
+from src.common.strategy_semantics import (
+    emit_trendtracker_state_machine_signals,
+    trend_bias_context_at as _shared_trend_bias_context_at,
+)
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.sim_service.schemas import SimEstimateRequest
 from src.sim_service.service import SimulationService
@@ -1877,109 +1880,13 @@ class StudioSimulationRunner:
         config: Mapping[str, Any],
         experiment_id: str,
     ) -> list[dict[str, Any]]:
-        if len(bars) < 80:
-            return []
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
-        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        hma_len = self._coerce_positive_int(config.get("hmaLen"), 55) or 55
-        rsi_len = self._coerce_positive_int(config.get("rsiLen"), 14) or 14
-        adx_len = self._coerce_positive_int(config.get("adxLen"), 14) or 14
-        adx_smooth = self._coerce_positive_int(config.get("adxSmooth"), 14) or 14
-        min_bars_confirm = max(self._coerce_positive_int(config.get("minBarsConfirm"), 1), 1)
-        use_adx_filter = bool(config.get("useAdxFilter", True))
-        adx_thresh = self._coerce_float(config.get("adxThresh"), 15.0)
-        slope_lookback = max(self._coerce_positive_int(config.get("slopeLookback"), 4), 1)
-        auto_len = max(self._coerce_positive_int(config.get("autoLen"), 600), 10)
-        auto_pct = self._coerce_float(config.get("autoPct"), 75.0)
-        cap_mult = self._coerce_float(config.get("capMult"), 1.8)
-        cap_floor = self._coerce_float(config.get("capFloor"), 6.0)
-        strong_slope_pct = self._coerce_float(config.get("strongSlopePct"), 10.0)
-        trend_hyst_pct = self._coerce_float(config.get("trendHystPct"), 2.0)
-        hma_values = _hma_series(closes, hma_len)
-        rsi_values = _rsi_series(closes, rsi_len)
-        atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
-        _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
-        signals: list[dict[str, Any]] = []
-        trend = 0
-        up_count = 0
-        dn_count = 0
-        previous_long_ready = False
-        previous_short_ready = False
-        for index, bar in enumerate(bars):
-            close = closes[index]
-            hma_value = hma_values[index]
-            rsi_value = rsi_values[index]
-            adx_value = adx_values[index]
-            atr_value = atr_values[index]
-            if hma_value is None or rsi_value is None or index < slope_lookback:
-                continue
-            previous_hma = hma_values[index - slope_lookback]
-            if previous_hma is None:
-                continue
-            raw_slope = float(hma_value) - float(previous_hma)
-            hma_slope_pct = 0.0 if atr_value in (None, 0) else (raw_slope / float(atr_value)) * 100.0
-            history: list[float] = []
-            for offset in range(max(0, index - auto_len + 1), index + 1):
-                if offset < slope_lookback:
-                    continue
-                offset_hma = hma_values[offset]
-                offset_previous = hma_values[offset - slope_lookback]
-                atr_hist = atr_values[offset]
-                if offset_hma is None or offset_previous is None or atr_hist in (None, 0):
-                    continue
-                history.append(abs(((float(offset_hma) - float(offset_previous)) / float(atr_hist)) * 100.0))
-            auto_threshold = _percentile_linear(history, auto_pct) if len(history) >= auto_len else None
-            median_abs_slope = _percentile_linear(history, 50.0) if len(history) >= auto_len else None
-            slope_threshold = min(
-                auto_threshold if auto_threshold is not None else cap_floor,
-                max(cap_floor, (median_abs_slope or 0.0) * cap_mult),
-            )
-            adx_ok = (not use_adx_filter) or (adx_value is not None and float(adx_value) >= adx_thresh)
-            want_up = hma_slope_pct > slope_threshold and close >= float(hma_value) and float(rsi_value) >= 50.0 and adx_ok
-            want_down = hma_slope_pct < -slope_threshold and close <= float(hma_value) and float(rsi_value) <= 50.0 and adx_ok
-            up_count = up_count + 1 if want_up else 0
-            dn_count = dn_count + 1 if want_down else 0
-            up_confirmed = up_count >= min_bars_confirm
-            dn_confirmed = dn_count >= min_bars_confirm
-            if trend <= 0 and up_confirmed and (trend == 0 or hma_slope_pct > trend_hyst_pct):
-                trend = 2 if abs(hma_slope_pct) >= strong_slope_pct else 1
-            elif trend >= 0 and dn_confirmed and (trend == 0 or hma_slope_pct < -trend_hyst_pct):
-                trend = -2 if abs(hma_slope_pct) >= strong_slope_pct else -1
-            long_ready = up_confirmed and close >= float(hma_value) and hma_slope_pct > slope_threshold and adx_ok
-            short_ready = dn_confirmed and close <= float(hma_value) and hma_slope_pct < -slope_threshold and adx_ok
-            action = None
-            if long_ready and not previous_long_ready:
-                action = "BUY"
-            elif short_ready and not previous_short_ready:
-                action = "SELL"
-            previous_long_ready = long_ready
-            previous_short_ready = short_ready
-            if action is None:
-                continue
-            signals.append(
-                {
-                    "timestamp": self._timestamp_iso(bar.get("timestamp") or bar.get("time")),
-                    "symbol": request.symbols[0],
-                    "action": action,
-                    "side": action,
-                    "price": close,
-                    "entryPrice": close,
-                    "trend": trend,
-                    "rsi": rsi_value,
-                    "adx": adx_value,
-                    "atr": atr_value,
-                    "hma": hma_value,
-                    "hmaSlopePct": hma_slope_pct,
-                    "slopeThreshold": slope_threshold,
-                    "reason": f"trendtracker_{action.lower()}_qualified",
-                    "confidence": 0.79,
-                    "experimentId": experiment_id,
-                    "replaySource": "simulation_runner_trendtracker_2_pro",
-                }
-            )
-        return signals
+        return emit_trendtracker_state_machine_signals(
+            bars,
+            config,
+            symbol=request.symbols[0] if request.symbols else None,
+            experiment_id=experiment_id,
+            replay_source="simulation_runner_trendtracker_2_pro",
+        )
 
     @staticmethod
     def _find_strategy_node(workflow: Any) -> Any | None:

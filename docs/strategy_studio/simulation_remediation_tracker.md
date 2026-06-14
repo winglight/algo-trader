@@ -91,26 +91,32 @@ Acceptance criteria for the extraction:
 Completed extraction:
 
 - Added `src/common/strategy_semantics/`.
-  - `indicators.py` owns shared `wma_series` and `hma_series`.
+  - `indicators.py` owns shared `wma_series`, `hma_series`, `rsi_series`, `atr_series`, `adx_series`, interval inference, and percentile calculation.
   - `trend_context.py` owns shared HTF trend-bias series, latest-at-or-before alignment, timestamp parsing, and status classification.
+  - `trendtracker.py` owns shared TrendTracker state-machine signal emission, including direction-change emission, slope thresholding, trend persistence, stop/take-profit projection, and diagnostic fields.
 - Added `src/common/risk_semantics/`.
   - `pre_entry.py` owns shared MTF alignment scoring, reasons, and hard-failure semantics for pre-entry trend risk.
 - Updated adapters:
   - `workflow_engine._hma_series` delegates to common `hma_series`.
+  - `workflow_engine._rsi_series`, `_atr_series`, `_adx_series`, and `_percentile_linear` delegate to common indicators.
+  - `workflow_engine._execute_trend_tracker` delegates signal emission to common TrendTracker semantics while preserving workflow runtime output shape.
   - `StudioBacktestRunner._compute_trend_bias_series` and `_latest_trend_at_or_before` delegate to common trend semantics.
+  - `StudioBacktestRunner._compute_trendtracker_2_pro_signals` delegates signal emission to common TrendTracker semantics and maps results back to bar-indexed backtest rows.
   - `StudioSimulationRunner._trend_bias_context_at` delegates to common trend semantics.
+  - `StudioSimulationRunner._compute_trendtracker_2_pro_signals` delegates signal emission to common TrendTracker semantics.
   - `src/risk/pre_entry.py` delegates MTF alignment scoring/reasons/hard-failure semantics to common risk semantics.
 - Added `tests/common/test_strategy_semantics.py`.
   - Confirms simulation/backtest adapters match common HTF bias results.
   - Confirms warmup is distinct from no bars.
   - Confirms missing HTF is blocked only when `blockOnMissingHtf` is enabled.
+  - Confirms common TrendTracker signal emission matches simulation and backtest adapters for the same bars/config.
 
 Verification:
 
-- `pytest tests/common/test_strategy_semantics.py tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_backtest_runner.py::test_signal_rule_engine_applies_higher_timeframe_trend_guardrails tests/risk_service/test_order_evaluation_route.py -q`
-- Result: `52 passed`.
+- `pytest tests/common/test_strategy_semantics.py tests/strategy_studio_service/test_simulation_runner.py tests/strategy_studio_service/test_backtest_runner.py::test_signal_rule_engine_applies_higher_timeframe_trend_guardrails tests/strategy_studio_service/test_workflow_engine.py::test_debug_run_trend_guardrails_returns_degraded_decision tests/risk_service/test_order_evaluation_route.py -q`
+- Result: `54 passed`.
 
 Remaining non-blocking extraction work:
 
-- RSI/ATR/ADX helpers still live in `workflow_engine` and are imported by runner paths. They should be moved to `src/common/strategy_semantics/indicators.py` in a follow-up, but they were not the source of this incident.
-- Full TrendTracker signal emission is still implemented in runner-specific paths. The high-risk shared pieces, HMA and HTF/MTF semantics, are now common; full signal-emission extraction should be done after the next V24 simulation confirms the intended strategy behavior.
+- Generic/non-TrendTracker signal-rule engines still have runner-specific logic. They are separate strategy semantics and should be extracted only when they become shared across simulation/backtest/runtime in the same way.
+- Order/Exit Engine orchestration remains service-owned. Only deterministic strategy/risk semantics were moved to common by design.
