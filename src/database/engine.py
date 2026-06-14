@@ -87,15 +87,18 @@ if SQLALCHEMY_AVAILABLE:
     class AsyncSession:
         def __init__(self, session: SQLAlchemyAsyncSession):
             self._session = session
+            self._transaction_finalized = False
 
         async def __aenter__(self):
             return self
 
         async def __aexit__(self, exc_type, exc, tb):
-            if exc_type is None:
+            if exc_type is None and not self._transaction_finalized:
                 await self._session.commit()
-            else:
+                self._transaction_finalized = True
+            elif exc_type is not None and not self._transaction_finalized:
                 await self._session.rollback()
+                self._transaction_finalized = True
             await self._session.close()
 
         async def execute(self, sql: str, parameters=None):
@@ -118,9 +121,11 @@ if SQLALCHEMY_AVAILABLE:
 
         async def commit(self):
             await self._session.commit()
+            self._transaction_finalized = True
 
         async def rollback(self):
             await self._session.rollback()
+            self._transaction_finalized = True
 
 
     class AsyncEngine:
