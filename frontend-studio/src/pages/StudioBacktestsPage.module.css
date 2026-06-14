@@ -273,6 +273,15 @@
   z-index: 30;
 }
 
+.simulationExpandedContent {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: auto;
+  padding: 12px;
+  background: #eef3f8;
+}
+
 .compareExpandedCard {
   height: 100%;
   display: flex;
@@ -578,19 +587,31 @@
 
 .reportGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(360px, 0.48fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.reportMainColumn,
+.reportActionColumn {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
   gap: 14px;
 }
 
 .simCodeBlock {
-  max-height: 260px;
+  max-height: 220px;
   overflow: auto;
   margin: 0;
-  padding: 12px;
+  padding: 10px;
   border-radius: 6px;
   background: #0f172a;
   color: #dbeafe;
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .simPlainList {
@@ -672,6 +693,21 @@
 
 .formWide {
   grid-column: 1 / -1;
+}
+
+@media (max-width: 1320px) {
+  .reportGrid {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 0.55fr);
+  }
+}
+
+@media (max-width: 900px) {
+  .reportGrid,
+  .formGrid,
+  .checkboxGrid,
+  .eeRuleGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .scenarioTitle {

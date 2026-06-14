@@ -25,6 +25,7 @@ _SIGNALS = "studio_simulation_signal_events"
 _RISK_EVENTS = "studio_simulation_risk_events"
 _EXIT_EVENTS = "studio_simulation_exit_events"
 _ORDER_EVENTS = "studio_simulation_order_events"
+_AI_EVALUATIONS = "studio_simulation_ai_evaluations"
 _INTERRUPTED_STATUS_MESSAGE = "Simulation interrupted by Strategy Studio service restart."
 _INTERRUPTED_ERROR_MESSAGE = (
     "Simulation worker was interrupted before completion. "
@@ -294,19 +295,29 @@ class StudioSimulationRepository(BaseRepository):
         return run_ids
 
     async def delete_run(self, run_id: str) -> bool:
-        existing = await self.get_run(run_id)
-        if existing is None:
-            return False
-        for table in (_SIGNALS, _RISK_EVENTS, _EXIT_EVENTS, _ORDER_EVENTS, _LOGS, _STAGES, _REPORTS):
-            await self.execute(f"DELETE FROM {table} WHERE run_id = ?", (run_id,))
-        await self.execute(f"DELETE FROM {_RUNS} WHERE run_id = ?", (run_id,))
-        return True
+        return bool(await self.delete_runs([run_id]))
 
     async def delete_runs(self, run_ids: Sequence[str]) -> list[str]:
-        deleted: list[str] = []
-        for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip()):
-            if await self.delete_run(run_id):
-                deleted.append(run_id)
+        normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
+        if not normalized:
+            return []
+        placeholders = ", ".join("?" for _ in normalized)
+        existing_rows = await self.fetch_all(
+            f"""
+            SELECT run_id FROM {_RUNS}
+            WHERE run_id IN ({placeholders})
+            ORDER BY FIELD(run_id, {placeholders})
+            """,
+            (*normalized, *normalized),
+        )
+        deleted = [str(row.get("run_id")) for row in existing_rows if row.get("run_id")]
+        if not deleted:
+            return []
+        delete_placeholders = ", ".join("?" for _ in deleted)
+        parameters = tuple(deleted)
+        for table in (_SIGNALS, _RISK_EVENTS, _EXIT_EVENTS, _ORDER_EVENTS, _LOGS, _STAGES, _REPORTS, _AI_EVALUATIONS):
+            await self.execute(f"DELETE FROM {table} WHERE run_id IN ({delete_placeholders})", parameters)
+        await self.execute(f"DELETE FROM {_RUNS} WHERE run_id IN ({delete_placeholders})", parameters)
         return deleted
 
     async def get_request(self, run_id: str) -> StudioSimulationRunCreateRequest | None:

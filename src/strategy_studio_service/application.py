@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from fastapi import FastAPI
@@ -60,6 +60,7 @@ from .api import router
 from .backtest_api import router as backtest_router
 from .backtest_evaluation_repository import StudioBacktestAiEvaluationRepository
 from .backtest_evaluation_service import StudioBacktestAiEvaluationService
+from .backtest_repository import StudioBacktestRepository
 from .backtest_runner import StudioBacktestRunner
 from .config import (
     StrategyStudioServiceSettings,
@@ -68,6 +69,10 @@ from .config import (
 from .research_api import router as research_router
 from .research_repository import StudioResearchRepository
 from .research_service import StudioResearchService
+from .monte_carlo_api import router as monte_carlo_router
+from .monte_carlo_repository import StudioMonteCarloRepository
+from .monte_carlo_runner import StudioMonteCarloRunner
+from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from .repository import (
     StrategyStudioBindingStore,
     StrategyStudioBindingRepository,
@@ -281,6 +286,7 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         service_discovery: RedisServiceDiscovery | None = None
         simulation_runner: StudioSimulationRunner | None = None
+        monte_carlo_runner: StudioMonteCarloRunner | None = None
         try:
             database_engine = _require_database_engine(env_map)
             workspace_repository = StrategyStudioWorkspaceRepository(
@@ -299,14 +305,18 @@ def create_app(
                 database_engine.session_factory()
             )
             research_repository = StudioResearchRepository(database_engine.session_factory())
+            backtest_repository = StudioBacktestRepository(database_engine.session_factory())
             backtest_ai_evaluation_repository = StudioBacktestAiEvaluationRepository(database_engine.session_factory())
             simulation_repository = StudioSimulationRepository(database_engine.session_factory())
             simulation_ai_evaluation_repository = StudioSimulationAiEvaluationRepository(database_engine.session_factory())
+            monte_carlo_repository = StudioMonteCarloRepository(database_engine.session_factory())
             asset_sim_repository = SimulationRepository(database_engine.session_factory())
             await research_repository.ensure_schema()
+            await backtest_repository.ensure_schema()
             await backtest_ai_evaluation_repository.ensure_schema()
             await simulation_repository.ensure_schema()
             await simulation_ai_evaluation_repository.ensure_schema()
+            await monte_carlo_repository.ensure_schema()
             await asset_sim_repository.ensure_compat_schema()
             workspace_store = StrategyStudioWorkspaceStore(
                 resolve_strategy_studio_workspace_path(settings.workspace_path),
@@ -456,13 +466,71 @@ def create_app(
                 bundle_signature_secret=settings.bundle_signature_secret,
             )
             app.state.strategy_studio_service = service
-            backtest_runner = StudioBacktestRunner(service)
+            backtest_runner = StudioBacktestRunner(service, repository=backtest_repository)
+            await backtest_runner.initialize()
             app.state.strategy_studio_backtest_runner = backtest_runner
+            monte_carlo_runner = StudioMonteCarloRunner(
+                monte_carlo_repository,
+                backtest_runner=backtest_runner,
+                simulation_repository=simulation_repository,
+            )
+            app.state.strategy_studio_monte_carlo_runner = monte_carlo_runner
+            async def _schedule_backtest_post_run_mc(run_id: str, request: Any) -> None:
+                config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo", None)
+                if config is None or not getattr(config, "enabled", False):
+                    return
+                stress = dict(getattr(config, "stress", {}) or {})
+                if not stress:
+                    stress = {
+                        "slippageTicks": [0, 1, 2, 4],
+                        "commissionMultipliers": [1, 1.5, 2],
+                        "fillFailureRates": [0, 0.02, 0.05],
+                        "latencySeconds": [0, 5, 30],
+                    }
+                await monte_carlo_runner.create_analysis(
+                    StudioMonteCarloAnalysisCreateRequest(
+                        sourceType="backtest",
+                        sourceRunId=run_id,
+                        profile=getattr(config, "profile", "deployment_readiness"),
+                        seed=getattr(config, "seed", 20260613),
+                        iterationCount=getattr(config, "iteration_count", 2000),
+                        methods=list(getattr(config, "methods", []) or []),
+                        constraints=dict(getattr(config, "constraints", {}) or {}),
+                        stress=stress,
+                        positionSizing=dict(getattr(config, "position_sizing", {}) or {}),
+                    )
+                )
+            backtest_runner.set_completion_callback(_schedule_backtest_post_run_mc)
             simulation_runner = StudioSimulationRunner(
                 service,
                 simulation_repository,
                 asset_simulation_service=SimulationService(repository=asset_sim_repository),
             )
+            async def _schedule_simulation_post_run_mc(run_id: str, request: Any) -> None:
+                config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo_stress", None)
+                if config is None or not getattr(config, "enabled", False):
+                    return
+                stress = dict(getattr(config, "stress", {}) or {})
+                if not stress:
+                    stress = {
+                        "slippageTicks": [0, 1, 2, 4],
+                        "fillFailureRates": [0, 0.02, 0.05],
+                        "latencySeconds": [0, 5, 30],
+                        "commissionMultipliers": [1, 1.5, 2],
+                    }
+                await monte_carlo_runner.create_analysis(
+                    StudioMonteCarloAnalysisCreateRequest(
+                        sourceType="studio_simulation",
+                        sourceRunId=run_id,
+                        profile=getattr(config, "profile", "execution_readiness"),
+                        seed=getattr(config, "seed", 20260613),
+                        iterationCount=getattr(config, "iteration_count", 1000),
+                        methods=list(getattr(config, "methods", []) or []),
+                        constraints=dict(getattr(config, "constraints", {}) or {}),
+                        stress=stress,
+                    )
+                )
+            simulation_runner.set_completion_callback(_schedule_simulation_post_run_mc)
             app.state.strategy_studio_simulation_runner = simulation_runner
             if not worker_mode:
                 recovered_simulations = await simulation_runner.recover_interrupted_runs()
@@ -475,11 +543,13 @@ def create_app(
                 backtest_ai_evaluation_repository,
                 runner=backtest_runner,
                 llm_service=llm_service,
+                monte_carlo_repository=monte_carlo_repository,
             )
             app.state.strategy_studio_simulation_ai_evaluation_service = StudioSimulationAiEvaluationService(
                 simulation_ai_evaluation_repository,
                 runner=app.state.strategy_studio_simulation_runner,
                 llm_service=llm_service,
+                monte_carlo_repository=monte_carlo_repository,
             )
             app.state.strategy_studio_research_service = StudioResearchService(
                 research_repository,
@@ -494,6 +564,11 @@ def create_app(
             app.state.llm_log_store = llm_log_store
             yield
         finally:
+            if monte_carlo_runner is not None:
+                await monte_carlo_runner.aclose()
+            backtest_runner = getattr(app.state, "strategy_studio_backtest_runner", None)
+            if isinstance(backtest_runner, StudioBacktestRunner):
+                await backtest_runner.aclose()
             if simulation_runner is not None:
                 await simulation_runner.aclose()
             if registrar is not None:
@@ -526,6 +601,7 @@ def create_app(
     app.include_router(router, prefix=settings.api_prefix)
     app.include_router(backtest_router, prefix=settings.api_prefix)
     app.include_router(simulation_router, prefix=settings.api_prefix)
+    app.include_router(monte_carlo_router, prefix=settings.api_prefix)
     app.include_router(research_router, prefix=settings.api_prefix)
     install_audit_http_middleware(app, service="strategy_studio", reporter=audit_reporter)
     return app

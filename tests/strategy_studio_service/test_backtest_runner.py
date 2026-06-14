@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunner
+from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
 from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription
 from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestBatchCreateRequest,
@@ -25,6 +27,81 @@ def _request(start: datetime) -> StudioBacktestRunCreateRequest:
         startTime=start,
         endTime=start + timedelta(days=1),
     )
+
+
+def test_backtest_create_request_accepts_post_run_monte_carlo_config() -> None:
+    request = StudioBacktestRunCreateRequest.model_validate(
+        {
+            "workflowId": "wf_test",
+            "symbols": ["MNQ"],
+            "timeframe": "5m",
+            "startTime": "2026-01-01T00:00:00Z",
+            "endTime": "2026-01-02T00:00:00Z",
+            "postRunAnalyses": {
+                "monteCarlo": {
+                    "enabled": True,
+                    "seed": 7,
+                    "iterationCount": 300,
+                    "stress": {"slippageTicks": [0, 2]},
+                }
+            },
+        }
+    )
+
+    assert request.post_run_analyses.monte_carlo.enabled is True
+    assert request.post_run_analyses.monte_carlo.seed == 7
+    assert request.post_run_analyses.monte_carlo.iteration_count == 300
+    assert request.post_run_analyses.monte_carlo.stress["slippageTicks"] == [0, 2]
+
+
+def test_simulation_create_request_accepts_post_run_monte_carlo_stress_config() -> None:
+    request = StudioSimulationRunCreateRequest.model_validate(
+        {
+            "workflowId": "wf_test",
+            "symbols": ["MNQ"],
+            "timeframe": "5m",
+            "startTime": "2026-01-01T00:00:00Z",
+            "endTime": "2026-01-02T00:00:00Z",
+            "postRunAnalyses": {
+                "monteCarloStress": {
+                    "enabled": True,
+                    "seed": 11,
+                    "iterationCount": 500,
+                    "stress": {"commissionMultipliers": [1, 2]},
+                }
+            },
+        }
+    )
+
+    assert request.post_run_analyses.monte_carlo_stress.enabled is True
+    assert request.post_run_analyses.monte_carlo_stress.seed == 11
+    assert request.post_run_analyses.monte_carlo_stress.iteration_count == 500
+    assert request.post_run_analyses.monte_carlo_stress.stress["commissionMultipliers"] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_backtest_completion_callback_failure_is_logged_without_raising() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    logs: list[tuple[str, str, dict[str, object]]] = []
+
+    async def _append_log(_run_id: str, level: str, message: str, context: dict[str, object]) -> None:
+        logs.append((level, message, context))
+
+    async def _callback(_run_id: str, _request: StudioBacktestRunCreateRequest) -> None:
+        raise RuntimeError("mc queue unavailable")
+
+    runner._completion_callback = _callback
+    runner._append_log = _append_log
+
+    await StudioBacktestRunner._run_completion_callback(runner, "sbt_done", _request(datetime(2026, 1, 1, tzinfo=UTC)))
+
+    assert logs == [
+        (
+            "warning",
+            "Post-run analysis scheduling failed",
+            {"error": "mc queue unavailable", "analysis": "monte_carlo"},
+        )
+    ]
 
 
 def _trade(sequence: int, pnl: float, *, holding_seconds: float | None = None) -> StudioBacktestTradeRecord:
@@ -913,6 +990,76 @@ def test_compare_rejects_non_completed_runs() -> None:
             runner,
             StudioBacktestCompareRequest(runIds=["sbt_completed", "sbt_running"]),
         )
+
+
+@pytest.mark.asyncio
+async def test_backtest_compare_mc_enrichment_uses_performance_fields_only() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    runner.get_run = lambda run_id: SimpleNamespace(status="completed", workflow_version=14)
+    runner.get_report_summary = lambda run_id: _compare_summary(run_id, f"Strategy {run_id}")
+    response = StudioBacktestRunner.compare(
+        runner,
+        StudioBacktestCompareRequest(runIds=["sbt_with_mc", "sbt_without_mc"]),
+    )
+
+    class _Repository:
+        async def latest_compare_metrics(self, source_run_id: str) -> dict[str, object] | None:
+            if source_run_id == "sbt_without_mc":
+                return None
+            return {
+                "status": "completed",
+                "analysisId": "mc_1",
+                "reliabilityScore": 0.72,
+                "p95MaxDrawdownPct": 0.12,
+                "currentRuinProbability": 0.01,
+                "recommendations": [{"type": "position_sizing"}],
+                "riskPatch": {"path": "riskSpec"},
+            }
+
+    mc_runner = object.__new__(StudioMonteCarloRunner)
+    mc_runner._repository = _Repository()
+
+    enriched = await StudioMonteCarloRunner.enrich_backtest_compare(mc_runner, response)
+
+    assert enriched.items[0].mc == {
+        "status": "completed",
+        "analysisId": "mc_1",
+        "reliabilityScore": 0.72,
+        "p95MaxDrawdownPct": 0.12,
+        "currentRuinProbability": 0.01,
+    }
+    assert enriched.items[1].mc == {"status": "not_run"}
+
+
+@pytest.mark.asyncio
+async def test_monte_carlo_rerun_reuses_original_request_payload() -> None:
+    class _Repository:
+        async def get_request_payload(self, analysis_id: str) -> dict[str, object] | None:
+            assert analysis_id == "mc_original"
+            return {
+                "sourceType": "backtest",
+                "sourceRunId": "sbt_completed",
+                "seed": 42,
+                "iterationCount": 300,
+                "methods": ["trade_reshuffle"],
+            }
+
+    captured: dict[str, object] = {}
+
+    async def _create_analysis(request: object) -> object:
+        captured["request"] = request
+        return SimpleNamespace(analysis_id="mc_new")
+
+    mc_runner = object.__new__(StudioMonteCarloRunner)
+    mc_runner._repository = _Repository()
+    mc_runner.create_analysis = _create_analysis
+
+    result = await StudioMonteCarloRunner.rerun(mc_runner, "mc_original")
+
+    assert result.analysis_id == "mc_new"
+    assert captured["request"].source_type == "backtest"
+    assert captured["request"].source_run_id == "sbt_completed"
+    assert captured["request"].seed == 42
 
 
 def test_risk_adjusted_metrics_from_daily_returns() -> None:

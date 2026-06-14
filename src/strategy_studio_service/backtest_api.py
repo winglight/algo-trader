@@ -33,6 +33,7 @@ from .backtest_schemas import (
     StudioBacktestTradesResponse,
     StudioBacktestReportResponse,
 )
+from .monte_carlo_runner import StudioMonteCarloRunner
 
 router = APIRouter(tags=["strategy-studio-backtests"])
 
@@ -55,6 +56,11 @@ def _ai_evaluation_service(request: Request) -> StudioBacktestAiEvaluationServic
             detail="Strategy Studio backtest AI evaluation service unavailable",
         )
     return service
+
+
+def _monte_carlo_runner(request: Request) -> StudioMonteCarloRunner | None:
+    runner = getattr(request.app.state, "strategy_studio_monte_carlo_runner", None)
+    return runner if isinstance(runner, StudioMonteCarloRunner) else None
 
 
 @router.get("/strategy-studio/backtests/runs", response_model=StudioBacktestRunsResponse)
@@ -280,7 +286,11 @@ async def compare_backtests(
     request: Request,
 ) -> StudioBacktestCompareResponse:
     try:
-        return _runner(request).compare(payload)
+        response = _runner(request).compare(payload)
+        mc_runner = _monte_carlo_runner(request)
+        if mc_runner is not None:
+            response = await mc_runner.enrich_backtest_compare(response)
+        return response
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except KeyError as exc:

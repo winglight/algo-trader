@@ -1874,3 +1874,125 @@ CREATE TABLE IF NOT EXISTS strategy_runtime_simulation_runs (
     KEY idx_strategy_runtime_sim_strategy (strategy_id),
     KEY idx_strategy_runtime_sim_status (status)
 );
+
+CREATE TABLE IF NOT EXISTS studio_backtest_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    batch_id VARCHAR(191) NULL,
+    workflow_id VARCHAR(191) NOT NULL,
+    workflow_version INT NULL,
+    strategy_name VARCHAR(255) NOT NULL,
+    symbols_json LONGTEXT NOT NULL,
+    timeframe VARCHAR(64) NOT NULL,
+    timeframes_json LONGTEXT NOT NULL,
+    start_time DATETIME NULL,
+    end_time DATETIME NULL,
+    ee_variant_id VARCHAR(191) NULL,
+    request_json LONGTEXT NOT NULL,
+    summary_json LONGTEXT NOT NULL,
+    status VARCHAR(64) NOT NULL,
+    progress DOUBLE NOT NULL DEFAULT 0,
+    processed_bars INT NOT NULL DEFAULT 0,
+    total_bars INT NOT NULL DEFAULT 0,
+    status_message TEXT NULL,
+    total_pnl DOUBLE NULL,
+    win_rate DOUBLE NULL,
+    spec_hash VARCHAR(128) NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    deleted_at DATETIME NULL,
+    CONSTRAINT uq_studio_backtest_runs_run_id UNIQUE KEY (run_id),
+    KEY idx_studio_backtest_runs_workflow (workflow_id),
+    KEY idx_studio_backtest_runs_status (status),
+    KEY idx_studio_backtest_runs_created_at (created_at),
+    KEY idx_studio_backtest_runs_deleted_at (deleted_at)
+);
+
+CREATE TABLE IF NOT EXISTS studio_backtest_logs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    log_index INT NOT NULL,
+    timestamp DATETIME NOT NULL,
+    level VARCHAR(32) NOT NULL,
+    message TEXT NOT NULL,
+    context_json LONGTEXT NOT NULL,
+    CONSTRAINT uq_studio_backtest_logs_run_index UNIQUE KEY (run_id, log_index),
+    KEY idx_studio_backtest_logs_run_id (run_id),
+    KEY idx_studio_backtest_logs_timestamp (timestamp)
+);
+
+CREATE TABLE IF NOT EXISTS studio_backtest_trades (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    trade_id VARCHAR(191) NOT NULL,
+    symbol VARCHAR(64) NOT NULL,
+    side VARCHAR(32) NOT NULL,
+    quantity DOUBLE NOT NULL,
+    entry_time DATETIME NOT NULL,
+    exit_time DATETIME NOT NULL,
+    pnl DOUBLE NOT NULL,
+    payload_json LONGTEXT NOT NULL,
+    CONSTRAINT uq_studio_backtest_trades_run_trade UNIQUE KEY (run_id, trade_id),
+    KEY idx_studio_backtest_trades_run_id (run_id),
+    KEY idx_studio_backtest_trades_exit_time (exit_time),
+    KEY idx_studio_backtest_trades_pnl (pnl)
+);
+
+CREATE TABLE IF NOT EXISTS studio_backtest_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    run_id VARCHAR(191) NOT NULL,
+    report_json LONGTEXT NULL,
+    report_summary_json LONGTEXT NULL,
+    curves_json LONGTEXT NULL,
+    chart_json LONGTEXT NULL,
+    generated_at DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_backtest_reports_run_id UNIQUE KEY (run_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_monte_carlo_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    analysis_id VARCHAR(191) NOT NULL,
+    source_type VARCHAR(32) NOT NULL,
+    source_run_id VARCHAR(191) NOT NULL,
+    workflow_id VARCHAR(191) NULL,
+    workflow_version INT NULL,
+    status VARCHAR(64) NOT NULL,
+    progress DOUBLE NOT NULL DEFAULT 0,
+    seed BIGINT NOT NULL,
+    iteration_count INT NOT NULL,
+    request_json LONGTEXT NOT NULL,
+    input_hash VARCHAR(128) NULL,
+    algorithm_version VARCHAR(64) NOT NULL,
+    verdict VARCHAR(64) NULL,
+    reliability_score DOUBLE NULL,
+    error_message TEXT NULL,
+    created_at DATETIME NOT NULL,
+    started_at DATETIME NULL,
+    finished_at DATETIME NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_mc_runs_analysis_id UNIQUE KEY (analysis_id),
+    KEY idx_studio_mc_runs_source (source_type, source_run_id),
+    KEY idx_studio_mc_runs_status (status),
+    KEY idx_studio_mc_runs_created_at (created_at)
+);
+
+CREATE TABLE IF NOT EXISTS studio_monte_carlo_reports (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    analysis_id VARCHAR(191) NOT NULL,
+    report_json LONGTEXT NOT NULL,
+    generated_at DATETIME NOT NULL,
+    CONSTRAINT uq_studio_mc_reports_analysis_id UNIQUE KEY (analysis_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_monte_carlo_artifacts (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    analysis_id VARCHAR(191) NOT NULL,
+    artifact_type VARCHAR(64) NOT NULL,
+    payload_json LONGTEXT NOT NULL,
+    created_at DATETIME NOT NULL,
+    KEY idx_studio_mc_artifacts_analysis (analysis_id, artifact_type)
+);

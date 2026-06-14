@@ -9,18 +9,21 @@ import hashlib
 import json
 import math
 import re
-import shutil
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import product
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.common.strategy_semantics import (
+    compute_trend_bias_series as _shared_compute_trend_bias_series,
+    latest_trend_at_or_before as _shared_latest_trend_at_or_before,
+)
 from src.market_data.storage import HistoricalDataProvider
 
 from .backtest_schemas import (
@@ -40,6 +43,7 @@ from .backtest_schemas import (
     StudioBacktestRunSummary,
     StudioBacktestTradeRecord,
 )
+from .backtest_repository import StudioBacktestRepository
 from .workflow_engine import (
     _adx_series as _engine_adx_series,
     _atr_series as _engine_atr_series,
@@ -142,17 +146,33 @@ class _RunState:
 
 
 class StudioBacktestRunner:
-    """Runs Studio workflow backtests and persists run artifacts to local files."""
+    """Runs Studio workflow backtests and persists run artifacts to MariaDB."""
 
-    def __init__(self, studio_service: Any) -> None:
+    def __init__(self, studio_service: Any, repository: StudioBacktestRepository | None = None) -> None:
         self._studio_service = studio_service
+        self._repository = repository
         self._runs: dict[str, _RunState] = {}
         self._run_lock = asyncio.Lock()
         self._bars_cache: dict[str, list[dict[str, Any]]] = {}
         self._signal_cache: dict[str, list[Mapping[str, Any] | None]] = {}
-        self._storage_root = Path("data/strategy-studio/backtests")
-        self._storage_root.mkdir(parents=True, exist_ok=True)
-        self._load_persisted_runs()
+        self._persist_tasks: set[asyncio.Task[None]] = set()
+        self._completion_callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None = None
+
+    def set_completion_callback(
+        self,
+        callback: Callable[[str, StudioBacktestRunCreateRequest], Awaitable[None]] | None,
+    ) -> None:
+        self._completion_callback = callback
+
+    async def initialize(self) -> None:
+        if self._repository is None:
+            return
+        await self._load_persisted_runs()
+
+    async def aclose(self) -> None:
+        if not self._persist_tasks:
+            return
+        await asyncio.gather(*list(self._persist_tasks), return_exceptions=True)
 
     def list_runs(self, workflow_id: str | None = None) -> list[StudioBacktestRunSummary]:
         for state in self._runs.values():
@@ -170,25 +190,13 @@ class StudioBacktestRunner:
         state = self._state(run_id)
         if state.logs:
             return list(state.logs)
-        path = self._run_dir(run_id) / "logs.json"
-        if not path.exists():
-            return []
-        return [
-            StudioBacktestLogEntry.model_validate(item)
-            for item in json.loads(path.read_text(encoding="utf-8"))
-        ]
+        return []
 
     def get_trades(self, run_id: str) -> list[StudioBacktestTradeRecord]:
         state = self._state(run_id)
         if state.trades:
             return list(state.trades)
-        path = self._run_dir(run_id) / "trades.json"
-        if not path.exists():
-            return []
-        return [
-            StudioBacktestTradeRecord.model_validate(item)
-            for item in json.loads(path.read_text(encoding="utf-8"))
-        ]
+        return []
 
     def get_trades_page(
         self,
@@ -216,30 +224,21 @@ class StudioBacktestRunner:
         state = self._state(run_id)
         if state.report is not None:
             return state.report
-        report_path = self._run_dir(run_id) / "report.json"
-        if not report_path.exists():
-            raise KeyError("report_not_ready")
-        return StudioBacktestReportResponse.model_validate_json(report_path.read_text())
+        raise KeyError("report_not_ready")
 
     def get_report_summary(self, run_id: str) -> StudioBacktestReportSummaryResponse:
         state = self._state(run_id)
         if state.report is not None:
             return self._report_summary_from_report(state.report)
-        summary_path = self._run_dir(run_id) / "report_summary.json"
-        if summary_path.exists():
-            payload = json.loads(summary_path.read_text(encoding="utf-8"))
-            if isinstance(payload, dict) and not payload.get("request"):
-                payload["request"] = state.request.model_dump(mode="json", by_alias=True)
-            return StudioBacktestReportSummaryResponse.model_validate(payload)
         return self._report_summary_from_report(self.get_report(run_id))
 
     def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
         state = self._state(run_id)
         if state.report is not None:
             return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(state.report.curves)))
-        path = self._run_dir(run_id) / "curves.json"
-        if path.exists():
-            payload = json.loads(path.read_text(encoding="utf-8"))
+        legacy_path = self._legacy_run_file(run_id, "curves.json")
+        if legacy_path is not None and legacy_path.exists():
+            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             curves = dict(payload if isinstance(payload, dict) else {})
             return self._compact_curves(self._curves_with_buy_and_hold(run_id, curves))
         return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(self.get_report(run_id).curves)))
@@ -248,9 +247,9 @@ class StudioBacktestRunner:
         state = self._state(run_id)
         if state.report is not None:
             return self._slice_chart(dict(state.report.chart), offset=offset, limit=limit)
-        path = self._run_dir(run_id) / "chart.json"
-        if path.exists():
-            payload = json.loads(path.read_text(encoding="utf-8"))
+        legacy_path = self._legacy_run_file(run_id, "chart.json")
+        if legacy_path is not None and legacy_path.exists():
+            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             return self._slice_chart(dict(payload if isinstance(payload, dict) else {}), offset=offset, limit=limit)
         return self._slice_chart(dict(self.get_report(run_id).chart), offset=offset, limit=limit)
 
@@ -321,9 +320,9 @@ class StudioBacktestRunner:
         if state.report is not None:
             bars = state.report.chart.get("bars") if isinstance(state.report.chart, Mapping) else None
             return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
-        chart_path = self._run_dir(run_id) / "chart.json"
-        if chart_path.exists():
-            payload = json.loads(chart_path.read_text(encoding="utf-8"))
+        legacy_path = self._legacy_run_file(run_id, "chart.json")
+        if legacy_path is not None and legacy_path.exists():
+            payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             chart = payload if isinstance(payload, Mapping) else {}
             bars = chart.get("bars")
             return [dict(item) for item in list(bars or []) if isinstance(item, Mapping)]
@@ -434,21 +433,13 @@ class StudioBacktestRunner:
         state = self._runs.pop(run_id, None)
         if state is not None and state.task is not None and not state.task.done():
             state.task.cancel()
-        run_dir = self._run_dir(run_id)
-        if run_dir.exists():
-            tombstone = self._storage_root / f".deleted_{run_id}_{uuid4().hex[:8]}"
-            run_dir.replace(tombstone)
-            with contextlib.suppress(RuntimeError):
-                asyncio.create_task(asyncio.to_thread(shutil.rmtree, tombstone, ignore_errors=True))
+        if self._repository is not None:
+            self._schedule_delete(run_id)
 
     def delete_runs(self, run_ids: list[str]) -> list[str]:
         deleted: list[str] = []
         for run_id in run_ids:
-            try:
-                persisted = self._run_dir(run_id).exists()
-            except KeyError:
-                continue
-            if run_id in self._runs or persisted:
+            if run_id in self._runs:
                 self.delete_run(run_id)
                 deleted.append(run_id)
         return deleted
@@ -789,6 +780,7 @@ class StudioBacktestRunner:
             )
             await self._append_log(run_id, "info", "Backtest completed", {"trades": len(state.trades)})
             self._persist_state(run_id, include_report=True)
+            await self._run_completion_callback(run_id, request)
             state.report = None
             await self._notify(run_id)
         except asyncio.CancelledError:
@@ -808,6 +800,19 @@ class StudioBacktestRunner:
             await self._append_log(run_id, "error", str(exc), {})
             self._persist_state(run_id)
             await self._notify(run_id)
+
+    async def _run_completion_callback(self, run_id: str, request: StudioBacktestRunCreateRequest) -> None:
+        if self._completion_callback is None:
+            return
+        try:
+            await self._completion_callback(run_id, request)
+        except Exception as exc:  # noqa: BLE001
+            await self._append_log(
+                run_id,
+                "warning",
+                "Post-run analysis scheduling failed",
+                {"error": str(exc), "analysis": "monte_carlo"},
+            )
 
     async def _replay(
         self,
@@ -2493,38 +2498,14 @@ class StudioBacktestRunner:
         bars: list[dict[str, Any]],
         config: Mapping[str, Any],
     ) -> list[tuple[datetime, str | None]]:
-        if not bars:
-            return []
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        hma_len = self._coerce_positive_int(config.get("hmaLen"), 55) or 55
-        hma_values = _engine_hma_series(closes, hma_len)
-        series: list[tuple[datetime, str | None]] = []
-        for index, bar in enumerate(bars):
-            timestamp = self._coerce_timestamp(bar.get("timestamp") or bar.get("time"))
-            hma = hma_values[index]
-            if timestamp is None or hma is None:
-                continue
-            close = closes[index]
-            if close > float(hma):
-                bias: str | None = "long"
-            elif close < float(hma):
-                bias = "short"
-            else:
-                bias = None
-            series.append((timestamp, bias))
-        return series
+        return [(point.timestamp, point.bias) for point in _shared_compute_trend_bias_series(bars, config)]
 
     @staticmethod
     def _latest_trend_at_or_before(
         series: list[tuple[datetime, str | None]],
         timestamp: datetime,
     ) -> str | None:
-        latest: str | None = None
-        for row_time, bias in series:
-            if row_time > timestamp:
-                break
-            latest = bias
-        return latest
+        return _shared_latest_trend_at_or_before(series, timestamp)
 
     @staticmethod
     def _coerce_timestamp(value: Any) -> datetime | None:
@@ -2760,17 +2741,11 @@ class StudioBacktestRunner:
         async with state.condition:
             state.condition.notify_all()
 
-    def _load_persisted_runs(self) -> None:
-        for tombstone in self._storage_root.glob(".deleted_*"):
-            if tombstone.exists():
-                with contextlib.suppress(Exception):
-                    shutil.rmtree(tombstone, ignore_errors=True)
-        for run_dir in sorted(self._storage_root.glob("sbt_*")):
-            if not run_dir.is_dir():
-                continue
+    async def _load_persisted_runs(self) -> None:
+        if self._repository is None:
+            return
+        for request, summary in await self._repository.load_states():
             try:
-                request = StudioBacktestRunCreateRequest.model_validate_json((run_dir / "request.json").read_text())
-                summary = StudioBacktestRunSummary.model_validate_json((run_dir / "summary.json").read_text())
                 logs: list[StudioBacktestLogEntry] = []
                 interrupted = summary.status in {"queued", "running"}
                 if summary.status in {"queued", "running"}:
@@ -2795,15 +2770,18 @@ class StudioBacktestRunner:
                 summary.end_time = summary.end_time or request.end_time
                 if not summary.timeframes:
                     summary.timeframes = request.timeframes or [request.timeframe]
+                persisted_logs = await self._repository.get_logs(summary.run_id)
+                persisted_trades = await self._repository.get_trades(summary.run_id)
+                persisted_report = await self._repository.get_report(summary.run_id)
                 self._runs[summary.run_id] = _RunState(
                     request=request,
                     summary=summary,
-                    logs=logs,
-                    trades=[],
-                    report=None,
+                    logs=[*persisted_logs, *logs],
+                    trades=persisted_trades,
+                    report=persisted_report,
                 )
                 if interrupted:
-                    self._persist_state(summary.run_id, include_request=True)
+                    self._persist_state(summary.run_id)
             except Exception:
                 continue
 
@@ -2811,29 +2789,42 @@ class StudioBacktestRunner:
         state = self._runs.get(run_id)
         if state is None:
             return
-        run_dir = self._run_dir(run_id)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        self._write_json(run_dir / "summary.json", state.summary.model_dump(mode="json", by_alias=True))
-        self._write_json(run_dir / "logs.json", [item.model_dump(mode="json", by_alias=True) for item in state.logs])
-        self._write_json(run_dir / "trades.json", [item.model_dump(mode="json", by_alias=True) for item in state.trades])
-        if include_request or not (run_dir / "request.json").exists():
-            self._write_json(run_dir / "request.json", state.request.model_dump(mode="json", by_alias=True))
-        if include_report and state.report is not None:
-            report_payload = state.report.model_dump(mode="json", by_alias=True)
-            self._write_json(run_dir / "report_summary.json", self._report_summary_from_report(state.report).model_dump(mode="json", by_alias=True))
-            self._write_json(run_dir / "curves.json", report_payload.get("curves") or {})
-            self._write_json(run_dir / "chart.json", report_payload.get("chart") or {})
-            self._write_json(run_dir / "report.json", report_payload)
+        if self._repository is None:
+            return
+        try:
+            task = asyncio.create_task(
+                self._repository.save_state(
+                    request=state.request,
+                    summary=state.summary,
+                    logs=list(state.logs),
+                    trades=list(state.trades),
+                    report=state.report if include_report else None,
+                )
+            )
+        except RuntimeError:
+            return
+        self._persist_tasks.add(task)
+        task.add_done_callback(self._persist_tasks.discard)
 
-    def _run_dir(self, run_id: str) -> Path:
-        if not re.fullmatch(r"sbt_[A-Za-z0-9_-]+", run_id):
-            raise KeyError("invalid_run_id")
-        return self._storage_root / run_id
+    def _schedule_delete(self, run_id: str) -> None:
+        if self._repository is None:
+            return
+        try:
+            task = asyncio.create_task(self._repository.soft_delete(run_id))
+        except RuntimeError:
+            return
+        self._persist_tasks.add(task)
+        task.add_done_callback(self._persist_tasks.discard)
 
-    def _write_json(self, path: Path, payload: Any) -> None:
-        tmp = path.with_suffix(f"{path.suffix}.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+    def _legacy_run_file(self, run_id: str, filename: str) -> Path | None:
+        run_dir = getattr(self, "_run_dir", None)
+        if not callable(run_dir):
+            return None
+        try:
+            path = run_dir(run_id)
+        except Exception:
+            return None
+        return Path(path) / filename
 
     def _state(self, run_id: str) -> _RunState:
         state = self._runs.get(run_id)

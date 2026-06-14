@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from typing import Any, Mapping
 from uuid import uuid4
 
@@ -13,6 +15,7 @@ from .simulation_evaluation_schemas import (
     StudioSimulationAiEvaluationManualRequest,
 )
 from .simulation_runner import StudioSimulationRunner
+from .monte_carlo_repository import StudioMonteCarloRepository
 
 
 class StudioSimulationAiEvaluationService:
@@ -22,10 +25,12 @@ class StudioSimulationAiEvaluationService:
         *,
         runner: StudioSimulationRunner,
         llm_service: LlmService | None = None,
+        monte_carlo_repository: StudioMonteCarloRepository | None = None,
     ) -> None:
         self._repository = repository
         self._runner = runner
         self._llm_service = llm_service
+        self._monte_carlo_repository = monte_carlo_repository
 
     async def latest(self, run_id: str) -> dict[str, Any] | None:
         await self._runner.get_run(run_id)
@@ -50,7 +55,7 @@ class StudioSimulationAiEvaluationService:
         result = await self._llm_service.run(
             module="strategy_simulation_evaluation",
             template_id=request.template_id,
-            variables={"simulation": summary},
+            variables=self._llm_variables(summary),
             request_id=run_id,
         )
         if not result.ok:
@@ -105,13 +110,14 @@ class StudioSimulationAiEvaluationService:
 
     async def _build_input_summary(self, run_id: str, *, include_events: int) -> dict[str, Any]:
         report = await self._runner.get_report(run_id)
-        event_limit = max(include_events, 0)
-        signal_events = await self._runner.repository.get_signal_events(run_id, limit=event_limit)
-        risk_events = await self._runner.repository.get_risk_events(run_id, limit=event_limit)
-        exit_events = await self._runner.repository.get_exit_events(run_id, limit=event_limit)
-        order_events = await self._runner.repository.get_order_events(run_id, limit=event_limit)
+        analysis_limit = max(include_events, 0)
+        risk_events = await self._runner.repository.get_risk_events(run_id, limit=analysis_limit) if analysis_limit else []
+        exit_events = await self._runner.repository.get_exit_events(run_id, limit=analysis_limit) if analysis_limit else []
+        order_events = await self._runner.repository.get_order_events(run_id, limit=analysis_limit) if analysis_limit else []
+        monte_carlo_stress = await self._monte_carlo_stress_summary(run_id)
         return {
             "runId": run_id,
+            "llmInputMode": "brief_prompt_with_json_attachment",
             "workflow": dict(report.workflow),
             "window": dict(report.window),
             "template": dict(report.template),
@@ -123,35 +129,395 @@ class StudioSimulationAiEvaluationService:
             "exitDiagnostics": dict(report.exit_diagnostics),
             "orderDiagnostics": dict(report.order_diagnostics),
             "recommendations": [dict(item) for item in report.recommendations],
-            "eventSamples": {
-                "signals": self._compact_events(signal_events),
-                "risk": self._compact_events(risk_events),
-                "exit": self._compact_events(exit_events),
-                "orders": self._compact_events(order_events),
-            },
+            "monteCarloStress": monte_carlo_stress,
+            "candidateDesignRequest": self._candidate_design_request(report),
+            "localAnalysis": self._local_analysis(report, risk_events, exit_events, order_events),
             "constraints": [
                 "The deterministic simulation report is the source of truth.",
                 "Do not invent performance for parameters outside candidateComparisons.",
                 "Untested recommendations must be labeled as next experiments, not verified optimizations.",
+                "Detailed event rows are intentionally not provided to the LLM; use the attached local analysis only.",
+                "When candidateDesignRequest.needed is true, provide concrete structural workflowCandidates; avoid mechanical HMA/ADX-only sweeps.",
             ],
             "generatedAt": report.generated_at.isoformat(),
         }
 
+    async def _monte_carlo_stress_summary(self, run_id: str) -> dict[str, Any]:
+        if self._monte_carlo_repository is None:
+            return {"status": "not_configured"}
+        report = await self._monte_carlo_repository.latest_report_for_source("studio_simulation", run_id)
+        if not report:
+            latest = await self._monte_carlo_repository.latest_for_source("studio_simulation", run_id)
+            if latest is None:
+                return {"status": "not_run"}
+            return {
+                "status": latest.status,
+                "analysisId": latest.analysis_id,
+                "verdict": latest.verdict,
+                "reliabilityScore": latest.reliability_score,
+            }
+        return self._compact_monte_carlo_report(report)
+
     @staticmethod
-    def _compact_events(events: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
-        output: list[dict[str, Any]] = []
-        for event in events:
-            payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
-            output.append(
+    def _compact_monte_carlo_report(report: Mapping[str, Any]) -> dict[str, Any]:
+        recommendations = report.get("recommendations") if isinstance(report.get("recommendations"), list) else []
+        compact_recommendations: list[dict[str, Any]] = []
+        for item in recommendations[:8]:
+            if not isinstance(item, Mapping):
+                continue
+            compact_recommendations.append(
                 {
-                    "eventTime": event.get("eventTime") or event.get("event_time"),
-                    "symbol": event.get("symbol"),
-                    "side": event.get("side"),
-                    "stageId": event.get("stageId") or event.get("stage_id"),
-                    "payload": dict(payload) if isinstance(payload, Mapping) else {},
+                    "type": item.get("type"),
+                    "severity": item.get("severity"),
+                    "title": item.get("title"),
                 }
             )
-        return output
+        return {
+            "status": "completed" if str(report.get("verdict") or "") != "blocked" else "blocked",
+            "analysisId": report.get("analysisId"),
+            "verdict": report.get("verdict"),
+            "reliabilityScore": report.get("reliabilityScore"),
+            "sampleQuality": report.get("sampleQuality"),
+            "reliability": {
+                "executionReadinessScore": dict(report.get("reliability") or {}).get("executionReadinessScore")
+                if isinstance(report.get("reliability"), Mapping)
+                else None,
+                "baseline": dict(report.get("reliability") or {}).get("baseline")
+                if isinstance(report.get("reliability"), Mapping)
+                else None,
+                "worstScenario": dict(report.get("reliability") or {}).get("worstScenario")
+                if isinstance(report.get("reliability"), Mapping)
+                else None,
+            },
+            "riskOfRuin": report.get("riskOfRuin") if isinstance(report.get("riskOfRuin"), Mapping) else {},
+            "costStress": report.get("costStress") if isinstance(report.get("costStress"), Mapping) else {},
+            "overfit": report.get("overfit") if isinstance(report.get("overfit"), Mapping) else {},
+            "recommendations": compact_recommendations,
+        }
+
+    @staticmethod
+    def _local_analysis(
+        report: Any,
+        risk_events: list[Mapping[str, Any]],
+        exit_events: list[Mapping[str, Any]],
+        order_events: list[Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        risk_reason_counts: Counter[str] = Counter()
+        risk_rule_counts: Counter[str] = Counter()
+        for event in risk_events:
+            payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+            reasons = payload.get("reasons") if isinstance(payload.get("reasons"), list) else []
+            for reason in reasons:
+                if isinstance(reason, str) and reason.strip():
+                    risk_reason_counts[reason.strip()] += 1
+            rule_results = payload.get("ruleResults") if isinstance(payload.get("ruleResults"), list) else []
+            for result in rule_results:
+                if not isinstance(result, Mapping):
+                    continue
+                decision = str(result.get("decision") or "").strip().lower()
+                if decision != "block":
+                    continue
+                rule_id = str(result.get("ruleId") or result.get("type") or "risk.rule").strip()
+                risk_rule_counts[rule_id] += 1
+        signal_metrics = dict((report.signal_diagnostics or {}).get("metrics") or {})
+        risk_metrics = dict(report.risk_diagnostics or {})
+        order_metrics = dict(report.order_diagnostics or {})
+        return {
+            "signalMetrics": signal_metrics,
+            "riskMetrics": risk_metrics,
+            "orderMetrics": order_metrics,
+            "issueClassification": StudioSimulationAiEvaluationService._issue_classification(report),
+            "tradeAndExitPerformance": {
+                "availability": {
+                    "actualTradeByTradeRealizedPnl": False,
+                    "orderLevelExpectedPnl": bool(order_events),
+                    "exitStateSnapshots": bool(exit_events),
+                    "note": (
+                        "Simulation attachment provides aggregated order-level expected PnL and Exit Engine state "
+                        "snapshots. It does not claim broker-realized trade-by-trade PnL unless closed trade records "
+                        "are added to the simulation artifact."
+                    ),
+                },
+                "orderExecutionByExperiment": StudioSimulationAiEvaluationService._order_execution_performance(order_events),
+                "exitEngineByExperiment": StudioSimulationAiEvaluationService._exit_engine_performance(exit_events, group_key="experiment"),
+                "exitEngineByRule": StudioSimulationAiEvaluationService._exit_engine_performance(exit_events, group_key="rule"),
+            },
+            "topRiskBlockReasons": [
+                {"reason": reason, "count": count}
+                for reason, count in risk_reason_counts.most_common(12)
+            ],
+            "topBlockingRules": [
+                {"ruleId": rule_id, "count": count}
+                for rule_id, count in risk_rule_counts.most_common(12)
+            ],
+            "candidateComparisons": dict(report.signal_diagnostics or {}).get("candidateComparisons") or [],
+        }
+
+    @staticmethod
+    def _order_execution_performance(events: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        groups: dict[str, dict[str, Any]] = {}
+        for event in events:
+            payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+            experiment_id = str(payload.get("experimentId") or "unknown")
+            group = groups.setdefault(
+                experiment_id,
+                {
+                    "experimentId": experiment_id,
+                    "orders": 0,
+                    "simulatedOrders": 0,
+                    "rejectedOrders": 0,
+                    "evPnlValues": [],
+                    "pLossValues": [],
+                    "fillProbabilityValues": [],
+                    "expectedSlippageValues": [],
+                    "var95Values": [],
+                    "es95Values": [],
+                },
+            )
+            group["orders"] += 1
+            status = str(payload.get("status") or "").lower()
+            if status == "simulated":
+                group["simulatedOrders"] += 1
+            elif status == "rejected":
+                group["rejectedOrders"] += 1
+            asset_sim = payload.get("assetSimulation") if isinstance(payload.get("assetSimulation"), Mapping) else {}
+            summary = asset_sim.get("summary") if isinstance(asset_sim.get("summary"), Mapping) else {}
+            StudioSimulationAiEvaluationService._append_number(group["evPnlValues"], summary.get("ev_pnl"))
+            StudioSimulationAiEvaluationService._append_number(group["pLossValues"], summary.get("p_loss"))
+            StudioSimulationAiEvaluationService._append_number(group["fillProbabilityValues"], summary.get("fill_prob_30s"))
+            StudioSimulationAiEvaluationService._append_number(group["expectedSlippageValues"], summary.get("expected_slippage"))
+            StudioSimulationAiEvaluationService._append_number(group["var95Values"], summary.get("var_95"))
+            StudioSimulationAiEvaluationService._append_number(group["es95Values"], summary.get("es_95"))
+        return [StudioSimulationAiEvaluationService._finalize_order_group(group) for group in groups.values()]
+
+    @staticmethod
+    def _exit_engine_performance(events: list[Mapping[str, Any]], *, group_key: str) -> list[dict[str, Any]]:
+        groups: dict[str, dict[str, Any]] = {}
+        for event in events:
+            payload = event.get("payload") if isinstance(event.get("payload"), Mapping) else {}
+            decision = payload.get("decision") if isinstance(payload.get("decision"), Mapping) else {}
+            action = decision.get("action") if isinstance(decision.get("action"), Mapping) else {}
+            source = decision.get("source") if isinstance(decision.get("source"), Mapping) else {}
+            explanation = decision.get("explanation") if isinstance(decision.get("explanation"), Mapping) else {}
+            experiment_id = str(payload.get("experimentId") or "unknown")
+            rule_id = str(source.get("ruleId") or action.get("reason") or "no_rule_triggered")
+            key = experiment_id if group_key == "experiment" else rule_id
+            group = groups.setdefault(
+                key,
+                {
+                    "experimentId": experiment_id if group_key == "experiment" else None,
+                    "ruleId": rule_id if group_key == "rule" else None,
+                    "exitEvents": 0,
+                    "actionCounts": Counter(),
+                    "reasonCounts": Counter(),
+                    "unrealizedPnlPointValues": [],
+                    "mfePointValues": [],
+                    "maePointValues": [],
+                    "currentRrValues": [],
+                    "holdingBarsValues": [],
+                    "holdingSecondsValues": [],
+                },
+            )
+            group["exitEvents"] += 1
+            action_type = str(action.get("type") or "UNKNOWN")
+            reason = str(action.get("reason") or "unknown")
+            group["actionCounts"][action_type] += 1
+            group["reasonCounts"][reason] += 1
+            StudioSimulationAiEvaluationService._append_number(group["unrealizedPnlPointValues"], explanation.get("unrealizedPnLPoints"))
+            StudioSimulationAiEvaluationService._append_number(group["mfePointValues"], explanation.get("mfePoints"))
+            StudioSimulationAiEvaluationService._append_number(group["maePointValues"], explanation.get("maePoints"))
+            StudioSimulationAiEvaluationService._append_number(group["currentRrValues"], explanation.get("currentRR"))
+            StudioSimulationAiEvaluationService._append_number(group["holdingBarsValues"], explanation.get("holdingBars"))
+            StudioSimulationAiEvaluationService._append_number(group["holdingSecondsValues"], explanation.get("holdingSeconds"))
+        return [StudioSimulationAiEvaluationService._finalize_exit_group(group) for group in groups.values()]
+
+    @staticmethod
+    def _append_number(values: list[float], value: Any) -> None:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return
+        values.append(number)
+
+    @staticmethod
+    def _stats(values: list[float]) -> dict[str, float | None]:
+        if not values:
+            return {"avg": None, "min": None, "max": None, "total": None}
+        return {
+            "avg": round(sum(values) / len(values), 6),
+            "min": round(min(values), 6),
+            "max": round(max(values), 6),
+            "total": round(sum(values), 6),
+        }
+
+    @staticmethod
+    def _coerce_float(value: Any) -> float | None:
+        try:
+            return None if value is None else float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _finalize_order_group(group: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "experimentId": group.get("experimentId"),
+            "orders": group.get("orders", 0),
+            "simulatedOrders": group.get("simulatedOrders", 0),
+            "rejectedOrders": group.get("rejectedOrders", 0),
+            "expectedPnl": StudioSimulationAiEvaluationService._stats(list(group.get("evPnlValues") or [])),
+            "pLoss": StudioSimulationAiEvaluationService._stats(list(group.get("pLossValues") or [])),
+            "fillProbability": StudioSimulationAiEvaluationService._stats(list(group.get("fillProbabilityValues") or [])),
+            "expectedSlippage": StudioSimulationAiEvaluationService._stats(list(group.get("expectedSlippageValues") or [])),
+            "var95": StudioSimulationAiEvaluationService._stats(list(group.get("var95Values") or [])),
+            "es95": StudioSimulationAiEvaluationService._stats(list(group.get("es95Values") or [])),
+        }
+
+    @staticmethod
+    def _finalize_exit_group(group: Mapping[str, Any]) -> dict[str, Any]:
+        action_counts = group.get("actionCounts")
+        reason_counts = group.get("reasonCounts")
+        return {
+            **({"experimentId": group.get("experimentId")} if group.get("experimentId") is not None else {}),
+            **({"ruleId": group.get("ruleId")} if group.get("ruleId") is not None else {}),
+            "exitEvents": group.get("exitEvents", 0),
+            "actionCounts": dict(action_counts) if isinstance(action_counts, Counter) else {},
+            "topReasons": [
+                {"reason": reason, "count": count}
+                for reason, count in (reason_counts.most_common(8) if isinstance(reason_counts, Counter) else [])
+            ],
+            "unrealizedPnlPoints": StudioSimulationAiEvaluationService._stats(list(group.get("unrealizedPnlPointValues") or [])),
+            "mfePoints": StudioSimulationAiEvaluationService._stats(list(group.get("mfePointValues") or [])),
+            "maePoints": StudioSimulationAiEvaluationService._stats(list(group.get("maePointValues") or [])),
+            "currentRR": StudioSimulationAiEvaluationService._stats(list(group.get("currentRrValues") or [])),
+            "holdingBars": StudioSimulationAiEvaluationService._stats(list(group.get("holdingBarsValues") or [])),
+            "holdingSeconds": StudioSimulationAiEvaluationService._stats(list(group.get("holdingSecondsValues") or [])),
+        }
+
+    @staticmethod
+    def _llm_variables(summary: Mapping[str, Any]) -> dict[str, Any]:
+        brief = {
+            "runId": summary.get("runId"),
+            "workflow": summary.get("workflow"),
+            "window": summary.get("window"),
+            "verdict": summary.get("verdict"),
+            "confidenceScore": summary.get("confidenceScore"),
+            "localAnalysis": summary.get("localAnalysis"),
+            "monteCarloStress": summary.get("monteCarloStress"),
+            "candidateDesignRequest": summary.get("candidateDesignRequest"),
+            "constraints": summary.get("constraints"),
+        }
+        attachment_name = "simulation_analysis.json"
+        return {
+            "review_brief": brief,
+            "attachment_context_hint": (
+                f"{attachment_name} contains the deterministic report summary and local aggregate analysis. "
+                "It intentionally excludes raw event rows. Use tradeAndExitPerformance for order-level expected PnL "
+                "and parameter-level Exit Engine performance. Use monteCarloStress only as aggregate stress evidence, "
+                "not as a replacement for deterministic signal-quality findings. Use issueClassification to separate "
+                "simulation-data limitations from strategy-quality problems and code/configuration problems. "
+                "If candidateDesignRequest.needed is true, include workflowCandidates with concrete nodeOverrides "
+                "or runtimeSpecOverrides that can be used as the next simulation candidates; do not propose another "
+                "mechanical HMA/ADX-only sweep."
+            ),
+            "files": [
+                {
+                    "name": attachment_name,
+                    "mime_type": "application/json",
+                    "content": json.dumps(summary, ensure_ascii=False, separators=(",", ":"), default=str),
+                }
+            ],
+        }
+
+    @staticmethod
+    def _candidate_design_request(report: Any) -> dict[str, Any]:
+        signal_metrics = dict((report.signal_diagnostics or {}).get("metrics") or {})
+        comparisons = dict(report.signal_diagnostics or {}).get("candidateComparisons")
+        comparable_count = 0
+        if isinstance(comparisons, list):
+            comparable_count = sum(1 for item in comparisons if isinstance(item, Mapping) and bool(item.get("comparable")))
+        trend_flip = StudioSimulationAiEvaluationService._coerce_float(signal_metrics.get("trendFlipRate"))
+        repeat_rate = StudioSimulationAiEvaluationService._coerce_float(signal_metrics.get("sameDirectionRepeatRate"))
+        avg_signals = StudioSimulationAiEvaluationService._coerce_float(signal_metrics.get("avgSignalsPerDay"))
+        target_signals = StudioSimulationAiEvaluationService._coerce_float(signal_metrics.get("targetSignalsPerDay"))
+        unstable_direction = trend_flip is not None and trend_flip >= 0.95 and (repeat_rate is None or repeat_rate <= 0.05)
+        still_overactive = avg_signals is not None and target_signals is not None and target_signals > 0 and avg_signals > target_signals * 1.25
+        needed = bool(unstable_direction or (still_overactive and comparable_count > 0))
+        return {
+            "needed": needed,
+            "reason": (
+                "Direction alternation or repeated comparable sweeps indicate that structural signal logic should be tested next."
+                if needed
+                else "Existing deterministic evidence does not require LLM-designed structural candidates."
+            ),
+            "avoid": [
+                "single-parameter HMA length sweeps",
+                "single-parameter ADX threshold sweeps",
+                "recommendations without concrete patch JSON",
+            ],
+            "preferredCandidateFamilies": [
+                "trend persistence or confirmation state",
+                "direction-change cooldown or finite-state signal gating",
+                "range/chop filter before signal emission",
+                "explicit higher-timeframe trend label validation",
+                "Exit Engine harvesting behavior if favorable excursion is not converted into exits",
+            ],
+            "requiredPatchShape": {
+                "id": "structural_candidate_id",
+                "description": "human-readable candidate summary",
+                "rationale": "why this candidate targets the observed deterministic issue",
+                "nodeOverrides": {"node_id": {"param": "value"}},
+                "runtimeSpecOverrides": {"riskSpec|orderSpec|eeSpec": {}},
+                "validationFocus": ["metric names this candidate is intended to improve"],
+            },
+        }
+
+    @staticmethod
+    def _issue_classification(report: Any) -> dict[str, Any]:
+        signal_metrics = dict((report.signal_diagnostics or {}).get("metrics") or {})
+        risk = dict(report.risk_diagnostics or {})
+        order = dict(report.order_diagnostics or {})
+        classifications: list[dict[str, Any]] = []
+        if signal_metrics.get("directionSequencePolicy") == "emits_on_direction_change_only":
+            classifications.append(
+                {
+                    "issue": "directionAlternationRate equals 1.0",
+                    "category": "simulation_metric_semantics",
+                    "codeChangeRequired": True,
+                    "strategyChangeRequired": False,
+                    "conclusion": "The replay emits signals only on direction changes, so a 1.0 alternation rate is expected and must not be interpreted as trend-label accuracy.",
+                }
+            )
+        if signal_metrics.get("excessSignalRatio") is not None:
+            classifications.append(
+                {
+                    "issue": "signal frequency above configured/backtest reference",
+                    "category": "strategy_parameter_quality",
+                    "codeChangeRequired": False,
+                    "strategyChangeRequired": True,
+                    "conclusion": "Optimize workflow parameters only when the pacing reference is explicitly configured or derived from matching backtests.",
+                }
+            )
+        if int(order.get("orderEvents") or 0) > 0:
+            classifications.append(
+                {
+                    "issue": "order-level expected PnL available",
+                    "category": "simulation_data_available",
+                    "codeChangeRequired": False,
+                    "strategyChangeRequired": None,
+                    "conclusion": "Use order-level expected PnL and exit state aggregates for simulation review; broker-realized PnL is a separate paper/live validation requirement.",
+                }
+            )
+        if int(risk.get("blocked") or 0) > 0 and int(risk.get("allowed") or 0) > 0:
+            classifications.append(
+                {
+                    "issue": "risk policy blocks some but not all events",
+                    "category": "strategy_risk_filter_behavior",
+                    "codeChangeRequired": False,
+                    "strategyChangeRequired": "review",
+                    "conclusion": "Risk is acting as a downstream filter; this is not the previous all-blocking simulation bug.",
+                }
+            )
+        return {"items": classifications}
 
     @staticmethod
     def _normalize_manual_evaluation(run_id: str, evaluation: Mapping[str, Any]) -> dict[str, Any]:

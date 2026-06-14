@@ -511,6 +511,20 @@ export interface StudioSimulationRecommendationPatch {
   operations: Array<Record<string, unknown>>;
 }
 
+export interface StudioSimulationSuggestedSweep {
+  runId: string;
+  workflowId: string;
+  workflowVersion?: number | null;
+  available: boolean;
+  selectionPolicy: string;
+  source: string;
+  candidateCount: number;
+  candidates: Array<Record<string, unknown>>;
+  reason?: string | null;
+  summary?: string | null;
+  templatePatch: Record<string, unknown>;
+}
+
 export interface StudioBacktestBar {
   timestamp: string;
   open: number;
@@ -626,6 +640,66 @@ export interface StudioBacktestCompareEntry {
   largestWin: number;
   largestLossPct: number;
   eeTriggerCounts: Record<string, number>;
+  mc?: StudioBacktestMonteCarloCompareMetrics | null;
+}
+
+export interface StudioBacktestMonteCarloCompareMetrics {
+  status: string;
+  analysisId?: string | null;
+  reliabilityScore?: number | null;
+  sampleStatus?: string | null;
+  tradeCount?: number | null;
+  originalPnlPercentile?: number | null;
+  originalMaxDrawdownPercentile?: number | null;
+  expectancyCiLow?: number | null;
+  expectancyCiHigh?: number | null;
+  sharpeCiLow?: number | null;
+  sharpeCiHigh?: number | null;
+  profitFactorCiLow?: number | null;
+  profitFactorCiHigh?: number | null;
+  p50MaxDrawdownPct?: number | null;
+  p90MaxDrawdownPct?: number | null;
+  p95MaxDrawdownPct?: number | null;
+  p99MaxDrawdownPct?: number | null;
+  currentRuinProbability?: number | null;
+  costStressBreakEvenSlippageTicks?: number | null;
+  costStressWorstPnlPct?: number | null;
+  overfitRisk?: string | null;
+}
+
+export interface StudioMonteCarloAnalysisSummary {
+  analysisId: string;
+  sourceType: string;
+  sourceRunId: string;
+  workflowId?: string | null;
+  workflowVersion?: number | null;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | 'blocked';
+  progress: number;
+  seed: number;
+  iterationCount: number;
+  inputHash?: string | null;
+  algorithmVersion: string;
+  verdict?: string | null;
+  reliabilityScore?: number | null;
+  error?: string | null;
+  createdAt: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  updatedAt: string;
+}
+
+export interface StudioMonteCarloAnalysesResponse {
+  items: StudioMonteCarloAnalysisSummary[];
+  total: number;
+}
+
+export interface StudioMonteCarloAnalysisResponse {
+  analysis: StudioMonteCarloAnalysisSummary;
+}
+
+export interface StudioMonteCarloReportResponse {
+  analysisId: string;
+  report: Record<string, unknown>;
 }
 
 export interface StudioBacktestCompareResponse {
@@ -1386,6 +1460,32 @@ export function compareBacktests(runIds: string[]) {
   });
 }
 
+export function createMonteCarloAnalysis(payload: Record<string, unknown>) {
+  return requestJson<StudioMonteCarloAnalysisResponse>('/strategy-studio/monte-carlo/analyses', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
+export function fetchMonteCarloAnalyses(params: { sourceType?: string; sourceRunId?: string } = {}) {
+  return requestJson<StudioMonteCarloAnalysesResponse>(
+    `/strategy-studio/monte-carlo/analyses${buildQuery({ source_type: params.sourceType, source_run_id: params.sourceRunId })}`
+  );
+}
+
+export function fetchMonteCarloReport(analysisId: string) {
+  return requestJson<StudioMonteCarloReportResponse>(
+    `/strategy-studio/monte-carlo/analyses/${encodeURIComponent(analysisId)}/report`
+  );
+}
+
+export function rerunMonteCarloAnalysis(analysisId: string) {
+  return requestJson<StudioMonteCarloAnalysisResponse>(
+    `/strategy-studio/monte-carlo/analyses/${encodeURIComponent(analysisId)}/rerun`,
+    { method: 'POST' }
+  );
+}
+
 export function previewBacktestBatch(payload: Record<string, unknown>) {
   return requestJson<StudioBacktestBatchPreviewResponse>('/strategy-studio/backtests/batches/preview', {
     method: 'POST',
@@ -1426,6 +1526,13 @@ export function fetchSimulationRun(runId: string) {
 export function rerunSimulationRun(runId: string) {
   return requestJson<StudioSimulationRunResponse>(
     `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/rerun`,
+    { method: 'POST' }
+  );
+}
+
+export function rerunSimulationWithSuggestedSweep(runId: string) {
+  return requestJson<StudioSimulationRunResponse>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/suggested-sweep-rerun`,
     { method: 'POST' }
   );
 }
@@ -1478,6 +1585,12 @@ export function fetchSimulationReportSummary(runId: string) {
 export function fetchSimulationRecommendationPatch(runId: string) {
   return requestJson<StudioSimulationRecommendationPatch>(
     `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/recommendation-patch`
+  );
+}
+
+export function fetchSimulationSuggestedSweep(runId: string) {
+  return requestJson<StudioSimulationSuggestedSweep>(
+    `/strategy-studio/simulations/runs/${encodeURIComponent(runId)}/suggested-sweep`
   );
 }
 

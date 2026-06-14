@@ -7,7 +7,7 @@ import pytest
 
 from src.sim_service.schemas import SimEstimateRequest, SimEstimateResponse
 from src.strategy_studio_service.simulation_runner import _BarSubscription, _ReplayData, StudioSimulationRunner
-from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
+from src.strategy_studio_service.simulation_schemas import StudioSimulationReportResponse, StudioSimulationRunCreateRequest, StudioSimulationRunSummary
 
 
 class _CapturingAssetSimulationService:
@@ -104,6 +104,42 @@ def _runner(asset_service: _CapturingAssetSimulationService) -> StudioSimulation
     return runner
 
 
+class _StreamRepository:
+    def __init__(self, run: StudioSimulationRunSummary) -> None:
+        self.run = run
+
+    async def get_run(self, run_id: str) -> StudioSimulationRunSummary | None:
+        return self.run if run_id == self.run.run_id else None
+
+    async def get_logs(self, run_id: str) -> list[object]:
+        return []
+
+
+class _DeleteRepository:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+
+    async def delete_runs(self, run_ids: list[str]) -> list[str]:
+        self.calls.append(run_ids)
+        return run_ids
+
+
+class _SuggestedSweepRepository:
+    def __init__(
+        self,
+        requests: dict[str, StudioSimulationRunCreateRequest],
+        report: StudioSimulationReportResponse,
+    ) -> None:
+        self.requests = requests
+        self.report = report
+
+    async def get_request(self, run_id: str) -> StudioSimulationRunCreateRequest | None:
+        return self.requests.get(run_id)
+
+    async def get_report(self, run_id: str) -> StudioSimulationReportResponse | None:
+        return self.report if run_id in self.requests else None
+
+
 def _bars(count: int, *, start: datetime | None = None, step: timedelta = timedelta(minutes=5), base: float = 100.0) -> list[dict[str, object]]:
     start_time = start or datetime(2026, 4, 13, tzinfo=timezone.utc)
     return [
@@ -150,6 +186,23 @@ def test_simulation_bar_subscriptions_project_request_symbol_and_keep_secondary_
     }
 
 
+@pytest.mark.asyncio
+async def test_delete_runs_calls_repository_once_for_batch() -> None:
+    repository = _DeleteRepository()
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = repository
+    runner._tasks = {}
+    runner._worker_processes = {}
+    runner._cancel_requested = set()
+    runner._conditions = {}
+    runner._stream_versions = {}
+
+    deleted = await runner.delete_runs(["ssim_1", "ssim_2", "ssim_1", ""])
+
+    assert deleted == ["ssim_1", "ssim_2"]
+    assert repository.calls == [["ssim_1", "ssim_2"]]
+
+
 def test_simulation_signal_target_prefers_workflow_simulation_spec() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     workflow = SimpleNamespace(
@@ -164,7 +217,7 @@ def test_simulation_signal_target_prefers_workflow_simulation_spec() -> None:
     assert source == "workflow.simulationSpec.targets.targetSignalsPerDay"
 
 
-def test_simulation_signal_target_uses_workflow_heuristic_when_not_configured() -> None:
+def test_simulation_signal_target_is_unconfigured_without_explicit_or_backtest_baseline() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
     request.timeframe = "1h"
@@ -176,8 +229,39 @@ def test_simulation_signal_target_uses_workflow_heuristic_when_not_configured() 
 
     target, source = runner._target_signals_per_day(request, workflow)
 
-    assert target == 1.5
-    assert source == "heuristic.timeframe.hourly"
+    assert target is None
+    assert source == "not_configured"
+
+
+@pytest.mark.asyncio
+async def test_simulation_stream_wait_returns_none_when_no_backend_update() -> None:
+    run = StudioSimulationRunSummary(
+        runId="ssim_stream",
+        workflowId="wf-test",
+        workflowVersion=1,
+        strategyName="Strategy",
+        templateId="all_templates",
+        symbols=["MNQ"],
+        timeframe="5m",
+        timeframes=["5m"],
+        status="running",
+        progress=0.2,
+        createdAt=datetime(2026, 4, 13, tzinfo=timezone.utc),
+        updatedAt=datetime(2026, 4, 13, tzinfo=timezone.utc),
+    )
+    runner = _runner(_CapturingAssetSimulationService())
+    runner._repository = _StreamRepository(run)
+    runner._conditions = {}
+    runner._stream_versions = {}
+
+    initial = await runner.progress_payload("ssim_stream")
+    payload = await runner.wait_for_update(
+        "ssim_stream",
+        last_version=int(initial["streamVersion"]),
+        timeout=0.01,
+    )
+
+    assert payload is None
 
 
 @pytest.mark.asyncio
@@ -557,17 +641,207 @@ def test_system_generated_candidates_include_runtime_spec_patches_and_apply_them
     candidate_ids = {candidate["id"] for candidate in candidates}
     patched = runner._apply_candidate_patch(
         workflow,
-        next(candidate for candidate in candidates if candidate["id"] == "system_risk_lower_daily_trade_limit"),
+        next(candidate for candidate in candidates if candidate["id"] == "system_order_tighter_slippage_guard"),
     )
 
     assert {
-        "system_risk_lower_daily_trade_limit",
         "system_order_tighter_slippage_guard",
         "system_ee_tighter_hard_stop",
     }.issubset(candidate_ids)
-    patched_risk = patched.runtime_specs.risk_spec
-    assert patched_risk["rules"]["preEntry"][0]["params"]["maxTradesPerDay"] == 2
+    assert "system_risk_lower_daily_trade_limit" not in candidate_ids
+    patched_order = patched.runtime_specs.order_spec
+    assert patched_order["riskGuards"]["maxSlippageTicks"] == 1
     assert workflow.runtime_specs.risk_spec["rules"]["preEntry"][0]["params"]["maxTradesPerDay"] == 3
+
+
+def test_suggested_next_sweep_skips_mechanical_hma_adx_and_adds_structural_candidates() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = SimpleNamespace(
+        runtime_specs=SimpleNamespace(order_spec={}, risk_spec={}, ee_spec={}),
+        nodes=[
+            SimpleNamespace(
+                node_id="star_filtered_signal",
+                type="decision.signal_rule_engine",
+                config={
+                    "strategyType": "mnq_trend_tracker_pro",
+                    "signalRules": {
+                        "BUY": {"minScore": 4, "conditions": ["price_above_hma", "hma_slope_positive", "adx_above_threshold", "rsi_not_overbought"]},
+                        "SELL": {"minScore": 4, "conditions": ["price_below_hma", "hma_slope_negative", "adx_above_threshold", "rsi_not_oversold"]},
+                    },
+                },
+            ),
+            SimpleNamespace(node_id="trend_guardrails", type="risk.trend_guardrails", config={"minAdx": 20, "requireMtfAlignment": True}),
+            SimpleNamespace(node_id="ind_5m", type="feature.indicator_pack", config={"hmaLen": 55, "rsiLen": 14, "adxLen": 14}),
+        ],
+    )
+
+    candidates = runner._suggested_next_sweep_candidates(
+        _request(),
+        workflow,
+        metrics={"signalCount": 5588, "avgSignalsPerDay": 7.54, "targetSignalsPerDay": 2.85},
+        comparisons=[
+            {
+                "experimentId": "system_stricter_signal_score",
+                "signalCount": 1,
+                "comparable": False,
+            }
+        ],
+    )
+    candidate_ids = {str(candidate.get("id")) for candidate in candidates}
+
+    assert "suggested_signal_score_plus_1" not in candidate_ids
+    assert not any(candidate_id.startswith("suggested_guardrail_adx_plus_") for candidate_id in candidate_ids)
+    assert not any(candidate_id.startswith("suggested_primary_hma_len_") for candidate_id in candidate_ids)
+    assert {"suggested_trend_persistence_confirmation", "suggested_stronger_slope_state"}.issubset(candidate_ids)
+    persistence = next(candidate for candidate in candidates if candidate.get("id") == "suggested_trend_persistence_confirmation")
+    assert persistence["nodeOverrides"]["star_filtered_signal"]["minBarsConfirm"] == 2
+    assert persistence["nodeOverrides"]["star_filtered_signal"]["slopeLookback"] == 6
+
+
+def test_suggested_next_sweep_excludes_already_tested_structural_candidates() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = SimpleNamespace(
+        runtime_specs=SimpleNamespace(order_spec={}, risk_spec={}, ee_spec={}),
+        nodes=[
+            SimpleNamespace(
+                node_id="star_filtered_signal",
+                type="decision.signal_rule_engine",
+                config={
+                    "strategyType": "mnq_trend_tracker_pro",
+                    "signalRules": {
+                        "BUY": {"minScore": 4, "conditions": ["price_above_hma", "hma_slope_positive", "adx_above_threshold", "rsi_not_overbought"]},
+                        "SELL": {"minScore": 4, "conditions": ["price_below_hma", "hma_slope_negative", "adx_above_threshold", "rsi_not_oversold"]},
+                    },
+                },
+            ),
+            SimpleNamespace(node_id="trend_guardrails", type="risk.trend_guardrails", config={"minAdx": 20, "requireMtfAlignment": True}),
+            SimpleNamespace(node_id="ind_5m", type="feature.indicator_pack", config={"hmaLen": 55, "rsiLen": 14, "adxLen": 14}),
+        ],
+    )
+    request = _request()
+    request.template.parameter_sweep = {
+        "enabled": True,
+        "mode": "suggested_next_sweep",
+        "candidates": [
+            {
+                "id": "suggested_trend_persistence_confirmation",
+                "nodeOverrides": {"star_filtered_signal": {"minBarsConfirm": 2, "slopeLookback": 6, "trendHystPct": 3.0}},
+            },
+        ],
+    }
+
+    candidates = runner._suggested_next_sweep_candidates(
+        request,
+        workflow,
+        metrics={"signalCount": 5588, "avgSignalsPerDay": 7.531, "targetSignalsPerDay": 2.8577},
+        comparisons=[
+            {"experimentId": "suggested_trend_persistence_confirmation", "avgSignalsPerDay": 6.7749, "comparable": True},
+        ],
+    )
+
+    candidate_ids = {str(candidate.get("id")) for candidate in candidates}
+    assert "suggested_trend_persistence_confirmation" not in candidate_ids
+    assert "suggested_stronger_slope_state" in candidate_ids
+    assert not any(candidate_id.startswith("suggested_guardrail_adx_plus_") for candidate_id in candidate_ids)
+    assert not any(candidate_id.startswith("suggested_primary_hma_len_") for candidate_id in candidate_ids)
+
+
+@pytest.mark.asyncio
+async def test_suggested_sweep_stops_after_two_rounds_when_patch_is_available() -> None:
+    workflow = SimpleNamespace(
+        workflow_id="wf-test",
+        name="TrendTracker",
+        runtime_specs=SimpleNamespace(order_spec={}, risk_spec={}, ee_spec={}),
+        nodes=[
+            SimpleNamespace(
+                node_id="star_filtered_signal",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "mnq_trend_tracker_pro"},
+            ),
+            SimpleNamespace(node_id="trend_guardrails", type="risk.trend_guardrails", config={"minAdx": 20, "requireMtfAlignment": True}),
+            SimpleNamespace(node_id="ind_5m", type="feature.indicator_pack", config={"hmaLen": 55}),
+        ],
+    )
+    root_request = _request()
+    first_request = _request()
+    first_request.template.parameter_sweep = {
+        "enabled": True,
+        "mode": "suggested_next_sweep",
+        "sourceRunId": "ssim_root",
+        "candidates": [{"id": "suggested_primary_hma_len_66", "nodeOverrides": {"ind_5m": {"hmaLen": 66}}}],
+    }
+    current_request = _request()
+    current_request.template.parameter_sweep = {
+        "enabled": True,
+        "mode": "suggested_next_sweep",
+        "sourceRunId": "ssim_first",
+        "candidates": [{"id": "suggested_primary_hma_len_89", "nodeOverrides": {"ind_5m": {"hmaLen": 89}}}],
+    }
+    report = StudioSimulationReportResponse(
+        runId="ssim_current",
+        workflow={},
+        window={},
+        template={},
+        verdict="not_ready",
+        confidenceScore=0.58,
+        signalDiagnostics={
+            "metrics": {"avgSignalsPerDay": 7.531, "targetSignalsPerDay": 2.8577},
+            "candidateComparisons": [
+                {
+                    "experimentId": "suggested_primary_hma_len_89",
+                    "avgSignalsPerDay": 5.6739,
+                    "comparable": True,
+                }
+            ],
+        },
+        riskDiagnostics={},
+        exitDiagnostics={},
+        orderDiagnostics={},
+        generatedAt=datetime(2026, 6, 14, tzinfo=timezone.utc),
+    )
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = _SuggestedSweepRepository(
+        {"ssim_root": root_request, "ssim_first": first_request, "ssim_current": current_request},
+        report,
+    )
+    runner._studio_service = SimpleNamespace(_resolve_workflow_definition=lambda **_: workflow)
+
+    preview = await runner.build_suggested_sweep_preview("ssim_current")
+
+    assert preview["available"] is False
+    assert preview["reason"] == "automatic_sweep_limit_reached"
+    assert preview["candidates"] == []
+    with pytest.raises(ValueError, match="Automatic suggested sweep limit reached"):
+        await runner.rerun_with_suggested_sweep("ssim_current")
+
+
+def test_suggested_sweep_rerun_allows_only_parameter_sweep_changes() -> None:
+    original = _request()
+    original.template.stages = ["historical_data_load", "signal_replay", "parameter_sweep"]
+    original.execution.initial_cash = 250000
+    suggested = original.model_copy(deep=True)
+    suggested.template.parameter_sweep = {
+        "enabled": True,
+        "mode": "suggested_next_sweep",
+        "sourceRunId": "ssim_source",
+        "candidates": [{"id": "candidate", "nodeOverrides": {"trend_guardrails": {"minAdx": 21}}}],
+    }
+
+    StudioSimulationRunner._assert_suggested_sweep_preserves_run_parameters(original, suggested)
+
+    suggested_changed_window = original.model_copy(deep=True)
+    suggested_changed_window.template.parameter_sweep = suggested.template.parameter_sweep
+    suggested_changed_window.start_time = original.start_time - timedelta(days=30)
+
+    with pytest.raises(ValueError, match="unexpected changes: startTime"):
+        StudioSimulationRunner._assert_suggested_sweep_preserves_run_parameters(original, suggested_changed_window)
+
+    suggested_changed_stage = original.model_copy(deep=True)
+    suggested_changed_stage.template.parameter_sweep = suggested.template.parameter_sweep
+    suggested_changed_stage.template.stages = [*original.template.stages, "extra_stage"]
+
+    with pytest.raises(ValueError, match="unexpected changes: template"):
+        StudioSimulationRunner._assert_suggested_sweep_preserves_run_parameters(original, suggested_changed_stage)
 
 
 def test_runtime_risk_spec_max_order_quantity_blocks_signal_before_order_simulation() -> None:
@@ -769,6 +1043,13 @@ def test_trend_guardrail_uses_mtf_alignment_required_timeframes() -> None:
     bars_5m = _bars(40, start=start, step=timedelta(minutes=5), base=100)
     bars_1h = _bars(20, start=start, step=timedelta(hours=1), base=100)
     bars_1d = _bars(20, start=start - timedelta(days=19), step=timedelta(days=1), base=100)
+    for bars in (bars_1h, bars_1d):
+        for index, bar in enumerate(bars):
+            close = 100.0 + float(index * index)
+            bar["open"] = close - 0.5
+            bar["high"] = close + 1.0
+            bar["low"] = close - 1.0
+            bar["close"] = close
     replay_data = _ReplayData(
         primary_symbol="MNQ",
         primary_timeframe="5m",

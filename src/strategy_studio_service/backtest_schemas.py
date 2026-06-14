@@ -84,6 +84,25 @@ class StudioBacktestParameters(BaseModel):
     strategy_inputs: dict[str, Any] = Field(default_factory=dict, alias="strategyInputs")
 
 
+class StudioBacktestPostRunMonteCarloConfig(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    enabled: bool = False
+    profile: str = "deployment_readiness"
+    seed: int = 20260613
+    iteration_count: int = Field(default=2000, ge=100, le=20000, alias="iterationCount")
+    methods: list[str] = Field(default_factory=list)
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    stress: dict[str, Any] = Field(default_factory=dict)
+    position_sizing: dict[str, Any] = Field(default_factory=dict, alias="positionSizing")
+
+
+class StudioBacktestPostRunAnalysesConfig(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    monte_carlo: StudioBacktestPostRunMonteCarloConfig = Field(default_factory=StudioBacktestPostRunMonteCarloConfig, alias="monteCarlo")
+
+
 class StudioBacktestRunCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
@@ -103,6 +122,7 @@ class StudioBacktestRunCreateRequest(BaseModel):
     risk: StudioBacktestRiskConfig = Field(default_factory=StudioBacktestRiskConfig)
     exit_engine: StudioBacktestExitEngineConfig = Field(default_factory=StudioBacktestExitEngineConfig, alias="exitEngine")
     parameters: StudioBacktestParameters = Field(default_factory=StudioBacktestParameters)
+    post_run_analyses: StudioBacktestPostRunAnalysesConfig = Field(default_factory=StudioBacktestPostRunAnalysesConfig, alias="postRunAnalyses")
     tags: list[str] = Field(default_factory=list)
     batch_id: str | None = Field(default=None, alias="batchId")
 
@@ -284,6 +304,7 @@ class StudioBacktestCompareEntry(BaseModel):
     largest_win: float = Field(alias="largestWin")
     largest_loss_pct: float = Field(alias="largestLossPct")
     ee_trigger_counts: dict[str, int] = Field(default_factory=dict, alias="eeTriggerCounts")
+    mc: dict[str, Any] | None = None
 
 
 class StudioBacktestCompareResponse(BaseModel):

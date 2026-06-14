@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import json
 import os
 import signal
 import subprocess
@@ -12,12 +13,14 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Mapping, Sequence
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.common.strategy_semantics import trend_bias_context_at as _shared_trend_bias_context_at
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.sim_service.schemas import SimEstimateRequest
 from src.sim_service.service import SimulationService
@@ -199,6 +202,13 @@ class StudioSimulationRunner:
         self._execution_mode = self._resolve_execution_mode(os.getenv("STUDIO_SIM_EXECUTION_MODE"))
         self._replay_workers = self._coerce_positive_int(os.getenv("STUDIO_SIM_REPLAY_PROCESS_WORKERS"), 1) or 1
         self._replay_executor = self._new_replay_executor()
+        self._completion_callback: Callable[[str, StudioSimulationRunCreateRequest], Awaitable[None]] | None = None
+
+    def set_completion_callback(
+        self,
+        callback: Callable[[str, StudioSimulationRunCreateRequest], Awaitable[None]] | None,
+    ) -> None:
+        self._completion_callback = callback
 
     @property
     def repository(self) -> StudioSimulationRepository:
@@ -270,6 +280,112 @@ class StudioSimulationRunner:
             raise KeyError(run_id)
         return await self.create_run(request)
 
+    async def rerun_with_suggested_sweep(self, run_id: str) -> StudioSimulationRunSummary:
+        request = await self._repository.get_request(run_id)
+        if request is None:
+            raise KeyError(run_id)
+        report = await self._repository.get_report(run_id)
+        if report is None:
+            raise ValueError("Simulation report is not ready; complete the current run before generating a suggested sweep.")
+        workflow = self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=None,
+        )
+        sweep_depth = await self._suggested_sweep_depth(run_id, request)
+        if sweep_depth >= 2 and self._has_improving_applicable_candidate(request, workflow, report):
+            raise ValueError(
+                "Automatic suggested sweep limit reached: apply the verified workflow patch or adjust strategy structure instead of running another mechanical parameter sweep."
+            )
+        candidates = self._suggested_next_sweep_candidates(request, workflow, report=report)
+        if not candidates:
+            raise ValueError("No applicable suggested sweep candidates could be generated for this workflow.")
+        next_request = request.model_copy(deep=True)
+        sweep = dict(next_request.template.parameter_sweep or {})
+        sweep.update(
+            {
+                "enabled": True,
+                "mode": "suggested_next_sweep",
+                "sourceRunId": run_id,
+                "selectionPolicy": "comparable_sample_first",
+                "candidates": candidates,
+            }
+        )
+        metrics = dict(report.signal_diagnostics or {}).get("metrics")
+        if isinstance(metrics, Mapping) and metrics.get("targetSignalsPerDay") is not None:
+            sweep["targetSignalsPerDay"] = metrics.get("targetSignalsPerDay")
+        next_request.template.parameter_sweep = sweep
+        self._assert_suggested_sweep_preserves_run_parameters(request, next_request)
+        return await self.create_run(next_request)
+
+    async def build_suggested_sweep_preview(self, run_id: str) -> dict[str, Any]:
+        request = await self._repository.get_request(run_id)
+        if request is None:
+            raise KeyError(run_id)
+        report = await self._repository.get_report(run_id)
+        if report is None:
+            raise ValueError("Simulation report is not ready; complete the current run before previewing a suggested sweep.")
+        workflow = self._studio_service._resolve_workflow_definition(
+            workspace=None,
+            workflow_id=request.workflow_id,
+            inline_workflow=None,
+        )
+        sweep_depth = await self._suggested_sweep_depth(run_id, request)
+        if sweep_depth >= 2 and self._has_improving_applicable_candidate(request, workflow, report):
+            return {
+                "runId": run_id,
+                "workflowId": request.workflow_id,
+                "workflowVersion": request.workflow_version,
+                "available": False,
+                "selectionPolicy": "comparable_sample_first",
+                "source": "simulation_runner",
+                "candidateCount": 0,
+                "candidates": [],
+                "reason": "automatic_sweep_limit_reached",
+                "summary": (
+                    "Automatic suggested sweep stops after two comparable rounds once a verified workflow patch is available. "
+                    "Apply the verified candidate or adjust the strategy structure; continuing to generate larger parameter values is not a useful automated validation step."
+                ),
+                "templatePatch": {"parameterSweep": {"enabled": False, "mode": "suggested_next_sweep", "sourceRunId": run_id, "candidates": []}},
+            }
+        candidates = self._suggested_next_sweep_candidates(request, workflow, report=report)
+        return {
+            "runId": run_id,
+            "workflowId": request.workflow_id,
+            "workflowVersion": request.workflow_version,
+            "available": bool(candidates),
+            "selectionPolicy": "comparable_sample_first",
+            "source": "simulation_runner",
+            "candidateCount": len(candidates),
+            "candidates": candidates,
+            "templatePatch": {
+                "parameterSweep": {
+                    "enabled": True,
+                    "mode": "suggested_next_sweep",
+                    "sourceRunId": run_id,
+                    "selectionPolicy": "comparable_sample_first",
+                    "candidates": candidates,
+                },
+            },
+        }
+
+    async def _suggested_sweep_depth(self, run_id: str, request: StudioSimulationRunCreateRequest) -> int:
+        depth = 0
+        current_request = request
+        seen = {run_id}
+        while True:
+            sweep = current_request.template.parameter_sweep if isinstance(current_request.template.parameter_sweep, Mapping) else {}
+            source_run_id = str(sweep.get("sourceRunId") or "").strip()
+            mode = str(sweep.get("mode") or "").strip()
+            if mode != "suggested_next_sweep" or not source_run_id or source_run_id in seen:
+                return depth
+            depth += 1
+            seen.add(source_run_id)
+            parent_request = await self._repository.get_request(source_run_id)
+            if parent_request is None:
+                return depth
+            current_request = parent_request
+
     async def cancel_run(self, run_id: str) -> StudioSimulationRunSummary:
         run = await self.get_run(run_id)
         self._cancel_requested.add(run_id)
@@ -291,21 +407,19 @@ class StudioSimulationRunner:
         return run
 
     async def delete_run(self, run_id: str) -> bool:
-        task = self._tasks.pop(run_id, None)
-        if task is not None and not task.done():
-            task.cancel()
-        self._terminate_worker(run_id)
-        self._cancel_requested.discard(run_id)
-        self._conditions.pop(run_id, None)
-        self._stream_versions.pop(run_id, None)
-        return await self._repository.delete_run(run_id)
+        return bool(await self.delete_runs([run_id]))
 
     async def delete_runs(self, run_ids: list[str]) -> list[str]:
-        deleted: list[str] = []
-        for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip()):
-            if await self.delete_run(run_id):
-                deleted.append(run_id)
-        return deleted
+        normalized = [run_id for run_id in dict.fromkeys(str(item).strip() for item in run_ids if str(item).strip())]
+        for run_id in normalized:
+            task = self._tasks.pop(run_id, None)
+            if task is not None and not task.done():
+                task.cancel()
+            self._terminate_worker(run_id)
+            self._cancel_requested.discard(run_id)
+            self._conditions.pop(run_id, None)
+            self._stream_versions.pop(run_id, None)
+        return await self._repository.delete_runs(normalized)
 
     async def get_logs(self, run_id: str):
         await self.get_run(run_id)
@@ -473,6 +587,54 @@ class StudioSimulationRunner:
             operations=operations,
         )
 
+    def _has_improving_applicable_candidate(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        report: StudioSimulationReportResponse,
+    ) -> bool:
+        signal_diagnostics = report.signal_diagnostics if isinstance(report.signal_diagnostics, Mapping) else {}
+        metrics = signal_diagnostics.get("metrics") if isinstance(signal_diagnostics.get("metrics"), Mapping) else {}
+        raw_comparisons = signal_diagnostics.get("candidateComparisons")
+        comparisons = (
+            [dict(item) for item in raw_comparisons if isinstance(item, Mapping)]
+            if isinstance(raw_comparisons, Sequence) and not isinstance(raw_comparisons, (str, bytes))
+            else []
+        )
+        if not comparisons:
+            return False
+        target = self._coerce_float(metrics.get("targetSignalsPerDay"), 4.0) if isinstance(metrics, Mapping) else 4.0
+        baseline_avg = self._coerce_float(metrics.get("avgSignalsPerDay"), 0.0) if isinstance(metrics, Mapping) else 0.0
+        baseline_gap = abs(baseline_avg - target)
+        candidates = [dict(item) for item in self._parameter_candidates(request, workflow) if isinstance(item, Mapping)]
+        candidates_by_id = {
+            str(item.get("id") or "").strip(): item
+            for item in candidates
+            if str(item.get("id") or "").strip()
+        }
+        workflow_node_ids = {
+            str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "")
+            for node in getattr(workflow, "nodes", []) or []
+        }
+        for comparison in comparisons:
+            avg = self._coerce_float(comparison.get("avgSignalsPerDay"), 0.0)
+            if abs(avg - target) >= baseline_gap:
+                continue
+            candidate = candidates_by_id.get(str(comparison.get("experimentId") or "").strip())
+            if not candidate:
+                continue
+            node_overrides = candidate.get("nodeOverrides")
+            if isinstance(node_overrides, Mapping):
+                for node_id, config_patch in node_overrides.items():
+                    if str(node_id).strip() in workflow_node_ids and isinstance(config_patch, Mapping) and bool(config_patch):
+                        return True
+            runtime_spec_overrides = candidate.get("runtimeSpecOverrides")
+            if isinstance(runtime_spec_overrides, Mapping):
+                for spec_key, config_patch in runtime_spec_overrides.items():
+                    if str(spec_key).strip() in {"riskSpec", "eeSpec", "orderSpec"} and isinstance(config_patch, Mapping) and bool(config_patch):
+                        return True
+        return False
+
     async def progress_payload(self, run_id: str) -> dict[str, Any]:
         run = await self.get_run(run_id)
         logs = await self._repository.get_logs(run_id)
@@ -487,7 +649,7 @@ class StudioSimulationRunner:
             "recentLogs": [item.model_dump(mode="json", by_alias=True) for item in logs[-20:]],
         }
 
-    async def wait_for_update(self, run_id: str, *, last_version: int, timeout: float = 5.0) -> dict[str, Any]:
+    async def wait_for_update(self, run_id: str, *, last_version: int, timeout: float = 30.0) -> dict[str, Any] | None:
         payload = await self.progress_payload(run_id)
         if int(payload.get("streamVersion") or 0) > last_version:
             return payload
@@ -496,7 +658,10 @@ class StudioSimulationRunner:
             if self._stream_versions.get(run_id, 0) <= last_version:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(condition.wait(), timeout=timeout)
-        return await self.progress_payload(run_id)
+        payload = await self.progress_payload(run_id)
+        if int(payload.get("streamVersion") or 0) > last_version:
+            return payload
+        return None
 
     async def _run(self, run_id: str) -> None:
         async with self._run_lock:
@@ -603,6 +768,7 @@ class StudioSimulationRunner:
                 "Simulation completed",
                 {"verdict": run.verdict, "confidenceScore": run.confidence_score},
             )
+            await self._run_completion_callback(run_id, request)
             await self._notify(run_id)
         except asyncio.CancelledError:
             await self._repository.update_run(
@@ -624,6 +790,19 @@ class StudioSimulationRunner:
             )
             await self._log(run_id, "error", str(exc), {})
             await self._notify(run_id)
+
+    async def _run_completion_callback(self, run_id: str, request: StudioSimulationRunCreateRequest) -> None:
+        if self._completion_callback is None:
+            return
+        try:
+            await self._completion_callback(run_id, request)
+        except Exception as exc:  # noqa: BLE001
+            await self._log(
+                run_id,
+                "warning",
+                "Post-run analysis scheduling failed",
+                {"error": str(exc), "analysis": "monte_carlo_stress"},
+            )
 
     async def _stage_load_market_data(
         self,
@@ -1131,21 +1310,61 @@ class StudioSimulationRunner:
         order_metrics = baseline.order_metrics
         risk_metrics = self._risk_metrics(baseline.risk_events)
         comparisons = [self._compare_experiment(baseline, item) for item in candidate_results]
-        target = float(signal_metrics.get("targetSignalsPerDay") or 4.0)
+        suggested_next_sweep = self._suggested_next_sweep_candidates(
+            request,
+            workflow,
+            metrics=signal_metrics,
+            comparisons=comparisons,
+        )
+        target = self._coerce_optional_float(signal_metrics.get("targetSignalsPerDay"))
         avg_signals = float(signal_metrics.get("avgSignalsPerDay") or 0.0)
-        flip_rate = float(signal_metrics.get("trendFlipRate") or 0.0)
+        alternation_rate = float(signal_metrics.get("directionAlternationRate") or 0.0)
         expected_slippage = float(order_metrics.get("avgExpectedSlippage") or 0.0)
         pressure = 0.0
-        if target > 0:
-            pressure += max((avg_signals / target) - 1.0, 0.0)
-        pressure += flip_rate
-        pressure += min(expected_slippage / 10.0, 1.0)
+        confidence_components: list[dict[str, Any]] = []
+        if target is not None and target > 0:
+            signal_pressure = max((avg_signals / target) - 1.0, 0.0)
+            pressure += signal_pressure
+            confidence_components.append(
+                {
+                    "key": "signal_frequency_pressure",
+                    "value": round(signal_pressure, 4),
+                    "reason": f"avgSignalsPerDay {round(avg_signals, 4)} versus reference {round(target, 4)}",
+                }
+            )
+        if signal_metrics.get("directionSequencePolicy") != "emits_on_direction_change_only":
+            pressure += alternation_rate
+            confidence_components.append(
+                {
+                    "key": "direction_alternation_pressure",
+                    "value": round(alternation_rate, 4),
+                    "reason": "direction alternation is counted only for raw signal sequences",
+                }
+            )
+        slippage_pressure = min(expected_slippage / 10.0, 1.0)
+        pressure += slippage_pressure
+        confidence_components.append(
+            {
+                "key": "execution_slippage_pressure",
+                "value": round(slippage_pressure, 4),
+                "reason": f"avgExpectedSlippage {round(expected_slippage, 4)} divided by 10.0",
+            }
+        )
         verdict = "not_ready" if pressure >= 1.0 else "watch" if pressure >= 0.35 else "ready"
         if int(signal_metrics.get("signalCount") or 0) == 0:
             verdict = "watch"
-        confidence = round(max(0.45, min(0.92, 0.86 - pressure * 0.16)), 2)
+        raw_confidence = 0.86 - pressure * 0.16
+        confidence = round(max(0.45, min(0.92, raw_confidence)), 2)
         if int(signal_metrics.get("signalCount") or 0) == 0:
             confidence = min(confidence, 0.58)
+        confidence_model = {
+            "meaning": "confidence_in_verdict_not_deployment_probability",
+            "formula": "clamp(0.86 - readinessPressure * 0.16, 0.45, 0.92)",
+            "readinessPressure": round(pressure, 4),
+            "rawConfidence": round(raw_confidence, 4),
+            "finalConfidence": confidence,
+            "components": confidence_components,
+        }
         recommendations = self._recommendations(baseline, candidate_results, verdict)
         summary = self._executive_summary(baseline, candidate_results, verdict)
         stage_summaries = [
@@ -1186,13 +1405,21 @@ class StudioSimulationRunner:
                 "metrics": signal_metrics,
                 "baseline": self._experiment_payload(baseline),
                 "candidateComparisons": comparisons,
+                "suggestedNextSweep": {
+                    "available": bool(suggested_next_sweep),
+                    "selectionPolicy": "comparable_sample_first",
+                    "source": "simulation_runner",
+                    "candidates": suggested_next_sweep,
+                },
+                "confidenceModel": confidence_model,
                 "trackedMetrics": [
                     "signalCount",
                     "avgSignalsPerDay",
                     "targetSignalsPerDay",
                     "excessSignalRatio",
-                    "trendFlipRate",
-                    "sameDirectionRepeatRate",
+                    "directionAlternationRate",
+                    "directionRepeatRate",
+                    "trendStabilityAssessment",
                 ],
             },
             riskDiagnostics={
@@ -1549,14 +1776,25 @@ class StudioSimulationRunner:
         if bool(config.get("requireMtfAlignment", False)):
             confirming = self._required_mtf_timeframes(config, replay_data)
             feature_configs = self._mtf_feature_configs_by_timeframe(workflow, replay_data)
+            mtf_diagnostics: dict[str, Any] = {}
             for timeframe in confirming:
-                bias = self._trend_bias_at(
+                bias, status = self._trend_bias_context_at(
                     replay_data.bars_by_key.get((replay_data.primary_symbol, timeframe), []),
                     timestamp,
                     feature_configs.get(timeframe, {}),
                 )
+                mtf_diagnostics[timeframe] = {
+                    "status": status,
+                    "bias": bias,
+                    "expected": expected,
+                }
                 if bias is None:
-                    reasons.append(f"{timeframe} trend unavailable.")
+                    if status == "no_bars":
+                        reasons.append(f"{timeframe} trend data unavailable.")
+                    elif status == "warmup":
+                        reasons.append(f"{timeframe} trend warming up.")
+                    else:
+                        reasons.append(f"{timeframe} trend unavailable.")
                 elif bias != expected:
                     reasons.append(f"{timeframe} trend is {bias}, expected {expected}.")
         decision = "allow" if not reasons else "block"
@@ -1571,6 +1809,7 @@ class StudioSimulationRunner:
                 "price": price,
                 "adx": adx,
                 "source": "simulation_runner_trend_guardrails",
+                **({"multiTimeframe": mtf_diagnostics} if bool(config.get("requireMtfAlignment", False)) else {}),
             },
             "effectiveQty": 1.0 if decision == "allow" else 0.0,
         }
@@ -1794,20 +2033,32 @@ class StudioSimulationRunner:
         denominator = max(len(sides) - 1, 1)
         target, target_source = self._target_signals_per_day(request, workflow)
         avg = len(signals) / days
+        sequence_policy = (
+            "emits_on_direction_change_only"
+            if any(str(item.get("replaySource") or "") == "simulation_runner_signal_rule_engine" for item in signals)
+            else "raw_signal_sequence"
+        )
+        excess = round(max(avg / target - 1.0, 0.0), 4) if target is not None and target > 0 else None
         return {
             "signalCount": len(signals),
             "windowDays": round(days, 2),
             "avgSignalsPerDay": round(avg, 4),
             "targetSignalsPerDay": target,
             "targetSignalsSource": target_source,
-            "excessSignalRatio": round(max(avg / target - 1.0, 0.0), 4) if target > 0 else 0.0,
+            "optimizationObjective": "workflow_parameter_quality",
+            "primaryObjective": "maximize risk-adjusted order/exit performance while preserving backtest-like trade activity",
+            "excessSignalRatio": excess,
+            "directionAlternationRate": round(flips / denominator, 4),
+            "directionRepeatRate": round(repeats / denominator, 4),
             "trendFlipRate": round(flips / denominator, 4),
             "sameDirectionRepeatRate": round(repeats / denominator, 4),
+            "directionSequencePolicy": sequence_policy,
+            "trendStabilityAssessment": "not_measured_from_direction_sequence" if sequence_policy == "emits_on_direction_change_only" else "direction_sequence_diagnostic",
             "buySignals": sum(1 for side in sides if side == "BUY"),
             "sellSignals": sum(1 for side in sides if side == "SELL"),
         }
 
-    def _target_signals_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> tuple[float, str]:
+    def _target_signals_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> tuple[float | None, str]:
         explicit = self._first_float_param(request.template.parameter_sweep or {}, "targetSignalsPerDay", "target_signals_per_day")
         if explicit is not None and explicit > 0:
             return explicit, "request.template.parameterSweep.targetSignalsPerDay"
@@ -1819,27 +2070,44 @@ class StudioSimulationRunner:
         )
         if spec_target is not None and spec_target > 0:
             return spec_target, spec_source
-        metadata = getattr(workflow, "metadata", None)
-        baseline_target, baseline_source = self._find_numeric_config(
-            metadata,
-            ("targetSignalsPerDay", "target_signals_per_day", "dailySignalTarget", "maxSignalsPerDay"),
-            "workflow.metadata",
-        )
-        if baseline_target is not None and baseline_target > 0:
-            return baseline_target, baseline_source
-        strategy_node = self._find_strategy_node(workflow)
-        config = dict(getattr(strategy_node, "config", {}) or {}) if strategy_node is not None else {}
-        strategy_type = str(config.get("strategyType") or config.get("strategy") or getattr(strategy_node, "type", "") or "").lower()
-        timeframe_seconds = self._timeframe_seconds(request.timeframe)
-        if "scalp" in strategy_type:
-            return 8.0, "heuristic.strategy_type.scalp"
-        if "swing" in strategy_type or timeframe_seconds >= 86400:
-            return 0.5, "heuristic.strategy_type.swing_or_daily"
-        if timeframe_seconds >= 3600:
-            return 1.5, "heuristic.timeframe.hourly"
-        if timeframe_seconds >= 900:
-            return 2.5, "heuristic.timeframe.intraday_15m_plus"
-        return 4.0, "heuristic.timeframe.intraday_fast"
+        backtest_target = self._backtest_baseline_trades_per_day(request, workflow)
+        if backtest_target is not None and backtest_target > 0:
+            return backtest_target, "latest_matching_backtest.tradesPerDay"
+        return None, "not_configured"
+
+    def _backtest_baseline_trades_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> float | None:
+        workflow_id = str(getattr(workflow, "workflow_id", "") or request.workflow_id or "")
+        requested_symbols = {str(item).strip().upper() for item in request.symbols if str(item).strip()}
+        base_path = Path("data/strategy-studio/backtests")
+        if not workflow_id or not base_path.exists():
+            return None
+        candidates: list[tuple[datetime, float]] = []
+        for report_path in base_path.glob("*/report_summary.json"):
+            try:
+                payload = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            workflow_payload = payload.get("workflow") if isinstance(payload.get("workflow"), Mapping) else {}
+            if str(workflow_payload.get("workflowId") or "") != workflow_id:
+                continue
+            universe = payload.get("universe") if isinstance(payload.get("universe"), Mapping) else {}
+            symbols = {str(item).strip().upper() for item in universe.get("symbols", []) if str(item).strip()} if isinstance(universe.get("symbols"), Sequence) else set()
+            if requested_symbols and symbols and not requested_symbols.intersection(symbols):
+                continue
+            trades = payload.get("trades") if isinstance(payload.get("trades"), Mapping) else {}
+            trade_count = self._coerce_optional_float(trades.get("total"))
+            window = payload.get("window") if isinstance(payload.get("window"), Mapping) else {}
+            start = self._parse_dt(window.get("startTime"))
+            end = self._parse_dt(window.get("endTime"))
+            if trade_count is None or trade_count <= 0 or start is None or end is None or end <= start:
+                continue
+            days = max((end - start).total_seconds() / 86400.0, 1.0)
+            updated = datetime.fromtimestamp(report_path.stat().st_mtime, tz=UTC)
+            candidates.append((updated, round(trade_count / days, 4)))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
 
     def _find_numeric_config(self, value: Any, keys: Sequence[str], prefix: str) -> tuple[float | None, str]:
         if not isinstance(value, Mapping):
@@ -3324,6 +3592,239 @@ class StudioSimulationRunner:
             return []
         return self._system_generated_candidates(workflow)
 
+    def _suggested_next_sweep_candidates(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        *,
+        report: StudioSimulationReportResponse | None = None,
+        metrics: Mapping[str, Any] | None = None,
+        comparisons: Sequence[Mapping[str, Any]] | None = None,
+    ) -> list[Mapping[str, Any]]:
+        if report is not None:
+            signal_diagnostics = report.signal_diagnostics if isinstance(report.signal_diagnostics, Mapping) else {}
+            if metrics is None:
+                metrics = signal_diagnostics.get("metrics") if isinstance(signal_diagnostics.get("metrics"), Mapping) else {}
+            if comparisons is None:
+                raw = signal_diagnostics.get("candidateComparisons")
+                comparisons = [dict(item) for item in raw if isinstance(item, Mapping)] if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)) else []
+        metrics = dict(metrics or {})
+        comparisons = [dict(item) for item in comparisons or [] if isinstance(item, Mapping)]
+        sweep = request.template.parameter_sweep if isinstance(request.template.parameter_sweep, Mapping) else {}
+        raw_request_candidates = sweep.get("candidates")
+        request_candidates = [
+            dict(item)
+            for item in raw_request_candidates
+            if isinstance(item, Mapping)
+        ] if isinstance(raw_request_candidates, Sequence) and not isinstance(raw_request_candidates, (str, bytes)) else []
+        request_candidates_by_id = {
+            str(item.get("id") or "").strip(): item
+            for item in request_candidates
+            if str(item.get("id") or "").strip()
+        }
+        tested_candidate_ids = set(request_candidates_by_id)
+        tested_candidate_ids.update(
+            str(item.get("experimentId") or "").strip()
+            for item in comparisons
+            if str(item.get("experimentId") or "").strip()
+        )
+        tested_candidate_fingerprints = {
+            self._candidate_override_fingerprint(item)
+            for item in request_candidates
+        }
+        tested_candidate_fingerprints.discard("")
+        previous_degenerate_strict_score = any(
+            "strict" in str(item.get("experimentId") or "").lower()
+            and not bool(item.get("comparable", False))
+            for item in comparisons
+        )
+
+        candidates: list[Mapping[str, Any]] = []
+        signal_node = self._find_node(workflow, "decision.signal_rule_engine")
+        signal_node_id = self._node_id(signal_node)
+        signal_config = dict(getattr(signal_node, "config", {}) or {}) if signal_node is not None else {}
+        strategy_type = str(signal_config.get("strategyType") or "").strip().lower()
+        trendtracker_like = strategy_type in {"mnq_trend_tracker_pro", "trendtracker_2_pro"}
+
+        if signal_node_id and trendtracker_like:
+            signal_rules = signal_config.get("signalRules") if isinstance(signal_config.get("signalRules"), Mapping) else {}
+            buy_rule = dict(signal_rules.get("BUY") or {}) if isinstance(signal_rules, Mapping) else {}
+            sell_rule = dict(signal_rules.get("SELL") or {}) if isinstance(signal_rules, Mapping) else {}
+            buy_conditions = [item for item in buy_rule.get("conditions", []) if str(item).strip()] if isinstance(buy_rule.get("conditions"), Sequence) and not isinstance(buy_rule.get("conditions"), (str, bytes)) else []
+            sell_conditions = [item for item in sell_rule.get("conditions", []) if str(item).strip()] if isinstance(sell_rule.get("conditions"), Sequence) and not isinstance(sell_rule.get("conditions"), (str, bytes)) else []
+            buy_min = max(self._coerce_positive_int(buy_rule.get("minScore"), 4), 1)
+            sell_min = max(self._coerce_positive_int(sell_rule.get("minScore"), 5), 1)
+            if not previous_degenerate_strict_score and buy_min < len(buy_conditions) and sell_min < len(sell_conditions):
+                candidates.append(
+                    {
+                        "id": "suggested_signal_score_plus_1",
+                        "description": "Suggested comparable sweep: require one additional signal-rule point.",
+                        "generatedBy": "simulation_runner.suggested_next_sweep",
+                        "rationale": "Only included when previous strict-score candidates have not already collapsed the sample.",
+                        "nodeOverrides": {
+                            signal_node_id: {
+                                "signalRules": {
+                                    "BUY": {"minScore": buy_min + 1},
+                                    "SELL": {"minScore": sell_min + 1},
+                                }
+                            }
+                        },
+                    }
+                )
+            current_min_bars = max(self._coerce_positive_int(signal_config.get("minBarsConfirm"), 1), 1)
+            current_slope_lookback = max(self._coerce_positive_int(signal_config.get("slopeLookback"), 4), 1)
+            current_hyst = self._coerce_float(signal_config.get("trendHystPct"), 2.0)
+            current_strong_slope = self._coerce_float(signal_config.get("strongSlopePct"), 10.0)
+            candidates.extend(
+                [
+                    {
+                        "id": "suggested_trend_persistence_confirmation",
+                        "description": "Suggested structural sweep: require more trend persistence before emitting BUY/SELL signals.",
+                        "generatedBy": "simulation_runner.suggested_next_sweep",
+                        "rationale": "Targets alternating direction at the signal source instead of mechanically moving HMA or downstream ADX thresholds.",
+                        "nodeOverrides": {
+                            signal_node_id: {
+                                "minBarsConfirm": current_min_bars + 1,
+                                "slopeLookback": current_slope_lookback + 2,
+                                "trendHystPct": current_hyst + 1.0,
+                            }
+                        },
+                    },
+                    {
+                        "id": "suggested_stronger_slope_state",
+                        "description": "Suggested structural sweep: require stronger slope state before signal emission.",
+                        "generatedBy": "simulation_runner.suggested_next_sweep",
+                        "rationale": "Tests whether signal churn is caused by weak slope transitions while preserving a comparable replay sample.",
+                        "nodeOverrides": {
+                            signal_node_id: {
+                                "minBarsConfirm": current_min_bars + 2,
+                                "strongSlopePct": current_strong_slope + 5.0,
+                            }
+                        },
+                    },
+                ]
+            )
+
+        risk_node = self._find_node(workflow, "risk.trend_guardrails")
+        risk_node_id = self._node_id(risk_node)
+        risk_config = dict(getattr(risk_node, "config", {}) or {}) if risk_node is not None else {}
+        if risk_node_id and not bool(risk_config.get("requireMtfAlignment", False)):
+            candidates.append(
+                {
+                    "id": "suggested_require_mtf_alignment",
+                    "description": "Suggested comparable sweep: require configured multi-timeframe trend alignment.",
+                    "generatedBy": "simulation_runner.suggested_next_sweep",
+                    "rationale": "Tests whether missing higher-timeframe confirmation is a strategy-quality issue rather than a downstream Risk-only throttle.",
+                    "nodeOverrides": {risk_node_id: {"requireMtfAlignment": True}},
+                }
+            )
+        if risk_node_id and not bool(risk_config.get("blockOnMissingHtf", False)):
+            candidates.append(
+                {
+                    "id": "suggested_block_missing_htf_context",
+                    "description": "Suggested structural sweep: block entries when configured higher-timeframe context is missing.",
+                    "generatedBy": "simulation_runner.suggested_next_sweep",
+                    "rationale": "Separates true trend-context availability from downstream order and runtime risk behavior.",
+                    "nodeOverrides": {risk_node_id: {"blockOnMissingHtf": True}},
+                }
+            )
+
+        runtime_candidates = [
+            dict(item)
+            for item in self._system_generated_runtime_spec_candidates(workflow)
+            if isinstance(item, Mapping)
+        ]
+        for candidate in runtime_candidates:
+            candidate["id"] = f"suggested_{candidate.get('id')}"
+            candidate["generatedBy"] = "simulation_runner.suggested_next_sweep"
+            candidate.setdefault("rationale", "RuntimeSpec sensitivity candidate retained as execution/risk context, not as the primary signal-quality fix.")
+            candidates.append(candidate)
+
+        deduped: list[Mapping[str, Any]] = []
+        seen: set[str] = set()
+        seen_fingerprints: set[str] = set()
+        for candidate in candidates:
+            candidate_id = str(candidate.get("id") or "").strip()
+            fingerprint = self._candidate_override_fingerprint(candidate)
+            if (
+                not candidate_id
+                or candidate_id in seen
+                or candidate_id in tested_candidate_ids
+                or bool(fingerprint and fingerprint in tested_candidate_fingerprints)
+                or bool(fingerprint and fingerprint in seen_fingerprints)
+            ):
+                continue
+            seen.add(candidate_id)
+            if fingerprint:
+                seen_fingerprints.add(fingerprint)
+            deduped.append(candidate)
+        return deduped[:10]
+
+    @staticmethod
+    def _candidate_override_fingerprint(candidate: Mapping[str, Any]) -> str:
+        overrides = candidate.get("nodeOverrides")
+        if not isinstance(overrides, Mapping):
+            return ""
+        return json.dumps(overrides, sort_keys=True, separators=(",", ":"), default=str)
+
+    def _best_comparable_hma_candidate(
+        self,
+        *,
+        request_candidates_by_id: Mapping[str, Mapping[str, Any]],
+        comparisons: Sequence[Mapping[str, Any]],
+        target_signals_per_day: float | None,
+    ) -> tuple[int, float | None, float | None] | None:
+        best: tuple[float, int, float | None, float | None] | None = None
+        for item in comparisons:
+            if not bool(item.get("comparable", False)):
+                continue
+            experiment_id = str(item.get("experimentId") or "").strip()
+            candidate = request_candidates_by_id.get(experiment_id)
+            if not candidate:
+                continue
+            overrides = candidate.get("nodeOverrides")
+            if not isinstance(overrides, Mapping):
+                continue
+            hma_len: int | None = None
+            for node_override in overrides.values():
+                if isinstance(node_override, Mapping) and node_override.get("hmaLen") is not None:
+                    hma_len = self._coerce_positive_int(node_override.get("hmaLen"), 0)
+                    break
+            if not hma_len:
+                continue
+            avg = self._coerce_optional_float(item.get("avgSignalsPerDay"))
+            if avg is None:
+                continue
+            score = abs(avg - target_signals_per_day) if target_signals_per_day is not None else avg
+            if best is None or score < best[0]:
+                best = (score, hma_len, avg, target_signals_per_day)
+        if best is None:
+            return None
+        _, hma_len, avg, target = best
+        return hma_len, avg, target
+
+    @staticmethod
+    def _assert_suggested_sweep_preserves_run_parameters(
+        original: StudioSimulationRunCreateRequest,
+        suggested: StudioSimulationRunCreateRequest,
+    ) -> None:
+        original_payload = original.model_dump(mode="json", by_alias=True)
+        suggested_payload = suggested.model_dump(mode="json", by_alias=True)
+        original_template = original_payload.get("template") if isinstance(original_payload.get("template"), dict) else {}
+        suggested_template = suggested_payload.get("template") if isinstance(suggested_payload.get("template"), dict) else {}
+        original_template.pop("parameterSweep", None)
+        suggested_template.pop("parameterSweep", None)
+        if original_payload != suggested_payload:
+            changed_keys = [
+                key
+                for key in sorted(set(original_payload) | set(suggested_payload))
+                if original_payload.get(key) != suggested_payload.get(key)
+            ]
+            raise ValueError(
+                "Suggested sweep rerun must preserve the original simulation run parameters; "
+                f"unexpected changes: {', '.join(changed_keys)}"
+            )
+
     def _system_generated_candidates(self, workflow: Any) -> list[Mapping[str, Any]]:
         signal_node = self._find_node(workflow, "decision.signal_rule_engine")
         if signal_node is None:
@@ -3343,11 +3844,14 @@ class StudioSimulationRunner:
         risk_config = dict(getattr(risk_node, "config", {}) or {}) if risk_node is not None else {}
         min_adx = self._coerce_float(risk_config.get("minAdx"), 20.0)
         candidates: list[Mapping[str, Any]] = []
-        if signal_node_id:
+        buy_conditions = [item for item in buy_rule.get("conditions", []) if str(item).strip()] if isinstance(buy_rule.get("conditions"), Sequence) and not isinstance(buy_rule.get("conditions"), (str, bytes)) else []
+        sell_conditions = [item for item in sell_rule.get("conditions", []) if str(item).strip()] if isinstance(sell_rule.get("conditions"), Sequence) and not isinstance(sell_rule.get("conditions"), (str, bytes)) else []
+        can_tighten_score = buy_min < len(buy_conditions) and sell_min < len(sell_conditions)
+        if signal_node_id and can_tighten_score:
             strict_signal_override = {
                 "signalRules": {
-                    "BUY": {"minScore": min(buy_min + 1, 6)},
-                    "SELL": {"minScore": min(sell_min + 1, 6)},
+                    "BUY": {"minScore": buy_min + 1},
+                    "SELL": {"minScore": sell_min + 1},
                 }
             }
             candidates.append(
@@ -3359,16 +3863,16 @@ class StudioSimulationRunner:
                 }
             )
         if risk_node_id:
-            strict_adx_override = {"minAdx": min_adx + 5.0}
-            candidates.append(
-                {
-                    "id": "system_stricter_trend_guardrail_adx",
-                    "description": "System-generated: raise Trend Guardrails minimum ADX by 5 points.",
-                    "generatedBy": "simulation_runner",
-                    "nodeOverrides": {risk_node_id: strict_adx_override},
-                }
-            )
-        if signal_node_id and risk_node_id:
+            for step in (2.0, 4.0, 6.0):
+                candidates.append(
+                    {
+                        "id": f"system_trend_guardrail_adx_plus_{int(step)}",
+                        "description": f"System-generated: raise Trend Guardrails minimum ADX by {step:g} points.",
+                        "generatedBy": "simulation_runner",
+                        "nodeOverrides": {risk_node_id: {"minAdx": min_adx + step}},
+                    }
+                )
+        if signal_node_id and risk_node_id and can_tighten_score:
             candidates.append(
                 {
                     "id": "system_strict_signal_and_guardrail",
@@ -3377,11 +3881,11 @@ class StudioSimulationRunner:
                     "nodeOverrides": {
                         signal_node_id: {
                             "signalRules": {
-                                "BUY": {"minScore": min(buy_min + 1, 6)},
-                                "SELL": {"minScore": min(sell_min + 1, 6)},
+                                "BUY": {"minScore": buy_min + 1},
+                                "SELL": {"minScore": sell_min + 1},
                             }
                         },
-                        risk_node_id: {"minAdx": min_adx + 5.0},
+                        risk_node_id: {"minAdx": min_adx + 2.0},
                     },
                 }
             )
@@ -3393,17 +3897,6 @@ class StudioSimulationRunner:
         risk_spec = self._resolve_risk_spec(workflow)
         order_spec = self._resolve_order_spec(workflow)
         ee_spec = self._resolve_raw_ee_spec(workflow)
-        risk_daily = self._risk_spec_param_candidate(
-            risk_spec,
-            scope="preEntry",
-            rule_type="daily_trade_limit",
-            keys=("maxTradesPerDay", "max_trades_per_day"),
-            transform=lambda value: max(1.0, value - 1.0),
-            candidate_id="system_risk_lower_daily_trade_limit",
-            description="System-generated: lower the StrategySpec daily trade limit by one trade to test signal throttling.",
-        )
-        if risk_daily is not None:
-            candidates.append(risk_daily)
         risk_entry_location = self._risk_spec_param_candidate(
             risk_spec,
             scope="preEntry",
@@ -3550,6 +4043,9 @@ class StudioSimulationRunner:
 
     def _compare_experiment(self, baseline: _ExperimentResult, candidate: _ExperimentResult) -> dict[str, Any]:
         candidate_risk = self._risk_metrics(candidate.risk_events)
+        comparable = self._candidate_is_comparable(baseline, candidate)
+        baseline_signals = int(baseline.signal_metrics.get("signalCount") or 0)
+        candidate_signals = int(candidate.signal_metrics.get("signalCount") or 0)
         return {
             "experimentId": candidate.experiment_id,
             "label": candidate.label,
@@ -3563,7 +4059,21 @@ class StudioSimulationRunner:
             "avgSignalsPerDayDelta": round(float(candidate.signal_metrics.get("avgSignalsPerDay") or 0.0) - float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0), 4),
             "trendFlipRateDelta": round(float(candidate.signal_metrics.get("trendFlipRate") or 0.0) - float(baseline.signal_metrics.get("trendFlipRate") or 0.0), 4),
             "expectedSlippageDelta": round(float(candidate.order_metrics.get("avgExpectedSlippage") or 0.0) - float(baseline.order_metrics.get("avgExpectedSlippage") or 0.0), 4),
+            "comparable": comparable,
+            "assessment": (
+                "Comparable replay sample"
+                if comparable
+                else f"Degenerate sample; candidate kept {candidate_signals} of {baseline_signals} baseline signals"
+            ),
         }
+
+    @staticmethod
+    def _candidate_is_comparable(baseline: _ExperimentResult, candidate: _ExperimentResult) -> bool:
+        baseline_signals = int(baseline.signal_metrics.get("signalCount") or 0)
+        candidate_signals = int(candidate.signal_metrics.get("signalCount") or 0)
+        if baseline_signals <= 0:
+            return candidate_signals > 0
+        return candidate_signals >= max(30, int(baseline_signals * 0.1))
 
     @staticmethod
     def _experiment_payload(result: _ExperimentResult) -> dict[str, Any]:
@@ -3585,21 +4095,33 @@ class StudioSimulationRunner:
             "not_ready": "not ready for deployment",
         }
         verdict_text = verdict_labels.get(verdict, verdict)
+        target = self._coerce_optional_float(metrics.get("targetSignalsPerDay"))
+        target_text = (
+            f" versus the configured/backtest pacing reference of {target}"
+            if target is not None and target > 0
+            else "; no trade-frequency target was configured or matched from backtest"
+        )
         summary = [
-            f"Deployment-readiness verdict is {verdict_text}; the replay emitted {metrics.get('signalCount')} actual signal event(s), averaging {metrics.get('avgSignalsPerDay')} per day versus the configured pacing target of {metrics.get('targetSignalsPerDay')}.",
-            f"Trend direction stability is diagnostic only: flip rate is {metrics.get('trendFlipRate')} and same-direction repeat rate is {metrics.get('sameDirectionRepeatRate')}, computed from replayed signal events rather than external trend labels.",
+            f"Deployment-readiness verdict is {verdict_text}; the replay emitted {metrics.get('signalCount')} actual signal event(s), averaging {metrics.get('avgSignalsPerDay')} per day{target_text}.",
+            (
+                "Direction alternation is diagnostic only: alternation rate is "
+                f"{metrics.get('directionAlternationRate')} and repeat rate is {metrics.get('directionRepeatRate')}. "
+                f"Sequence policy is {metrics.get('directionSequencePolicy')}, so this must not be treated as external trend-label accuracy."
+            ),
         ]
         if candidates:
-            target = float(metrics.get("targetSignalsPerDay") or 4.0)
-            baseline_gap = abs(float(metrics.get("avgSignalsPerDay") or 0.0) - target)
-            best = min(candidates, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
-            best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
-            best_gap = abs(best_avg - target)
-            if best_gap < baseline_gap:
-                summary.append(f"Best verified candidate by signal-frequency target is {best.label}, averaging {best_avg} signals/day; see candidateComparisons for deltas.")
+            comparable = [item for item in candidates if self._candidate_is_comparable(baseline, item)]
+            if comparable and target is not None and target > 0:
+                baseline_gap = abs(float(metrics.get("avgSignalsPerDay") or 0.0) - target)
+                best = min(comparable, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
+                best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
+                best_gap = abs(best_avg - target)
+                if best_gap < baseline_gap:
+                    summary.append(f"Best comparable candidate by pacing reference is {best.label}, averaging {best_avg} signals/day; see candidateComparisons for deltas.")
+                else:
+                    summary.append("No comparable candidate improved the configured/backtest pacing reference; candidateComparisons now labels degenerate samples separately.")
             else:
-                summary.append("No configured candidate improved the signal-frequency target versus baseline; candidateComparisons show whether each candidate had no effect or over-tightened signals.")
-            summary.append("Candidate comparisons are only directly comparable when the candidate leaves enough replayed signal events for a stable sample.")
+                summary.append("Candidate comparisons are focused on workflow parameter quality; degenerate samples are not treated as verified improvements.")
         else:
             summary.append("No parameter candidates were configured, so unselected parameter suggestions are next experiments rather than verified conclusions.")
         return summary
@@ -3607,7 +4129,7 @@ class StudioSimulationRunner:
     def _recommendations(self, baseline: _ExperimentResult, candidates: list[_ExperimentResult], verdict: str) -> list[dict[str, Any]]:
         metrics = baseline.signal_metrics
         recommendations: list[dict[str, Any]] = []
-        if float(metrics.get("excessSignalRatio") or 0.0) > 0.25:
+        if metrics.get("excessSignalRatio") is not None and float(metrics.get("excessSignalRatio") or 0.0) > 0.25:
             candidate_note = self._candidate_frequency_note(baseline, candidates)
             recommendations.append(
                 {
@@ -3618,7 +4140,10 @@ class StudioSimulationRunner:
                     "recommendationType": "next_experiment_recommendation" if not candidates else "verified_or_next_experiment",
                 }
             )
-        if float(metrics.get("trendFlipRate") or 0.0) >= 0.28:
+        if (
+            metrics.get("directionSequencePolicy") != "emits_on_direction_change_only"
+            and float(metrics.get("directionAlternationRate") or 0.0) >= 0.28
+        ):
             recommendations.append(
                 {
                     "scope": "strategy.trendFilter",
@@ -3710,14 +4235,27 @@ class StudioSimulationRunner:
                 return node
         return None
 
-    def _primary_indicator_config(self, workflow: Any) -> Mapping[str, Any]:
+    @staticmethod
+    def _node_id(node: Any | None) -> str:
+        if node is None:
+            return ""
+        return str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "").strip()
+
+    def _primary_indicator_node(self, workflow: Any) -> Any | None:
+        fallback = None
         for node in getattr(workflow, "nodes", []) or []:
             if str(getattr(node, "type", "") or "") != "feature.indicator_pack":
                 continue
             config = dict(getattr(node, "config", {}) or {})
+            if fallback is None:
+                fallback = node
             if not str(config.get("timeframe") or "").strip():
-                return config
-        return {}
+                return node
+        return fallback
+
+    def _primary_indicator_config(self, workflow: Any) -> Mapping[str, Any]:
+        node = self._primary_indicator_node(workflow)
+        return dict(getattr(node, "config", {}) or {}) if node is not None else {}
 
     @staticmethod
     def _sma_series(values: Sequence[float], period: int) -> list[float | None]:
@@ -3736,27 +4274,17 @@ class StudioSimulationRunner:
         timestamp: str | None,
         config: Mapping[str, Any] | None = None,
     ) -> str | None:
-        if not bars or not timestamp:
-            return None
-        target = self._parse_dt(timestamp)
-        if target is None:
-            return None
-        selected: list[dict[str, Any]] = []
-        for bar in bars:
-            bar_time = self._parse_dt(bar.get("timestamp") or bar.get("time"))
-            if bar_time is not None and bar_time <= target:
-                selected.append(bar)
-        if len(selected) < 8:
-            return None
-        closes = [float(bar.get("close") or 0.0) for bar in selected]
-        config_map = dict(config or {})
-        hma_len = self._coerce_positive_int(config_map.get("hmaLen"), 55) or 55
-        hma_values = _hma_series(closes, min(hma_len, max(8, len(closes) // 2)))
-        latest = hma_values[-1]
-        previous = hma_values[-5] if len(hma_values) >= 5 else None
-        if latest is None or previous is None:
-            return None
-        return "long" if float(latest) > float(previous) else "short" if float(latest) < float(previous) else None
+        bias, _status = self._trend_bias_context_at(bars, timestamp, config)
+        return bias
+
+    def _trend_bias_context_at(
+        self,
+        bars: list[dict[str, Any]],
+        timestamp: str | None,
+        config: Mapping[str, Any] | None = None,
+    ) -> tuple[str | None, str]:
+        context = _shared_trend_bias_context_at(bars, timestamp, config)
+        return context.bias, context.status
 
     @staticmethod
     def _resolve_risk_spec(workflow: Any) -> dict[str, Any]:

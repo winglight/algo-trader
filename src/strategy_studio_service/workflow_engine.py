@@ -8,7 +8,6 @@ from datetime import UTC, datetime, time, timedelta
 import hashlib
 import json
 import os
-from math import sqrt
 from statistics import pstdev
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
@@ -17,6 +16,7 @@ from zoneinfo import ZoneInfo
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
+from src.common.strategy_semantics import hma_series as _shared_hma_series
 
 from .builtin_nodes import (
     AnalysisMarketRegimeNode,
@@ -351,19 +351,7 @@ def _wma_series(values: Sequence[float | None], period: int) -> list[float | Non
 
 
 def _hma_series(values: Sequence[float | None], period: int) -> list[float | None]:
-    if period <= 1:
-        return [float(value) if value is not None else None for value in values]
-    half_period = max(int(period / 2), 1)
-    sqrt_period = max(int(sqrt(period)), 1)
-    wma_half = _wma_series(values, half_period)
-    wma_full = _wma_series(values, period)
-    diff: list[float | None] = []
-    for half, full in zip(wma_half, wma_full, strict=False):
-        if half is None or full is None:
-            diff.append(None)
-        else:
-            diff.append((2.0 * half) - full)
-    return _wma_series(diff, sqrt_period)
+    return _shared_hma_series(values, period)
 
 
 def _rsi_series(values: Sequence[float | None], period: int) -> list[float | None]:

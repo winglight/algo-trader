@@ -6,6 +6,7 @@ import {
   compareBacktests,
   createBacktestBatch,
   createBacktestRun,
+  createMonteCarloAnalysis,
   deleteBacktestRuns,
   fetchBacktestChart,
   fetchBacktestAiEvaluation,
@@ -14,9 +15,12 @@ import {
   fetchBacktestReportSummary,
   fetchBacktestRuns,
   fetchBacktestTrades,
+  fetchMonteCarloAnalyses,
+  fetchMonteCarloReport,
   fetchWorkflowDetail,
   fetchWorkflows,
   generateBacktestAiEvaluation,
+  rerunMonteCarloAnalysis,
   type StudioBacktestAiEvaluation,
   type StudioBacktestCompareEntry,
   type StudioBacktestLogEntry,
@@ -24,6 +28,7 @@ import {
   type StudioBacktestReport,
   type StudioBacktestRunSummary,
   type StudioBacktestTradeRecord,
+  type StudioMonteCarloAnalysisSummary,
   type StudioWorkflowSummary
 } from '@services/studioApi';
 import {
@@ -176,6 +181,12 @@ const formatSignedPct = (value: number): string => {
   if (!Number.isFinite(value)) return '-';
   const sign = value > 0 ? '+' : '';
   return `${sign}${pctFmt.format(value)}`;
+};
+
+const formatMcSharpeCi = (item: StudioBacktestCompareEntry): string => {
+  const low = item.mc?.sharpeCiLow;
+  const high = item.mc?.sharpeCiHigh;
+  return low == null || high == null ? '-' : `${numberFmt.format(low)}..${numberFmt.format(high)}`;
 };
 
 const formatCompactNumber = (value: unknown): string => {
@@ -439,7 +450,8 @@ const normalizeCompareEntry = (
     largestLossPct: finiteOrNull(item.largestLossPct) ?? derived?.largestLossPct ?? 0,
     eeTriggerCounts: Object.fromEntries(
       Object.entries(triggerCounts).map(([key, value]) => [key, asNumber(value)])
-    )
+    ),
+    mc: item.mc ?? null
   };
 };
 
@@ -496,6 +508,8 @@ type BacktestFormState = {
 const asRecord = (value: unknown): Record<string, unknown> => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 );
+
+const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 const dateInputInZone = (value: unknown, timeZone = BACKTEST_MARKET_TIMEZONE): string => {
   if (!value) return '';
@@ -1234,6 +1248,16 @@ function runStatusClass(status: StudioBacktestRunSummary['status']) {
   return undefined;
 }
 
+const mcBadgeLabel = (analysis?: StudioMonteCarloAnalysisSummary | null): string | null => {
+  if (!analysis) return null;
+  if (analysis.status === 'blocked') return 'MC blocked';
+  if (analysis.status === 'failed' || analysis.verdict === 'not_ready') return 'MC warning';
+  if (analysis.status === 'queued' || analysis.status === 'running') return 'MC running';
+  if (analysis.status === 'completed' && analysis.verdict === 'ready') return 'MC ready';
+  if (analysis.status === 'completed') return 'MC warning';
+  return null;
+};
+
 export default function StudioBacktestsPage({
   embedded = false,
   initialWorkflowId = null,
@@ -1257,6 +1281,15 @@ export default function StudioBacktestsPage({
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
   const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
+  const [mcAnalyses, setMcAnalyses] = useState<StudioMonteCarloAnalysisSummary[]>([]);
+  const [mcReport, setMcReport] = useState<Record<string, unknown> | null>(null);
+  const [mcLoading, setMcLoading] = useState(false);
+  const [mcSubmitting, setMcSubmitting] = useState(false);
+  const [batchMcAnalyses, setBatchMcAnalyses] = useState<StudioMonteCarloAnalysisSummary[]>([]);
+  const [batchMcReport, setBatchMcReport] = useState<Record<string, unknown> | null>(null);
+  const [batchMcLoading, setBatchMcLoading] = useState(false);
+  const [batchMcSubmitting, setBatchMcSubmitting] = useState(false);
+  const [mcBadges, setMcBadges] = useState<Record<string, StudioMonteCarloAnalysisSummary | null>>({});
   const [compare, setCompare] = useState<StudioBacktestCompareEntry[] | null>(null);
   const [compareExpanded, setCompareExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -1412,6 +1445,8 @@ export default function StudioBacktestsPage({
       setLoadedTradePage(null);
       setSelectedLogs([]);
       setAiEvaluation(null);
+      setMcAnalyses([]);
+      setMcReport(null);
       const source = new EventSource(buildBacktestStreamUrl(selectedRunId));
       const applyPayload = (payload: BacktestStreamPayload) => {
         if (payload.run) {
@@ -1447,6 +1482,8 @@ export default function StudioBacktestsPage({
       setLoadedTradePage(null);
       setSelectedLogs([]);
       setAiEvaluation(null);
+      setMcAnalyses([]);
+      setMcReport(null);
       return;
     }
     const selected = runs.find((item) => item.runId === selectedRunId);
@@ -1458,6 +1495,8 @@ export default function StudioBacktestsPage({
       setTradeTotal(0);
       setLoadedTradePage(null);
       setAiEvaluation(null);
+      setMcAnalyses([]);
+      setMcReport(null);
       setLoading(false);
       setCompare(null);
       return;
@@ -1471,6 +1510,8 @@ export default function StudioBacktestsPage({
     setLoadedTradePage(null);
     setSelectedLogs([]);
     setAiEvaluation(null);
+    setMcAnalyses([]);
+    setMcReport(null);
     if (selected?.status === 'failed' || selected?.status === 'cancelled') {
       setReport(null);
       setLoading(false);
@@ -1480,6 +1521,87 @@ export default function StudioBacktestsPage({
       .then(setReport)
       .catch(() => setReport(null))
       .finally(() => setLoading(false));
+  }, [runs, selectedRunId]);
+
+  useEffect(() => {
+    const completedRuns = runs.filter((run) => run.status === 'completed');
+    if (!completedRuns.length) {
+      setMcBadges({});
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      completedRuns.map(async (run) => {
+        try {
+          const response = await fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: run.runId });
+          return [run.runId, response.items[0] ?? null] as const;
+        } catch {
+          return [run.runId, null] as const;
+        }
+      })
+    ).then((items) => {
+      if (!cancelled) setMcBadges(Object.fromEntries(items));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runs]);
+
+  useEffect(() => {
+    if (!selectedRunId) {
+      setMcAnalyses([]);
+      setMcReport(null);
+      setBatchMcAnalyses([]);
+      setBatchMcReport(null);
+      return;
+    }
+    const selected = runs.find((item) => item.runId === selectedRunId);
+    if (selected?.status !== 'completed') {
+      setMcAnalyses([]);
+      setMcReport(null);
+      setBatchMcAnalyses([]);
+      setBatchMcReport(null);
+      return;
+    }
+    setMcLoading(true);
+    fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: selectedRunId })
+      .then(async (response) => {
+        setMcAnalyses(response.items);
+        const latestCompleted = response.items.find((item) => ['completed', 'blocked'].includes(item.status));
+        if (latestCompleted) {
+          const reportResponse = await fetchMonteCarloReport(latestCompleted.analysisId);
+          setMcReport(reportResponse.report);
+        } else {
+          setMcReport(null);
+        }
+      })
+      .catch(() => {
+        setMcAnalyses([]);
+        setMcReport(null);
+      })
+      .finally(() => setMcLoading(false));
+    if (selected.batchId) {
+      setBatchMcLoading(true);
+      fetchMonteCarloAnalyses({ sourceType: 'backtest_batch', sourceRunId: selected.batchId })
+        .then(async (response) => {
+          setBatchMcAnalyses(response.items);
+          const latestCompleted = response.items.find((item) => ['completed', 'blocked'].includes(item.status));
+          if (latestCompleted) {
+            const reportResponse = await fetchMonteCarloReport(latestCompleted.analysisId);
+            setBatchMcReport(reportResponse.report);
+          } else {
+            setBatchMcReport(null);
+          }
+        })
+        .catch(() => {
+          setBatchMcAnalyses([]);
+          setBatchMcReport(null);
+        })
+        .finally(() => setBatchMcLoading(false));
+    } else {
+      setBatchMcAnalyses([]);
+      setBatchMcReport(null);
+    }
   }, [runs, selectedRunId]);
 
   useEffect(() => {
@@ -1851,6 +1973,92 @@ export default function StudioBacktestsPage({
     }
   };
 
+  const runMonteCarlo = async () => {
+    if (!selectedRunId) return;
+    setError(null);
+    setMcSubmitting(true);
+    try {
+      const response = await createMonteCarloAnalysis({
+        sourceType: 'backtest',
+        sourceRunId: selectedRunId,
+        profile: 'deployment_readiness',
+        seed: 20260613,
+        iterationCount: 2000,
+        methods: [
+          'trade_reshuffle',
+          'trade_bootstrap',
+          'daily_block_bootstrap',
+          'cost_stress',
+          'risk_of_ruin',
+          'position_sizing',
+          'intraday_stop_rules'
+        ],
+        constraints: {
+          maxRuinProbability: 0.01,
+          maxP95DrawdownPct: 0.2,
+          minTrades: 30
+        },
+        stress: {
+          slippageTicks: [0, 1, 2, 4],
+          commissionMultipliers: [1, 1.5, 2],
+          fillFailureRates: [0, 0.02, 0.05],
+          latencySeconds: [0, 5, 30]
+        }
+      });
+      setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      setMcReport(null);
+      window.setTimeout(() => {
+        if (selectedRunId) {
+          fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: selectedRunId })
+            .then((payload) => setMcAnalyses(payload.items))
+            .catch(() => undefined);
+        }
+      }, 1500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMcSubmitting(false);
+    }
+  };
+
+  const rerunMonteCarlo = async () => {
+    const latest = mcAnalyses[0];
+    if (!latest) return;
+    setError(null);
+    setMcSubmitting(true);
+    try {
+      const response = await rerunMonteCarloAnalysis(latest.analysisId);
+      setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      setMcReport(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMcSubmitting(false);
+    }
+  };
+
+  const runBatchMonteCarlo = async () => {
+    if (!selectedRun?.batchId) return;
+    setError(null);
+    setBatchMcSubmitting(true);
+    try {
+      const response = await createMonteCarloAnalysis({
+        sourceType: 'backtest_batch',
+        sourceRunId: selectedRun.batchId,
+        profile: 'overfit_analysis',
+        seed: 20260613,
+        iterationCount: 1000,
+        methods: ['parameter_plateau', 'rolling_window', 'combined_verdict']
+      });
+      setBatchMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      setBatchMcReport(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBatchMcSubmitting(false);
+    }
+  };
+
   const exportTrades = async () => {
     let exportRows = trades;
     if (selectedRunId && (tradeTotal === 0 || trades.length < tradeTotal)) {
@@ -2003,6 +2211,7 @@ export default function StudioBacktestsPage({
                       <span className={styles.tag}>{run.symbols.join(',')}</span>
                       <span className={styles.tag}>{runTimeframeLabel(run)}</span>
                       <span className={styles.tag}>{run.eeVariantId ?? 'ee'}</span>
+                      {mcBadgeLabel(mcBadges[run.runId]) ? <span className={styles.tag}>{mcBadgeLabel(mcBadges[run.runId])}</span> : null}
                     </div>
                     <div className={styles.runSummary}>
                       <span>{formatTime(run.createdAt)}</span>
@@ -2047,6 +2256,13 @@ export default function StudioBacktestsPage({
                           </button>
                         </th>
                       ))}
+                      <th>MC Status</th>
+                      <th>MC Reliability</th>
+                      <th>MC PnL %ile</th>
+                      <th>MC P95 DD</th>
+                      <th>MC Ruin</th>
+                      <th>MC Sharpe CI</th>
+                      <th>MC Overfit</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -2070,6 +2286,13 @@ export default function StudioBacktestsPage({
                         <td className={compareValueClass(item, 'expectancyPerTrade')}>{formatMoney(item.expectancyPerTrade)}</td>
                         <td className={compareValueClass(item, 'avgHoldingSeconds')}>{formatDuration(item.avgHoldingSeconds)}</td>
                         <td className={compareValueClass(item, 'largestLossPct')}>{formatSignedPct(item.largestLossPct)}</td>
+                        <td>{item.mc?.status ?? 'not_run'}</td>
+                        <td>{item.mc?.reliabilityScore == null ? '-' : numberFmt.format(item.mc.reliabilityScore)}</td>
+                        <td>{item.mc?.originalPnlPercentile == null ? '-' : pctFmt.format(item.mc.originalPnlPercentile)}</td>
+                        <td>{item.mc?.p95MaxDrawdownPct == null ? '-' : pctFmt.format(item.mc.p95MaxDrawdownPct)}</td>
+                        <td>{item.mc?.currentRuinProbability == null ? '-' : pctFmt.format(item.mc.currentRuinProbability)}</td>
+                        <td>{formatMcSharpeCi(item)}</td>
+                        <td>{item.mc?.overfitRisk ?? '-'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -2169,6 +2392,167 @@ export default function StudioBacktestsPage({
                 <div className={styles.empty}>{aiEvaluationLoading ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
               )}
             </div>
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
+                  <div className={styles.cardTitle}>Monte Carlo</div>
+                  <p className={styles.subtitle}>
+                    {mcAnalyses[0]
+                      ? `Latest ${mcAnalyses[0].status} analysis ${compact(mcAnalyses[0].analysisId)}`
+                      : 'Run post-backtest Monte Carlo reliability and stress analysis.'}
+                  </p>
+                </div>
+                <div className={styles.headerActions}>
+                  {mcAnalyses[0] ? (
+                    <button className={styles.secondaryButton} type="button" disabled={mcSubmitting} onClick={() => void rerunMonteCarlo()}>
+                      Rerun
+                    </button>
+                  ) : null}
+                  <button className={styles.secondaryButton} type="button" disabled={mcSubmitting || selectedRun?.status !== 'completed'} onClick={() => void runMonteCarlo()}>
+                    {mcSubmitting ? 'Starting...' : 'Run MC'}
+                  </button>
+                </div>
+              </div>
+              {mcReport ? (() => {
+                const sampleQuality = asRecord(mcReport.sampleQuality);
+                const reliability = asRecord(mcReport.reliability);
+                const drawdown = asRecord(mcReport.drawdown);
+                const riskOfRuin = asRecord(mcReport.riskOfRuin);
+                const costStress = asRecord(mcReport.costStress);
+                const intradayStopRules = asRecord(mcReport.intradayStopRules);
+                const config = asRecord(mcReport.config);
+                const costScenarios = asArray(costStress.scenarios).map(asRecord).slice(0, 12);
+                const stopCandidates = asArray(intradayStopRules.candidates).map(asRecord);
+                return (
+                  <>
+                    <div className={styles.aiEvalGrid}>
+                      <Metric label="Verdict" value={String(mcReport.verdict ?? 'n/a')} />
+                      <Metric label="Reliability" value={numberFmt.format(asNumber(mcReport.reliabilityScore))} />
+                      <Metric label="Sample" value={`${String(sampleQuality.status ?? '-')}: ${numberFmt.format(asNumber(sampleQuality.tradeCount))} trades`} />
+                      <Metric label="PnL Percentile" value={pctFmt.format(asNumber(reliability.originalPnlPercentile))} />
+                      <Metric label="P95 DD" value={pctFmt.format(asNumber(drawdown.p95MaxDrawdownPct))} tone="negative" />
+                      <Metric label="Ruin Prob" value={pctFmt.format(asNumber(riskOfRuin.currentRuinProbability))} tone="negative" />
+                      <Metric label="Recommended Qty" value={numberFmt.format(asNumber(riskOfRuin.recommendedQuantity))} />
+                      <Metric label="Cost Stress" value={String(costStress.status ?? 'n/a')} />
+                      <Metric label="Worst Stress PnL" value={costStress.worstPnlPct == null ? '-' : pctFmt.format(asNumber(costStress.worstPnlPct))} tone="negative" />
+                      <Metric label="Seed" value={String(config.seed ?? '-')} />
+                      <Metric label="Iterations" value={numberFmt.format(asNumber(config.iterationCount))} />
+                    </div>
+                    {costScenarios.length ? (
+                      <div className={styles.tableWrap}>
+                        <table className={styles.table}>
+                          <thead>
+                            <tr>
+                              <th>Slip</th>
+                              <th>Commission</th>
+                              <th>Fail</th>
+                              <th>Latency</th>
+                              <th>Stress Cost</th>
+                              <th>Total PnL</th>
+                              <th>PnL Impact</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {costScenarios.map((scenario, index) => (
+                              <tr key={`${scenario.slippageTicks}-${scenario.commissionMultiplier}-${scenario.fillFailureRate}-${scenario.latencySeconds}-${index}`}>
+                                <td>{numberFmt.format(asNumber(scenario.slippageTicks))}</td>
+                                <td>{numberFmt.format(asNumber(scenario.commissionMultiplier))}x</td>
+                                <td>{pctFmt.format(asNumber(scenario.fillFailureRate))}</td>
+                                <td>{formatDuration(asNumber(scenario.latencySeconds))}</td>
+                                <td>{formatMoney(asNumber(scenario.stressCost))}</td>
+                                <td className={asNumber(scenario.totalPnl) >= 0 ? styles.positive : styles.negative}>{formatMoney(asNumber(scenario.totalPnl))}</td>
+                                <td className={asNumber(scenario.pnlImpact) >= 0 ? styles.positive : styles.negative}>{formatMoney(asNumber(scenario.pnlImpact))}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+                    {stopCandidates.length ? (
+                      <div className={styles.tableWrap}>
+                        <table className={styles.table}>
+                          <thead>
+                            <tr>
+                              <th>Rule</th>
+                              <th>Value</th>
+                              <th>Triggers</th>
+                              <th>Blocked</th>
+                              <th>Tail Improve</th>
+                              <th>PnL Impact</th>
+                              <th>Patch</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {stopCandidates.map((candidate, index) => {
+                              const patch = asRecord(candidate.patch);
+                              return (
+                                <tr key={`${candidate.rule}-${index}`}>
+                                  <td>{String(candidate.rule ?? '-')}</td>
+                                  <td>{String(candidate.value ?? '-')}</td>
+                                  <td>{numberFmt.format(asNumber(candidate.triggerCount))}</td>
+                                  <td>{numberFmt.format(asNumber(candidate.blockedTradeCount))}</td>
+                                  <td>{formatMoney(asNumber(candidate.tailLossImprovement))}</td>
+                                  <td className={asNumber(candidate.pnlImpact) >= 0 ? styles.positive : styles.negative}>{formatMoney(asNumber(candidate.pnlImpact))}</td>
+                                  <td>{String(patch.targetPath ?? '-')}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
+                  </>
+                );
+              })() : (
+                <div className={styles.empty}>
+                  {mcLoading ? 'Loading Monte Carlo analysis...' : mcAnalyses[0]?.status === 'running' || mcAnalyses[0]?.status === 'queued' ? 'Monte Carlo analysis is running.' : 'No Monte Carlo report generated yet.'}
+                </div>
+              )}
+            </div>
+            {selectedRun?.batchId ? (
+              <div className={styles.card}>
+                <div className={styles.cardHeader}>
+                  <div>
+                    <div className={styles.cardTitle}>Batch Overfit MC</div>
+                    <p className={styles.subtitle}>
+                      {batchMcAnalyses[0]
+                        ? `Latest ${batchMcAnalyses[0].status} analysis ${compact(batchMcAnalyses[0].analysisId)}`
+                        : `Analyze parameter plateau and window stability for batch ${compact(selectedRun.batchId)}.`}
+                    </p>
+                  </div>
+                  <button className={styles.secondaryButton} type="button" disabled={batchMcSubmitting} onClick={() => void runBatchMonteCarlo()}>
+                    {batchMcSubmitting ? 'Starting...' : 'Run Batch MC'}
+                  </button>
+                </div>
+                {batchMcReport ? (() => {
+                  const overfit = asRecord(batchMcReport.overfit);
+                  const plateau = asRecord(overfit.plateau);
+                  const window = asRecord(overfit.window);
+                  const combinedEvidence = asRecord(overfit.combinedEvidence);
+                  const compareMetrics = asRecord(batchMcReport.compareMetrics);
+                  return (
+                    <div className={styles.aiEvalGrid}>
+                      <Metric label="Verdict" value={String(batchMcReport.verdict ?? 'n/a')} />
+                      <Metric label="Overfit Risk" value={String(overfit.risk ?? compareMetrics.overfitRisk ?? '-')} tone={String(overfit.risk ?? '') === 'high' ? 'negative' : undefined} />
+                      <Metric label="Reliability" value={numberFmt.format(asNumber(batchMcReport.reliabilityScore))} />
+                      <Metric label="Runs" value={numberFmt.format(asNumber(compareMetrics.runCount))} />
+                      <Metric label="Best Run" value={String(compareMetrics.bestRunId ?? '-')} />
+                      <Metric label="Best Return" value={pctFmt.format(asNumber(compareMetrics.bestAnnualizedReturn))} />
+                      <Metric label="Median Return" value={pctFmt.format(asNumber(compareMetrics.medianAnnualizedReturn))} />
+                      <Metric label="Plateau" value={String(plateau.status ?? '-')} />
+                      <Metric label="Near Best" value={numberFmt.format(asNumber(plateau.nearBestRunCount))} />
+                      <Metric label="Window" value={String(window.status ?? '-')} />
+                      <Metric label="OOS Median" value={window.oosMedianAnnualizedReturn == null ? '-' : pctFmt.format(asNumber(window.oosMedianAnnualizedReturn))} />
+                      <Metric label="Combined" value={String(combinedEvidence.verdict ?? '-')} />
+                    </div>
+                  );
+                })() : (
+                  <div className={styles.empty}>
+                    {batchMcLoading ? 'Loading batch Monte Carlo analysis...' : batchMcAnalyses[0]?.status === 'running' || batchMcAnalyses[0]?.status === 'queued' ? 'Batch Monte Carlo analysis is running.' : 'No batch overfit report generated yet.'}
+                  </div>
+                )}
+              </div>
+            ) : null}
             <div className={styles.card} ref={equitySectionRef}>
               <div className={styles.cardTitle}>Equity Curve</div>
               <div className={styles.chartBox}>

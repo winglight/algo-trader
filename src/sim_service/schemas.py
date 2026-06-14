@@ -7,7 +7,10 @@ from typing import Any, Literal, Mapping
 
 from pydantic import BaseModel, Field
 
+from src.common.monte_carlo.schemas import MonteCarloAnalysisConfig, MonteCarloInputSet, MonteCarloReport
+
 __all__ = [
+    "LocalMonteCarloAnalysisRequest",
     "SimEstimateRequest",
     "SimEstimateResponse",
     "SimRunCreateRequest",
@@ -16,6 +19,12 @@ __all__ = [
     "SimRunResultResponse",
     "SimTemplatePayload",
 ]
+
+
+class LocalMonteCarloAnalysisRequest(BaseModel):
+    analysisId: str | None = None
+    inputSet: MonteCarloInputSet
+    config: MonteCarloAnalysisConfig = Field(default_factory=MonteCarloAnalysisConfig)
 
 
 class SimEstimateRequest(BaseModel):

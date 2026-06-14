@@ -85,6 +85,20 @@ class _RecoverRepository(StudioSimulationRepository):
         self.logs.append(dict(kwargs))
 
 
+class _DeleteRepository(StudioSimulationRepository):
+    def __init__(self, existing_run_ids: list[str]) -> None:
+        self.existing_run_ids = existing_run_ids
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
+        self.queries: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch_all(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[dict[str, Any]]:  # type: ignore[override]
+        self.queries.append((sql, parameters))
+        return [{"run_id": run_id} for run_id in self.existing_run_ids if run_id in parameters]
+
+    async def execute(self, sql: str, parameters: tuple[Any, ...] = ()) -> None:  # type: ignore[override]
+        self.executed.append((sql, parameters))
+
+
 @pytest.mark.asyncio
 async def test_recover_interrupted_runs_resets_artifacts_and_requeues() -> None:
     repository = _RecoverRepository()
@@ -110,3 +124,22 @@ async def test_recover_interrupted_runs_resets_artifacts_and_requeues() -> None:
     assert update_call[1][2] == "Simulation queued after Strategy Studio service restart."
     assert repository.logs[0]["run_id"] == "ssim_interrupted"
     assert repository.logs[0]["level"] == "warning"
+
+
+@pytest.mark.asyncio
+async def test_delete_runs_deletes_existing_runs_in_table_batches() -> None:
+    repository = _DeleteRepository(["ssim_1", "ssim_3"])
+
+    deleted = await repository.delete_runs(["ssim_1", "ssim_2", "ssim_3", "ssim_1"])
+
+    assert deleted == ["ssim_1", "ssim_3"]
+    assert len(repository.queries) == 1
+    query_sql, query_parameters = repository.queries[0]
+    assert "SELECT run_id FROM studio_simulation_runs" in query_sql
+    assert query_parameters == ("ssim_1", "ssim_2", "ssim_3", "ssim_1", "ssim_2", "ssim_3")
+    assert len(repository.executed) == 9
+    for sql, parameters in repository.executed:
+        assert "DELETE FROM studio_simulation_" in sql
+        assert "run_id IN (?, ?)" in sql
+        assert parameters == ("ssim_1", "ssim_3")
+    assert "DELETE FROM studio_simulation_runs" in repository.executed[-1][0]

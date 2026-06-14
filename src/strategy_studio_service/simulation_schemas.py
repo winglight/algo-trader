@@ -22,6 +22,27 @@ class StudioSimulationExecutionConfig(BaseModel):
     slippage_ticks: list[float] = Field(default_factory=lambda: [0.0, 1.0, 2.0], alias="slippageTicks")
 
 
+class StudioSimulationPostRunMonteCarloStressConfig(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    enabled: bool = False
+    profile: str = "execution_readiness"
+    seed: int = 20260613
+    iteration_count: int = Field(default=1000, ge=100, le=20000, alias="iterationCount")
+    methods: list[str] = Field(default_factory=lambda: ["execution_stress", "risk_rule_stress", "parameter_fragility"])
+    constraints: dict[str, Any] = Field(default_factory=dict)
+    stress: dict[str, Any] = Field(default_factory=dict)
+
+
+class StudioSimulationPostRunAnalysesConfig(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    monte_carlo_stress: StudioSimulationPostRunMonteCarloStressConfig = Field(
+        default_factory=StudioSimulationPostRunMonteCarloStressConfig,
+        alias="monteCarloStress",
+    )
+
+
 class StudioSimulationTemplateConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
@@ -96,6 +117,7 @@ class StudioSimulationRunCreateRequest(BaseModel):
     end_time: datetime = Field(alias="endTime")
     template: StudioSimulationTemplateConfig = Field(default_factory=StudioSimulationTemplateConfig)
     execution: StudioSimulationExecutionConfig = Field(default_factory=StudioSimulationExecutionConfig)
+    post_run_analyses: StudioSimulationPostRunAnalysesConfig = Field(default_factory=StudioSimulationPostRunAnalysesConfig, alias="postRunAnalyses")
     tags: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

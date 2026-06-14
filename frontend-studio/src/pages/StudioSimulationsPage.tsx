@@ -3,24 +3,33 @@ import clsx from 'clsx';
 import {
   buildSimulationStreamUrl,
   cancelSimulationRun,
+  createMonteCarloAnalysis,
   createSimulationRun,
   deleteSimulationRuns,
+  fetchMonteCarloAnalyses,
+  fetchMonteCarloReport,
   fetchSimulationAiEvaluation,
   fetchSimulationLogs,
   fetchSimulationRecommendationPatch,
   fetchSimulationReportSummary,
   fetchSimulationRuns,
   fetchSimulationStages,
+  fetchSimulationSuggestedSweep,
   generateSimulationAiEvaluation,
   saveManualSimulationAiEvaluation,
+  type StudioMonteCarloAnalysisSummary,
   type StudioSimulationAiEvaluation,
   type StudioSimulationRecommendationPatch,
+  type StudioSimulationSuggestedSweep,
   rerunSimulationRun,
+  rerunSimulationWithSuggestedSweep,
   type StudioSimulationLogEntry,
   type StudioSimulationReport,
   type StudioSimulationRunSummary,
   type StudioSimulationStageResult
 } from '../services/studioApi';
+import { useAppDispatch } from '../store/hooks';
+import { addToast } from '../store/toastSlice';
 import { useTopModalDismiss } from '../utils/modalDismiss';
 import styles from './StudioBacktestsPage.module.css';
 
@@ -78,6 +87,14 @@ const formatAge = (value?: string | null) => {
   return `${formatDuration((Date.now() - timestamp) / 1000)} ago`;
 };
 
+const isTerminalSimulationStatus = (status?: string | null) => (
+  status === 'completed' || status === 'failed' || status === 'cancelled'
+);
+
+const formatActivityTime = (value: string | null | undefined, terminal: boolean) => (
+  terminal ? formatTime(value) : formatAge(value)
+);
+
 const asRecord = (value: unknown): Record<string, unknown> => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 );
@@ -92,6 +109,8 @@ const formatDecimal = (value: unknown, digits = 2) => asNumber(value).toFixed(di
 const formatRatio = (value: unknown) => `${Math.round(asNumber(value) * 100)}%`;
 
 const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
+
+const formatJsonPreview = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
 
 const VERDICT_LABELS: Record<string, string> = {
   ready: 'Ready for paper deployment',
@@ -255,20 +274,28 @@ export default function StudioSimulationsPage({
   onAutoOpenCreateHandled,
   onApplyRecommendationPatch
 }: StudioSimulationsPageProps) {
+  const dispatch = useAppDispatch();
   const [runs, setRuns] = useState<StudioSimulationRunSummary[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [logs, setLogs] = useState<StudioSimulationLogEntry[]>([]);
   const [stages, setStages] = useState<StudioSimulationStageResult[]>([]);
   const [report, setReport] = useState<StudioSimulationReport | null>(null);
+  const [mcAnalyses, setMcAnalyses] = useState<StudioMonteCarloAnalysisSummary[]>([]);
+  const [mcReport, setMcReport] = useState<Record<string, unknown> | null>(null);
   const [aiEvaluation, setAiEvaluation] = useState<StudioSimulationAiEvaluation | null>(null);
   const [recommendationPatch, setRecommendationPatch] = useState<StudioSimulationRecommendationPatch | null>(null);
+  const [suggestedSweepPreview, setSuggestedSweepPreview] = useState<StudioSimulationSuggestedSweep | null>(null);
   const [aiEvaluating, setAiEvaluating] = useState(false);
   const [manualEvaluationOpen, setManualEvaluationOpen] = useState(false);
   const [manualEvaluationText, setManualEvaluationText] = useState(MANUAL_EVALUATION_TEMPLATE);
   const [manualEvaluationSaving, setManualEvaluationSaving] = useState(false);
+  const [mcLoading, setMcLoading] = useState(false);
+  const [mcSubmitting, setMcSubmitting] = useState(false);
   const [manualEvaluationError, setManualEvaluationError] = useState<string | null>(null);
   const [applyingRecommendationPatch, setApplyingRecommendationPatch] = useState(false);
+  const [suggestedSweepSubmitting, setSuggestedSweepSubmitting] = useState(false);
+  const [detailExpanded, setDetailExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -308,6 +335,16 @@ export default function StudioSimulationsPage({
   useEffect(() => {
     selectedRunIdRef.current = selectedRunId;
   }, [selectedRunId]);
+
+  useEffect(() => {
+    if (!detailExpanded) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDetailExpanded(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [detailExpanded]);
+
   const allVisibleSelected = runs.length > 0 && runs.every((run) => selectedIds.has(run.runId));
   const selectedTemplates = form.templateIds
     .map((templateId) => TEMPLATE_DETAILS[templateId] ? { templateId, ...TEMPLATE_DETAILS[templateId] } : null)
@@ -494,8 +531,11 @@ export default function StudioSimulationsPage({
       setLogs([]);
       setStages([]);
       setReport(null);
+      setMcAnalyses([]);
+      setMcReport(null);
       setAiEvaluation(null);
       setRecommendationPatch(null);
+      setSuggestedSweepPreview(null);
       return;
     }
     const runId = selectedRunId;
@@ -503,8 +543,11 @@ export default function StudioSimulationsPage({
     setLogs([]);
     setStages([]);
     setReport(null);
+    setMcAnalyses([]);
+    setMcReport(null);
     setAiEvaluation(null);
     setRecommendationPatch(null);
+    setSuggestedSweepPreview(null);
     fetchSimulationLogs(runId)
       .then((payload) => {
         if (isCurrentRequest() && payload.runId === runId) setLogs(payload.items);
@@ -531,12 +574,47 @@ export default function StudioSimulationsPage({
             .catch(() => {
               if (isCurrentRequest()) setRecommendationPatch(null);
             });
+          void fetchSimulationSuggestedSweep(runId)
+            .then((preview) => {
+              if (isCurrentRequest() && preview.runId === runId) setSuggestedSweepPreview(preview);
+            })
+            .catch(() => {
+              if (isCurrentRequest()) setSuggestedSweepPreview(null);
+            });
         })
         .catch(() => {
           if (isCurrentRequest()) {
             setReport(null);
             setRecommendationPatch(null);
+            setSuggestedSweepPreview(null);
           }
+        });
+      setMcLoading(true);
+      fetchMonteCarloAnalyses({ sourceType: 'studio_simulation', sourceRunId: runId })
+        .then((payload) => {
+          if (!isCurrentRequest()) return;
+          setMcAnalyses(payload.items);
+          const latestReport = payload.items.find((item) => ['completed', 'blocked'].includes(item.status));
+          if (!latestReport) {
+            setMcReport(null);
+            return;
+          }
+          void fetchMonteCarloReport(latestReport.analysisId)
+            .then((response) => {
+              if (isCurrentRequest() && response.analysisId === latestReport.analysisId) setMcReport(response.report);
+            })
+            .catch(() => {
+              if (isCurrentRequest()) setMcReport(null);
+            });
+        })
+        .catch(() => {
+          if (isCurrentRequest()) {
+            setMcAnalyses([]);
+            setMcReport(null);
+          }
+        })
+        .finally(() => {
+          if (isCurrentRequest()) setMcLoading(false);
         });
     }
     fetchSimulationAiEvaluation(runId)
@@ -669,6 +747,24 @@ export default function StudioSimulationsPage({
     setSelectedRunId(response.run.runId);
   };
 
+  const handleSuggestedSweepRerun = async () => {
+    if (!selectedRunId || selectedRun?.status !== 'completed') return;
+    setSuggestedSweepSubmitting(true);
+    setError(null);
+    try {
+      const response = await rerunSimulationWithSuggestedSweep(selectedRunId);
+      setRuns((current) => [response.run, ...current.filter((item) => item.runId !== response.run.runId)]);
+      setSelectedRunId(response.run.runId);
+      dispatch(addToast({ message: `Started suggested sweep ${response.run.runId}.`, variant: 'success', duration: 3000 }));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to start suggested sweep';
+      setError(message);
+      dispatch(addToast({ message, variant: 'error', duration: 3000 }));
+    } finally {
+      setSuggestedSweepSubmitting(false);
+    }
+  };
+
   const runAiEvaluation = async () => {
     if (!selectedRunId || selectedRun?.status !== 'completed') return;
     setAiEvaluating(true);
@@ -686,6 +782,34 @@ export default function StudioSimulationsPage({
       setError(err instanceof Error ? err.message : 'Failed to generate AI evaluation');
     } finally {
       setAiEvaluating(false);
+    }
+  };
+
+  const runMonteCarloStress = async () => {
+    if (!selectedRunId || selectedRun?.status !== 'completed') return;
+    setMcSubmitting(true);
+    setError(null);
+    try {
+      const response = await createMonteCarloAnalysis({
+        sourceType: 'studio_simulation',
+        sourceRunId: selectedRunId,
+        profile: 'execution_readiness',
+        seed: 20260613,
+        iterationCount: 1000,
+        methods: ['execution_stress', 'risk_rule_stress', 'parameter_fragility'],
+        stress: {
+          slippageTicks: [0, 1, 2, 4],
+          fillFailureRates: [0, 0.02, 0.05],
+          latencySeconds: [0, 5, 30],
+          commissionMultipliers: [1, 1.5, 2]
+        }
+      });
+      setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      setMcReport(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start Monte Carlo stress analysis');
+    } finally {
+      setMcSubmitting(false);
     }
   };
 
@@ -861,7 +985,7 @@ export default function StudioSimulationsPage({
         </div>
       </aside>
 
-      <main className={styles.content}>
+      <main className={clsx(styles.content, detailExpanded && styles.simulationExpandedContent)}>
         {!selectedRun ? <div className={styles.empty}>Select a simulation run.</div> : null}
         {selectedRun ? (
           <>
@@ -872,6 +996,15 @@ export default function StudioSimulationsPage({
                   <p className={styles.subtitle}>V{selectedRun.workflowVersion ?? '-'} · {selectedRun.runId} · {selectedRun.statusMessage ?? selectedRun.status}</p>
                 </div>
                 <div className={styles.headerActions}>
+                  <button
+                    className={styles.secondaryButton}
+                    type="button"
+                    aria-label={detailExpanded ? 'Collapse simulation details' : 'Expand simulation details'}
+                    title={detailExpanded ? 'Collapse simulation details' : 'Expand simulation details'}
+                    onClick={() => setDetailExpanded((current) => !current)}
+                  >
+                    {detailExpanded ? '][' : '[ ]'}
+                  </button>
                   <button className={styles.secondaryButton} type="button" onClick={handleRerun}>Rerun</button>
                   {['queued', 'running'].includes(selectedRun.status) ? (
                     <button className={styles.dangerButton} type="button" onClick={handleCancel}>Cancel</button>
@@ -883,7 +1016,7 @@ export default function StudioSimulationsPage({
                 <div><span className={styles.metricLabel}>Current Step</span><strong>{String(currentExperimentSummary.experimentId ?? selectedRun.status)}</strong></div>
                 <div><span className={styles.metricLabel}>Experiment</span><strong>{currentExperimentSummary.experimentIndex && currentExperimentSummary.experimentTotal ? `${currentExperimentSummary.experimentIndex}/${currentExperimentSummary.experimentTotal}` : '-'}</strong></div>
                 <div><span className={styles.metricLabel}>Step Elapsed</span><strong>{formatDuration(currentExperimentDiagnostics.elapsedSeconds)}</strong></div>
-                <div><span className={styles.metricLabel}>Last Heartbeat</span><strong>{formatAge(latestHeartbeatAt)}</strong></div>
+                <div><span className={styles.metricLabel}>Last Heartbeat</span><strong>{formatActivityTime(latestHeartbeatAt, isTerminalSimulationStatus(selectedRun.status))}</strong></div>
                 <div><span className={styles.metricLabel}>Workflow Version</span><strong>V{selectedRun.workflowVersion ?? '-'}</strong></div>
                 <div><span className={styles.metricLabel}>Verdict</span><strong>{selectedRun.verdict ?? '-'}</strong></div>
                 <div><span className={styles.metricLabel}>Confidence</span><strong>{selectedRun.confidenceScore ?? '-'}</strong></div>
@@ -918,7 +1051,7 @@ export default function StudioSimulationsPage({
                           <td>{stage.stageId}</td>
                           <td>{stage.status}</td>
                           <td>{stageProgress}</td>
-                          <td>{formatAge(stage.updatedAt ?? stage.finishedAt ?? stage.startedAt)}</td>
+                          <td>{formatActivityTime(stage.updatedAt ?? stage.finishedAt ?? stage.startedAt, isTerminalSimulationStatus(stage.status))}</td>
                           <td>{Array.isArray(stage.summary.scope) ? stage.summary.scope.join(', ') : '-'}</td>
                           <td>{String(stageDiagnostics.note ?? '')}</td>
                         </tr>
@@ -961,9 +1094,60 @@ export default function StudioSimulationsPage({
               {report ? (() => {
                 const signalDiagnostics = asRecord(report.signalDiagnostics);
                 const metrics = asRecord(signalDiagnostics.metrics);
+                const suggestedNextSweep = asRecord(signalDiagnostics.suggestedNextSweep);
+                const suggestedSweepAvailable = suggestedSweepPreview?.available ?? true;
+                const suggestedSweepCandidates = (
+                  suggestedSweepPreview
+                    ? suggestedSweepPreview.candidates
+                    : asArray(suggestedNextSweep.candidates).map(asRecord)
+                );
+                const suggestedSweepStopSummary = suggestedSweepPreview && !suggestedSweepPreview.available
+                  ? suggestedSweepPreview.summary || suggestedSweepPreview.reason || 'No further suggested sweep is available for this run.'
+                  : '';
+                const suggestedSweepPatch = suggestedSweepPreview?.templatePatch ?? {
+                  parameterSweep: {
+                    enabled: true,
+                    mode: 'suggested_next_sweep',
+                    candidates: suggestedSweepCandidates
+                  }
+                };
                 const riskDiagnostics = asRecord(report.riskDiagnostics);
                 const exitDiagnostics = asRecord(report.exitDiagnostics);
                 const orderDiagnostics = asRecord(report.orderDiagnostics);
+                const storedConfidenceModel = asRecord(signalDiagnostics.confidenceModel);
+                const targetPerDay = metrics.targetSignalsPerDay == null ? null : asNumber(metrics.targetSignalsPerDay);
+                const avgSignalsPerDay = asNumber(metrics.avgSignalsPerDay);
+                const signalPressure = targetPerDay && targetPerDay > 0 ? Math.max((avgSignalsPerDay / targetPerDay) - 1, 0) : 0;
+                const directionPressure = String(metrics.directionSequencePolicy ?? '') === 'emits_on_direction_change_only'
+                  ? 0
+                  : asNumber(metrics.directionAlternationRate ?? metrics.trendFlipRate);
+                const slippagePressure = Math.min(asNumber(orderDiagnostics.avgExpectedSlippage) / 10, 1);
+                const fallbackPressure = signalPressure + directionPressure + slippagePressure;
+                const confidenceModel = Object.keys(storedConfidenceModel).length ? storedConfidenceModel : {
+                  meaning: 'confidence_in_verdict_not_deployment_probability',
+                  formula: 'clamp(0.86 - readinessPressure * 0.16, 0.45, 0.92)',
+                  readinessPressure: fallbackPressure,
+                  rawConfidence: 0.86 - fallbackPressure * 0.16,
+                  finalConfidence: report.confidenceScore,
+                  components: [
+                    {
+                      key: 'signal_frequency_pressure',
+                      value: signalPressure,
+                      reason: targetPerDay && targetPerDay > 0 ? `avgSignalsPerDay ${formatDecimal(avgSignalsPerDay, 4)} versus reference ${formatDecimal(targetPerDay, 4)}` : 'no pacing reference configured'
+                    },
+                    {
+                      key: 'direction_alternation_pressure',
+                      value: directionPressure,
+                      reason: String(metrics.directionSequencePolicy ?? '') === 'emits_on_direction_change_only' ? 'not counted for direction-change-only signal streams' : 'raw direction alternation pressure'
+                    },
+                    {
+                      key: 'execution_slippage_pressure',
+                      value: slippagePressure,
+                      reason: `avgExpectedSlippage ${formatDecimal(orderDiagnostics.avgExpectedSlippage, 4)} divided by 10.0`
+                    }
+                  ]
+                };
+                const confidenceComponents = asArray(confidenceModel.components).map(asRecord);
                 const summary = Array.isArray(signalDiagnostics.summary)
                   ? signalDiagnostics.summary.map((item) => normalizeSimulationSummary(String(item), report.verdict))
                   : [];
@@ -977,120 +1161,243 @@ export default function StudioSimulationsPage({
                 const aiRecommendation = String(aiPayload.recommendation ?? aiPayload.paperTestRecommendation ?? aiEvaluation?.recommendation ?? 'n/a');
                 const baselineSignalCount = asNumber(metrics.signalCount);
                 const verdictLabel = VERDICT_LABELS[report.verdict] ?? report.verdict;
+                const latestMc = mcAnalyses[0] ?? null;
+                const mcExecutionStress = asRecord(mcReport?.executionStress);
+                const mcRiskRuleStress = asRecord(mcReport?.riskRuleStress);
+                const mcParameterFragility = asRecord(mcReport?.parameterFragility);
+                const mcWorstScenario = asRecord(mcExecutionStress.worstScenario);
+                const mcCompareMetrics = asRecord(mcReport?.compareMetrics);
+                const mcRiskBreakdown = asRecord(mcRiskRuleStress.blockedEventBreakdown);
+                const mcRiskByRule = asRecord(mcRiskBreakdown.byRule);
+                const mcRiskBySource = asRecord(mcRiskBreakdown.bySource);
+                const mcEventMetrics = asRecord(mcParameterFragility.eventMetrics);
                 const diagnosticNotes = [
                   'This deterministic report is a deployment-readiness gate for the selected simulation templates; it is not a profit forecast.',
-                  'Signal frequency is currently the primary automated threshold because it is replay-verifiable for every strategy. Trend quality is represented by flip/repeat diagnostics and should be validated with targeted parameter candidates or the AI/manual evaluation.',
+                  'The automated objective is workflow-parameter quality: preserve a comparable activity sample while improving signal, Risk, Exit Engine, and Order diagnostics.',
                   'Extreme 0% or 100% values can occur when every replayed signal alternates direction, no repeated same-direction signals occur, or a candidate emits only one signal; those cases are statistical warnings, not proof that the simulation engine failed.'
                 ];
                 return (
                   <div className={styles.reportGrid}>
-                    <div>
-                      <p className={styles.subtitle}>Workflow</p>
-                      <strong>{String(report.workflow.name ?? selectedRun.strategyName)} · V{String(report.workflow.workflowVersion ?? selectedRun.workflowVersion ?? '-')}</strong>
-                      <div className={styles.metricGrid}>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Verdict</span><div className={styles.metricValue}>{verdictLabel}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Confidence</span><div className={styles.metricValue}>{formatRatio(report.confidenceScore)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Signals/day</span><div className={styles.metricValue}>{formatDecimal(metrics.avgSignalsPerDay)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Target/day</span><div className={styles.metricValue}>{formatDecimal(metrics.targetSignalsPerDay)}</div></div>
+                    <div className={styles.reportMainColumn}>
+                      <div>
+                        <p className={styles.subtitle}>Workflow</p>
+                        <strong>{String(report.workflow.name ?? selectedRun.strategyName)} · V{String(report.workflow.workflowVersion ?? selectedRun.workflowVersion ?? '-')}</strong>
+                        <div className={styles.metricGrid}>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Verdict</span><div className={styles.metricValue}>{verdictLabel}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Verdict confidence</span><div className={styles.metricValue}>{formatRatio(report.confidenceScore)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Signals/day</span><div className={styles.metricValue}>{formatDecimal(metrics.avgSignalsPerDay)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Reference/day</span><div className={styles.metricValue}>{metrics.targetSignalsPerDay == null ? 'n/a' : formatDecimal(metrics.targetSignalsPerDay)}</div></div>
+                        </div>
+                        <p className={styles.fieldHint}>Target source: {String(metrics.targetSignalsSource ?? 'unspecified')}</p>
+                        <div className={styles.infoPanel}>
+                          <div className={styles.aiEvalSectionTitle}>Confidence calculation</div>
+                          <p className={styles.fieldHint}>
+                            This is confidence in the verdict, not the probability that the strategy is deployable. Formula: {String(confidenceModel.formula ?? 'n/a')}; readinessPressure {formatDecimal(confidenceModel.readinessPressure, 4)} gives raw {formatDecimal(confidenceModel.rawConfidence, 4)} and final {formatRatio(report.confidenceScore)}.
+                          </p>
+                          {confidenceComponents.length ? (
+                            <ul className={styles.simPlainList}>
+                              {confidenceComponents.map((component, index) => (
+                                <li key={String(component.key ?? index)}>
+                                  <strong>{String(component.key ?? 'component')}</strong>: {formatDecimal(component.value, 4)} ({String(component.reason ?? '')})
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                        <div className={styles.infoPanel}>
+                          <div className={styles.aiEvalSectionTitle}>What this run checks</div>
+                          <ul className={styles.simPlainList}>
+                            {diagnosticNotes.map((item, index) => <li key={index}>{item}</li>)}
+                          </ul>
+                        </div>
                       </div>
-                      <p className={styles.fieldHint}>Target source: {String(metrics.targetSignalsSource ?? 'unspecified')}</p>
-                      <div className={styles.infoPanel}>
-                        <div className={styles.aiEvalSectionTitle}>What this run checks</div>
+
+                      <div>
+                        <p className={styles.subtitle}>Conclusion</p>
                         <ul className={styles.simPlainList}>
-                          {diagnosticNotes.map((item, index) => <li key={index}>{item}</li>)}
+                          {summary.map((item, index) => <li key={index}>{item}</li>)}
                         </ul>
                       </div>
-                    </div>
 
-                    <div>
-                      <p className={styles.subtitle}>Conclusion</p>
-                      <ul className={styles.simPlainList}>
-                        {summary.map((item, index) => <li key={index}>{item}</li>)}
-                      </ul>
-                    </div>
-
-                    <div>
-                      <p className={styles.subtitle}>Diagnostics</p>
-                      <div className={styles.metricGrid}>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Trend flips</span><div className={styles.metricValue}>{formatRatio(metrics.trendFlipRate)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Repeat rate</span><div className={styles.metricValue}>{formatRatio(metrics.sameDirectionRepeatRate)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Risk coverage</span><div className={styles.metricValue}>{formatRatio(riskDiagnostics.coverage)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Exit events</span><div className={styles.metricValue}>{formatDecimal(exitDiagnostics.exitEvents, 0)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Fill prob</span><div className={styles.metricValue}>{formatRatio(orderDiagnostics.avgFillProbability)}</div></div>
-                        <div className={styles.metric}><span className={styles.metricLabel}>Exp slip</span><div className={styles.metricValue}>{formatDecimal(orderDiagnostics.avgExpectedSlippage)}</div></div>
+                      <div>
+                        <p className={styles.subtitle}>Diagnostics</p>
+                        <div className={styles.metricGrid}>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Trend flips</span><div className={styles.metricValue}>{formatRatio(metrics.trendFlipRate)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Repeat rate</span><div className={styles.metricValue}>{formatRatio(metrics.sameDirectionRepeatRate)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Risk coverage</span><div className={styles.metricValue}>{formatRatio(riskDiagnostics.coverage)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Exit events</span><div className={styles.metricValue}>{formatDecimal(exitDiagnostics.exitEvents, 0)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Fill prob</span><div className={styles.metricValue}>{formatRatio(orderDiagnostics.avgFillProbability)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Exp slip</span><div className={styles.metricValue}>{formatDecimal(orderDiagnostics.avgExpectedSlippage)}</div></div>
+                        </div>
+                        <p className={styles.fieldHint}>
+                          Trend flips/repeat rate describe direction stability of replayed signal events. They do not measure whether the trend classifier was correct against an external label unless a candidate or evaluator explicitly defines that target.
+                        </p>
                       </div>
-                      <p className={styles.fieldHint}>
-                        Trend flips/repeat rate describe direction stability of replayed signal events. They do not measure whether the trend classifier was correct against an external label unless a candidate or evaluator explicitly defines that target.
-                      </p>
-                    </div>
 
-                    <div>
-                      <p className={styles.subtitle}>Recommendations</p>
-                      <ul className={styles.simPlainList}>
-                        {report.recommendations.map((item, index) => (
-                          <li key={index}>
-                            <strong>{String(item.scope ?? 'simulation')}</strong>: {String(item.change ?? item.reason ?? '')}
-                            {item.reason ? <span> ({String(item.reason)})</span> : null}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
+                      <div>
+                        <p className={styles.subtitle}>Recommendations</p>
+                        <ul className={styles.simPlainList}>
+                          {report.recommendations.map((item, index) => (
+                            <li key={index}>
+                              <strong>{String(item.scope ?? 'simulation')}</strong>: {String(item.change ?? item.reason ?? '')}
+                              {item.reason ? <span> ({String(item.reason)})</span> : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
 
-                    <div>
-                      <p className={styles.subtitle}>Workflow Draft Patch</p>
-                      {recommendationPatch ? (
-                        <>
-                          <div className={styles.metricGrid}>
-                            <div className={styles.metric}>
-                              <span className={styles.metricLabel}>Applicable</span>
-                              <div className={styles.metricValue}>{recommendationPatch.applicable ? 'yes' : 'no'}</div>
-                            </div>
-                            <div className={styles.metric}>
-                              <span className={styles.metricLabel}>Operations</span>
-                              <div className={styles.metricValue}>{recommendationPatch.operations.length}</div>
-                            </div>
+                      <div>
+                        <p className={styles.subtitle}>LLM Evaluation</p>
+                        {aiEvaluation ? (
+                          <div className={styles.aiEvalGrid}>
+                            <div className={styles.metric}><span className={styles.metricLabel}>Recommendation</span><div className={styles.metricValue}>{aiRecommendation}</div></div>
+                            <div className={styles.metric}><span className={styles.metricLabel}>Confidence</span><div className={styles.metricValue}>{aiEvaluation.confidenceScore == null ? 'n/a' : formatDecimal(aiEvaluation.confidenceScore, 2)}</div></div>
+                            <div className={styles.metric}><span className={styles.metricLabel}>LLM Log</span><div className={styles.metricValue}>{aiEvaluation.llmLogId ?? 'n/a'}</div></div>
+                            <div className={styles.metric}><span className={styles.metricLabel}>Updated</span><div className={styles.metricValue}>{formatTime(aiEvaluation.updatedAt)}</div></div>
+                            {aiSummary ? <p className={styles.aiEvalSummary}>{aiSummary}</p> : null}
+                            {aiEvaluation.error ? <div className={styles.errorText}>{aiEvaluation.error}</div> : null}
+                            {aiStrengths.length ? (
+                              <div><div className={styles.aiEvalSectionTitle}>Strengths</div><ul className={styles.aiEvalList}>{aiStrengths.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+                            ) : null}
+                            {aiWeaknesses.length ? (
+                              <div><div className={styles.aiEvalSectionTitle}>Weaknesses</div><ul className={styles.aiEvalList}>{aiWeaknesses.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+                            ) : null}
+                            {aiRiskWarnings.length ? (
+                              <div><div className={styles.aiEvalSectionTitle}>Risk Warnings</div><ul className={styles.aiEvalList}>{aiRiskWarnings.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+                            ) : null}
+                            {aiNextActions.length ? (
+                              <div><div className={styles.aiEvalSectionTitle}>Next Actions</div><ul className={styles.aiEvalList}>{aiNextActions.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
+                            ) : null}
                           </div>
-                          <p className={styles.aiEvalSummary}>{recommendationPatch.summary || recommendationPatch.reason}</p>
+                        ) : (
+                          <div className={styles.empty}>{aiEvaluating ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className={styles.reportActionColumn}>
+                      <div>
+                        <div className={styles.headerActions}>
+                          <p className={styles.subtitle}>Suggested Comparable Sweep</p>
                           <button
                             className={styles.secondaryButton}
                             type="button"
-                            disabled={!onApplyRecommendationPatch || !recommendationPatch.applicable || applyingRecommendationPatch}
-                            onClick={() => void applyRecommendationPatch()}
+                            disabled={suggestedSweepSubmitting || selectedRun.status !== 'completed' || !suggestedSweepAvailable}
+                            onClick={() => void handleSuggestedSweepRerun()}
                           >
-                            {applyingRecommendationPatch ? 'Applying...' : 'Apply to Workflow Draft'}
+                            {suggestedSweepSubmitting ? 'Starting...' : 'Run Suggested Sweep'}
                           </button>
-                        </>
-                      ) : (
-                        <div className={styles.empty}>Workflow patch is not ready.</div>
-                      )}
-                    </div>
-
-                    <div className={styles.formWide}>
-                      <p className={styles.subtitle}>LLM Evaluation</p>
-                      {aiEvaluation ? (
-                        <div className={styles.aiEvalGrid}>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Recommendation</span><div className={styles.metricValue}>{aiRecommendation}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Confidence</span><div className={styles.metricValue}>{aiEvaluation.confidenceScore == null ? 'n/a' : formatDecimal(aiEvaluation.confidenceScore, 2)}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>LLM Log</span><div className={styles.metricValue}>{aiEvaluation.llmLogId ?? 'n/a'}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Updated</span><div className={styles.metricValue}>{formatTime(aiEvaluation.updatedAt)}</div></div>
-                          {aiSummary ? <p className={styles.aiEvalSummary}>{aiSummary}</p> : null}
-                          {aiEvaluation.error ? <div className={styles.errorText}>{aiEvaluation.error}</div> : null}
-                          {aiStrengths.length ? (
-                            <div><div className={styles.aiEvalSectionTitle}>Strengths</div><ul className={styles.aiEvalList}>{aiStrengths.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-                          ) : null}
-                          {aiWeaknesses.length ? (
-                            <div><div className={styles.aiEvalSectionTitle}>Weaknesses</div><ul className={styles.aiEvalList}>{aiWeaknesses.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-                          ) : null}
-                          {aiRiskWarnings.length ? (
-                            <div><div className={styles.aiEvalSectionTitle}>Risk Warnings</div><ul className={styles.aiEvalList}>{aiRiskWarnings.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-                          ) : null}
-                          {aiNextActions.length ? (
-                            <div><div className={styles.aiEvalSectionTitle}>Next Actions</div><ul className={styles.aiEvalList}>{aiNextActions.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
-                          ) : null}
                         </div>
-                      ) : (
-                        <div className={styles.empty}>{aiEvaluating ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
-                      )}
+                        {suggestedSweepCandidates.length ? (
+                          <>
+                            <p className={styles.aiEvalSummary}>
+                              Creates a new simulation from this run's symbol, timeframe, date window, templates, and execution settings, replacing only parameterSweep.candidates.
+                            </p>
+                            <ul className={styles.simPlainList}>
+                              {suggestedSweepCandidates.slice(0, 5).map((candidate, index) => (
+                                <li key={String(candidate.id ?? index)}>
+                                  <strong>{String(candidate.id ?? `candidate_${index + 1}`)}</strong>: {String(candidate.description ?? candidate.rationale ?? '')}
+                                </li>
+                              ))}
+                              {suggestedSweepCandidates.length > 5 ? <li>{suggestedSweepCandidates.length - 5} more candidate(s) will be included.</li> : null}
+                            </ul>
+                            <div className={styles.aiEvalSectionTitle}>Custom parameter preview</div>
+                            <pre className={styles.simCodeBlock}>{formatJsonPreview(suggestedSweepPatch)}</pre>
+                          </>
+                        ) : suggestedSweepStopSummary ? (
+                          <div className={styles.empty}>{suggestedSweepStopSummary}</div>
+                        ) : (
+                          <div className={styles.empty}>No further suggested sweep candidates are available for this run.</div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className={styles.headerActions}>
+                          <p className={styles.subtitle}>MC Stress</p>
+                          <button
+                            className={styles.secondaryButton}
+                            type="button"
+                            disabled={mcSubmitting || selectedRun.status !== 'completed'}
+                            onClick={() => void runMonteCarloStress()}
+                          >
+                            {mcSubmitting ? 'Starting...' : 'Run MC Stress'}
+                          </button>
+                        </div>
+                        {mcLoading ? (
+                          <div className={styles.empty}>Loading MC stress report...</div>
+                        ) : latestMc ? (
+                          <>
+                            <div className={styles.metricGrid}>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Status</span><div className={styles.metricValue}>{latestMc.status}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Verdict</span><div className={styles.metricValue}>{latestMc.verdict ?? String(mcReport?.verdict ?? '-')}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Score</span><div className={styles.metricValue}>{latestMc.reliabilityScore == null ? '-' : formatRatio(latestMc.reliabilityScore)}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Orders</span><div className={styles.metricValue}>{formatDecimal(mcCompareMetrics.orderEventCount, 0)}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Worst fill</span><div className={styles.metricValue}>{mcWorstScenario.fillProbability == null ? '-' : formatRatio(mcWorstScenario.fillProbability)}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Worst slip</span><div className={styles.metricValue}>{mcWorstScenario.expectedSlippage == null ? '-' : formatDecimal(mcWorstScenario.expectedSlippage)}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Commission</span><div className={styles.metricValue}>{mcWorstScenario.commissionMultiplier == null ? '-' : `${formatDecimal(mcWorstScenario.commissionMultiplier, 1)}x`}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Risk block</span><div className={styles.metricValue}>{mcEventMetrics.riskBlockRate == null ? '-' : formatRatio(mcEventMetrics.riskBlockRate)}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Order reject</span><div className={styles.metricValue}>{mcEventMetrics.orderRejectRate == null ? '-' : formatRatio(mcEventMetrics.orderRejectRate)}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Execution</span><div className={styles.metricValue}>{String(mcExecutionStress.status ?? mcCompareMetrics.executionFragility ?? '-')}</div></div>
+                              <div className={styles.metric}><span className={styles.metricLabel}>Parameter</span><div className={styles.metricValue}>{String(mcParameterFragility.status ?? '-')}</div></div>
+                            </div>
+                            {asArray(mcRiskRuleStress.candidates).length ? (
+                              <ul className={styles.simPlainList}>
+                                {asArray(mcRiskRuleStress.candidates).map((item, index) => {
+                                  const candidate = asRecord(item);
+                                  return <li key={index}><strong>{String(candidate.rule ?? 'riskRule')}</strong>: {String(candidate.value ?? '-')} ({String(candidate.basis ?? 'simulation stress candidate')})</li>;
+                                })}
+                              </ul>
+                            ) : null}
+                            {Object.keys(mcRiskByRule).length || Object.keys(mcRiskBySource).length ? (
+                              <ul className={styles.simPlainList}>
+                                {Object.entries(mcRiskByRule).slice(0, 4).map(([rule, count]) => (
+                                  <li key={`risk-rule-${rule}`}><strong>Risk rule</strong>: {rule} blocked/degraded {String(count)} event(s)</li>
+                                ))}
+                                {Object.entries(mcRiskBySource).slice(0, 4).map(([source, count]) => (
+                                  <li key={`risk-source-${source}`}><strong>Risk source</strong>: {source} blocked/degraded {String(count)} event(s)</li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </>
+                        ) : (
+                          <div className={styles.empty}>No MC stress run has been created for this simulation.</div>
+                        )}
+                      </div>
+
+                      <div>
+                        <p className={styles.subtitle}>Workflow Draft Patch</p>
+                        {recommendationPatch ? (
+                          <>
+                            <div className={styles.metricGrid}>
+                              <div className={styles.metric}>
+                                <span className={styles.metricLabel}>Applicable</span>
+                                <div className={styles.metricValue}>{recommendationPatch.applicable ? 'yes' : 'no'}</div>
+                              </div>
+                              <div className={styles.metric}>
+                                <span className={styles.metricLabel}>Operations</span>
+                                <div className={styles.metricValue}>{recommendationPatch.operations.length}</div>
+                              </div>
+                            </div>
+                            <p className={styles.aiEvalSummary}>{recommendationPatch.summary || recommendationPatch.reason}</p>
+                            <div className={styles.aiEvalSectionTitle}>Patch preview</div>
+                            <pre className={styles.simCodeBlock}>{formatJsonPreview({
+                              candidate: recommendationPatch.candidate,
+                              operations: recommendationPatch.operations,
+                              patch: recommendationPatch.patch
+                            })}</pre>
+                            <button
+                              className={styles.secondaryButton}
+                              type="button"
+                              disabled={!onApplyRecommendationPatch || !recommendationPatch.applicable || applyingRecommendationPatch}
+                              onClick={() => void applyRecommendationPatch()}
+                            >
+                              {applyingRecommendationPatch ? 'Applying...' : 'Apply to Workflow Draft'}
+                            </button>
+                          </>
+                        ) : (
+                          <div className={styles.empty}>Workflow patch is not ready.</div>
+                        )}
+                      </div>
                     </div>
 
                     <div className={styles.formWide}>
@@ -1114,11 +1421,13 @@ export default function StudioSimulationsPage({
                               {candidateComparisons.map((candidate, index) => {
                                 const candidateSignals = asNumber(candidate.signalCount);
                                 const signalRatio = baselineSignalCount > 0 ? candidateSignals / baselineSignalCount : 0;
-                                const assessment = candidateSignals <= 1
-                                  ? 'Degenerate sample; not comparable'
-                                  : signalRatio < 0.25
-                                    ? 'Over-tightened; weak comparison'
-                                    : 'Comparable replay sample';
+                                const assessment = String(candidate.assessment ?? (
+                                  candidateSignals <= 1
+                                    ? 'Degenerate sample; not comparable'
+                                    : signalRatio < 0.25
+                                      ? 'Over-tightened; weak comparison'
+                                      : 'Comparable replay sample'
+                                ));
                                 return (
                                   <tr key={String(candidate.experimentId ?? index)}>
                                     <td>{String(candidate.label ?? candidate.experimentId ?? '-')}</td>

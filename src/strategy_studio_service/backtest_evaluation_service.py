@@ -10,6 +10,7 @@ from src.llm import LlmService
 from .backtest_evaluation_repository import StudioBacktestAiEvaluationRepository
 from .backtest_evaluation_schemas import StudioBacktestAiEvaluationGenerateRequest
 from .backtest_runner import StudioBacktestRunner
+from .monte_carlo_repository import StudioMonteCarloRepository
 
 
 class StudioBacktestAiEvaluationService:
@@ -19,10 +20,12 @@ class StudioBacktestAiEvaluationService:
         *,
         runner: StudioBacktestRunner,
         llm_service: LlmService | None = None,
+        monte_carlo_repository: StudioMonteCarloRepository | None = None,
     ) -> None:
         self._repository = repository
         self._runner = runner
         self._llm_service = llm_service
+        self._monte_carlo_repository = monte_carlo_repository
 
     async def latest(self, run_id: str) -> dict[str, Any] | None:
         self._runner.get_run(run_id)
@@ -32,7 +35,7 @@ class StudioBacktestAiEvaluationService:
         run = self._runner.get_run(run_id)
         if run.status != "completed":
             raise ValueError("Backtest AI evaluation requires a completed run")
-        summary = self._build_input_summary(run_id, include_trades=request.include_trades, include_curves=request.include_curves)
+        summary = await self._build_input_summary(run_id, include_trades=request.include_trades, include_curves=request.include_curves)
         if self._llm_service is None:
             return await self._repository.save_evaluation(
                 evaluation_id=f"bt_eval_{uuid4().hex[:16]}",
@@ -84,10 +87,11 @@ class StudioBacktestAiEvaluationService:
             evaluation=evaluation,
         )
 
-    def _build_input_summary(self, run_id: str, *, include_trades: int, include_curves: bool) -> dict[str, Any]:
+    async def _build_input_summary(self, run_id: str, *, include_trades: int, include_curves: bool) -> dict[str, Any]:
         report = self._runner.get_report(run_id)
         trades = self._runner.get_trades(run_id)[: max(include_trades, 0)]
         curves = self._runner.get_curves(run_id) if include_curves else {}
+        monte_carlo = await self._monte_carlo_summary(run_id, report.batch_id)
         return {
             "runId": run_id,
             "workflow": dict(report.workflow),
@@ -100,8 +104,34 @@ class StudioBacktestAiEvaluationService:
             "request": dict(report.request),
             "tradeSample": [item.model_dump(by_alias=True, mode="json") for item in trades],
             "curves": self._summarize_curves(curves),
+            "monteCarlo": monte_carlo,
             "notes": list(report.notes),
             "generatedAt": report.generated_at.isoformat(),
+        }
+
+    async def _monte_carlo_summary(self, run_id: str, batch_id: str | None) -> dict[str, Any]:
+        if self._monte_carlo_repository is None:
+            return {"status": "not_configured"}
+        backtest_report = await self._monte_carlo_repository.latest_report_for_source("backtest", run_id)
+        batch_report = await self._monte_carlo_repository.latest_report_for_source("backtest_batch", batch_id) if batch_id else None
+        return {
+            "backtest": self._compact_mc_report(backtest_report),
+            "batch": self._compact_mc_report(batch_report),
+        }
+
+    @staticmethod
+    def _compact_mc_report(report: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not report:
+            return None
+        return {
+            "analysisId": report.get("analysisId"),
+            "verdict": report.get("verdict"),
+            "reliabilityScore": report.get("reliabilityScore"),
+            "sampleQuality": report.get("sampleQuality"),
+            "compareMetrics": report.get("compareMetrics"),
+            "overfit": report.get("overfit"),
+            "riskOfRuin": report.get("riskOfRuin"),
+            "costStress": report.get("costStress"),
         }
 
     @staticmethod

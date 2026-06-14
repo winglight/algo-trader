@@ -398,6 +398,50 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         row = await self.fetch_one(f"SELECT * FROM {_PERIOD_REPORT_TABLE} WHERE report_id = ?", (report_id,))
         return self._period_report(row) if row else None
 
+    async def get_period_report_payload(self, report_id: str) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT report_json FROM {_PERIOD_REPORT_TABLE} WHERE report_id = ?",
+            (report_id,),
+        )
+        if row is None:
+            return None
+        return _load(row.get("report_json"), {})
+
+    async def update_report_manual_llm_evaluation(
+        self,
+        *,
+        report_id: str,
+        recommendation: str,
+        report: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        await self.execute(
+            f"""
+            UPDATE {_REPORT_TABLE}
+            SET recommendation = ?, report_json = ?
+            WHERE report_id = ?
+            """,
+            (recommendation, _dump(report), report_id),
+        )
+        return await self.get_report(report_id)
+
+    async def update_period_report_manual_llm_evaluation(
+        self,
+        *,
+        report_id: str,
+        final_recommendation: str,
+        llm_status: str,
+        report: Mapping[str, Any],
+    ) -> dict[str, Any] | None:
+        await self.execute(
+            f"""
+            UPDATE {_PERIOD_REPORT_TABLE}
+            SET final_recommendation = ?, llm_status = ?, report_json = ?
+            WHERE report_id = ?
+            """,
+            (final_recommendation, llm_status, _dump(report), report_id),
+        )
+        return await self.get_period_report(report_id)
+
     async def get_task_run(self, run_id: str) -> dict[str, Any] | None:
         row = await self.fetch_one(f"SELECT * FROM {_TASK_RUN_TABLE} WHERE run_id = ?", (run_id,))
         return self._task_run(row) if row else None

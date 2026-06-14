@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimePeriodReportListItem,
     StrategySpecRuntimePeriodReportPreviewResponse,
     StrategySpecRuntimePeriodReportSummary,
+    StrategySpecRuntimeManualLlmEvaluationRequest,
     StrategySpecRuntimeReportTaskRunSummary,
     StrategySpecRuntimeReportGenerateRequest,
     StrategySpecRuntimeReportSummary,
@@ -259,6 +261,31 @@ class StrategySpecRuntimeEvaluationService:
         if report is None:
             raise KeyError(report_id)
         return StrategySpecRuntimePeriodReportSummary.model_validate(report)
+
+    async def save_period_report_manual_llm_evaluation(
+        self,
+        report_id: str,
+        payload: StrategySpecRuntimeManualLlmEvaluationRequest,
+    ) -> StrategySpecRuntimePeriodReportSummary:
+        current = await self._repository.get_period_report(report_id)
+        if current is None:
+            raise KeyError(report_id)
+        report = await self._repository.get_period_report_payload(report_id)
+        if report is None:
+            raise KeyError(report_id)
+        evaluation = self._manual_llm_payload(payload)
+        report["llmStatus"] = "manual_evaluated"
+        report["llmEvaluation"] = evaluation
+        report["finalRecommendation"] = payload.recommendation
+        updated = await self._repository.update_period_report_manual_llm_evaluation(
+            report_id=report_id,
+            final_recommendation=payload.recommendation,
+            llm_status="manual_evaluated",
+            report=report,
+        )
+        if updated is None:
+            raise KeyError(report_id)
+        return StrategySpecRuntimePeriodReportSummary.model_validate(updated)
 
     async def list_task_runs(self, *, limit: int = 50) -> tuple[list[StrategySpecRuntimeReportTaskRunSummary], int]:
         items, total = await self._repository.list_task_runs(limit=limit)
@@ -539,6 +566,28 @@ class StrategySpecRuntimeEvaluationService:
         if report is None:
             raise KeyError(report_id)
         return StrategySpecRuntimeReportSummary.model_validate(report)
+
+    async def save_report_manual_llm_evaluation(
+        self,
+        report_id: str,
+        payload: StrategySpecRuntimeManualLlmEvaluationRequest,
+    ) -> StrategySpecRuntimeReportSummary:
+        current = await self._repository.get_report(report_id)
+        if current is None:
+            raise KeyError(report_id)
+        report = dict(current.get("report") or {})
+        evaluation = self._manual_llm_payload(payload)
+        report["llmStatus"] = "manual_evaluated"
+        report["llmEvaluation"] = evaluation
+        report.pop("llmError", None)
+        updated = await self._repository.update_report_manual_llm_evaluation(
+            report_id=report_id,
+            recommendation=payload.recommendation,
+            report=report,
+        )
+        if updated is None:
+            raise KeyError(report_id)
+        return StrategySpecRuntimeReportSummary.model_validate(updated)
 
     async def get_drift(self, deployment_id: int) -> StrategySpecRuntimeDriftResponse:
         settings, _ = await self.get_settings()
@@ -1111,6 +1160,38 @@ class StrategySpecRuntimeEvaluationService:
             return ["Keep observing this deployment and continue scheduled reporting."]
         return ["Collect more paper trades before making a promotion or retirement decision."]
 
+    @staticmethod
+    def _manual_llm_payload(payload: StrategySpecRuntimeManualLlmEvaluationRequest) -> dict[str, Any]:
+        result = payload.model_dump(by_alias=True, mode="json")
+        result["status"] = "manual_evaluated"
+        result["source"] = "manual_entry"
+        result["error"] = None
+        return result
+
+    @staticmethod
+    def _orders_attachment(orders: Any, *, name: str) -> dict[str, Any] | None:
+        if not isinstance(orders, list) or not orders:
+            return None
+        return {
+            "name": name,
+            "mime_type": "application/json",
+            "content": json.dumps(orders, ensure_ascii=False, indent=2, default=str),
+        }
+
+    @classmethod
+    def _performance_prompt_payload(cls, performance: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        prompt_payload = dict(performance)
+        files: list[dict[str, Any]] = []
+        orders = prompt_payload.pop("recentOrders", None)
+        attachment = cls._orders_attachment(orders, name="orders.json")
+        if attachment is not None:
+            files.append(attachment)
+            prompt_payload["recentOrders"] = {
+                "attachment": "orders.json",
+                "count": len(orders) if isinstance(orders, list) else 0,
+            }
+        return prompt_payload, files
+
     async def _evaluate_with_llm(
         self,
         *,
@@ -1127,15 +1208,17 @@ class StrategySpecRuntimeEvaluationService:
             if payload.period_type == "daily"
             else "strategy_spec_runtime_periodic_report"
         )
+        prompt_performance, files = self._performance_prompt_payload(performance)
         result = await self._llm_service.run(
             module=module,
             template_id=None,
             variables={
                 "periodType": payload.period_type,
-                "performance": performance,
+                "performance": prompt_performance,
                 "drift": drift,
                 "recommendation": recommendation,
                 "settings": settings.model_dump(by_alias=True),
+                "files": files,
             },
             request_id=str(payload.deployment_id or payload.package_id or "spec-runtime"),
         )

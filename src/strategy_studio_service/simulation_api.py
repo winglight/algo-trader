@@ -111,6 +111,21 @@ async def rerun_simulation_run(run_id: str, request: Request) -> StudioSimulatio
     return StudioSimulationRunResponse(run=run)
 
 
+@router.post(
+    "/strategy-studio/simulations/runs/{run_id}/suggested-sweep-rerun",
+    response_model=StudioSimulationRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def rerun_simulation_with_suggested_sweep(run_id: str, request: Request) -> StudioSimulationRunResponse:
+    try:
+        run = await _runner(request).rerun_with_suggested_sweep(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return StudioSimulationRunResponse(run=run)
+
+
 @router.post("/strategy-studio/simulations/runs/{run_id}/cancel", response_model=StudioSimulationRunResponse)
 async def cancel_simulation_run(run_id: str, request: Request) -> StudioSimulationRunResponse:
     try:
@@ -137,6 +152,10 @@ async def stream_simulation_run(run_id: str, request: Request) -> StreamingRespo
     async def event_stream():
         version = int(initial.get("streamVersion") or 0)
         yield f"event: progress\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+        initial_run = initial.get("run") or {}
+        if str(initial_run.get("status") or "").lower() in {"completed", "failed", "cancelled"}:
+            yield f"event: done\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+            return
         while True:
             if await request.is_disconnected():
                 break
@@ -144,6 +163,8 @@ async def stream_simulation_run(run_id: str, request: Request) -> StreamingRespo
                 payload = await runner.wait_for_update(run_id, last_version=version)
             except KeyError:
                 break
+            if payload is None:
+                continue
             version = int(payload.get("streamVersion") or version)
             yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
             run = payload.get("run") or {}
@@ -253,6 +274,16 @@ async def get_simulation_recommendation_patch(
         return await _runner(request).build_recommendation_patch(run_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation report not found") from exc
+
+
+@router.get("/strategy-studio/simulations/runs/{run_id}/suggested-sweep")
+async def get_simulation_suggested_sweep(run_id: str, request: Request) -> dict[str, object]:
+    try:
+        return await _runner(request).build_suggested_sweep_preview(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Simulation report not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @router.get(

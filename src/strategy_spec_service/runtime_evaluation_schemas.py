@@ -121,6 +121,25 @@ class StrategySpecRuntimeReportSummary(BaseModel):
     created_at: str | None = Field(default=None, alias="createdAt")
 
 
+class StrategySpecRuntimeManualLlmEvaluationRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    summary: str = Field(min_length=1)
+    drift_explanation: str | None = Field(default=None, alias="driftExplanation")
+    periodic_pattern: str | None = Field(default=None, alias="periodicPattern")
+    risk_warnings: list[str] = Field(default_factory=list, alias="riskWarnings")
+    manual_action_suggestions: list[str] = Field(default_factory=list, alias="manualActionSuggestions")
+    recommendation: Literal["keep", "pause", "optimize", "retire", "observe"]
+    confidence_score: float = Field(alias="confidenceScore", ge=0, le=1)
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("summary must not be empty")
+        return value
+
+
 class StrategySpecRuntimeReportListResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

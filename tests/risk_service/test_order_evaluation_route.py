@@ -399,6 +399,54 @@ async def test_evaluate_pre_entry_returns_degrade_for_extended_but_aligned_setup
 
 
 @pytest.mark.asyncio
+async def test_evaluate_pre_entry_blocks_missing_htf_when_configured() -> None:
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=object(),
+            )
+        )
+    )
+    payload = PreEntryEvaluationPayload(
+        symbol="MNQ",
+        side="BUY",
+        intendedQty=1.0,
+        timestamp="2026-03-11T14:42:00+00:00",
+        features={
+            "data": {
+                "latest": {
+                    "close": 103.4,
+                    "vwap": 103.0,
+                    "atr": 2.0,
+                    "adx": 24.0,
+                    "hma": 102.9,
+                }
+            }
+        },
+        trendFeatures=None,
+        execution={
+            "data": {
+                "spreadTicks": 1.0,
+                "estimatedSlippageTicks": 1.0,
+                "liquidityScore": 0.7,
+            }
+        },
+        config={
+            "requireMtfAlignment": True,
+            "blockOnMissingHtf": True,
+            "allowThreshold": 0.8,
+            "degradeThreshold": 0.55,
+        },
+    )
+
+    response = await evaluate_pre_entry(payload, request)
+
+    assert response.decision == "block"
+    assert response.rule_results["mtf_alignment"] == "missing"
+    assert any("higher-timeframe trend input missing" in reason for reason in response.reasons)
+
+
+@pytest.mark.asyncio
 async def test_evaluate_pre_entry_honors_zero_degrade_position_multiplier() -> None:
     request = SimpleNamespace(
         app=SimpleNamespace(

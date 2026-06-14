@@ -7,7 +7,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from src.strategy_spec_service.runtime_evaluation_schemas import StrategySpecRuntimeEvaluationSettings
+from src.strategy_spec_service.runtime_evaluation_schemas import (
+    StrategySpecRuntimeEvaluationSettings,
+    StrategySpecRuntimeManualLlmEvaluationRequest,
+)
 from src.strategy_spec_service.runtime_evaluation_scheduler import (
     StrategySpecRuntimeEvaluationScheduler,
 )
@@ -195,3 +198,41 @@ def test_scheduler_waits_until_next_day_after_due_time() -> None:
     )
 
     assert sleep_seconds == 24 * 60 * 60
+
+
+def test_llm_performance_payload_moves_recent_orders_to_attachment() -> None:
+    prompt_payload, files = StrategySpecRuntimeEvaluationService._performance_prompt_payload(
+        {
+            "netPnl": 12.5,
+            "recentOrders": [
+                {"orderId": 1, "symbol": "MNQ", "realizedPnl": 12.5},
+                {"orderId": 2, "symbol": "MNQ", "realizedPnl": 0},
+            ],
+        }
+    )
+
+    assert prompt_payload == {
+        "netPnl": 12.5,
+        "recentOrders": {"attachment": "orders.json", "count": 2},
+    }
+    assert len(files) == 1
+    assert files[0]["name"] == "orders.json"
+    assert files[0]["mime_type"] == "application/json"
+    assert "orderId" in files[0]["content"]
+
+
+def test_manual_llm_payload_marks_manual_source() -> None:
+    payload = StrategySpecRuntimeManualLlmEvaluationRequest(
+        summary="Manual review",
+        riskWarnings=["Drawdown increased"],
+        manualActionSuggestions=["Check fills"],
+        recommendation="observe",
+        confidenceScore=0.7,
+    )
+
+    result = StrategySpecRuntimeEvaluationService._manual_llm_payload(payload)
+
+    assert result["status"] == "manual_evaluated"
+    assert result["source"] == "manual_entry"
+    assert result["error"] is None
+    assert result["summary"] == "Manual review"
