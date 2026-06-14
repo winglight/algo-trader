@@ -11,6 +11,7 @@ from .backtest_runner import StudioBacktestRunner
 from .backtest_evaluation_schemas import (
     StudioBacktestAiEvaluationGenerateRequest,
     StudioBacktestAiEvaluationGenerateResponse,
+    StudioBacktestAiEvaluationManualSaveRequest,
     StudioBacktestAiEvaluationResponse,
 )
 from .backtest_evaluation_service import StudioBacktestAiEvaluationService
@@ -280,6 +281,29 @@ async def generate_backtest_ai_evaluation(
         runId=run_id,
         evaluation=evaluation,
         error=None if ok else str(evaluation.get("error") or "Backtest AI evaluation failed"),
+    )
+
+
+@router.put(
+    "/strategy-studio/backtests/runs/{run_id}/ai-evaluation",
+    response_model=StudioBacktestAiEvaluationGenerateResponse,
+)
+async def save_backtest_ai_evaluation(
+    run_id: str,
+    payload: StudioBacktestAiEvaluationManualSaveRequest,
+    request: Request,
+) -> StudioBacktestAiEvaluationGenerateResponse:
+    try:
+        evaluation = await _ai_evaluation_service(request).save_manual(run_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return StudioBacktestAiEvaluationGenerateResponse(
+        ok=True,
+        runId=run_id,
+        evaluation=evaluation,
+        error=None,
     )
 
 

@@ -66,11 +66,15 @@
 
 ### `POST /market/subscription/start`
 
+`bars` 订阅必须显式提供 `bar_timeframe`。兼容旧调用时，接口会先把 `bar_interval`
+归一为 `bar_timeframe`；归一后仍缺失 timeframe 的请求必须返回 422，不能创建订阅。
+`metadata.timeframe` 只用于订阅者诊断和旧状态只读修复，不能作为新建 bars 订阅的兜底输入。
+
 **请求体示例**
 
 ```json
 {
-  "subscription_id": "MNQ",
+  "subscription_id": "MNQ|bar_1s",
   "owner_id": "dashboard",
   "symbol": "MNQ",
   "sec_type": "FUT",
@@ -80,6 +84,7 @@
   "enable_dom": true,
   "enable_ticker": true,
   "enable_bars": true,
+  "bar_timeframe": "bar_1s",
   "dom_throttle_seconds": 0.1,
   "ticker_throttle_seconds": 0.25,
   "bar_throttle_seconds": 1.0,

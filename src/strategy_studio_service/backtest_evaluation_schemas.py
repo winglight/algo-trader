@@ -15,6 +15,13 @@ class StudioBacktestAiEvaluationGenerateRequest(BaseModel):
     include_curves: bool = Field(default=True, alias="includeCurves")
 
 
+class StudioBacktestAiEvaluationManualSaveRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    template_id: str = Field(default="manual", alias="templateId")
+    evaluation: dict[str, Any]
+
+
 class StudioBacktestAiEvaluationResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

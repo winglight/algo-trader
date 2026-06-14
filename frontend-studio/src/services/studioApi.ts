@@ -1428,6 +1428,13 @@ export function generateBacktestAiEvaluation(runId: string, payload: { templateI
   );
 }
 
+export function saveBacktestAiEvaluation(runId: string, payload: { templateId?: string; evaluation: Record<string, unknown> }) {
+  return requestJson<{ ok: boolean; runId: string; evaluation: StudioBacktestAiEvaluation | null; error?: string | null }>(
+    `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/ai-evaluation`,
+    { method: 'PUT', body: JSON.stringify(payload) }
+  );
+}
+
 export function cancelBacktestRun(runId: string) {
   return requestJson<StudioBacktestRunResponse>(
     `/strategy-studio/backtests/runs/${encodeURIComponent(runId)}/cancel`,
@@ -1486,6 +1493,10 @@ export function rerunMonteCarloAnalysis(analysisId: string) {
     `/strategy-studio/monte-carlo/analyses/${encodeURIComponent(analysisId)}/rerun`,
     { method: 'POST' }
   );
+}
+
+export function buildMonteCarloStreamUrl(analysisId: string) {
+  return resolveApiUrl(`/strategy-studio/monte-carlo/analyses/${encodeURIComponent(analysisId)}/stream`);
 }
 
 export function previewBacktestBatch(payload: Record<string, unknown>) {

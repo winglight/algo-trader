@@ -74,7 +74,7 @@ def atr_series(
     interval_seconds: int | None = None,
 ) -> list[float | None]:
     result: list[float | None] = [None] * len(closes)
-    if period <= 0 or len(closes) <= period:
+    if period <= 0 or len(closes) < period:
         return result
     parsed_timestamps = (
         [parse_timestamp(value) for value in timestamps]

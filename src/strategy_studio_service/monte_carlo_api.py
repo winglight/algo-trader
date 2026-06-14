@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, HTTPException, Request, status
+from fastapi.responses import StreamingResponse
 
 from .monte_carlo_runner import StudioMonteCarloRunner
 from .monte_carlo_schemas import (
@@ -59,6 +62,46 @@ async def get_monte_carlo_analysis(analysis_id: str, request: Request) -> Studio
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis not found") from exc
     return StudioMonteCarloAnalysisResponse(analysis=analysis)
+
+
+@router.get("/strategy-studio/monte-carlo/analyses/{analysis_id}/stream")
+async def stream_monte_carlo_analysis(analysis_id: str, request: Request) -> StreamingResponse:
+    runner = _runner(request)
+    try:
+        initial = await runner.stream_payload(analysis_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Analysis not found") from exc
+
+    async def event_stream():
+        version = int(initial.get("streamVersion") or 0)
+        yield f"event: progress\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+        initial_analysis = initial.get("analysis") or {}
+        if str(initial_analysis.get("status") or "").lower() in {"completed", "failed", "cancelled", "blocked"}:
+            yield f"event: done\ndata: {json.dumps(initial, ensure_ascii=False, default=str)}\n\n"
+            return
+        while True:
+            if await request.is_disconnected():
+                break
+            try:
+                payload = await runner.wait_for_update(analysis_id, last_version=version)
+            except KeyError:
+                break
+            version = int(payload.get("streamVersion") or version)
+            yield f"event: progress\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+            analysis = payload.get("analysis") or {}
+            if str(analysis.get("status") or "").lower() in {"completed", "failed", "cancelled", "blocked"}:
+                yield f"event: done\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n"
+                break
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/strategy-studio/monte-carlo/analyses/{analysis_id}/report", response_model=StudioMonteCarloReportResponse)

@@ -477,9 +477,9 @@ def create_app(
             app.state.strategy_studio_monte_carlo_runner = monte_carlo_runner
             async def _schedule_backtest_post_run_mc(run_id: str, request: Any) -> None:
                 config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo", None)
-                if config is None or not getattr(config, "enabled", False):
+                if config is not None and not getattr(config, "enabled", True):
                     return
-                stress = dict(getattr(config, "stress", {}) or {})
+                stress = dict(getattr(config, "stress", {}) or {}) if config is not None else {}
                 if not stress:
                     stress = {
                         "slippageTicks": [0, 1, 2, 4],
@@ -487,17 +487,43 @@ def create_app(
                         "fillFailureRates": [0, 0.02, 0.05],
                         "latencySeconds": [0, 5, 30],
                     }
+                latest = await monte_carlo_repository.latest_for_source("backtest", run_id)
+                if latest is None:
+                    await monte_carlo_runner.create_analysis(
+                        StudioMonteCarloAnalysisCreateRequest(
+                            sourceType="backtest",
+                            sourceRunId=run_id,
+                            profile=getattr(config, "profile", "deployment_readiness"),
+                            seed=getattr(config, "seed", 20260613),
+                            iterationCount=getattr(config, "iteration_count", 2000),
+                            methods=list(getattr(config, "methods", []) or []),
+                            constraints=dict(getattr(config, "constraints", {}) or {}),
+                            stress=stress,
+                            positionSizing=dict(getattr(config, "position_sizing", {}) or {}),
+                        )
+                    )
+                batch_id = getattr(request, "batch_id", None)
+                if not batch_id:
+                    return
+                batch_runs = [item for item in backtest_runner.list_runs() if item.batch_id == batch_id]
+                if not batch_runs:
+                    return
+                terminal_statuses = {"completed", "failed", "cancelled"}
+                if any(item.status not in terminal_statuses for item in batch_runs):
+                    return
+                if len([item for item in batch_runs if item.status == "completed"]) < 2:
+                    return
+                latest_batch = await monte_carlo_repository.latest_for_source("backtest_batch", batch_id)
+                if latest_batch is not None:
+                    return
                 await monte_carlo_runner.create_analysis(
                     StudioMonteCarloAnalysisCreateRequest(
-                        sourceType="backtest",
-                        sourceRunId=run_id,
-                        profile=getattr(config, "profile", "deployment_readiness"),
-                        seed=getattr(config, "seed", 20260613),
-                        iterationCount=getattr(config, "iteration_count", 2000),
-                        methods=list(getattr(config, "methods", []) or []),
-                        constraints=dict(getattr(config, "constraints", {}) or {}),
-                        stress=stress,
-                        positionSizing=dict(getattr(config, "position_sizing", {}) or {}),
+                        sourceType="backtest_batch",
+                        sourceRunId=batch_id,
+                        profile="overfit_analysis",
+                        seed=20260613,
+                        iterationCount=1000,
+                        methods=["parameter_plateau", "rolling_window", "combined_verdict"],
                     )
                 )
             backtest_runner.set_completion_callback(_schedule_backtest_post_run_mc)
@@ -536,8 +562,8 @@ def create_app(
                 recovered_simulations = await simulation_runner.recover_interrupted_runs()
                 if recovered_simulations:
                     logger.warning(
-                        "Requeued %s interrupted Strategy Studio simulation run(s) after service startup",
-                        len(recovered_simulations),
+                        "Marked interrupted Strategy Studio simulation run(s) failed after service startup: %s",
+                        recovered_simulations[0],
                     )
             app.state.strategy_studio_backtest_ai_evaluation_service = StudioBacktestAiEvaluationService(
                 backtest_ai_evaluation_repository,

@@ -209,6 +209,14 @@ class StudioBacktestRunner:
             return list(state.trades)
         return []
 
+    async def get_trades_async(self, run_id: str) -> list[StudioBacktestTradeRecord]:
+        state = self._state(run_id)
+        if state.trades:
+            return list(state.trades)
+        if self._repository is not None:
+            return await self._repository.get_trades(run_id)
+        return []
+
     async def get_trades_page_async(
         self,
         run_id: str,

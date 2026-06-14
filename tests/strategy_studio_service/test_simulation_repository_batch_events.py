@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from src.strategy_studio_service.simulation_repository import StudioSimulationRepository
+from src.strategy_studio_service.simulation_runner import StudioSimulationRunner
 
 
 class _FakeSession:
@@ -85,6 +86,16 @@ class _RecoverRepository(StudioSimulationRepository):
         self.logs.append(dict(kwargs))
 
 
+class _InterruptedRepository(StudioSimulationRepository):
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.called = 0
+
+    async def mark_interrupted_runs(self) -> int:  # type: ignore[override]
+        self.called += 1
+        return self.count
+
+
 class _DeleteRepository(StudioSimulationRepository):
     def __init__(self, existing_run_ids: list[str]) -> None:
         self.existing_run_ids = existing_run_ids
@@ -124,6 +135,21 @@ async def test_recover_interrupted_runs_resets_artifacts_and_requeues() -> None:
     assert update_call[1][2] == "Simulation queued after Strategy Studio service restart."
     assert repository.logs[0]["run_id"] == "ssim_interrupted"
     assert repository.logs[0]["level"] == "warning"
+
+
+@pytest.mark.asyncio
+async def test_runner_recover_interrupted_runs_marks_failed_without_requeue() -> None:
+    repository = _InterruptedRepository(2)
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = repository
+    runner._tasks = {}
+    runner._execution_mode = "in_process"
+
+    recovered = await StudioSimulationRunner.recover_interrupted_runs(runner)
+
+    assert recovered == ["interrupted:2"]
+    assert repository.called == 1
+    assert runner._tasks == {}
 
 
 @pytest.mark.asyncio

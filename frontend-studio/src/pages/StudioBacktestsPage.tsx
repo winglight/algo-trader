@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 import {
   buildBacktestStreamUrl,
+  buildMonteCarloStreamUrl,
   compareBacktests,
   createBacktestBatch,
   createBacktestRun,
@@ -22,6 +23,7 @@ import {
   fetchWorkflows,
   generateBacktestAiEvaluation,
   rerunMonteCarloAnalysis,
+  saveBacktestAiEvaluation,
   type StudioBacktestAiEvaluation,
   type StudioBacktestCompareEntry,
   type StudioBacktestLogEntry,
@@ -145,6 +147,12 @@ type BacktestStreamPayload = {
   run?: StudioBacktestRunSummary;
   recentLogs?: StudioBacktestLogEntry[];
   messages?: StudioBacktestLogEntry[];
+};
+
+type MonteCarloStreamPayload = {
+  analysis?: StudioMonteCarloAnalysisSummary;
+  report?: Record<string, unknown>;
+  streamVersion?: number;
 };
 
 interface StudioBacktestsPageProps {
@@ -1281,6 +1289,8 @@ export default function StudioBacktestsPage({
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
   const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
+  const [manualAiEvaluationText, setManualAiEvaluationText] = useState('');
+  const [manualAiEvaluationSaving, setManualAiEvaluationSaving] = useState(false);
   const [mcAnalyses, setMcAnalyses] = useState<StudioMonteCarloAnalysisSummary[]>([]);
   const [mcReport, setMcReport] = useState<Record<string, unknown> | null>(null);
   const [mcLoading, setMcLoading] = useState(false);
@@ -1307,6 +1317,12 @@ export default function StudioBacktestsPage({
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const createBacktestModalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
+  const upsertMonteCarloAnalysis = useCallback((analysis: StudioMonteCarloAnalysisSummary) => {
+    setMcAnalyses((current) => [analysis, ...current.filter((item) => item.analysisId !== analysis.analysisId)]);
+  }, []);
+  const upsertBatchMonteCarloAnalysis = useCallback((analysis: StudioMonteCarloAnalysisSummary) => {
+    setBatchMcAnalyses((current) => [analysis, ...current.filter((item) => item.analysisId !== analysis.analysisId)]);
+  }, []);
   const [form, setForm] = useState<BacktestFormState>({
     workflowId: initialWorkflowId ?? searchParams.get('workflowId') ?? '',
     symbols: 'MNQ',
@@ -1582,6 +1598,81 @@ export default function StudioBacktestsPage({
       setBatchMcReport(null);
     }
   }, [runs, selectedRunId]);
+
+  const latestMonteCarloAnalysisId = mcAnalyses[0]?.analysisId;
+  const latestMonteCarloAnalysisStatus = mcAnalyses[0]?.status;
+  const latestBatchMonteCarloAnalysisId = batchMcAnalyses[0]?.analysisId;
+  const latestBatchMonteCarloAnalysisStatus = batchMcAnalyses[0]?.status;
+
+  useEffect(() => {
+    const latest = mcAnalyses[0];
+    if (!latest || !['queued', 'running'].includes(latest.status)) {
+      return undefined;
+    }
+    const source = new EventSource(buildMonteCarloStreamUrl(latest.analysisId));
+    const applyPayload = (payload: MonteCarloStreamPayload) => {
+      if (payload.analysis) {
+        upsertMonteCarloAnalysis(payload.analysis);
+        if (payload.analysis.status === 'failed' && payload.analysis.error) {
+          setError(payload.analysis.error);
+        }
+      }
+      if (payload.report) {
+        setMcReport(payload.report);
+      }
+    };
+    source.addEventListener('progress', (event) => {
+      applyPayload(JSON.parse((event as MessageEvent).data) as MonteCarloStreamPayload);
+    });
+    source.addEventListener('done', (event) => {
+      const payload = JSON.parse((event as MessageEvent).data) as MonteCarloStreamPayload;
+      applyPayload(payload);
+      const analysis = payload.analysis;
+      if (!payload.report && analysis && ['completed', 'blocked'].includes(analysis.status)) {
+        void fetchMonteCarloReport(analysis.analysisId)
+          .then((response) => setMcReport(response.report))
+          .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      }
+      source.close();
+    });
+    source.onerror = () => source.close();
+    return () => source.close();
+  }, [latestMonteCarloAnalysisId, latestMonteCarloAnalysisStatus, upsertMonteCarloAnalysis]);
+
+  useEffect(() => {
+    const latest = batchMcAnalyses[0];
+    if (!latest || !['queued', 'running'].includes(latest.status)) {
+      return undefined;
+    }
+    const source = new EventSource(buildMonteCarloStreamUrl(latest.analysisId));
+    const applyPayload = (payload: MonteCarloStreamPayload) => {
+      if (payload.analysis) {
+        upsertBatchMonteCarloAnalysis(payload.analysis);
+        if (payload.analysis.status === 'failed' && payload.analysis.error) {
+          setError(payload.analysis.error);
+        }
+      }
+      if (payload.report) {
+        setBatchMcReport(payload.report);
+      }
+    };
+    source.addEventListener('progress', (event) => {
+      applyPayload(JSON.parse((event as MessageEvent).data) as MonteCarloStreamPayload);
+    });
+    source.addEventListener('done', (event) => {
+      const payload = JSON.parse((event as MessageEvent).data) as MonteCarloStreamPayload;
+      applyPayload(payload);
+      const analysis = payload.analysis;
+      if (!payload.report && analysis && ['completed', 'blocked'].includes(analysis.status)) {
+        void fetchMonteCarloReport(analysis.analysisId)
+          .then((response) => setBatchMcReport(response.report))
+          .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
+      }
+      source.close();
+    });
+    source.onerror = () => source.close();
+    return () => source.close();
+  }, [latestBatchMonteCarloAnalysisId, latestBatchMonteCarloAnalysisStatus, upsertBatchMonteCarloAnalysis]);
 
   useEffect(() => {
     if (!selectedRunId) {
@@ -1947,6 +2038,31 @@ export default function StudioBacktestsPage({
     }
   };
 
+  const saveManualAiEvaluation = async () => {
+    if (!selectedRunId) return;
+    setError(null);
+    setManualAiEvaluationSaving(true);
+    try {
+      const parsed = JSON.parse(manualAiEvaluationText || '{}') as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('Manual AI evaluation must be a JSON object.');
+      }
+      const response = await saveBacktestAiEvaluation(selectedRunId, {
+        templateId: 'manual',
+        evaluation: parsed as Record<string, unknown>
+      });
+      setAiEvaluation(response.evaluation);
+      setManualAiEvaluationText('');
+      if (!response.ok && response.error) {
+        setError(response.error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setManualAiEvaluationSaving(false);
+    }
+  };
+
   const runMonteCarlo = async () => {
     if (!selectedRunId) return;
     setError(null);
@@ -1979,24 +2095,11 @@ export default function StudioBacktestsPage({
           latencySeconds: [0, 5, 30]
         }
       });
-      setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      upsertMonteCarloAnalysis(response.analysis);
       setMcReport(null);
       if (response.analysis.status === 'failed' && response.analysis.error) {
         setError(response.analysis.error);
       }
-      window.setTimeout(() => {
-        if (selectedRunId) {
-          fetchMonteCarloAnalyses({ sourceType: 'backtest', sourceRunId: selectedRunId })
-            .then((payload) => {
-              setMcAnalyses(payload.items);
-              const latest = payload.items[0];
-              if (latest?.status === 'failed' && latest.error) {
-                setError(latest.error);
-              }
-            })
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-        }
-      }, 1500);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -2008,10 +2111,10 @@ export default function StudioBacktestsPage({
     const latest = mcAnalyses[0];
     if (!latest) return;
     setError(null);
-    setMcSubmitting(true);
+      setMcSubmitting(true);
     try {
       const response = await rerunMonteCarloAnalysis(latest.analysisId);
-      setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      upsertMonteCarloAnalysis(response.analysis);
       setMcReport(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -2033,7 +2136,7 @@ export default function StudioBacktestsPage({
         iterationCount: 1000,
         methods: ['parameter_plateau', 'rolling_window', 'combined_verdict']
       });
-      setBatchMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
+      upsertBatchMonteCarloAnalysis(response.analysis);
       setBatchMcReport(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -2348,35 +2451,6 @@ export default function StudioBacktestsPage({
             <div className={styles.card}>
               <div className={styles.cardHeader}>
                 <div>
-                  <div className={styles.cardTitle}>AI Evaluation</div>
-                  <p className={styles.subtitle}>
-                    {aiEvaluation ? `Status ${aiEvaluation.status}` : 'Generate a structured review for this completed backtest.'}
-                  </p>
-                </div>
-                <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || selectedRun?.status !== 'completed'} onClick={() => void runAiEvaluation()}>
-                  {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
-                </button>
-              </div>
-              {aiEvaluation ? (
-                <div className={styles.aiEvalGrid}>
-                  <Metric label="Recommendation" value={String(aiEvaluation.paperTestRecommendation ?? aiEvaluation.recommendation ?? 'n/a')} />
-                  <Metric label="Confidence" value={aiEvaluation.confidenceScore == null ? 'n/a' : numberFmt.format(aiEvaluation.confidenceScore)} />
-                  <Metric label="LLM Log" value={aiEvaluation.llmLogId ? compact(aiEvaluation.llmLogId) : 'n/a'} />
-                  <Metric label="Updated" value={aiEvaluation.updatedAt ? formatTime(aiEvaluation.updatedAt) : 'n/a'} />
-                  {aiEvaluation.summary ? <p className={styles.aiEvalSummary}>{aiEvaluation.summary}</p> : null}
-                  {aiEvaluation.error ? <div className={styles.errorText}>{aiEvaluation.error}</div> : null}
-                  <EvaluationList title="Strengths" items={aiEvaluation.strengths} />
-                  <EvaluationList title="Weaknesses" items={aiEvaluation.weaknesses} />
-                  <EvaluationList title="Risk Warnings" items={aiEvaluation.riskWarnings} />
-                  <EvaluationList title="Next Actions" items={aiEvaluation.nextActions} />
-                </div>
-              ) : (
-                <div className={styles.empty}>{aiEvaluationLoading ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
-              )}
-            </div>
-            <div className={styles.card}>
-              <div className={styles.cardHeader}>
-                <div>
                   <div className={styles.cardTitle}>Monte Carlo</div>
                   <p className={styles.subtitle}>
                     {mcAnalyses[0]
@@ -2489,10 +2563,10 @@ export default function StudioBacktestsPage({
                 <div className={styles.empty}>
                   {mcAnalyses[0]?.status === 'failed' && mcAnalyses[0].error
                     ? mcAnalyses[0].error
-                    : mcLoading
-                      ? 'Loading Monte Carlo analysis...'
-                      : mcAnalyses[0]?.status === 'running' || mcAnalyses[0]?.status === 'queued'
-                        ? 'Monte Carlo analysis is running.'
+                      : mcLoading
+                        ? 'Loading Monte Carlo analysis...'
+                        : mcAnalyses[0]?.status === 'running' || mcAnalyses[0]?.status === 'queued'
+                        ? `Monte Carlo analysis is ${mcAnalyses[0].status}. ${numberFmt.format(Math.round(asNumber(mcAnalyses[0].progress) * 100))}%`
                         : 'No Monte Carlo report generated yet.'}
                 </div>
               )}
@@ -2536,11 +2610,61 @@ export default function StudioBacktestsPage({
                   );
                 })() : (
                   <div className={styles.empty}>
-                    {batchMcLoading ? 'Loading batch Monte Carlo analysis...' : batchMcAnalyses[0]?.status === 'running' || batchMcAnalyses[0]?.status === 'queued' ? 'Batch Monte Carlo analysis is running.' : 'No batch overfit report generated yet.'}
+                    {batchMcLoading ? 'Loading batch Monte Carlo analysis...' : batchMcAnalyses[0]?.status === 'running' || batchMcAnalyses[0]?.status === 'queued' ? `Batch Monte Carlo analysis is ${batchMcAnalyses[0].status}. ${numberFmt.format(Math.round(asNumber(batchMcAnalyses[0].progress) * 100))}%` : 'No batch overfit report generated yet.'}
                   </div>
                 )}
               </div>
             ) : null}
+            <div className={styles.card}>
+              <div className={styles.cardHeader}>
+                <div>
+                  <div className={styles.cardTitle}>AI Evaluation</div>
+                  <p className={styles.subtitle}>
+                    {aiEvaluation
+                      ? `Status ${aiEvaluation.status}`
+                      : 'Generate a structured review using the backtest report and latest Monte Carlo evidence.'}
+                  </p>
+                </div>
+                <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || selectedRun?.status !== 'completed'} onClick={() => void runAiEvaluation()}>
+                  {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
+                </button>
+              </div>
+              {aiEvaluation ? (
+                <div className={styles.aiEvalGrid}>
+                  <Metric label="Recommendation" value={String(aiEvaluation.paperTestRecommendation ?? aiEvaluation.recommendation ?? 'n/a')} />
+                  <Metric label="Confidence" value={aiEvaluation.confidenceScore == null ? 'n/a' : numberFmt.format(aiEvaluation.confidenceScore)} />
+                  <Metric label="LLM Log" value={aiEvaluation.llmLogId ? compact(aiEvaluation.llmLogId) : 'n/a'} />
+                  <Metric label="Updated" value={aiEvaluation.updatedAt ? formatTime(aiEvaluation.updatedAt) : 'n/a'} />
+                  {aiEvaluation.summary ? <p className={styles.aiEvalSummary}>{aiEvaluation.summary}</p> : null}
+                  {aiEvaluation.error ? <div className={styles.errorText}>{aiEvaluation.error}</div> : null}
+                  <EvaluationList title="Strengths" items={aiEvaluation.strengths} />
+                  <EvaluationList title="Weaknesses" items={aiEvaluation.weaknesses} />
+                  <EvaluationList title="Risk Warnings" items={aiEvaluation.riskWarnings} />
+                  <EvaluationList title="Next Actions" items={aiEvaluation.nextActions} />
+                </div>
+              ) : (
+                <div className={styles.empty}>{aiEvaluationLoading ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
+              )}
+              <label className={styles.manualEvaluationField}>
+                Manual AI evaluation JSON
+                <textarea
+                  rows={8}
+                  value={manualAiEvaluationText}
+                  onChange={(event) => setManualAiEvaluationText(event.target.value)}
+                  placeholder='{"recommendation":"paper_test","confidenceScore":0.72,"summary":"...","strengths":[],"weaknesses":[],"riskWarnings":[],"nextActions":[]}'
+                />
+              </label>
+              <div className={styles.headerActions}>
+                <button
+                  className={styles.secondaryButton}
+                  type="button"
+                  disabled={manualAiEvaluationSaving || !manualAiEvaluationText.trim() || selectedRun?.status !== 'completed'}
+                  onClick={() => void saveManualAiEvaluation()}
+                >
+                  {manualAiEvaluationSaving ? 'Saving...' : 'Save Manual Evaluation'}
+                </button>
+              </div>
+            </div>
             <div className={styles.card} ref={equitySectionRef}>
               <div className={styles.cardTitle}>Equity Curve</div>
               <div className={styles.chartBox}>

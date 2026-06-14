@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -60,6 +61,8 @@ class StudioMonteCarloRunner:
         self._backtest_runner = backtest_runner
         self._simulation_repository = simulation_repository
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._conditions: dict[str, asyncio.Condition] = {}
+        self._stream_versions: dict[str, int] = {}
 
     @property
     def repository(self) -> StudioMonteCarloRepository:
@@ -82,6 +85,7 @@ class StudioMonteCarloRunner:
             iteration_count=request.iteration_count,
             now=now,
         )
+        await self._notify(analysis_id)
         self._tasks[analysis_id] = asyncio.create_task(self._run_analysis(analysis_id, request))
         return analysis
 
@@ -113,6 +117,7 @@ class StudioMonteCarloRunner:
         analysis = await self._repository.cancel(analysis_id, now=datetime.now(UTC))
         if analysis is None:
             raise KeyError(analysis_id)
+        await self._notify(analysis_id)
         return analysis
 
     async def rerun(self, analysis_id: str) -> StudioMonteCarloAnalysisSummary:
@@ -138,13 +143,14 @@ class StudioMonteCarloRunner:
     async def _run_analysis(self, analysis_id: str, request: StudioMonteCarloAnalysisCreateRequest) -> None:
         try:
             await self._repository.mark_running(analysis_id, now=datetime.now(UTC))
+            await self._notify(analysis_id)
             if request.source_type == "backtest":
-                input_set = build_backtest_monte_carlo_input(
+                input_set = await build_backtest_monte_carlo_input(
                     runner=self._backtest_runner,
                     run_id=request.source_run_id,
                 )
             elif request.source_type == "backtest_batch":
-                input_set = build_backtest_batch_monte_carlo_input(
+                input_set = await build_backtest_batch_monte_carlo_input(
                     runner=self._backtest_runner,
                     batch_id=request.source_run_id,
                 )
@@ -158,6 +164,7 @@ class StudioMonteCarloRunner:
                 )
             else:
                 raise ValueError(f"Unsupported Monte Carlo source type: {request.source_type}")
+            await self._set_progress(analysis_id, 0.35)
             config = MonteCarloAnalysisConfig(
                 seed=request.seed,
                 iterationCount=request.iteration_count,
@@ -166,6 +173,7 @@ class StudioMonteCarloRunner:
                 stress=request.stress,
                 positionSizing=request.position_sizing,
             )
+            await self._set_progress(analysis_id, 0.55)
             report = run_monte_carlo(
                 analysis_id=analysis_id,
                 input_set=input_set,
@@ -176,11 +184,51 @@ class StudioMonteCarloRunner:
                 report.model_dump(mode="json", by_alias=True),
                 now=datetime.now(UTC),
             )
+            await self._notify(analysis_id)
         except asyncio.CancelledError:
             await self._repository.cancel(analysis_id, now=datetime.now(UTC))
+            await self._notify(analysis_id)
             raise
         except Exception as exc:  # noqa: BLE001
             await self._repository.mark_failed(analysis_id, str(exc), now=datetime.now(UTC))
+            await self._notify(analysis_id)
+
+    async def _set_progress(self, analysis_id: str, progress: float) -> None:
+        await self._repository.update_progress(analysis_id, progress, now=datetime.now(UTC))
+        await self._notify(analysis_id)
+
+    async def stream_payload(self, analysis_id: str) -> dict[str, Any]:
+        analysis = await self.get_analysis(analysis_id)
+        payload: dict[str, Any] = {
+            "analysis": analysis.model_dump(mode="json", by_alias=True),
+            "streamVersion": self._stream_versions.get(analysis_id, 0),
+        }
+        if analysis.status in {"completed", "blocked"}:
+            report = await self._repository.get_report(analysis_id)
+            if report is not None:
+                payload["report"] = report
+        return payload
+
+    async def wait_for_update(self, analysis_id: str, last_version: int, timeout: float = 15.0) -> dict[str, Any]:
+        condition = self._condition(analysis_id)
+        async with condition:
+            if self._stream_versions.get(analysis_id, 0) <= last_version:
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(condition.wait(), timeout=timeout)
+        return await self.stream_payload(analysis_id)
+
+    def _condition(self, analysis_id: str) -> asyncio.Condition:
+        condition = self._conditions.get(analysis_id)
+        if condition is None:
+            condition = asyncio.Condition()
+            self._conditions[analysis_id] = condition
+        return condition
+
+    async def _notify(self, analysis_id: str) -> None:
+        self._stream_versions[analysis_id] = self._stream_versions.get(analysis_id, 0) + 1
+        condition = self._condition(analysis_id)
+        async with condition:
+            condition.notify_all()
 
     async def _batch_component_evidence(
         self,

@@ -8,7 +8,10 @@ from uuid import uuid4
 from src.llm import LlmService
 
 from .backtest_evaluation_repository import StudioBacktestAiEvaluationRepository
-from .backtest_evaluation_schemas import StudioBacktestAiEvaluationGenerateRequest
+from .backtest_evaluation_schemas import (
+    StudioBacktestAiEvaluationGenerateRequest,
+    StudioBacktestAiEvaluationManualSaveRequest,
+)
 from .backtest_runner import StudioBacktestRunner
 from .monte_carlo_repository import StudioMonteCarloRepository
 
@@ -50,7 +53,7 @@ class StudioBacktestAiEvaluationService:
         result = await self._llm_service.run(
             module="strategy_backtest_evaluation",
             template_id=request.template_id,
-            variables={"backtest": summary},
+            variables={"backtest": summary, "monteCarlo": summary.get("monteCarlo")},
             request_id=run_id,
         )
         if not result.ok:
@@ -87,10 +90,29 @@ class StudioBacktestAiEvaluationService:
             evaluation=evaluation,
         )
 
+    async def save_manual(self, run_id: str, request: StudioBacktestAiEvaluationManualSaveRequest) -> dict[str, Any]:
+        run = self._runner.get_run(run_id)
+        if run.status != "completed":
+            raise ValueError("Backtest AI evaluation requires a completed run")
+        evaluation = dict(request.evaluation)
+        self._validate_manual_evaluation(evaluation)
+        summary = await self._build_input_summary(run_id, include_trades=40, include_curves=True)
+        evaluation.setdefault("runId", run_id)
+        evaluation["source"] = "manual"
+        return await self._repository.save_evaluation(
+            evaluation_id=f"bt_eval_{uuid4().hex[:16]}",
+            run_id=run_id,
+            status="manual",
+            template_id=request.template_id,
+            llm_log_id=None,
+            input_summary=summary,
+            evaluation=evaluation,
+        )
+
     async def _build_input_summary(self, run_id: str, *, include_trades: int, include_curves: bool) -> dict[str, Any]:
-        report = self._runner.get_report(run_id)
-        trades = self._runner.get_trades(run_id)[: max(include_trades, 0)]
-        curves = self._runner.get_curves(run_id) if include_curves else {}
+        report = await self._runner.get_report_async(run_id)
+        trades = (await self._runner.get_trades_async(run_id))[: max(include_trades, 0)]
+        curves = await self._runner.get_curves_async(run_id) if include_curves else {}
         monte_carlo = await self._monte_carlo_summary(run_id, report.batch_id)
         return {
             "runId": run_id,
@@ -133,6 +155,24 @@ class StudioBacktestAiEvaluationService:
             "riskOfRuin": report.get("riskOfRuin"),
             "costStress": report.get("costStress"),
         }
+
+    @staticmethod
+    def _validate_manual_evaluation(evaluation: Mapping[str, Any]) -> None:
+        recommendation = evaluation.get("paperTestRecommendation") or evaluation.get("recommendation")
+        if recommendation is not None and not isinstance(recommendation, str):
+            raise ValueError("Manual AI evaluation recommendation must be a string")
+        confidence = evaluation.get("confidenceScore") or evaluation.get("confidence")
+        if confidence is not None:
+            try:
+                value = float(confidence)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Manual AI evaluation confidenceScore must be a number") from exc
+            if value < 0 or value > 1:
+                raise ValueError("Manual AI evaluation confidenceScore must be between 0 and 1")
+        for key in ("strengths", "weaknesses", "riskWarnings", "nextActions"):
+            value = evaluation.get(key)
+            if value is not None and not isinstance(value, list):
+                raise ValueError(f"Manual AI evaluation {key} must be a list")
 
     @staticmethod
     def _summarize_curves(curves: Mapping[str, Any]) -> dict[str, Any]:

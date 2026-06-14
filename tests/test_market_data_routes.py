@@ -245,7 +245,28 @@ def test_subscription_start_rejects_bar_stream_without_timeframe() -> None:
         )
 
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "bar_timeframe must be provided" in response.text
+    assert "bar_timeframe is required" in response.text
+
+
+def test_subscription_start_rejects_legacy_bar_stream_without_timeframe() -> None:
+    service = _FakeSubscriptionService()
+    app = _build_subscription_app(service)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/market/subscription/start",
+            json={
+                "symbol": "MNQ",
+                "sec_type": "FUT",
+                "owner_id": "frontend",
+                "source": "frontend",
+                "streams": ["bars"],
+            },
+        )
+
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "bar_timeframe is required" in response.text
+    assert service.calls == []
 
 
 def test_subscription_start_prefers_exact_subscription_id_over_symbol_match() -> None:

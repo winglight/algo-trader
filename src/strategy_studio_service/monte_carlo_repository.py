@@ -189,6 +189,12 @@ class StudioMonteCarloRepository(BaseRepository):
             ("running", 0.05, now, now, analysis_id),
         )
 
+    async def update_progress(self, analysis_id: str, progress: float, *, now: datetime) -> None:
+        await self.execute(
+            f"UPDATE {_RUNS} SET progress = ?, updated_at = ? WHERE analysis_id = ? AND status = ?",
+            (max(0.0, min(float(progress), 0.99)), now, analysis_id, "running"),
+        )
+
     async def save_report(self, analysis_id: str, report: dict[str, Any], *, now: datetime) -> None:
         source = report.get("source") if isinstance(report.get("source"), dict) else {}
         await self.execute(

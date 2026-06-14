@@ -267,15 +267,8 @@ class StudioSimulationRunner:
         return run
 
     async def recover_interrupted_runs(self) -> list[str]:
-        run_ids = await self._repository.recover_interrupted_runs()
-        for run_id in run_ids:
-            self._condition(run_id)
-            if self._execution_mode == "subprocess":
-                self._spawn_run_worker(run_id)
-            else:
-                self._tasks[run_id] = asyncio.create_task(self._run(run_id))
-            await self._notify(run_id)
-        return run_ids
+        interrupted = await self._repository.mark_interrupted_runs()
+        return [f"interrupted:{interrupted}"] if interrupted else []
 
     async def rerun(self, run_id: str) -> StudioSimulationRunSummary:
         request = await self._repository.get_request(run_id)

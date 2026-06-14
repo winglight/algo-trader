@@ -10,7 +10,7 @@ from .backtest_runner import StudioBacktestRunner
 from .simulation_repository import StudioSimulationRepository
 
 
-def build_backtest_monte_carlo_input(
+async def build_backtest_monte_carlo_input(
     *,
     runner: StudioBacktestRunner,
     run_id: str,
@@ -18,9 +18,9 @@ def build_backtest_monte_carlo_input(
     run = runner.get_run(run_id)
     if run.status != "completed":
         raise ValueError("Monte Carlo analysis requires a completed backtest run")
-    report = runner.get_report_summary(run_id)
-    curves = runner.get_curves(run_id)
-    trades = runner.get_trades(run_id)
+    report = await runner.get_report_summary_async(run_id)
+    curves = await runner.get_curves_async(run_id)
+    trades = await runner.get_trades_async(run_id)
     execution = report.execution
     request = report.request if isinstance(report.request, Mapping) else {}
     execution_request = request.get("execution") if isinstance(request.get("execution"), Mapping) else {}
@@ -64,7 +64,7 @@ def build_backtest_monte_carlo_input(
     )
 
 
-def build_backtest_batch_monte_carlo_input(
+async def build_backtest_batch_monte_carlo_input(
     *,
     runner: StudioBacktestRunner,
     batch_id: str,
@@ -79,7 +79,7 @@ def build_backtest_batch_monte_carlo_input(
     workflow_id: str | None = None
     workflow_version: int | None = None
     for run in completed:
-        report = runner.get_report_summary(run.run_id)
+        report = await runner.get_report_summary_async(run.run_id)
         workflow = report.workflow if isinstance(report.workflow, Mapping) else {}
         window = report.window if isinstance(report.window, Mapping) else {}
         execution = report.execution if isinstance(report.execution, Mapping) else {}

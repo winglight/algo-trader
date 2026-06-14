@@ -87,7 +87,7 @@ class StudioBacktestParameters(BaseModel):
 class StudioBacktestPostRunMonteCarloConfig(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="allow")
 
-    enabled: bool = False
+    enabled: bool = True
     profile: str = "deployment_readiness"
     seed: int = 20260613
     iteration_count: int = Field(default=2000, ge=100, le=20000, alias="iterationCount")

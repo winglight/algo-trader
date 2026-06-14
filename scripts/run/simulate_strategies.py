@@ -52,6 +52,7 @@ from src.common.market_data.history_chunks import (
     iter_chunk_ranges,
     iter_future_chunk_ranges,
 )
+from src.common.strategy_semantics import atr_series as _shared_atr_series
 
 MAX_BARS_PER_REQUEST = DEFAULT_HISTORY_MAX_BARS_PER_REQUEST
 ONE_MONTH = timedelta(days=30)
@@ -193,48 +194,25 @@ def _calculate_atr(candles: Sequence[Mapping[str, Any]], period: int = 14) -> Ma
     """
     if not candles:
         return {}
-    
+
     # Sort just in case
     sorted_candles = sorted(candles, key=lambda c: c["start"])
-    
+
+    highs = [float(c.get("high", 0.0)) for c in sorted_candles]
+    lows = [float(c.get("low", 0.0)) for c in sorted_candles]
+    closes = [float(c.get("close", 0.0)) for c in sorted_candles]
+    timestamps = [c.get("start") for c in sorted_candles]
+    atr_values = _shared_atr_series(highs, lows, closes, period, timestamps=timestamps)
+
     atrs = {}
-    tr_values = []
-    prev_close = None
-    
-    # First pass: Calculate TR
-    for c in sorted_candles:
-        high = float(c.get("high", 0.0))
-        low = float(c.get("low", 0.0))
-        close = float(c.get("close", 0.0))
-        
-        if prev_close is None:
-            tr = high - low
-        else:
-            tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
-            
-        tr_values.append(tr)
-        prev_close = close
-
-    # Second pass: Calculate ATR (Wilder's Smoothing)
-    # First ATR is simple average of first 'period' TRs
-    if len(tr_values) < period:
-        return {}
-        
-    current_atr = sum(tr_values[:period]) / period
-    # The ATR corresponds to the candle at index 'period - 1'
-    start_time = ensure_utc_datetime(sorted_candles[period-1].get("start"))
-    if start_time:
-        atrs[start_time] = current_atr
-    
-    for i in range(period, len(tr_values)):
-        current_tr = tr_values[i]
-        current_atr = (current_atr * (period - 1) + current_tr) / period
-        start_time = ensure_utc_datetime(sorted_candles[i].get("start"))
+    for candle, atr_value in zip(sorted_candles, atr_values, strict=False):
+        if atr_value is None:
+            continue
+        start_time = ensure_utc_datetime(candle.get("start"))
         if start_time:
-            atrs[start_time] = current_atr
-        
-    return atrs
+            atrs[start_time] = atr_value
 
+    return atrs
 
 
 def _parse_intervals(raw: str) -> List[str]:

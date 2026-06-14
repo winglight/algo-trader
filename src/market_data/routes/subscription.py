@@ -293,6 +293,8 @@ class SubscriptionRequest(BaseModel):
             source_token = (self.source or "").strip().lower()
             if owner_token == "strategy-service" and (not source_token or source_token == "strategy-service"):
                 raise ValueError("Strategy subscriptions must provide a meaningful source (e.g., strategy name)")
+        if bool(self.enable_bars) and not str(self.bar_timeframe or "").strip():
+            raise ValueError("bar_timeframe is required when enable_bars=True")
         return self
 
 
