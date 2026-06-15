@@ -6354,7 +6354,7 @@ class StrategySpecService:
             self.get_runtime_log_groups(
                 deployment_id,
                 limit=runtime_log_limit,
-                recover_market_data=False,
+                recover_market_data=True,
                 load_history_snapshots=False,
             ),
             self._build_performance_detail(
