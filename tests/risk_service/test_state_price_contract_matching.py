@@ -69,6 +69,39 @@ async def test_update_positions_keeps_local_symbol_and_contract_id():
 
 
 @pytest.mark.asyncio
+async def test_update_positions_keeps_distinct_contract_months_for_same_symbol():
+    store = RiskStateStore()
+    positions = await store.update_positions(
+        {
+            "updated_at": "2026-03-18T10:00:01+00:00",
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": 1,
+                    "avg_cost": 24400.0,
+                    "local_symbol": "MNQM6",
+                    "contract_id": 3003,
+                },
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": -2,
+                    "avg_cost": 24650.0,
+                    "local_symbol": "MNQU6",
+                    "contract_id": 4004,
+                },
+            ],
+        }
+    )
+
+    assert len(positions) == 2
+    cached = await store.list_positions()
+    assert {item.contract_id for item in cached} == {3003, 4004}
+    assert {item.local_symbol for item in cached} == {"MNQM6", "MNQU6"}
+
+
+@pytest.mark.asyncio
 async def test_update_account_prices_uses_item_market_price_timestamp():
     store = RiskStateStore()
     await store.update_account_prices(

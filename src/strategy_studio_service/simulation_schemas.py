@@ -225,6 +225,7 @@ class StudioSimulationReportResponse(BaseModel):
     risk_diagnostics: dict[str, Any] = Field(default_factory=dict, alias="riskDiagnostics")
     exit_diagnostics: dict[str, Any] = Field(default_factory=dict, alias="exitDiagnostics")
     order_diagnostics: dict[str, Any] = Field(default_factory=dict, alias="orderDiagnostics")
+    trade_diagnostics: dict[str, Any] = Field(default_factory=dict, alias="tradeDiagnostics")
     recommendations: list[dict[str, Any]] = Field(default_factory=list)
     generated_at: datetime = Field(alias="generatedAt")
 

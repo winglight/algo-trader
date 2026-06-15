@@ -1393,10 +1393,13 @@ class OrderExecutionService:
         *,
         symbol: str,
         account: str | None = None,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
         exclude_command_id: str | None = None,
     ) -> OrderRecord | None:
         normalized_symbol = (symbol or "").strip().upper()
         normalized_account = self._normalize_account(account)
+        normalized_local_symbol = str(local_symbol or "").strip().upper()
         excluded = self._normalise_identifier(exclude_command_id)
         for order in await self._repository.list_open_orders():
             order_symbol = (order.symbol or "").strip().upper()
@@ -1409,6 +1412,34 @@ class OrderExecutionService:
             if excluded:
                 command_id = self._normalise_identifier(order.command_id)
                 if command_id == excluded:
+                    continue
+            if contract_id is not None or normalized_local_symbol:
+                order_contract_id: int | None = None
+                order_local_symbol: str | None = None
+                for payload in self._iter_order_payload_mappings(order):
+                    if order_contract_id is None:
+                        order_contract_id = self._safe_int(
+                            self._metadata_text(
+                                payload,
+                                "contract_id",
+                                "contractId",
+                                "ib_contract_id",
+                                "ibContractId",
+                            )
+                        )
+                    if order_local_symbol is None:
+                        order_local_symbol = self._metadata_text(
+                            payload,
+                            "local_symbol",
+                            "localSymbol",
+                            "ib_local_symbol",
+                            "ibLocalSymbol",
+                        )
+                if contract_id is not None and order_contract_id != contract_id:
+                    continue
+                if normalized_local_symbol and (
+                    str(order_local_symbol or "").strip().upper() != normalized_local_symbol
+                ):
                     continue
             if self._order_is_exit_submission(order):
                 return order
@@ -1807,9 +1838,17 @@ class OrderExecutionService:
         existing = await self._repository.get_by_command_id(signal.exit_id)
         if existing is not None:
             return existing
+        local_symbol = self._metadata_text(metadata, "local_symbol", "localSymbol")
+        contract_id = self._safe_int(
+            self._metadata_text(
+                metadata, "contract_id", "contractId", "ib_contract_id", "ibContractId"
+            )
+        )
         pending = await self._find_pending_exit_order(
             symbol=signal.symbol,
             account=account,
+            contract_id=contract_id,
+            local_symbol=local_symbol,
             exclude_command_id=signal.exit_id,
         )
         if pending is not None:
@@ -1817,12 +1856,6 @@ class OrderExecutionService:
                 f"exit_order_already_pending:{signal.symbol}:{pending.id}"
             )
 
-        local_symbol = self._metadata_text(metadata, "local_symbol", "localSymbol")
-        contract_id = self._safe_int(
-            self._metadata_text(
-                metadata, "contract_id", "contractId", "ib_contract_id", "ibContractId"
-            )
-        )
         position = await self._load_open_position(
             symbol=signal.symbol,
             account=account,

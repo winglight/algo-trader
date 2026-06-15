@@ -115,6 +115,19 @@ class _Runner:
             risk_diagnostics={},
             exit_diagnostics={},
             order_diagnostics={},
+            tradeDiagnostics={
+                "baseline": {
+                    "status": "completed",
+                    "source": "simulation_trade_ledger",
+                    "pricingModel": "bar_close_exit_ledger",
+                    "closedTrades": 3,
+                    "totalPnl": 42.5,
+                    "winRate": 0.666667,
+                    "profitFactor": 2.5,
+                    "maxDrawdown": 8.0,
+                    "exitReasonCounts": {"end_of_window": 1, "opposite_signal": 2},
+                }
+            },
             recommendations=[],
             generated_at=SimpleNamespace(isoformat=lambda: "2026-06-13T00:00:00+00:00"),
         )
@@ -237,10 +250,17 @@ async def test_generate_simulation_ai_evaluation_sends_analysis_as_attachment() 
     assert "eventSamples" not in attached
     assert attached["localAnalysis"]["topRiskBlockReasons"][0]["reason"] == "1d trend unavailable."
     performance = attached["localAnalysis"]["tradeAndExitPerformance"]
-    assert performance["availability"]["orderLevelExpectedPnl"] is True
+    assert performance["availability"]["closedTradePnl"] is True
+    assert performance["closedTradePerformance"]["source"] == "simulation_trade_ledger"
+    assert performance["closedTradePerformance"]["closedTrades"] == 3
+    assert performance["closedTradePerformance"]["totalPnl"] == 42.5
     assert performance["availability"]["exitStateSnapshots"] is True
-    assert performance["orderExecutionByExperiment"][0]["expectedPnl"]["avg"] == -1.0
-    assert performance["exitEngineByExperiment"][0]["unrealizedPnlPoints"]["avg"] == 4.5
+    assert "expectedPnl" not in performance["orderExecutionByExperiment"][0]
+    assert "var95" not in performance["orderExecutionByExperiment"][0]
+    assert "es95" not in performance["orderExecutionByExperiment"][0]
+    assert "unrealizedPnlPoints" not in performance["exitEngineByExperiment"][0]
+    assert "mfePoints" not in performance["exitEngineByExperiment"][0]
+    assert "maePoints" not in performance["exitEngineByExperiment"][0]
     assert performance["exitEngineByRule"][0]["topReasons"][0]["reason"] == "no_rule_triggered"
     assert repository.saved is not None
     assert "eventSamples" not in repository.saved["input_summary"]

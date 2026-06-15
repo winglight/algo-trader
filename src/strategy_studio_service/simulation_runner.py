@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 from bisect import bisect_right
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -185,7 +186,23 @@ class _ExperimentResult:
     exit_events: list[dict[str, Any]]
     order_events: list[dict[str, Any]]
     order_metrics: dict[str, Any]
+    trade_events: list[dict[str, Any]]
+    trade_metrics: dict[str, Any]
     warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class _TradeLedgerPosition:
+    symbol: str
+    side: str
+    quantity: float
+    entry_price: float
+    entry_time: str
+    entry_bar_index: int
+    point_value: float
+    entry_order: dict[str, Any]
+    mfe_points: float = 0.0
+    mae_points: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1046,6 +1063,15 @@ class StudioSimulationRunner:
         exit_events = self._build_exit_events(allowed_signals, experiment_id, replay_data.primary_bars, ee_spec)
         order_events = await self._build_order_events(run_id, allowed_signals, request, workflow, experiment_id)
         order_metrics = self._order_metrics(order_events)
+        trade_events = self._build_trade_events(
+            allowed_signals,
+            order_events,
+            experiment_id,
+            replay_data.primary_bars,
+            ee_spec,
+            request,
+        )
+        trade_metrics = self._trade_metrics(trade_events, request)
 
         await self._repository.append_signal_events(
             [
@@ -1121,6 +1147,8 @@ class StudioSimulationRunner:
             exit_events=exit_events,
             order_events=order_events,
             order_metrics=order_metrics,
+            trade_events=trade_events,
+            trade_metrics=trade_metrics,
             warnings=warnings,
         )
         await self._repository.update_run(run_id, progress=progress_end)
@@ -1153,7 +1181,9 @@ class StudioSimulationRunner:
                 "signals": len(signals),
                 "riskEvents": len(risk_events),
                 "orderEvents": len(order_events),
-                "note": f"Experiment {experiment_index}/{experiment_total} completed in {elapsed_seconds}s with {len(signals)} signal(s) and {len(order_events)} order candidate(s).",
+                "closedTrades": trade_metrics.get("closedTrades", 0),
+                "totalPnl": trade_metrics.get("totalPnl", 0.0),
+                "note": f"Experiment {experiment_index}/{experiment_total} completed in {elapsed_seconds}s with {len(signals)} signal(s), {len(order_events)} order candidate(s), and {trade_metrics.get('closedTrades', 0)} closed trade(s).",
             },
             started_at=started_at,
             finished_at=finished_at,
@@ -1172,6 +1202,8 @@ class StudioSimulationRunner:
                 "signals": len(signals),
                 "riskEvents": len(risk_events),
                 "orderEvents": len(order_events),
+                "closedTrades": trade_metrics.get("closedTrades", 0),
+                "totalPnl": trade_metrics.get("totalPnl", 0.0),
                 "progressEnd": progress_end,
             },
         )
@@ -1319,9 +1351,12 @@ class StudioSimulationRunner:
         if stage_id in {"order_spec_replay", "asset_execution_simulation"}:
             return {
                 "status": "completed",
-                "metrics": baseline.order_metrics,
+                "metrics": {
+                    "order": baseline.order_metrics,
+                    "trade": baseline.trade_metrics,
+                },
                 "model": "sim_service.estimate",
-                "note": f"Built {len(baseline.order_events)} order candidate(s) and applied the asset-level simulation estimate model.",
+                "note": f"Built {len(baseline.order_events)} order candidate(s), applied the asset-level simulation estimate model, and closed {baseline.trade_metrics.get('closedTrades', 0)} simulated trade(s).",
             }
         return {"status": "completed", "note": "Simulation stage completed from replay-backed events."}
 
@@ -1463,6 +1498,14 @@ class StudioSimulationRunner:
                 "status": "completed",
                 "model": "sim_service.estimate",
                 **order_metrics,
+            },
+            tradeDiagnostics={
+                "status": baseline.trade_metrics.get("status", "no_closed_trades"),
+                "baseline": baseline.trade_metrics,
+                "candidateComparisons": comparisons,
+                "sampleTrades": baseline.trade_events[:20],
+                "source": "simulation_trade_ledger",
+                "pricingModel": "bar_close_exit_ledger",
             },
             recommendations=recommendations,
             generatedAt=datetime.now(UTC),
@@ -2464,6 +2507,207 @@ class StudioSimulationRunner:
                     )
         return events
 
+    def _build_trade_events(
+        self,
+        signals: list[dict[str, Any]],
+        order_events: list[dict[str, Any]],
+        experiment_id: str,
+        bars: list[dict[str, Any]],
+        ee_spec: ExitEngineSpec | None,
+        request: StudioSimulationRunCreateRequest,
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        position: _TradeLedgerPosition | None = None
+        ee_context: EEContext | None = None
+        signals_by_time = {
+            self._timestamp_iso(signal.get("timestamp")): signal
+            for signal in signals
+            if self._timestamp_iso(signal.get("timestamp"))
+        }
+        orders_by_key = self._simulated_entry_orders_by_key(order_events)
+
+        def close_position(
+            *,
+            exit_time: str,
+            exit_price: float,
+            exit_bar_index: int,
+            reason: str,
+            ee_decision: Mapping[str, Any] | None = None,
+        ) -> None:
+            nonlocal position, ee_context
+            if position is None:
+                return
+            multiplier = 1.0 if position.side == "LONG" else -1.0
+            gross_pnl = (exit_price - position.entry_price) * position.quantity * multiplier * position.point_value
+            commission = self._simulation_round_trip_commission(
+                request.execution.commission_model,
+                position.symbol,
+                position.quantity,
+                entry_price=position.entry_price,
+                exit_price=exit_price,
+            )
+            entry_dt = self._parse_dt(position.entry_time)
+            exit_dt = self._parse_dt(exit_time)
+            holding_seconds = int(max((exit_dt - entry_dt).total_seconds(), 0.0)) if entry_dt and exit_dt else None
+            events.append(
+                {
+                    "tradeId": f"trade_{uuid4().hex[:16]}",
+                    "experimentId": experiment_id,
+                    "symbol": position.symbol,
+                    "side": position.side,
+                    "quantity": position.quantity,
+                    "entryTime": position.entry_time,
+                    "exitTime": exit_time,
+                    "entryPrice": round(position.entry_price, 8),
+                    "exitPrice": round(exit_price, 8),
+                    "pointValue": position.point_value,
+                    "grossPnl": round(gross_pnl, 6),
+                    "commission": round(commission, 6),
+                    "pnl": round(gross_pnl - commission, 6),
+                    "exitReason": reason,
+                    "holdingBars": max(exit_bar_index - position.entry_bar_index, 0),
+                    "holdingSeconds": holding_seconds,
+                    "mfePoints": round(position.mfe_points, 6),
+                    "maePoints": round(position.mae_points, 6),
+                    "entryOrder": position.entry_order,
+                    "exitOrder": {
+                        "source": "simulation_trade_ledger",
+                        "orderType": "MARKET",
+                        "fillPrice": round(exit_price, 8),
+                        "pricingModel": "bar_close_exit_ledger",
+                        "reason": reason,
+                    },
+                    **({"exitEngineDecision": dict(ee_decision)} if ee_decision is not None else {}),
+                }
+            )
+            position = None
+            ee_context = None
+
+        for index, bar in enumerate(bars):
+            bar_time = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
+            if not bar_time:
+                continue
+            close = self._coerce_float(bar.get("close"), 0.0)
+            signal = signals_by_time.get(bar_time)
+            if position is not None:
+                points = (close - position.entry_price) * (1.0 if position.side == "LONG" else -1.0)
+                position.mfe_points = max(position.mfe_points, points)
+                position.mae_points = min(position.mae_points, points)
+                if ee_spec is not None and ee_context is not None:
+                    ee_context.state_metrics.holding_bars += 1
+                    entry_time = self._parse_dt(position.entry_time)
+                    current_time = self._parse_dt(bar_time)
+                    if entry_time is not None and current_time is not None:
+                        ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
+                    decision = evaluate_ee(
+                        ee_spec,
+                        ee_context,
+                        EEMarketSnapshot(price=close, timestamp=bar_time, atr=None, barIndex=index),
+                    )
+                    if decision.action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                        close_position(
+                            exit_time=bar_time,
+                            exit_price=close,
+                            exit_bar_index=index,
+                            reason=str(decision.action.reason or decision.action.type),
+                            ee_decision=decision.model_dump(by_alias=True, mode="json"),
+                        )
+                        continue
+            if signal is None:
+                continue
+            side = str(signal.get("action") or signal.get("side") or "").upper()
+            next_position_side = "LONG" if side == "BUY" else "SHORT" if side == "SELL" else None
+            if next_position_side is None:
+                continue
+            if position is not None and position.side != next_position_side:
+                close_position(
+                    exit_time=bar_time,
+                    exit_price=close,
+                    exit_bar_index=index,
+                    reason="opposite_signal",
+                )
+            if position is not None:
+                continue
+            order_event = self._match_simulated_entry_order(orders_by_key, signal, bar_time, side)
+            if order_event is None:
+                continue
+            order_pricing = order_event.get("orderPricing") if isinstance(order_event.get("orderPricing"), Mapping) else {}
+            entry_price = self._coerce_float(
+                order_pricing.get("effectiveEntryPrice") or order_event.get("entryPrice") or signal.get("entryPrice") or signal.get("price"),
+                close,
+            )
+            quantity = self._coerce_float(order_event.get("quantity") or signal.get("riskAdjustedQuantity") or signal.get("quantity"), float(request.execution.default_quantity or 1.0))
+            symbol = str(signal.get("symbol") or order_event.get("symbol") or request.symbols[0])
+            point_value = self._default_point_value(symbol) or 1.0
+            position = _TradeLedgerPosition(
+                symbol=symbol,
+                side=next_position_side,
+                quantity=quantity,
+                entry_price=entry_price,
+                entry_time=bar_time,
+                entry_bar_index=index,
+                point_value=point_value,
+                entry_order={
+                    "source": "order_spec_replay",
+                    "status": order_event.get("status"),
+                    "orderType": order_event.get("orderType"),
+                    "timeInForce": order_event.get("timeInForce"),
+                    "fillPrice": round(entry_price, 8),
+                    "pricingModel": "order_pricing_effective_entry",
+                    "assetSimulation": order_event.get("assetSimulation"),
+                },
+            )
+            if ee_spec is not None:
+                ee_context = EEContext(
+                    position=EEPosition(
+                        symbol=symbol,
+                        side="long" if next_position_side == "LONG" else "short",
+                        quantity=quantity,
+                        entryPrice=entry_price,
+                        entryTime=bar_time,
+                    )
+                )
+        if position is not None and bars:
+            last_bar = bars[-1]
+            last_time = self._timestamp_iso(last_bar.get("timestamp") or last_bar.get("time"))
+            if last_time:
+                close_position(
+                    exit_time=last_time,
+                    exit_price=self._coerce_float(last_bar.get("close"), position.entry_price),
+                    exit_bar_index=max(len(bars) - 1, position.entry_bar_index),
+                    reason="end_of_window",
+                )
+        return events
+
+    @classmethod
+    def _simulated_entry_orders_by_key(cls, order_events: list[dict[str, Any]]) -> dict[tuple[str | None, str], list[dict[str, Any]]]:
+        orders: dict[tuple[str | None, str], list[dict[str, Any]]] = {}
+        for event in order_events:
+            if str(event.get("status") or "").lower() != "simulated":
+                continue
+            timestamp = cls._timestamp_iso(event.get("timestamp"))
+            side = str(event.get("side") or "").upper()
+            orders.setdefault((timestamp, side), []).append(event)
+        return orders
+
+    @classmethod
+    def _match_simulated_entry_order(
+        cls,
+        orders_by_key: dict[tuple[str | None, str], list[dict[str, Any]]],
+        signal: Mapping[str, Any],
+        timestamp: str,
+        side: str,
+    ) -> dict[str, Any] | None:
+        candidates = orders_by_key.get((timestamp, side))
+        if not candidates:
+            return None
+        symbol = str(signal.get("symbol") or "").upper()
+        for index, candidate in enumerate(candidates):
+            if symbol and str(candidate.get("symbol") or "").upper() != symbol:
+                continue
+            return candidates.pop(index)
+        return candidates.pop(0)
+
     async def _build_order_events(
         self,
         run_id: str,
@@ -2995,6 +3239,116 @@ class StudioSimulationRunner:
             "avgFillProbability": round(sum(float(item.get("fill_prob_30s") or 0.0) for item in summaries) / len(summaries), 4),
             "avgPLoss": round(sum(float(item.get("p_loss") or 0.0) for item in summaries) / len(summaries), 4),
         }
+
+    @staticmethod
+    def _trade_metrics(trade_events: list[dict[str, Any]], request: StudioSimulationRunCreateRequest) -> dict[str, Any]:
+        closed = [event for event in trade_events if event.get("pnl") is not None]
+        if not closed:
+            return {
+                "status": "no_closed_trades",
+                "source": "simulation_trade_ledger",
+                "pricingModel": "bar_close_exit_ledger",
+                "closedTrades": 0,
+                "totalPnl": 0.0,
+                "grossPnl": 0.0,
+                "commission": 0.0,
+                "winRate": 0.0,
+                "profitFactor": None,
+                "expectancy": 0.0,
+                "avgPnl": 0.0,
+                "maxDrawdown": 0.0,
+                "maxDrawdownPct": 0.0,
+                "tradesPerDay": 0.0,
+                "tradesPerYear": 0.0,
+                "avgHoldingBars": 0.0,
+                "avgHoldingSeconds": 0.0,
+                "exitReasonCounts": {},
+            }
+        pnls = [float(event.get("pnl") or 0.0) for event in closed]
+        gross_pnls = [float(event.get("grossPnl") or 0.0) for event in closed]
+        commissions = [float(event.get("commission") or 0.0) for event in closed]
+        wins = [pnl for pnl in pnls if pnl > 0]
+        losses = [pnl for pnl in pnls if pnl < 0]
+        reason_counts: Counter[str] = Counter(str(event.get("exitReason") or "unknown") for event in closed)
+        initial_cash = float(request.execution.initial_cash or 0.0)
+        equity = initial_cash
+        peak = initial_cash
+        max_drawdown = 0.0
+        for pnl in pnls:
+            equity += pnl
+            peak = max(peak, equity)
+            max_drawdown = max(max_drawdown, peak - equity)
+        window_seconds = max((request.end_time - request.start_time).total_seconds(), 0.0)
+        window_days = max(window_seconds / 86400.0, 1.0 / 86400.0)
+        total_pnl = sum(pnls)
+        gross_profit = sum(wins)
+        gross_loss = abs(sum(losses))
+        profit_factor = None if gross_loss == 0 else round(gross_profit / gross_loss, 6)
+        return {
+            "status": "completed",
+            "source": "simulation_trade_ledger",
+            "pricingModel": "bar_close_exit_ledger",
+            "closedTrades": len(closed),
+            "totalPnl": round(total_pnl, 6),
+            "grossPnl": round(sum(gross_pnls), 6),
+            "commission": round(sum(commissions), 6),
+            "winRate": round(len(wins) / len(closed), 6),
+            "profitFactor": profit_factor,
+            "expectancy": round(total_pnl / len(closed), 6),
+            "avgPnl": round(total_pnl / len(closed), 6),
+            "maxDrawdown": round(max_drawdown, 6),
+            "maxDrawdownPct": round(max_drawdown / initial_cash, 6) if initial_cash > 0 else None,
+            "tradesPerDay": round(len(closed) / window_days, 6),
+            "tradesPerYear": round((len(closed) / window_days) * 252.0, 6),
+            "avgHoldingBars": round(sum(float(event.get("holdingBars") or 0.0) for event in closed) / len(closed), 6),
+            "avgHoldingSeconds": round(sum(float(event.get("holdingSeconds") or 0.0) for event in closed) / len(closed), 6),
+            "exitReasonCounts": dict(reason_counts),
+            "eeExitTrades": sum(count for reason, count in reason_counts.items() if reason not in {"opposite_signal", "end_of_window"}),
+            "oppositeSignalExitTrades": reason_counts.get("opposite_signal", 0),
+            "endWindowExitTrades": reason_counts.get("end_of_window", 0),
+        }
+
+    @classmethod
+    def _simulation_round_trip_commission(
+        cls,
+        commission_model: str,
+        symbol: str,
+        quantity: float,
+        *,
+        entry_price: float | None = None,
+        exit_price: float | None = None,
+    ) -> float:
+        if quantity <= 0:
+            return 0.0
+        model = str(commission_model or "none").strip().lower()
+        if model in {"", "none", "zero", "no_commission"}:
+            return 0.0
+        if model.startswith("fixed:"):
+            with contextlib.suppress(TypeError, ValueError):
+                return abs(quantity) * max(float(model.split(":", 1)[1]), 0.0) * 2.0
+            return 0.0
+        root = "".join(ch for ch in str(symbol or "").upper() if ch.isalpha())
+        if model in {"ibkr_default", "ibkr", "interactive_brokers"}:
+            if cls._default_point_value(symbol) is not None:
+                return abs(quantity) * (0.62 if root in {"MES", "MNQ", "MYM", "M2K"} else 0.85) * 2.0
+            per_share = 0.005
+            return cls._stock_round_trip_commission(quantity, per_share, entry_price, exit_price)
+        return 0.0
+
+    @staticmethod
+    def _stock_round_trip_commission(
+        quantity: float,
+        per_share: float,
+        entry_price: float | None,
+        exit_price: float | None,
+    ) -> float:
+        def one_side(fill_price: float | None) -> float:
+            commission = max(abs(quantity) * per_share, 1.0)
+            if fill_price is None or fill_price <= 0:
+                return commission
+            return min(commission, abs(quantity) * fill_price * 0.01)
+
+        return one_side(entry_price) + one_side(exit_price)
 
     @staticmethod
     def _risk_metrics(risk_events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -4150,10 +4504,14 @@ class StudioSimulationRunner:
             "riskAllowed": candidate_risk.get("allowed", 0),
             "riskBlocked": candidate_risk.get("blocked", 0),
             "orderEvents": candidate.order_metrics.get("orderEvents", 0),
+            "closedTrades": candidate.trade_metrics.get("closedTrades", 0),
+            "totalPnl": candidate.trade_metrics.get("totalPnl", 0.0),
             "signalCountDelta": candidate.signal_metrics.get("signalCount", 0) - baseline.signal_metrics.get("signalCount", 0),
             "avgSignalsPerDayDelta": round(float(candidate.signal_metrics.get("avgSignalsPerDay") or 0.0) - float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0), 4),
             "trendFlipRateDelta": round(float(candidate.signal_metrics.get("trendFlipRate") or 0.0) - float(baseline.signal_metrics.get("trendFlipRate") or 0.0), 4),
             "expectedSlippageDelta": round(float(candidate.order_metrics.get("avgExpectedSlippage") or 0.0) - float(baseline.order_metrics.get("avgExpectedSlippage") or 0.0), 4),
+            "closedTradesDelta": int(candidate.trade_metrics.get("closedTrades") or 0) - int(baseline.trade_metrics.get("closedTrades") or 0),
+            "totalPnlDelta": round(float(candidate.trade_metrics.get("totalPnl") or 0.0) - float(baseline.trade_metrics.get("totalPnl") or 0.0), 6),
             "comparable": comparable,
             "assessment": (
                 "Comparable replay sample"
@@ -4179,6 +4537,7 @@ class StudioSimulationRunner:
             "signalMetrics": result.signal_metrics,
             "riskMetrics": StudioSimulationRunner._risk_metrics(result.risk_events),
             "orderMetrics": result.order_metrics,
+            "tradeMetrics": result.trade_metrics,
             "warnings": result.warnings,
         }
 
@@ -4198,11 +4557,7 @@ class StudioSimulationRunner:
         )
         summary = [
             f"Deployment-readiness verdict is {verdict_text}; the replay emitted {metrics.get('signalCount')} actual signal event(s), averaging {metrics.get('avgSignalsPerDay')} per day{target_text}.",
-            (
-                "Direction alternation is diagnostic only: alternation rate is "
-                f"{metrics.get('directionAlternationRate')} and repeat rate is {metrics.get('directionRepeatRate')}. "
-                f"Sequence policy is {metrics.get('directionSequencePolicy')}, so this must not be treated as external trend-label accuracy."
-            ),
+            f"Closed-trade ledger produced {baseline.trade_metrics.get('closedTrades', 0)} trade(s) with total PnL {baseline.trade_metrics.get('totalPnl', 0.0)} using {baseline.trade_metrics.get('pricingModel', 'bar_close_exit_ledger')}.",
         ]
         if candidates:
             comparable = [item for item in candidates if self._candidate_is_comparable(baseline, item)]

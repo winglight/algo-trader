@@ -135,6 +135,7 @@ class StudioSimulationAiEvaluationService:
             "riskDiagnostics": dict(report.risk_diagnostics),
             "exitDiagnostics": dict(report.exit_diagnostics),
             "orderDiagnostics": dict(report.order_diagnostics),
+            "tradeDiagnostics": self._report_extra_dict(report, "tradeDiagnostics"),
             "recommendations": [dict(item) for item in report.recommendations],
             "monteCarloStress": monte_carlo_stress,
             "candidateDesignRequest": self._candidate_design_request(report),
@@ -144,8 +145,9 @@ class StudioSimulationAiEvaluationService:
                 "Do not invent performance for parameters outside candidateComparisons.",
                 "Untested recommendations must be labeled as next experiments, not verified optimizations.",
                 "Detailed event rows are intentionally not provided to the LLM; use the attached local analysis only.",
-                "Only discuss order-level expected PnL when localAnalysis.tradeAndExitPerformance.orderExecutionByExperiment is non-empty.",
-                "Only discuss Exit Engine snapshots when localAnalysis.tradeAndExitPerformance.exitEngineByExperiment or exitEngineByRule is non-empty.",
+                "Discuss PnL only when localAnalysis.tradeAndExitPerformance.availability.closedTradePnl is true and use only closedTradePerformance metrics from the simulation trade ledger.",
+                "Do not use order-level expected PnL, ev_pnl, favorable excursion, MFE/MAE, or Exit Engine conversion/harvesting quality as strategy PnL evidence.",
+                "Discuss Exit Engine only in terms of provided coverage, action counts, trigger reasons, and holding-time metrics.",
                 "Classify conclusions into programIssues, simulationIssues, and strategyIssues.",
                 "State whether the user should run suggested sweep and whether the workflow patch should be applied, with reasons.",
                 "When candidateDesignRequest.needed is true, provide concrete structural workflowCandidates; avoid mechanical HMA/ADX-only sweeps.",
@@ -233,22 +235,27 @@ class StudioSimulationAiEvaluationService:
         signal_metrics = dict((report.signal_diagnostics or {}).get("metrics") or {})
         risk_metrics = dict(report.risk_diagnostics or {})
         order_metrics = dict(report.order_diagnostics or {})
+        trade_diagnostics = StudioSimulationAiEvaluationService._report_extra_dict(report, "tradeDiagnostics")
+        trade_metrics = dict(trade_diagnostics.get("baseline") or {}) if isinstance(trade_diagnostics.get("baseline"), Mapping) else {}
+        closed_trades = int(trade_metrics.get("closedTrades") or 0)
         return {
             "signalMetrics": signal_metrics,
             "riskMetrics": risk_metrics,
             "orderMetrics": order_metrics,
+            "tradeMetrics": trade_metrics,
             "issueClassification": StudioSimulationAiEvaluationService._issue_classification(report),
             "tradeAndExitPerformance": {
                 "availability": {
                     "actualTradeByTradeRealizedPnl": False,
-                    "orderLevelExpectedPnl": bool(order_events),
+                    "closedTradePnl": closed_trades > 0,
                     "exitStateSnapshots": bool(exit_events),
                     "note": (
-                        "Simulation attachment provides order-level expected PnL and Exit Engine state aggregates only "
-                        "when sampled order/exit events are included. If those aggregate arrays are empty, the reviewer "
-                        "must not infer expected PnL or Exit Engine snapshot behavior from this AI attachment."
+                        "Closed-trade PnL is available only when closedTradePnl is true and must come from "
+                        "closedTradePerformance. Order simulation aggregates remain execution-quality metrics, not "
+                        "strategy PnL evidence."
                     ),
                 },
+                "closedTradePerformance": trade_metrics if closed_trades > 0 else {},
                 "orderExecutionByExperiment": StudioSimulationAiEvaluationService._order_execution_performance(order_events),
                 "exitEngineByExperiment": StudioSimulationAiEvaluationService._exit_engine_performance(exit_events, group_key="experiment"),
                 "exitEngineByRule": StudioSimulationAiEvaluationService._exit_engine_performance(exit_events, group_key="rule"),
@@ -265,6 +272,15 @@ class StudioSimulationAiEvaluationService:
         }
 
     @staticmethod
+    def _report_extra_dict(report: Any, key: str) -> dict[str, Any]:
+        if hasattr(report, "model_dump"):
+            dumped = report.model_dump(mode="json", by_alias=True)
+            value = dumped.get(key)
+            return dict(value) if isinstance(value, Mapping) else {}
+        value = getattr(report, key, None)
+        return dict(value) if isinstance(value, Mapping) else {}
+
+    @staticmethod
     def _order_execution_performance(events: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
         groups: dict[str, dict[str, Any]] = {}
         for event in events:
@@ -277,12 +293,9 @@ class StudioSimulationAiEvaluationService:
                     "orders": 0,
                     "simulatedOrders": 0,
                     "rejectedOrders": 0,
-                    "evPnlValues": [],
                     "pLossValues": [],
                     "fillProbabilityValues": [],
                     "expectedSlippageValues": [],
-                    "var95Values": [],
-                    "es95Values": [],
                 },
             )
             group["orders"] += 1
@@ -293,12 +306,9 @@ class StudioSimulationAiEvaluationService:
                 group["rejectedOrders"] += 1
             asset_sim = payload.get("assetSimulation") if isinstance(payload.get("assetSimulation"), Mapping) else {}
             summary = asset_sim.get("summary") if isinstance(asset_sim.get("summary"), Mapping) else {}
-            StudioSimulationAiEvaluationService._append_number(group["evPnlValues"], summary.get("ev_pnl"))
             StudioSimulationAiEvaluationService._append_number(group["pLossValues"], summary.get("p_loss"))
             StudioSimulationAiEvaluationService._append_number(group["fillProbabilityValues"], summary.get("fill_prob_30s"))
             StudioSimulationAiEvaluationService._append_number(group["expectedSlippageValues"], summary.get("expected_slippage"))
-            StudioSimulationAiEvaluationService._append_number(group["var95Values"], summary.get("var_95"))
-            StudioSimulationAiEvaluationService._append_number(group["es95Values"], summary.get("es_95"))
         return [StudioSimulationAiEvaluationService._finalize_order_group(group) for group in groups.values()]
 
     @staticmethod
@@ -321,10 +331,6 @@ class StudioSimulationAiEvaluationService:
                     "exitEvents": 0,
                     "actionCounts": Counter(),
                     "reasonCounts": Counter(),
-                    "unrealizedPnlPointValues": [],
-                    "mfePointValues": [],
-                    "maePointValues": [],
-                    "currentRrValues": [],
                     "holdingBarsValues": [],
                     "holdingSecondsValues": [],
                 },
@@ -334,10 +340,6 @@ class StudioSimulationAiEvaluationService:
             reason = str(action.get("reason") or "unknown")
             group["actionCounts"][action_type] += 1
             group["reasonCounts"][reason] += 1
-            StudioSimulationAiEvaluationService._append_number(group["unrealizedPnlPointValues"], explanation.get("unrealizedPnLPoints"))
-            StudioSimulationAiEvaluationService._append_number(group["mfePointValues"], explanation.get("mfePoints"))
-            StudioSimulationAiEvaluationService._append_number(group["maePointValues"], explanation.get("maePoints"))
-            StudioSimulationAiEvaluationService._append_number(group["currentRrValues"], explanation.get("currentRR"))
             StudioSimulationAiEvaluationService._append_number(group["holdingBarsValues"], explanation.get("holdingBars"))
             StudioSimulationAiEvaluationService._append_number(group["holdingSecondsValues"], explanation.get("holdingSeconds"))
         return [StudioSimulationAiEvaluationService._finalize_exit_group(group) for group in groups.values()]
@@ -375,12 +377,9 @@ class StudioSimulationAiEvaluationService:
             "orders": group.get("orders", 0),
             "simulatedOrders": group.get("simulatedOrders", 0),
             "rejectedOrders": group.get("rejectedOrders", 0),
-            "expectedPnl": StudioSimulationAiEvaluationService._stats(list(group.get("evPnlValues") or [])),
             "pLoss": StudioSimulationAiEvaluationService._stats(list(group.get("pLossValues") or [])),
             "fillProbability": StudioSimulationAiEvaluationService._stats(list(group.get("fillProbabilityValues") or [])),
             "expectedSlippage": StudioSimulationAiEvaluationService._stats(list(group.get("expectedSlippageValues") or [])),
-            "var95": StudioSimulationAiEvaluationService._stats(list(group.get("var95Values") or [])),
-            "es95": StudioSimulationAiEvaluationService._stats(list(group.get("es95Values") or [])),
         }
 
     @staticmethod
@@ -396,10 +395,6 @@ class StudioSimulationAiEvaluationService:
                 {"reason": reason, "count": count}
                 for reason, count in (reason_counts.most_common(8) if isinstance(reason_counts, Counter) else [])
             ],
-            "unrealizedPnlPoints": StudioSimulationAiEvaluationService._stats(list(group.get("unrealizedPnlPointValues") or [])),
-            "mfePoints": StudioSimulationAiEvaluationService._stats(list(group.get("mfePointValues") or [])),
-            "maePoints": StudioSimulationAiEvaluationService._stats(list(group.get("maePointValues") or [])),
-            "currentRR": StudioSimulationAiEvaluationService._stats(list(group.get("currentRrValues") or [])),
             "holdingBars": StudioSimulationAiEvaluationService._stats(list(group.get("holdingBarsValues") or [])),
             "holdingSeconds": StudioSimulationAiEvaluationService._stats(list(group.get("holdingSecondsValues") or [])),
         }
@@ -422,10 +417,12 @@ class StudioSimulationAiEvaluationService:
             "review_brief": brief,
             "attachment_context_hint": (
                 f"{attachment_name} contains the deterministic report summary and local aggregate analysis. "
-                "It intentionally excludes raw event rows. Use tradeAndExitPerformance for order-level expected PnL "
-                "only when orderExecutionByExperiment is non-empty, and use Exit Engine performance only when "
-                "exitEngineByExperiment or exitEngineByRule is non-empty. If those arrays are empty, state that the "
-                "AI attachment does not contain sampled evidence for that claim. Use monteCarloStress only as aggregate stress evidence, "
+                "It intentionally excludes raw event rows. Discuss PnL/performance only when "
+                "tradeAndExitPerformance.availability.closedTradePnl is true, using closedTradePerformance from the "
+                "simulation_trade_ledger. Do not use order-level expected PnL, ev_pnl, favorable excursion, MFE/MAE, "
+                "or Exit Engine conversion/harvesting quality as strategy PnL evidence. Use order simulation aggregates "
+                "only for execution quality, and use Exit Engine aggregates only for coverage, action counts, trigger reasons, "
+                "and holding-time metrics. Use monteCarloStress only as aggregate stress evidence, "
                 "not as a replacement for deterministic signal-quality findings. Use issueClassification to separate "
                 "simulation-data limitations from strategy-quality problems and code/configuration problems. "
                 "Return actionDecisions.runSuggestedSweep and actionDecisions.workflowPatch with explicit shouldRun/shouldApply booleans and reasons. "
@@ -473,7 +470,7 @@ class StudioSimulationAiEvaluationService:
                 "direction-change cooldown or finite-state signal gating",
                 "range/chop filter before signal emission",
                 "explicit higher-timeframe trend label validation",
-                "Exit Engine harvesting behavior if favorable excursion is not converted into exits",
+                "Exit Engine trigger coverage and action distribution validation",
             ],
             "requiredPatchShape": {
                 "id": "structural_candidate_id",
@@ -490,17 +487,9 @@ class StudioSimulationAiEvaluationService:
         signal_metrics = dict((report.signal_diagnostics or {}).get("metrics") or {})
         risk = dict(report.risk_diagnostics or {})
         order = dict(report.order_diagnostics or {})
+        trade_diagnostics = StudioSimulationAiEvaluationService._report_extra_dict(report, "tradeDiagnostics")
+        trade_metrics = dict(trade_diagnostics.get("baseline") or {}) if isinstance(trade_diagnostics.get("baseline"), Mapping) else {}
         classifications: list[dict[str, Any]] = []
-        if signal_metrics.get("directionSequencePolicy") == "emits_on_direction_change_only":
-            classifications.append(
-                {
-                    "issue": "directionAlternationRate equals 1.0",
-                    "category": "simulation_metric_semantics",
-                    "codeChangeRequired": True,
-                    "strategyChangeRequired": False,
-                    "conclusion": "The replay emits signals only on direction changes, so a 1.0 alternation rate is expected and must not be interpreted as trend-label accuracy.",
-                }
-            )
         if signal_metrics.get("excessSignalRatio") is not None:
             classifications.append(
                 {
@@ -514,11 +503,31 @@ class StudioSimulationAiEvaluationService:
         if int(order.get("orderEvents") or 0) > 0:
             classifications.append(
                 {
-                    "issue": "order-level expected PnL available",
-                    "category": "simulation_data_available",
+                    "issue": "order execution metrics available",
+                    "category": "simulation_execution_metrics",
                     "codeChangeRequired": False,
                     "strategyChangeRequired": None,
-                    "conclusion": "Use order-level expected PnL and exit state aggregates for simulation review; broker-realized PnL is a separate paper/live validation requirement.",
+                    "conclusion": "Use order event count, rejects, expected slippage, fill probability, and loss probability for execution-quality review; do not infer strategy PnL from these metrics.",
+                }
+            )
+        if int(trade_metrics.get("closedTrades") or 0) > 0:
+            classifications.append(
+                {
+                    "issue": "closed-trade simulation performance available",
+                    "category": "simulation_trade_ledger",
+                    "codeChangeRequired": False,
+                    "strategyChangeRequired": "review",
+                    "conclusion": "Use closedTrades, totalPnl, winRate, profitFactor, drawdown, and exitReasonCounts from the simulation trade ledger for PnL/performance review.",
+                }
+            )
+        else:
+            classifications.append(
+                {
+                    "issue": "closed-trade simulation performance unavailable",
+                    "category": "simulation_trade_ledger",
+                    "codeChangeRequired": False,
+                    "strategyChangeRequired": None,
+                    "conclusion": "Do not evaluate strategy PnL unless the report contains closed trades from the simulation trade ledger.",
                 }
             )
         if int(risk.get("blocked") or 0) > 0 and int(risk.get("allowed") or 0) > 0:
