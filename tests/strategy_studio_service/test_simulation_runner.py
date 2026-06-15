@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import src.strategy_studio_service.simulation_runner as simulation_runner_module
 from src.sim_service.schemas import SimEstimateRequest, SimEstimateResponse
 from src.strategy_studio_service.simulation_runner import _BarSubscription, _ReplayData, StudioSimulationRunner
 from src.strategy_studio_service.simulation_schemas import StudioSimulationReportResponse, StudioSimulationRunCreateRequest, StudioSimulationRunSummary
@@ -139,6 +140,20 @@ class _SuggestedSweepRepository:
 
     async def get_report(self, run_id: str) -> StudioSimulationReportResponse | None:
         return self.report if run_id in self.requests else None
+
+
+class _RecommendationPatchRepository(_SuggestedSweepRepository):
+    def __init__(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        report: StudioSimulationReportResponse,
+        run: StudioSimulationRunSummary,
+    ) -> None:
+        super().__init__({run.run_id: request}, report)
+        self.run = run
+
+    async def get_run(self, run_id: str) -> StudioSimulationRunSummary | None:
+        return self.run if run_id == self.run.run_id else None
 
 
 def _bars(count: int, *, start: datetime | None = None, step: timedelta = timedelta(minutes=5), base: float = 100.0) -> list[dict[str, object]]:
@@ -307,7 +322,52 @@ def test_backtest_baseline_target_uses_trades_per_year_divided_by_250(tmp_path, 
     runner = _runner(_CapturingAssetSimulationService())
     workflow = SimpleNamespace(workflow_id="wf-test")
 
-    assert runner._backtest_baseline_trades_per_day(_request(), workflow) == 2.0
+    assert runner._backtest_baseline_trades_per_day(_request(), workflow) == (
+        2.0,
+        "latest_matching_backtest_file.sbt_1.tradesPerYear=500.0",
+    )
+
+
+@pytest.mark.asyncio
+async def test_backtest_baseline_target_uses_latest_matching_backtest_runner() -> None:
+    class _BacktestRunner:
+        def list_runs(self, workflow_id: str | None = None) -> list[SimpleNamespace]:
+            assert workflow_id == "wf-test"
+            return [
+                SimpleNamespace(
+                    run_id="sbt_latest",
+                    workflow_id="wf-test",
+                    workflow_version=1,
+                    status="completed",
+                    symbols=["MNQ"],
+                    timeframe="5m",
+                )
+            ]
+
+        async def get_report_summary_async(self, run_id: str) -> SimpleNamespace:
+            assert run_id == "sbt_latest"
+            return SimpleNamespace(
+                trades={"tradesPerYear": 1308.8945621957448},
+                window={
+                    "startTime": "2024-06-03T04:00:00+00:00",
+                    "endTime": "2026-06-15T03:59:59+00:00",
+                },
+            )
+
+    runner = _runner(_CapturingAssetSimulationService())
+    runner._backtest_runner = _BacktestRunner()
+    runner._backtest_signal_target_cache = {}
+    request = _request()
+    request.workflow_id = "wf-test"
+    request.workflow_version = 1
+    workflow = SimpleNamespace(workflow_id="wf-test")
+
+    await runner._prime_backtest_signal_target(request, workflow)
+
+    assert runner._target_signals_per_day(request, workflow) == (
+        5.2356,
+        "latest_matching_backtest.sbt_latest.tradesPerYear=1308.8946",
+    )
 
 
 @pytest.mark.asyncio
@@ -892,6 +952,63 @@ async def test_suggested_sweep_stops_after_two_rounds_when_patch_is_available() 
         await runner.rerun_with_suggested_sweep("ssim_current")
 
 
+@pytest.mark.asyncio
+async def test_recommendation_patch_does_not_default_missing_target_to_four() -> None:
+    now = datetime(2026, 6, 15, tzinfo=timezone.utc)
+    request = _request()
+    report = StudioSimulationReportResponse(
+        runId="ssim_missing_target",
+        workflow={},
+        window={},
+        template={},
+        verdict="watch",
+        confidenceScore=0.62,
+        signalDiagnostics={
+            "metrics": {"avgSignalsPerDay": 8.2895},
+            "candidateComparisons": [
+                {
+                    "experimentId": "system_trend_guardrail_adx_plus_2",
+                    "avgSignalsPerDay": 8.2895,
+                    "signalCount": 4210,
+                }
+            ],
+        },
+        riskDiagnostics={},
+        exitDiagnostics={},
+        orderDiagnostics={},
+        generatedAt=now,
+    )
+    run = StudioSimulationRunSummary(
+        runId="ssim_missing_target",
+        workflowId="wf-test",
+        workflowVersion=1,
+        strategyName="TrendTracker",
+        templateId="deployment_readiness",
+        symbols=["MNQ"],
+        timeframe="5m",
+        timeframes=["5m"],
+        startTime=request.start_time,
+        endTime=request.end_time,
+        status="completed",
+        progress=1.0,
+        createdAt=now,
+        updatedAt=now,
+    )
+    workflow = SimpleNamespace(workflow_id="wf-test", nodes=[])
+    runner = object.__new__(StudioSimulationRunner)
+    runner._repository = _RecommendationPatchRepository(request, report, run)
+    runner._studio_service = SimpleNamespace(_resolve_workflow_definition=lambda **_: workflow)
+
+    patch = await runner.build_recommendation_patch("ssim_missing_target")
+
+    assert patch.applicable is False
+    assert patch.operations == []
+    assert patch.patch == {}
+    assert "backtest-derived signal-frequency reference" in patch.reason
+    assert "4.0" not in f"{patch.summary} {patch.reason}"
+    assert runner._has_improving_applicable_candidate(request, workflow, report) is False
+
+
 def test_suggested_sweep_rerun_allows_only_parameter_sweep_changes() -> None:
     original = _request()
     original.template.stages = ["historical_data_load", "signal_replay", "parameter_sweep"]
@@ -1166,6 +1283,63 @@ def test_trend_guardrail_uses_mtf_alignment_required_timeframes() -> None:
 
     assert risk["decision"] == "allow"
     assert risk["reasons"] == ["Trend guardrails passed."]
+
+
+def test_signal_rule_engine_replay_precomputes_mtf_trend_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    start = datetime(2026, 4, 13, tzinfo=timezone.utc)
+    bars_5m = _bars(80, start=start, step=timedelta(minutes=5), base=100)
+    bars_1h = _bars(30, start=start - timedelta(hours=10), step=timedelta(hours=1), base=100)
+    bars_1d = _bars(30, start=start - timedelta(days=29), step=timedelta(days=1), base=100)
+    replay_data = _ReplayData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=bars_5m,
+        subscriptions=[
+            _BarSubscription(node_id=None, symbol="MNQ", timeframe="5m"),
+            _BarSubscription(node_id="bars_1h", symbol="MNQ", timeframe="1h"),
+            _BarSubscription(node_id="bars_1d", symbol="MNQ", timeframe="1d"),
+        ],
+        bars_by_key={("MNQ", "5m"): bars_5m, ("MNQ", "1h"): bars_1h, ("MNQ", "1d"): bars_1d},
+        bars_by_node={"bars_1h": bars_1h, "bars_1d": bars_1d},
+    )
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="guardrails",
+                type="risk.trend_guardrails",
+                config={"minAdx": 10, "requireMtfAlignment": True, "mtfAlignment": {"requiredTimeframes": ["1h", "1d"]}},
+            ),
+            SimpleNamespace(node_id="ind_5m", type="feature.indicator_pack", config={"hmaLen": 10, "rsiLen": 5, "adxLen": 5, "adxSmooth": 5}),
+            SimpleNamespace(node_id="ind_1h", type="feature.indicator_pack", config={"timeframe": "1h", "hmaLen": 8}),
+            SimpleNamespace(node_id="ind_1d", type="feature.indicator_pack", config={"timeframe": "1d", "hmaLen": 8}),
+        ]
+    )
+    calls: list[int] = []
+
+    def fake_compute_trend_bias_series(bars: list[dict[str, object]], config: dict[str, object]) -> list[SimpleNamespace]:
+        calls.append(len(bars))
+        return [
+            SimpleNamespace(timestamp=bar["timestamp"], bias="long")
+            for bar in bars
+            if bar.get("timestamp") is not None
+        ]
+
+    monkeypatch.setattr(simulation_runner_module, "_shared_compute_trend_bias_series", fake_compute_trend_bias_series)
+    config = {
+        "strategyType": "mnq_trend_tracker_pro",
+        "directions": ["BUY", "SELL"],
+        "signalRules": {
+            "BUY": {"minScore": 2, "conditions": ["price_above_hma", "adx_above_threshold"]},
+            "SELL": {"minScore": 2, "conditions": ["price_below_hma", "adx_above_threshold"]},
+        },
+    }
+
+    signals = runner._compute_signal_rule_engine_replay(workflow, replay_data, request, config, "baseline")
+
+    assert signals
+    assert calls == [len(bars_1h), len(bars_1d)]
 
 
 def test_runtime_risk_spec_daily_trade_limit_blocks_after_configured_count() -> None:

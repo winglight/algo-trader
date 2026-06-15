@@ -1308,16 +1308,18 @@ class IBAsyncClient:
                     commission = _optional_float(_safe_get(status, "commission"))
                     realized_pnl = _optional_float(_get_pnl_value(status, "realized"))
                     unrealized_pnl = _optional_float(_get_pnl_value(status, "unrealized"))
-                    commission = _add_optional_numbers(
-                        commission, _optional_float(_safe_get(commission_report, "commission"))
-                    )
-                    realized_pnl = _add_optional_numbers(
-                        realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
-                    )
-                    unrealized_pnl = _add_optional_numbers(
-                        unrealized_pnl,
-                        _optional_float(_get_pnl_value(commission_report, "unrealized")),
-                    )
+                    if _commission_report_has_effective_values(commission_report):
+                        commission = _add_optional_numbers(
+                            commission, _optional_float(_safe_get(commission_report, "commission"))
+                        )
+                        realized_pnl = _add_optional_numbers(
+                            realized_pnl,
+                            _effective_report_pnl_value(commission_report, "realized"),
+                        )
+                        unrealized_pnl = _add_optional_numbers(
+                            unrealized_pnl,
+                            _effective_report_pnl_value(commission_report, "unrealized"),
+                        )
                     update = TradeUpdate(
                         ib_order_id=_safe_get(order, "orderId") or _safe_get(status, "orderId"),
                         status=getattr(status, "status", None),
@@ -1406,16 +1408,17 @@ class IBAsyncClient:
                 commission = _optional_float(_safe_get(execution, "commission"))
                 realized_pnl = _optional_float(_get_pnl_value(execution, "realized"))
                 unrealized_pnl = _optional_float(_get_pnl_value(execution, "unrealized"))
-                commission = _add_optional_numbers(
-                    commission, _optional_float(_safe_get(commission_report, "commission"))
-                )
-                realized_pnl = _add_optional_numbers(
-                    realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
-                )
-                unrealized_pnl = _add_optional_numbers(
-                    unrealized_pnl,
-                    _optional_float(_get_pnl_value(commission_report, "unrealized")),
-                )
+                if _commission_report_has_effective_values(commission_report):
+                    commission = _add_optional_numbers(
+                        commission, _optional_float(_safe_get(commission_report, "commission"))
+                    )
+                    realized_pnl = _add_optional_numbers(
+                        realized_pnl, _effective_report_pnl_value(commission_report, "realized")
+                    )
+                    unrealized_pnl = _add_optional_numbers(
+                        unrealized_pnl,
+                        _effective_report_pnl_value(commission_report, "unrealized"),
+                    )
                 exec_time = _safe_get(execution, "time")
                 event_time = None
                 if exec_time:
@@ -3046,6 +3049,46 @@ def _add_optional_numbers(base: float | None, delta: float | None) -> float | No
     return base + delta
 
 
+def _commission_report_has_effective_values(report: Any) -> bool:
+    if report is None:
+        return False
+    exec_id = _safe_get(report, "execId") or _safe_get(report, "exec_id")
+    if exec_id not in (None, "") and str(exec_id).strip():
+        return True
+    numeric_values = [
+        _safe_get(report, "commission"),
+        _get_pnl_value(report, "realized"),
+        _get_pnl_value(report, "unrealized"),
+    ]
+    return any(
+        value is not None and abs(value) > 1e-9
+        for value in (_optional_float(item) for item in numeric_values)
+    )
+
+
+def _commission_report_has_nonzero_pnl(report: Any) -> bool:
+    if report is None:
+        return False
+    return any(
+        value is not None and abs(value) > 1e-9
+        for value in (
+            _optional_float(_get_pnl_value(report, "realized")),
+            _optional_float(_get_pnl_value(report, "unrealized")),
+        )
+    )
+
+
+def _effective_report_pnl_value(report: Any, component: str) -> float | None:
+    value = _optional_float(_get_pnl_value(report, component))
+    if value is None:
+        return None
+    if abs(value) > 1e-9:
+        return value
+    if _commission_report_has_nonzero_pnl(report):
+        return value
+    return None
+
+
 def _is_trade_done(trade: Any) -> bool:
     if trade is None:
         return True
@@ -3205,24 +3248,29 @@ def _trade_to_update(
         if deduped:
             update.rejection_reason = "; ".join(deduped)
 
-    update.commission = _add_optional_numbers(
-        update.commission, _optional_float(_safe_get(commission_report_data, "commission"))
-    )
-    update.realized_pnl = _add_optional_numbers(
-        update.realized_pnl, _optional_float(_get_pnl_value(commission_report_data, "realized"))
-    )
-    update.unrealized_pnl = _add_optional_numbers(
-        update.unrealized_pnl, _optional_float(_get_pnl_value(commission_report_data, "unrealized"))
-    )
-    if fill_commission_report is not None and fill_commission_report is not commission_report_data:
+    if _commission_report_has_effective_values(commission_report_data):
+        update.commission = _add_optional_numbers(
+            update.commission, _optional_float(_safe_get(commission_report_data, "commission"))
+        )
+        update.realized_pnl = _add_optional_numbers(
+            update.realized_pnl, _effective_report_pnl_value(commission_report_data, "realized")
+        )
+        update.unrealized_pnl = _add_optional_numbers(
+            update.unrealized_pnl, _effective_report_pnl_value(commission_report_data, "unrealized")
+        )
+    if (
+        fill_commission_report is not None
+        and fill_commission_report is not commission_report_data
+        and _commission_report_has_effective_values(fill_commission_report)
+    ):
         update.commission = _add_optional_numbers(
             update.commission, _optional_float(_safe_get(fill_commission_report, "commission"))
         )
         update.realized_pnl = _add_optional_numbers(
-            update.realized_pnl, _optional_float(_get_pnl_value(fill_commission_report, "realized"))
+            update.realized_pnl, _effective_report_pnl_value(fill_commission_report, "realized")
         )
         update.unrealized_pnl = _add_optional_numbers(
-            update.unrealized_pnl, _optional_float(_get_pnl_value(fill_commission_report, "unrealized"))
+            update.unrealized_pnl, _effective_report_pnl_value(fill_commission_report, "unrealized")
         )
 
     if fill is not None:
@@ -3320,15 +3368,16 @@ def _build_execution_update(
     realized_pnl = _optional_float(_get_pnl_value(execution, "realized"))
     unrealized_pnl = _optional_float(_get_pnl_value(execution, "unrealized"))
 
-    commission = _add_optional_numbers(
-        commission, _optional_float(_safe_get(commission_report, "commission"))
-    )
-    realized_pnl = _add_optional_numbers(
-        realized_pnl, _optional_float(_get_pnl_value(commission_report, "realized"))
-    )
-    unrealized_pnl = _add_optional_numbers(
-        unrealized_pnl, _optional_float(_get_pnl_value(commission_report, "unrealized"))
-    )
+    if _commission_report_has_effective_values(commission_report):
+        commission = _add_optional_numbers(
+            commission, _optional_float(_safe_get(commission_report, "commission"))
+        )
+        realized_pnl = _add_optional_numbers(
+            realized_pnl, _effective_report_pnl_value(commission_report, "realized")
+        )
+        unrealized_pnl = _add_optional_numbers(
+            unrealized_pnl, _effective_report_pnl_value(commission_report, "unrealized")
+        )
 
     message: dict[str, Any] = {
         "source": source,
@@ -3558,7 +3607,11 @@ def _shutdown_executor_loop(client: "IBAsyncClient") -> None:
 
 
 def _safe_get(obj: Any, attr: str) -> Any:
-    return getattr(obj, attr, None) if obj is not None else None
+    if obj is None:
+        return None
+    if isinstance(obj, Mapping):
+        return obj.get(attr)
+    return getattr(obj, attr, None)
 
 
 def _get_pnl_value(obj: Any, base_name: str) -> Any:
@@ -3856,7 +3909,7 @@ def _commission_report_to_dict(report: Any) -> dict[str, Any]:
         attr = field
         if field == "yield":
             attr = "yield_"
-        value = getattr(report, attr, None)
+        value = _safe_get(report, attr)
         if value not in (None, ""):
             result[field] = value
     return result
@@ -3880,7 +3933,7 @@ def _execution_to_dict(execution: Any) -> dict[str, Any]:
     ]
     result: dict[str, Any] = {}
     for field in fields:
-        value = getattr(execution, field, None)
+        value = _safe_get(execution, field)
         if value not in (None, ""):
             result[field] = value
     return result

@@ -6,13 +6,23 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal, Tuple
 
-from ib_async import Future, LimitOrder, MarketOrder, Option, Order, Stock, StopLimitOrder, StopOrder
+from ib_async import (
+    Future,
+    LimitOrder,
+    MarketOrder,
+    Option,
+    Order,
+    Stock,
+    StopLimitOrder,
+    StopOrder,
+)
 
 from .contract_builder import (
     ContractParams,
     FUTURE_SYMBOL_CODE_PATTERN,
     IBContractFactory,
     INDEX_FUTURE_SYMBOLS,
+    _resolve_year_from_suffix,
     infer_future_expiry,
     normalize_contract_local_symbol,
 )
@@ -52,6 +62,7 @@ class StockOrderRequest:
     primary_exchange: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
+    contract_id: int | None = None
     tif: str = "DAY"
     account: str | None = None
     client_order_id: str | None = None
@@ -108,6 +119,7 @@ class FutureOrderRequest:
     primary_exchange: str | None = None
     local_symbol: str | None = None
     trading_class: str | None = None
+    contract_id: int | None = None
     tif: str = "DAY"
     account: str | None = None
     client_order_id: str | None = None
@@ -125,8 +137,6 @@ class FutureOrderRequest:
             symbol=symbol,
             local_symbol=self.local_symbol,
         )
-        if _is_index_future_symbol(symbol) and not explicit_last_trade_date:
-            explicit_local_symbol = None
         contract_month = _resolve_contract_month(
             symbol=symbol,
             local_symbol=explicit_local_symbol,
@@ -147,6 +157,7 @@ class FutureOrderRequest:
             local_symbol=explicit_local_symbol,
             trading_class=self.trading_class,
             multiplier=self.multiplier,
+            con_id=self.contract_id,
             last_trade_date_or_contract_month=contract_month,
         )
         result = _CONTRACT_FACTORY.build(params)
@@ -325,11 +336,6 @@ def _resolve_contract_month(
     local_symbol: str | None,
     last_trade_date: str,
 ) -> str:
-    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
-        inferred = infer_future_expiry(symbol, {}, local_symbol=None)
-        if inferred:
-            return inferred
-
     if last_trade_date:
         token = last_trade_date.strip()
         if re.fullmatch(r"\d{8}", token):
@@ -362,9 +368,14 @@ def _resolve_contract_month(
             if len(year_code) >= 4:
                 year = int(year_code)
             else:
-                current_year = 2000
-                year = current_year + int(year_code[-2:])
+                year = _resolve_year_from_suffix(year_code)
+                if year is None:
+                    raise ValueError("invalid year code in local_symbol")
             return f"{year:04d}{month:02d}"
+    if symbol.upper() in _INDEX_FUTURE_SYMBOLS:
+        inferred = infer_future_expiry(symbol, {}, local_symbol=None)
+        if inferred:
+            return inferred
     inferred = infer_future_expiry(symbol, {}, local_symbol=local_symbol)
     if inferred:
         return inferred
@@ -421,7 +432,10 @@ def _parse_local_symbol_month(local_symbol: str | None) -> str | None:
     if len(year_code) >= 4:
         year = int(year_code)
     else:
-        year = 2000 + int(year_code[-2:])
+        resolved_year = _resolve_year_from_suffix(year_code)
+        if resolved_year is None:
+            return None
+        year = resolved_year
     return f"{year:04d}{month:02d}"
 
 

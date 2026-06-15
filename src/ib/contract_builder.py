@@ -728,7 +728,7 @@ def _nearest_quarterly_expiry(*, today: date | None = None, offset: int = 0) -> 
             if quarter_offset:
                 quarter_offset -= 1
                 continue
-            return expiry.strftime("%Y%m")
+            return expiry.strftime("%Y%m%d")
         year += 1
 
 

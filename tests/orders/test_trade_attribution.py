@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 
 import pytest
 
-from src.common.trade_attribution import FilledOrderSnapshot, build_close_order_attributions
+from src.common.trade_attribution import (
+    FilledOrderSnapshot,
+    build_close_order_attributions,
+)
 from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
 from src.orders.models import OrderRecord, OrderSource, OrderStatus, OrderType
@@ -50,6 +53,56 @@ def test_short_close_order_is_linked_to_latest_short_entry() -> None:
     assert len(attribution.entry_links) == 1
     assert attribution.entry_links[0].order_id == "5350"
     assert attribution.entry_links[0].quantity == 1.0
+
+
+def test_close_attribution_does_not_mix_future_expiries() -> None:
+    records = [
+        FilledOrderSnapshot(
+            order_id=7671,
+            symbol="MNQ",
+            account="DU1",
+            side="BUY",
+            quantity=1.0,
+            executed_at=_dt(12, 2),
+            realized_pnl=None,
+            strategy_id="mnqm-entry",
+            strategy_name="MNQM6 Entry",
+            local_symbol="MNQM6",
+            contract_fingerprint="conid:770561201",
+        ),
+        FilledOrderSnapshot(
+            order_id=7677,
+            symbol="MNQ",
+            account="DU1",
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(12, 11),
+            realized_pnl=None,
+            strategy_id="mnqu-entry",
+            strategy_name="MNQU6 Entry",
+            local_symbol="MNQU6",
+            contract_fingerprint="conid:793356225",
+        ),
+        FilledOrderSnapshot(
+            order_id=7680,
+            symbol="MNQ",
+            account="DU1",
+            side="SELL",
+            quantity=1.0,
+            executed_at=_dt(12, 30),
+            realized_pnl=12.5,
+            local_symbol="MNQM6",
+            contract_fingerprint="conid:770561201",
+            close_only=True,
+        ),
+    ]
+
+    result = build_close_order_attributions(records)
+
+    attribution = result["7680"]
+    assert [link.order_id for link in attribution.entry_links] == ["7671"]
+    assert attribution.strategy_ids == ["mnqm-entry"]
+    assert attribution.strategy_names == ["MNQM6 Entry"]
 
 
 def test_multi_strategy_close_order_keeps_all_opening_links() -> None:
@@ -335,7 +388,9 @@ def test_position_hint_supports_recreated_chain_for_reported_orders() -> None:
     assert result["5719"].strategy_names == ["Trend Coded Signal"]
 
 
-def test_partial_close_uses_remaining_close_quantity_when_position_hint_is_present() -> None:
+def test_partial_close_uses_remaining_close_quantity_when_position_hint_is_present() -> (
+    None
+):
     records = [
         FilledOrderSnapshot(
             order_id=1,
@@ -482,7 +537,9 @@ async def test_create_pending_record_uses_metrics_owner_as_strategy_identity() -
 
 
 @pytest.mark.asyncio
-async def test_refresh_trade_attribution_runs_for_filled_order_without_realized_pnl(monkeypatch) -> None:
+async def test_refresh_trade_attribution_runs_for_filled_order_without_realized_pnl(
+    monkeypatch,
+) -> None:
     service = _service()
     order = OrderRecord(
         id=99,
@@ -726,7 +783,9 @@ async def test_preview_exit_trade_attribution_uses_opening_strategy_before_fill(
 
 
 @pytest.mark.asyncio
-async def test_submit_order_intent_attaches_position_hint_to_payload(monkeypatch) -> None:
+async def test_submit_order_intent_attaches_position_hint_to_payload(
+    monkeypatch,
+) -> None:
     service = _service()
 
     class _Position:

@@ -780,7 +780,7 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=30)).isoformat(),
             "open": 100.0,
             "high": 101.0,
@@ -789,7 +789,7 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
             "volume": 10.0,
         },
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=25)).isoformat(),
             "open": 100.5,
             "high": 101.5,
@@ -800,7 +800,7 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
     ]
     ib_items = [
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=20)).isoformat(),
             "open": 101.0,
             "high": 101.8,
@@ -809,7 +809,7 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
             "volume": 12.0,
         },
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=15)).isoformat(),
             "open": 101.4,
             "high": 102.0,
@@ -821,7 +821,7 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
 
     class _QueryService:
         async def fetch_range(self, symbol: str, *, timeframe: str | None = None, start: datetime | None = None, end: datetime | None = None) -> list[dict[str, object]]:
-            assert symbol == "MNQ"
+            assert symbol == "AAPL"
             assert timeframe == "bar_5m"
             return cached_items
 
@@ -840,7 +840,7 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
 
     payload = await get_historical(
         request,
-        symbol="MNQ",
+        symbol="AAPL",
         timeframe="bar_5m",
         start=now - timedelta(minutes=30),
         end=now,
@@ -859,11 +859,71 @@ async def test_get_historical_returns_cached_items_without_ib_refresh(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_get_historical_default_index_future_bypasses_root_cache(monkeypatch) -> None:
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    ib_items = [
+        {
+            "symbol": "AAPL",
+            "timestamp": (now - timedelta(minutes=1)).isoformat(),
+            "open": 30520.0,
+            "high": 30530.0,
+            "low": 30518.0,
+            "close": 30525.0,
+            "volume": 20.0,
+        }
+    ]
+
+    class _QueryService:
+        async def fetch_range(
+            self,
+            symbol: str,
+            *,
+            timeframe: str | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> list[dict[str, object]]:
+            raise AssertionError("default index future root must bypass cached root bars")
+
+    provider = SimpleNamespace(cache_bars=AsyncMock())
+    request = SimpleNamespace(
+        app=SimpleNamespace(state=SimpleNamespace(resources=SimpleNamespace(provider=provider)))
+    )
+    schedule_backfill = AsyncMock()
+    fetch_ib_bars = AsyncMock(
+        return_value=market_routes._IBHistoricalFetchResult(items=ib_items)
+    )
+    monkeypatch.setattr("src.market_data.routes.market._fetch_ib_bars", fetch_ib_bars)
+    monkeypatch.setattr(
+        "src.market_data.routes.market._schedule_historical_backfill_tasks",
+        schedule_backfill,
+    )
+
+    payload = await get_historical(
+        request,
+        symbol="MNQ",
+        timeframe="bar_1m",
+        start=now - timedelta(minutes=5),
+        end=now,
+        source=None,
+        timezone=None,
+        stream=False,
+        service=_QueryService(),
+        default_timeframe="bar_1m",
+    )
+
+    assert payload["count"] == 1
+    assert payload["items"][0]["close"] == 30525.0
+    fetch_ib_bars.assert_awaited_once()
+    provider.cache_bars.assert_not_awaited()
+    schedule_backfill.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh(monkeypatch) -> None:
     now = datetime.now(timezone.utc).replace(microsecond=0)
     cached_items = [
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=5)).isoformat(),
             "open": 100.0,
             "high": 101.0,
@@ -932,7 +992,7 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
 
     payload = await get_historical(
         request,
-        symbol="MNQ",
+        symbol="AAPL",
         timeframe="bar_5m",
         start=now - timedelta(minutes=30),
         end=now,
@@ -946,7 +1006,7 @@ async def test_get_historical_cache_source_schedules_backfill_without_ib_refresh
     assert payload["count"] == len(cached_items)
     assert history_cache_manager.calls == [
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timeframe": "bar_5m",
             "start": now - timedelta(minutes=30),
             "end": now,
@@ -963,7 +1023,7 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
     now = datetime.now(timezone.utc).replace(microsecond=0)
     ib_items = [
         {
-            "symbol": "MNQ",
+            "symbol": "AAPL",
             "timestamp": (now - timedelta(minutes=10)).isoformat(),
             "open": 200.0,
             "high": 201.0,
@@ -991,7 +1051,7 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
         end: datetime | None,
         timezone: str | None = None,
     ) -> market_routes._IBHistoricalFetchResult:
-        assert symbol == "MNQ"
+        assert symbol == "AAPL"
         assert timeframe == "bar_5m"
         assert start == now - timedelta(minutes=15)
         assert end == now
@@ -1005,7 +1065,7 @@ async def test_get_historical_schedules_backfill_when_latest_window_missing_from
 
     payload = await get_historical(
         request,
-        symbol="MNQ",
+        symbol="AAPL",
         timeframe="bar_5m",
         start=now - timedelta(minutes=15),
         end=now,
@@ -1138,7 +1198,7 @@ async def test_get_historical_schedules_backfill_when_ib_timeout_occurs(monkeypa
 
     payload = await get_historical(
         request,
-        symbol="MNQ",
+        symbol="AAPL",
         timeframe="bar_5m",
         start=now - timedelta(minutes=15),
         end=now,

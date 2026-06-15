@@ -11,6 +11,7 @@ from typing import Any, Mapping, Sequence, Callable, Awaitable
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 from .service_client_retry import await_service_readiness, request_with_retry
+
 try:
     from app_logging.context import ContextRequestIdManager
 except Exception:  # pragma: no cover
@@ -66,7 +67,10 @@ class AccountPosition(BaseModel):
     contract_id: int | None = Field(None, description="IB contract identifier")
     symbol: str | None = Field(None, description="Contract symbol")
     sec_type: str | None = Field(None, description="Security type (STK, FUT, etc.)")
+    local_symbol: str | None = Field(None, description="Broker local symbol")
+    trading_class: str | None = Field(None, description="Broker trading class")
     exchange: str | None = Field(None, description="Primary exchange")
+    primary_exchange: str | None = Field(None, description="Contract primary exchange")
     currency: str | None = Field(None, description="Position currency")
     position: float = Field(..., description="Net position size")
     avg_cost: float = Field(..., description="Average fill cost")
@@ -222,7 +226,9 @@ class AccountServiceClient:
         self._retry_max_backoff = max(0.0, float(retry_max_backoff))
         self._readiness_timeout = max(0.1, float(readiness_timeout))
         self._readiness_retry_backoff = max(0.1, float(readiness_retry_backoff))
-        self._readiness_max_wait = max(self._readiness_timeout, float(readiness_max_wait))
+        self._readiness_max_wait = max(
+            self._readiness_timeout, float(readiness_max_wait)
+        )
         self._readiness_cache_ttl = max(0.0, float(readiness_cache_ttl))
         self._ready_until = 0.0
 
@@ -257,7 +263,9 @@ class AccountServiceClient:
         payload = await self._request("GET", "/account/summary", params=params)
         return AccountSummaryResponse.model_validate(payload)
 
-    async def fetch_positions(self, *, refresh: bool = False) -> AccountPositionsResponse:
+    async def fetch_positions(
+        self, *, refresh: bool = False
+    ) -> AccountPositionsResponse:
         """Fetch the latest positions snapshot."""
 
         params = {"refresh": "true"} if refresh else None
@@ -273,13 +281,17 @@ class AccountServiceClient:
     async def subscribe(self, *, client_id: str) -> AccountSubscriptionStatus:
         """Request the downstream service to start publishing account updates."""
 
-        payload = await self._request("POST", "/account/subscribe", json={"client_id": client_id})
+        payload = await self._request(
+            "POST", "/account/subscribe", json={"client_id": client_id}
+        )
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def unsubscribe(self, *, client_id: str) -> AccountSubscriptionStatus:
         """Request the downstream service to stop publishing account updates."""
 
-        payload = await self._request("POST", "/account/unsubscribe", json={"client_id": client_id})
+        payload = await self._request(
+            "POST", "/account/unsubscribe", json={"client_id": client_id}
+        )
         return AccountSubscriptionStatus.model_validate(payload)
 
     async def is_ready(self) -> bool:
@@ -315,7 +327,9 @@ class AccountServiceClient:
                 if attempt >= self._retry_attempts:
                     raise
                 await self._maybe_refresh_base_url()
-                delay = min(self._retry_max_backoff, self._retry_backoff * (2**attempt))
+                delay = min(
+                    self._retry_max_backoff, self._retry_backoff * (2**attempt)
+                )
                 if delay > 0:
                     await asyncio.sleep(delay)
         request_headers: dict[str, str] = {}
@@ -395,7 +409,9 @@ class AccountServiceClient:
             readiness_max_wait=self._readiness_max_wait,
             readiness_retry_backoff=self._readiness_retry_backoff,
             readiness_cache_ttl=self._readiness_cache_ttl,
-            unavailable_error_factory=lambda: AccountServiceUnavailable("Account service is not ready"),
+            unavailable_error_factory=lambda: AccountServiceUnavailable(
+                "Account service is not ready"
+            ),
         )
 
     async def _send_request(

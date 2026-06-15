@@ -102,7 +102,9 @@ class ModifyStopOrderRequest(BaseModel):
     reason: str | None = None
 
     @model_validator(mode="after")
-    def _ensure_identifier(cls, values: "ModifyStopOrderRequest") -> "ModifyStopOrderRequest":
+    def _ensure_identifier(
+        cls, values: "ModifyStopOrderRequest"
+    ) -> "ModifyStopOrderRequest":
         if not any((values.id, values.ib_order_id, values.client_order_id)):
             raise ValueError("at least one identifier must be provided")
         return values
@@ -118,6 +120,8 @@ class SymbolOnlyRequest(BaseModel):
     """Payload for position-derived order helpers."""
 
     symbol: str
+    contract_id: int | None = None
+    local_symbol: str | None = None
 
 
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
@@ -182,7 +186,9 @@ def _normalise_submission_payload(payload: dict[str, Any]) -> dict[str, Any]:
         base_symbol = next(
             (
                 future_symbol
-                for future_symbol in sorted(_INDEX_FUTURE_SYMBOLS, key=len, reverse=True)
+                for future_symbol in sorted(
+                    _INDEX_FUTURE_SYMBOLS, key=len, reverse=True
+                )
                 if symbol_key.startswith(future_symbol)
             ),
             None,
@@ -255,7 +261,9 @@ def _emit_audit_event(
             params=dict(params or {}),
         )
     except Exception:
-        LOGGER.debug("Failed to emit orders audit event '%s'", event_name, exc_info=True)
+        LOGGER.debug(
+            "Failed to emit orders audit event '%s'", event_name, exc_info=True
+        )
 
 
 async def _get_account_client(request: Request):
@@ -275,6 +283,9 @@ async def _get_account_client(request: Request):
 async def _find_position(
     request: Request,
     symbol: str,
+    *,
+    contract_id: int | None = None,
+    local_symbol: str | None = None,
 ) -> AccountPosition | None:
     client = await _get_account_client(request)
     try:
@@ -303,13 +314,33 @@ async def _find_position(
         ) from exc
 
     normalized = symbol.strip().upper()
+    requested_local_symbol = (local_symbol or "").strip().upper()
+    matches: list[AccountPosition] = []
     for position in snapshot.positions:
         position_symbol = (position.symbol or "").strip().upper()
         if not position_symbol:
             continue
-        if position_symbol == normalized and position.position:
-            return position
-    return None
+        if position_symbol != normalized or not position.position:
+            continue
+        if contract_id is not None and position.contract_id != contract_id:
+            continue
+        position_local_symbol = (
+            (getattr(position, "local_symbol", None) or "").strip().upper()
+        )
+        if requested_local_symbol and position_local_symbol != requested_local_symbol:
+            continue
+        matches.append(position)
+    if not matches:
+        return None
+    if contract_id is None and not requested_local_symbol and len(matches) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "Multiple open contracts match the requested symbol; "
+                "include contract_id or local_symbol"
+            ),
+        )
+    return matches[0]
 
 
 def _build_order_from_position(
@@ -363,6 +394,18 @@ def _build_order_from_position(
         payload["account"] = position.account
     if position.currency:
         payload["currency"] = position.currency
+    position_contract_id = getattr(position, "contract_id", None)
+    if position_contract_id is not None:
+        payload["contract_fingerprint"] = f"conid:{position_contract_id}"
+        raw_payload = dict(payload.get("raw_payload") or {})
+        raw_payload["contract_id"] = position_contract_id
+        payload["raw_payload"] = raw_payload
+    position_local_symbol = getattr(position, "local_symbol", None)
+    if position_local_symbol:
+        payload["local_symbol"] = position_local_symbol.strip()
+    position_trading_class = getattr(position, "trading_class", None)
+    if position_trading_class:
+        payload["trading_class"] = position_trading_class.strip()
     primary_exchange: str | None = None
     exchange_value: str | None = None
     if position.exchange:
@@ -377,6 +420,10 @@ def _build_order_from_position(
         payload["exchange"] = exchange_value
     if primary_exchange:
         payload["primary_exchange"] = primary_exchange
+    else:
+        position_primary_exchange = getattr(position, "primary_exchange", None)
+        if position_primary_exchange:
+            payload["primary_exchange"] = position_primary_exchange.strip().upper()
 
     return payload
 
@@ -391,20 +438,24 @@ async def list_orders(
     request: Request,
     user: AuthenticatedUser = Depends(get_current_user),
     symbol: str | None = Query(None, description="Filter by symbol"),
-    decision_trace_id: str | None = Query(None, description="Filter by decision trace id"),
+    decision_trace_id: str
+    | None = Query(None, description="Filter by decision trace id"),
     sim_run_id: str | None = Query(None, description="Filter by simulation run id"),
     exec_plan_id: str | None = Query(None, description="Filter by execution plan id"),
     package_id: int | None = Query(None, description="Filter by SPEC package id"),
-    package_version_id: int | None = Query(None, description="Filter by SPEC package version id"),
+    package_version_id: int
+    | None = Query(None, description="Filter by SPEC package version id"),
     deployment_id: int | None = Query(None, description="Filter by SPEC deployment id"),
-    position_group_id: int | None = Query(None, description="Filter by SPEC position group id"),
+    position_group_id: int
+    | None = Query(None, description="Filter by SPEC position group id"),
     order_status: list[str] = Query(
         default_factory=list,
         description="Filter by status",
         alias="status",
     ),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
-    order_source: str | None = Query(
+    order_source: str
+    | None = Query(
         None,
         description="Filter by order source",
         alias="source",
@@ -489,14 +540,17 @@ async def get_order(
     return OrderResponse(order=record)
 
 
-@router.get("/pnl-calendar/overview", summary="Retrieve aggregated PnL calendar overview")
+@router.get(
+    "/pnl-calendar/overview", summary="Retrieve aggregated PnL calendar overview"
+)
 async def get_pnl_calendar_overview(
     request: Request,
     start: date | None = Query(None, description="Filter by business trade start date"),
     end: date | None = Query(None, description="Filter by business trade end date"),
     symbol: str | None = Query(None, description="Filter by base symbol or prefix"),
     strategy: str | None = Query(None, description="Filter by strategy label"),
-    month_anchor: date | None = Query(None, description="Anchor month used by the calendar header"),
+    month_anchor: date
+    | None = Query(None, description="Anchor month used by the calendar header"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
     client = _get_orders_client(request)
@@ -557,10 +611,18 @@ async def get_pnl_calendar_calendar(
     client = _get_orders_client(request)
     try:
         return await client.get_pnl_calendar_calendar(
-            _pnl_calendar_params(start=start, end=end, symbol=symbol, strategy=strategy, month_anchor=month_anchor)
+            _pnl_calendar_params(
+                start=start,
+                end=end,
+                symbol=symbol,
+                strategy=strategy,
+                month_anchor=month_anchor,
+            )
         )
     except OrderServiceUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
@@ -578,10 +640,18 @@ async def get_pnl_calendar_performance(
     client = _get_orders_client(request)
     try:
         return await client.get_pnl_calendar_performance(
-            _pnl_calendar_params(start=start, end=end, symbol=symbol, strategy=strategy, month_anchor=month_anchor)
+            _pnl_calendar_params(
+                start=start,
+                end=end,
+                symbol=symbol,
+                strategy=strategy,
+                month_anchor=month_anchor,
+            )
         )
     except OrderServiceUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
@@ -604,7 +674,9 @@ async def get_pnl_calendar_trades(
     try:
         return await client.get_pnl_calendar_trades(params)
     except OrderServiceUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
@@ -621,15 +693,25 @@ async def get_pnl_calendar_chart(
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> Any:
     if chart not in {"daily", "duration", "time", "symbols", "weekly"}:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Unknown PnL chart '{chart}'")
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, detail=f"Unknown PnL chart '{chart}'"
+        )
     client = _get_orders_client(request)
     try:
         return await client.get_pnl_calendar_chart(
             chart,
-            _pnl_calendar_params(start=start, end=end, symbol=symbol, strategy=strategy, month_anchor=month_anchor),
+            _pnl_calendar_params(
+                start=start,
+                end=end,
+                symbol=symbol,
+                strategy=strategy,
+                month_anchor=month_anchor,
+            ),
         )
     except OrderServiceUnavailable as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     except OrderServiceResponseError as exc:
         raise _handle_response_error(exc) from exc
 
@@ -705,7 +787,9 @@ async def submit_order_intent(
     _emit_audit_event(
         request,
         event_name="order.intent.submitted",
-        symbols=[str(response.order.symbol).upper()] if getattr(response.order, "symbol", None) else [],
+        symbols=[str(response.order.symbol).upper()]
+        if getattr(response.order, "symbol", None)
+        else [],
         params={
             "order_id": response.order.id,
             "intent_id": payload.intent_id,
@@ -713,7 +797,9 @@ async def submit_order_intent(
             "source": payload.source,
         },
     )
-    return OrderResponse(order=response.order, executionResult=response.execution_result)
+    return OrderResponse(
+        order=response.order, executionResult=response.execution_result
+    )
 
 
 @router.post(
@@ -742,7 +828,9 @@ async def submit_exit_signal(
     _emit_audit_event(
         request,
         event_name="order.exit.submitted",
-        symbols=[str(response.order.symbol).upper()] if getattr(response.order, "symbol", None) else [],
+        symbols=[str(response.order.symbol).upper()]
+        if getattr(response.order, "symbol", None)
+        else [],
         params={
             "order_id": response.order.id,
             "exit_id": payload.exit_id,
@@ -751,7 +839,9 @@ async def submit_exit_signal(
             "reason_code": payload.reason_code,
         },
     )
-    return OrderResponse(order=response.order, executionResult=response.execution_result)
+    return OrderResponse(
+        order=response.order, executionResult=response.execution_result
+    )
 
 
 @router.post(
@@ -765,7 +855,12 @@ async def close_position(
     payload: SymbolOnlyRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
-    position = await _find_position(request, payload.symbol)
+    position = await _find_position(
+        request,
+        payload.symbol,
+        contract_id=payload.contract_id,
+        local_symbol=payload.local_symbol,
+    )
     if position is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -805,7 +900,12 @@ async def reverse_position(
     payload: SymbolOnlyRequest,
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> OrderResponse:
-    position = await _find_position(request, payload.symbol)
+    position = await _find_position(
+        request,
+        payload.symbol,
+        contract_id=payload.contract_id,
+        local_symbol=payload.local_symbol,
+    )
     if position is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -893,7 +993,11 @@ async def cancel_order_alias(
         request,
         event_name="order.cancelled",
         symbols=[str(record.symbol).upper()] if getattr(record, "symbol", None) else [],
-        params={"order_id": record.id, "status": record.status, "reason": payload.reason},
+        params={
+            "order_id": record.id,
+            "status": record.status,
+            "reason": payload.reason,
+        },
     )
     return OrderResponse(order=record)
 
