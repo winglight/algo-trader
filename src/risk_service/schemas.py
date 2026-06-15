@@ -676,6 +676,7 @@ class PositionEvaluationPayload(BaseModel):
     symbol: str
     quantity: float
     avg_cost: float
+    account: str | None = None
     market_price: float | None = None
     unrealized_pnl: float | None = None
     realized_pnl: float | None = None
@@ -708,6 +709,7 @@ class PositionEvaluationPayload(BaseModel):
             unrealized_pnl=unrealized,
             realized_pnl=self.realized_pnl,
             account_equity=self.account_equity,
+            account=self.account,
             adx=self.adx,
             atr_ratio=self.atr_ratio,
             bullish_fractal_count=self.bullish_fractal_count,

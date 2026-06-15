@@ -8,7 +8,7 @@ import pytest
 from src.common.orders import OrderSide
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
 from src.risk_service.routes.evaluation import evaluate_order, evaluate_pre_entry
-from src.risk_service.schemas import OrderEvaluationPayload, PreEntryEvaluationPayload
+from src.risk_service.schemas import OrderEvaluationPayload, PositionEvaluationPayload, PreEntryEvaluationPayload
 
 
 class _RiskServiceStub:
@@ -84,6 +84,20 @@ class _GlobalRuntimeStub:
                 "loss_streak_days": False,
             },
         }
+
+
+def test_position_evaluation_payload_preserves_account_in_context() -> None:
+    payload = PositionEvaluationPayload(
+        symbol="MNQ",
+        account="DU123",
+        quantity=1.0,
+        avg_cost=30148.81,
+        market_price=30140.25,
+    )
+
+    context = payload.to_context()
+
+    assert context.account == "DU123"
 
 
 @pytest.mark.asyncio

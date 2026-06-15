@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -186,6 +187,43 @@ def test_simulation_bar_subscriptions_project_request_symbol_and_keep_secondary_
     }
 
 
+def test_market_data_coverage_allows_trailing_higher_timeframe_gap() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    primary_start = datetime(2026, 6, 12, 13, 30, tzinfo=timezone.utc)
+    primary_end = datetime(2026, 6, 14, 23, 50, tzinfo=timezone.utc)
+    daily_start = datetime(2026, 6, 12, 4, 0, tzinfo=timezone.utc)
+
+    warnings = runner._validate_market_data_coverage(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        bars_by_key={
+            ("MNQ", "5m"): [
+                {"timestamp": primary_start},
+                {"timestamp": primary_end},
+            ],
+            ("MNQ", "1d"): [{"timestamp": daily_start}],
+        },
+    )
+
+    assert len(warnings) == 1
+    assert "Trailing historical bars for MNQ 1d" in warnings[0]
+
+
+def test_market_data_coverage_still_rejects_missing_warmup_start() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    primary_start = datetime(2026, 6, 12, 13, 30, tzinfo=timezone.utc)
+
+    with pytest.raises(ValueError, match="first bar"):
+        runner._validate_market_data_coverage(
+            primary_symbol="MNQ",
+            primary_timeframe="5m",
+            bars_by_key={
+                ("MNQ", "5m"): [{"timestamp": primary_start}],
+                ("MNQ", "1d"): [{"timestamp": primary_start + timedelta(days=2)}],
+            },
+        )
+
+
 @pytest.mark.asyncio
 async def test_delete_runs_calls_repository_once_for_batch() -> None:
     repository = _DeleteRepository()
@@ -231,6 +269,45 @@ def test_simulation_signal_target_is_unconfigured_without_explicit_or_backtest_b
 
     assert target is None
     assert source == "not_configured"
+
+
+def test_signal_metrics_reports_average_per_250_trading_days() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    request.start_time = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    request.end_time = request.start_time + timedelta(days=365.25)
+    workflow = SimpleNamespace(simulation_spec={}, metadata={}, nodes=[])
+    signals = [{"timestamp": request.start_time.isoformat(), "action": "BUY"} for _ in range(250)]
+
+    metrics = runner._signal_metrics(signals, request, workflow)
+
+    assert metrics["annualizedSignals"] == 250.0
+    assert metrics["tradingDaysPerYear"] == 250.0
+    assert metrics["avgSignalsPerDay"] == 1.0
+
+
+def test_backtest_baseline_target_uses_trades_per_year_divided_by_250(tmp_path, monkeypatch) -> None:
+    base = tmp_path / "data" / "strategy-studio" / "backtests" / "sbt_1"
+    base.mkdir(parents=True)
+    (base / "report_summary.json").write_text(
+        json.dumps(
+            {
+                "workflow": {"workflowId": "wf-test"},
+                "universe": {"symbols": ["MNQ"]},
+                "trades": {"total": 10, "tradesPerYear": 500.0},
+                "window": {
+                    "startTime": "2026-01-01T00:00:00Z",
+                    "endTime": "2026-01-11T00:00:00Z",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = SimpleNamespace(workflow_id="wf-test")
+
+    assert runner._backtest_baseline_trades_per_day(_request(), workflow) == 2.0
 
 
 @pytest.mark.asyncio

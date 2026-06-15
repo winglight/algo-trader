@@ -4572,28 +4572,30 @@ class RiskService:
             (item for item in items if isinstance(item, Mapping)),
             key=lambda item: (
                 self._parse_datetime_value(
-                    item.get("executed_at")
-                    or item.get("order_timestamp")
-                    or item.get("created_at")
+                    self._order_mapping_value(item, "executed_at", "executedAt")
+                    or self._order_mapping_value(item, "order_timestamp", "orderTimestamp")
+                    or self._order_mapping_value(item, "created_at", "createdAt")
                 )
                 or datetime.min.replace(tzinfo=timezone.utc),
                 str(item.get("id") or item.get("order_id") or ""),
             ),
         )
         for item in ordered_items:
-            item_account = self._normalize_account(self._to_text(item.get("account")))
+            item_account = self._normalize_account(self._to_text(self._order_mapping_value(item, "account")))
             if item_account is not None and normalized_account is not None and item_account != normalized_account:
                 continue
             item_side = str(item.get("side") or item.get("action") or "").strip().upper()
-            quantity = self._to_float(item.get("filled_quantity") or item.get("quantity"))
+            quantity = self._to_float(
+                self._order_mapping_value(item, "filled_quantity", "filledQuantity", "filled")
+                or self._order_mapping_value(item, "quantity", "qty")
+            )
             if quantity is None or quantity <= 0:
                 continue
             item_opened_at = self._parse_datetime_value(
-                item.get("position_opened_at")
-                or item.get("positionOpenedAt")
-                or item.get("executed_at")
-                or item.get("order_timestamp")
-                or item.get("created_at")
+                self._order_mapping_value(item, "position_opened_at", "positionOpenedAt")
+                or self._order_mapping_value(item, "executed_at", "executedAt")
+                or self._order_mapping_value(item, "order_timestamp", "orderTimestamp")
+                or self._order_mapping_value(item, "created_at", "createdAt")
             )
             signed_remaining = quantity if item_side == "BUY" else -quantity if item_side == "SELL" else 0.0
             if abs(signed_remaining) <= self._exit_position_epsilon:
@@ -4644,6 +4646,24 @@ class RiskService:
             if accumulated + self._exit_position_epsilon >= remaining:
                 break
         return identities, accumulated, opened_at
+
+    @staticmethod
+    def _order_mapping_value(order: Mapping[str, Any], *keys: str) -> Any:
+        sources: list[Mapping[str, Any]] = [order]
+        raw_payload = order.get("raw_payload") or order.get("rawPayload")
+        if isinstance(raw_payload, Mapping):
+            sources.append(raw_payload)
+            metadata = raw_payload.get("metadata")
+            if isinstance(metadata, Mapping):
+                sources.append(metadata)
+        metadata = order.get("metadata")
+        if isinstance(metadata, Mapping):
+            sources.append(metadata)
+        for source in sources:
+            for key in keys:
+                if key in source:
+                    return source[key]
+        return None
 
     def _order_strategy_identity_candidates(self, order: Mapping[str, Any]) -> tuple[str, ...]:
         candidates: list[str] = []

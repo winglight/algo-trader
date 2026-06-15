@@ -5511,16 +5511,6 @@ class StrategySpecService:
                     event_name = "historical.bars.unavailable"
                 else:
                     event_name = "historical.bars.loaded"
-            reason = self._describe_subscription_health_reason(
-                binding=binding,
-                snapshot={} if inferred_from_processed_bar else snapshot,
-                snapshots_available=snapshots_available,
-                historical_count=historical_count,
-                has_live_push=has_live_push,
-                sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
-                update_due=bar_update_due,
-                recovery_status=recovery_status,
-            )
             status = (
                 "unknown"
                 if not snapshots_available
@@ -5531,6 +5521,19 @@ class StrategySpecService:
                 else "active"
                 if has_live_push
                 else "idle"
+            )
+            effective_recovery_status = recovery_status
+            if status == "active" and recovery_status != _SUBSCRIPTION_RECOVERY_RECOVERED:
+                effective_recovery_status = _SUBSCRIPTION_RECOVERY_NONE
+            reason = self._describe_subscription_health_reason(
+                binding=binding,
+                snapshot={} if inferred_from_processed_bar else snapshot,
+                snapshots_available=snapshots_available,
+                historical_count=historical_count,
+                has_live_push=has_live_push,
+                sibling_push_detected=bool(symbol and sibling_push_by_symbol.get(symbol)),
+                update_due=bar_update_due,
+                recovery_status=effective_recovery_status,
             )
             summaries.append(
                 {
@@ -5575,11 +5578,27 @@ class StrategySpecService:
                         "lastPushedAt": pushed_at.isoformat() if pushed_at else None,
                         "status": status,
                         "reason": reason,
-                        "recoveryStatus": recovery_status,
-                        "recoveryReason": recovery_state.get("reason"),
-                        "recoveryUpdatedAt": recovery_state.get("updatedAt"),
-                        "recoveryNextAllowedAt": recovery_state.get("nextAllowedAt"),
-                        "recoveryMessage": recovery_state.get("message"),
+                        "recoveryStatus": effective_recovery_status,
+                        "recoveryReason": (
+                            recovery_state.get("reason")
+                            if effective_recovery_status != _SUBSCRIPTION_RECOVERY_NONE
+                            else None
+                        ),
+                        "recoveryUpdatedAt": (
+                            recovery_state.get("updatedAt")
+                            if effective_recovery_status != _SUBSCRIPTION_RECOVERY_NONE
+                            else None
+                        ),
+                        "recoveryNextAllowedAt": (
+                            recovery_state.get("nextAllowedAt")
+                            if effective_recovery_status != _SUBSCRIPTION_RECOVERY_NONE
+                            else None
+                        ),
+                        "recoveryMessage": (
+                            recovery_state.get("message")
+                            if effective_recovery_status != _SUBSCRIPTION_RECOVERY_NONE
+                            else None
+                        ),
                         "inferredFromProcessedBar": inferred_from_processed_bar,
                     },
                     "occurred_at": occurred_at.isoformat(),
