@@ -47,7 +47,7 @@ INDEX_FUTURE_DEFAULT_EXCHANGES: dict[str, str] = {
 }
 
 INDEX_FUTURE_EXCHANGE_OVERRIDES: dict[str, str | None] = {
-    "SMART": "CME",
+    "SMART": None,
     "NYBOT": "CME",
     "ICE": "CME",
     "ICEUS": "CME",

@@ -238,7 +238,17 @@ class RiskStateStore:
                 normalization = self._resolve_normalization_context(symbol_text, sec_type, item)
                 avg_cost_value = _apply_normalization(avg_cost_raw, normalization)
                 avg_cost = avg_cost_value if avg_cost_value is not None else 0.0
-                existing = existing_positions.get(symbol_text)
+                position_key = _position_cache_key(
+                    symbol=symbol_text,
+                    local_symbol=item.get("local_symbol") or item.get("localSymbol"),
+                    contract_id=_coerce_int(
+                        item.get("contract_id")
+                        or item.get("contractId")
+                        or item.get("con_id")
+                        or item.get("conId")
+                    ),
+                )
+                existing = existing_positions.get(position_key)
                 daily_atr = _coerce_float(item.get("daily_atr") or item.get("dailyAtr"))
                 if daily_atr is None and existing is not None:
                     daily_atr = existing.daily_atr
@@ -275,7 +285,7 @@ class RiskStateStore:
                         item.get("session_progress") or item.get("sessionProgress")
                     ),
                 )
-                updated[state.symbol] = state
+                updated[position_key] = state
             self._positions = updated
         return tuple(updated.values())
 
@@ -541,15 +551,13 @@ class RiskStateStore:
                         price = self._prices.get(key)
                         if price is not None:
                             price.daily_atr = atr_value
-                    position = self._positions.get(alias)
-                    if position is not None:
+                    for position in self._iter_positions_by_symbol_locked(alias):
                         position.daily_atr = atr_value
                 for key in self._price_symbol_index.get(normalized_symbol, set()):
                     price = self._prices.get(key)
                     if price is not None:
                         price.daily_atr = atr_value
-                position = self._positions.get(normalized_symbol)
-                if position is not None:
+                for position in self._iter_positions_by_symbol_locked(normalized_symbol):
                     position.daily_atr = atr_value
             return atr_value
 
@@ -572,7 +580,16 @@ class RiskStateStore:
 
     async def get_position(self, symbol: str) -> PositionState | None:
         async with self._lock:
-            return self._positions.get(symbol)
+            direct = self._positions.get(symbol)
+            if direct is not None:
+                return direct
+            candidates = self._iter_positions_by_symbol_locked(symbol)
+            if not candidates:
+                return None
+            return max(
+                candidates,
+                key=lambda item: item.updated_at or datetime.min.replace(tzinfo=timezone.utc),
+            )
 
     async def list_positions(self) -> tuple[PositionState, ...]:
         async with self._lock:
@@ -704,6 +721,25 @@ class RiskStateStore:
                 latest_timestamp = candidate_ts
         return latest_price
 
+    def _iter_positions_by_symbol_locked(self, symbol: str) -> list[PositionState]:
+        symbol_key = _coerce_str(symbol)
+        if symbol_key is None:
+            return []
+        normalized = symbol_key.upper()
+        root_symbol = extract_root_symbol(normalized)
+        matches: list[PositionState] = []
+        for position in self._positions.values():
+            candidate_symbol = _coerce_str(position.symbol)
+            if candidate_symbol is None:
+                continue
+            candidate = candidate_symbol.upper()
+            if candidate == normalized:
+                matches.append(position)
+                continue
+            if root_symbol and extract_root_symbol(candidate) == root_symbol:
+                matches.append(position)
+        return matches
+
 
 def _coerce_float(value: object) -> float | None:
     if value is None:
@@ -742,6 +778,21 @@ def _price_cache_key(
     *,
     symbol: str,
     local_symbol: str | None,
+    contract_id: int | None,
+) -> str:
+    if contract_id is not None:
+        return f"conid:{int(contract_id)}"
+    normalized_local = _normalize_local_symbol(local_symbol)
+    if normalized_local:
+        return f"local:{normalized_local}"
+    symbol_key = (_coerce_str(symbol) or "").upper()
+    return f"symbol:{symbol_key}"
+
+
+def _position_cache_key(
+    *,
+    symbol: str,
+    local_symbol: object | None,
     contract_id: int | None,
 ) -> str:
     if contract_id is not None:

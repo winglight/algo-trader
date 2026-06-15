@@ -20,6 +20,14 @@ class _Repository:
         return None
 
 
+class _OpenOrdersRepository:
+    def __init__(self, orders: list[OrderRecord]) -> None:
+        self.orders = orders
+
+    async def list_open_orders(self) -> list[OrderRecord]:
+        return list(self.orders)
+
+
 def test_submit_order_returns_existing_record_for_duplicate_command_id() -> None:
     existing = OrderRecord(
         id=77,
@@ -50,6 +58,49 @@ def test_submit_order_returns_existing_record_for_duplicate_command_id() -> None
 
     assert result is existing
     assert repository.lookup_count == 1
+
+
+def test_find_pending_exit_order_filters_by_contract_metadata() -> None:
+    other_contract = OrderRecord(
+        id=10,
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        raw_payload={
+            "contract_id": 3003,
+            "local_symbol": "MNQM6",
+            "metadata": {"execution_kind": "exit"},
+        },
+    )
+    matching_contract = OrderRecord(
+        id=11,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        status=OrderStatus.SUBMITTED,
+        raw_payload={
+            "metadata": {
+                "execution_kind": "exit",
+                "contract_id": 4004,
+                "local_symbol": "MNQU6",
+            }
+        },
+    )
+    service = OrderExecutionService(
+        repository=_OpenOrdersRepository([other_contract, matching_contract]),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+
+    pending = asyncio.run(
+        service._find_pending_exit_order(
+            symbol="MNQ",
+            contract_id=4004,
+            local_symbol="MNQU6",
+        )
+    )
+
+    assert pending is matching_contract
 
 
 def test_submit_order_slots_payload_validation_does_not_require_dict() -> None:

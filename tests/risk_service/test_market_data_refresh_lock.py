@@ -151,6 +151,74 @@ async def test_refresh_subscribes_positions_for_latest_price() -> None:
     assert helper.release_calls == [("MNQ", None)]
 
 
+@pytest.mark.asyncio
+async def test_refresh_keeps_latest_price_subscription_for_multiple_contract_month_positions() -> None:
+    class _MarketDataHelper:
+        def __init__(self) -> None:
+            self.ensure_calls: list[tuple[str, str | None, frozenset[str], bool]] = []
+
+        async def list_subscriptions(self):
+            return []
+
+        async def ensure_subscription(self, _owner_id: str, symbol: str, timeframe: str | None, *args, **kwargs):
+            self.ensure_calls.append(
+                (
+                    symbol,
+                    timeframe,
+                    frozenset(kwargs.get("streams") or ()),
+                    bool(kwargs.get("force_restart")),
+                )
+            )
+            return SimpleNamespace(
+                success=True,
+                symbol_state="active",
+                subscribers=[],
+                dom_subscribers=[],
+                ticker_subscribers=[],
+                latest_price_subscribers=[{"owner_id": "risk-service"}],
+                bar_subscribers=[],
+                historical_bars=[],
+            )
+
+        async def release_subscription(self, *_args, **_kwargs):
+            return SimpleNamespace(success=True, error=None)
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": 1,
+                    "avg_cost": 24400.0,
+                    "local_symbol": "MNQM6",
+                    "contract_id": 3003,
+                },
+                {
+                    "symbol": "MNQ",
+                    "sec_type": "FUT",
+                    "position": -2,
+                    "avg_cost": 24650.0,
+                    "local_symbol": "MNQU6",
+                    "contract_id": 4004,
+                },
+            ]
+        }
+    )
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    helper = _MarketDataHelper()
+    service.configure_market_data_helper(helper, owner_id="risk-service")
+    service._market_data_subscription_open = lambda _symbol, _now=None: (True, None)  # type: ignore[method-assign]
+
+    assert await service.refresh_market_data_subscriptions(
+        reconcile_downstream=True
+    ) is True
+    assert helper.ensure_calls == [
+        ("MNQ", None, frozenset({"latest_price"}), True)
+    ]
+
+
 def test_position_market_data_refresh_only_triggers_when_targets_change() -> None:
     service = RiskService(RiskServiceSettings())
     calls: list[str] = []

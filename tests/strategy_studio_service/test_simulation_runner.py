@@ -1496,6 +1496,44 @@ def test_runtime_risk_spec_account_daily_loss_is_not_evaluated_without_pnl_input
     assert "PnL input unavailable" in risk_events[0]["ruleResults"][0]["reason"]
 
 
+def test_trade_ledger_closes_trade_and_computes_performance() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    signal = _signal_with(timestamp="2026-04-13T14:00:00+00:00", price=100.0, entryPrice=100.0, quantity=2)
+    order_events = [
+        {
+            "experimentId": "baseline",
+            "timestamp": signal["timestamp"],
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 2,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": 100.0,
+            "orderPricing": {"effectiveEntryPrice": 100.0},
+            "assetSimulation": {"summary": {"expected_slippage": 1.0, "fill_prob_30s": 0.95, "p_loss": 0.1}},
+        }
+    ]
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "close": 102.0},
+    ]
+
+    trades = runner._build_trade_events([signal], order_events, "baseline", bars, None, request)
+    metrics = runner._trade_metrics(trades, request)
+
+    assert len(trades) == 1
+    assert trades[0]["exitReason"] == "end_of_window"
+    assert trades[0]["grossPnl"] == 8.0
+    assert trades[0]["commission"] == 2.48
+    assert trades[0]["pnl"] == 5.52
+    assert metrics["closedTrades"] == 1
+    assert metrics["totalPnl"] == 5.52
+    assert metrics["winRate"] == 1.0
+    assert metrics["tradesPerYear"] == 252.0
+
+
 @pytest.mark.parametrize(
     ("parameter_sweep", "message"),
     [
