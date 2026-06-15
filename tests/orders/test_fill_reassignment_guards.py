@@ -958,6 +958,79 @@ async def test_apply_trade_update_backfills_existing_fill_metrics_from_commissio
     assert updated.pnl == pytest.approx(83.75)
 
 
+def test_extract_execution_fill_ignores_empty_zero_commission_report_placeholder() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="5837",
+        status="Filled",
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "0000e1a7.6a434733.01.01",
+                    "time": "20260615 03:17:11",
+                    "shares": 1,
+                    "price": 30214.25,
+                    "permId": "1527727119",
+                    "symbol": "MNQ",
+                },
+                "commissionReport": {
+                    "execId": "",
+                    "commission": 0.0,
+                    "currency": "USD",
+                    "realizedPNL": 0.0,
+                },
+            }
+        },
+    )
+
+    fill = service._extract_execution_fill(update)  # noqa: SLF001
+
+    assert fill is not None
+    assert fill.exec_id == "0000e1a7.6a434733.01.01"
+    assert fill.commission is None
+    assert fill.realized_pnl is None
+    assert fill.currency is None
+
+
+def test_extract_execution_fill_keeps_commission_but_ignores_zero_realized_placeholder() -> None:
+    service = OrderExecutionService(
+        repository=_MinimalApplyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    update = TradeUpdate(
+        ib_order_id="5837",
+        status="Filled",
+        message={
+            "fill": {
+                "execution": {
+                    "execId": "0000e1a7.6a434733.01.01",
+                    "time": "20260615 03:17:11",
+                    "shares": 1,
+                    "price": 30214.25,
+                    "permId": "1527727119",
+                    "symbol": "MNQ",
+                },
+                "commissionReport": {
+                    "execId": "0000e1a7.6a434733.01.01",
+                    "commission": 0.62,
+                    "currency": "USD",
+                    "realizedPNL": 0.0,
+                },
+            }
+        },
+    )
+
+    fill = service._extract_execution_fill(update)  # noqa: SLF001
+
+    assert fill is not None
+    assert fill.commission == pytest.approx(0.62)
+    assert fill.realized_pnl is None
+    assert fill.currency == "USD"
+
+
 @pytest.mark.asyncio
 async def test_apply_trade_update_recovers_from_inactive_when_fill_signal_present() -> None:
     service = OrderExecutionService(

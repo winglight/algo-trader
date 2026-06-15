@@ -126,6 +126,25 @@ class FilledOrderSnapshot:
     strategy_name: str | None = None
     current_position: float | None = None
     close_only: bool = False
+    local_symbol: str | None = None
+    contract_fingerprint: str | None = None
+    last_trade_date: str | None = None
+
+
+def _contract_group_key(record: FilledOrderSnapshot) -> str | None:
+    fingerprint = _normalise_text(record.contract_fingerprint)
+    if fingerprint:
+        return f"contract:{fingerprint.upper()}"
+    local_symbol = _normalise_text(record.local_symbol)
+    if local_symbol:
+        return f"local:{local_symbol.upper()}"
+    symbol = _normalise_text(record.symbol)
+    if symbol is None:
+        return None
+    last_trade_date = _normalise_text(record.last_trade_date)
+    if last_trade_date:
+        return f"symbol:{symbol.upper()}:{last_trade_date.upper()}"
+    return f"symbol:{symbol.upper()}"
 
 
 @dataclass(slots=True)
@@ -143,7 +162,9 @@ class AttributedEntryLink:
             "strategy_id": self.strategy_id,
             "strategy_name": self.strategy_name,
             "quantity": self.quantity,
-            "opened_at": self.opened_at.isoformat() if self.opened_at is not None else None,
+            "opened_at": self.opened_at.isoformat()
+            if self.opened_at is not None
+            else None,
             "side": self.side,
         }
 
@@ -182,15 +203,21 @@ def build_close_order_attributions(
 
     for record in sorted_records:
         order_id = _normalise_text(record.order_id)
-        symbol = _normalise_text(record.symbol)
+        symbol_key = _contract_group_key(record)
         side = _normalise_side(record.side)
         quantity = _coerce_quantity(record.quantity)
         executed_at = record.executed_at
-        if order_id is None or symbol is None or side is None or quantity is None or executed_at is None:
+        if (
+            order_id is None
+            or symbol_key is None
+            or side is None
+            or quantity is None
+            or executed_at is None
+        ):
             continue
 
         account = _normalise_text(record.account)
-        lots = open_lots.setdefault(symbol.upper(), [])
+        lots = open_lots.setdefault(symbol_key, [])
         remaining = _signed_quantity(side, quantity)
         matched_links: list[AttributedEntryLink] = []
         planned_close_quantity, used_position_hint = _planned_close_quantity(
@@ -279,7 +306,9 @@ def build_close_order_attributions(
 
         if used_position_hint:
             opening_quantity = max(quantity - planned_close_quantity, 0.0)
-            remaining = 0.0 if record.close_only else _signed_quantity(side, opening_quantity)
+            remaining = (
+                0.0 if record.close_only else _signed_quantity(side, opening_quantity)
+            )
         else:
             remaining = close_remaining
 

@@ -10,8 +10,7 @@ def test_future_order_request_normalizes_local_contract_symbol_to_root():
     )
     contract, _ = request.build()
     assert getattr(contract, "symbol", None) == "MES"
-    assert getattr(contract, "localSymbol", None) != "MESH6"
-    assert str(getattr(contract, "localSymbol", "")).startswith("MES")
+    assert getattr(contract, "localSymbol", None) == "MESH6"
     assert getattr(contract, "lastTradeDateOrContractMonth", "")
 
 
@@ -25,11 +24,10 @@ def test_future_order_request_keeps_explicit_root_and_local_symbol():
     )
     contract, _ = request.build()
     assert getattr(contract, "symbol", None) == "MES"
-    assert getattr(contract, "localSymbol", None) != "MESH6"
-    assert str(getattr(contract, "localSymbol", "")).startswith("MES")
+    assert getattr(contract, "localSymbol", None) == "MESH6"
 
 
-def test_index_future_ignores_stale_explicit_contract_identifiers():
+def test_index_future_keeps_explicit_contract_identifiers():
     request = FutureOrderRequest(
         symbol="MNQ",
         local_symbol="MNQH6",
@@ -40,8 +38,26 @@ def test_index_future_ignores_stale_explicit_contract_identifiers():
     )
     contract, _ = request.build()
     assert getattr(contract, "symbol", None) == "MNQ"
-    assert str(getattr(contract, "lastTradeDateOrContractMonth", ""))[:6] != "202603"
-    assert getattr(contract, "localSymbol", None) != "MNQH6"
+    assert str(getattr(contract, "lastTradeDateOrContractMonth", ""))[:6] == "202603"
+    assert getattr(contract, "localSymbol", None) == "MNQH6"
+
+
+def test_index_future_close_request_uses_position_contract_id_and_local_symbol():
+    request = FutureOrderRequest(
+        symbol="MNQ",
+        local_symbol="MNQM6",
+        contract_id=770561201,
+        side="SELL",
+        quantity=2,
+        order_type="MKT",
+    )
+    contract, order = request.build()
+    assert getattr(contract, "symbol", None) == "MNQ"
+    assert getattr(contract, "conId", None) == 770561201
+    assert getattr(contract, "localSymbol", None) == "MNQM6"
+    assert getattr(contract, "lastTradeDateOrContractMonth", None) == "202606"
+    assert getattr(order, "action", None) == "SELL"
+    assert getattr(order, "totalQuantity", None) == 2
 
 
 def test_future_stop_order_uses_stop_price_and_existing_order_id():

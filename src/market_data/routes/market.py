@@ -24,7 +24,7 @@ from src.common.market_data import (
     resolve_interval_spec,
 )
 from src.common.market_hours import is_market_open, next_market_open
-from src.ib.contract_builder import ContractParams
+from src.ib.contract_builder import ContractParams, INDEX_FUTURE_SYMBOLS
 from src.ib.exceptions import IBError
 from src.market_data.config import _coerce_supported_bar_timeframe
 from src.market_data.query import MarketDataQueryError, MarketDataQueryService
@@ -62,6 +62,10 @@ _IB_NEWS_PROVIDER_PRIORITY: tuple[str, ...] = (
     "DJ-RTPRO",
     "BRFUPDN",
 )
+
+
+def _is_default_index_future_root_symbol(symbol: str) -> bool:
+    return str(symbol or "").strip().upper() in INDEX_FUTURE_SYMBOLS
 
 
 def _get_query_service(request: Request) -> MarketDataQueryService:
@@ -1994,6 +1998,10 @@ async def get_historical(
 
     timeframe_value = _coerce_query_timeframe(timeframe, default_timeframe)
     source_value = (source or "").strip().lower() or None
+    cache_only = source_value == "cache"
+    prefer_ib_for_default_future = (
+        source_value is None and _is_default_index_future_root_symbol(symbol)
+    )
 
     try:
         if stream:
@@ -2005,13 +2013,13 @@ async def get_historical(
                     start=start,
                     end=end,
                     timezone=timezone,
-                    use_fallback=(source_value == "ib"),
+                    use_fallback=(source_value == "ib" or prefer_ib_for_default_future),
                     query_service=service
                 ),
                 media_type="application/json"
             )
 
-        if source_value == "ib":
+        if source_value == "ib" or prefer_ib_for_default_future:
             fetch_result = await _fetch_ib_bars(
                 request,
                 symbol=symbol,
@@ -2034,7 +2042,7 @@ async def get_historical(
                     ),
                     timezone=timezone,
                 )
-            elif items:
+            elif items and not prefer_ib_for_default_future:
                 await _cache_ib_historical_records(
                     request,
                     symbol=symbol,
@@ -2048,7 +2056,6 @@ async def get_historical(
                 start=start,
                 end=end,
             )
-        cache_only = source_value == "cache"
         if cache_only:
             items = await _load_history_cache_records(
                 request,
@@ -2250,6 +2257,16 @@ async def get_kline(
     end_point = ensure_utc_datetime(end) or datetime.now(UTC)
     start_point = end_point - duration
     source_items: list[dict[str, Any]] = []
+    if _is_default_index_future_root_symbol(symbol):
+        return await _kline_ib_fallback(
+            request,
+            symbol=symbol,
+            timeframe=timeframe_value,
+            interval_seconds=interval_seconds,
+            duration_seconds=duration_seconds,
+            end=end_point,
+            timezone=timezone,
+        )
     try:
         source_items = await service.fetch_range(
             symbol,

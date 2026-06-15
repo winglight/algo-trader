@@ -112,6 +112,8 @@ const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : [
 
 const formatJsonPreview = (value: unknown) => JSON.stringify(value ?? {}, null, 2);
 
+const containsAnyText = (value: string, patterns: RegExp[]) => patterns.some((pattern) => pattern.test(value));
+
 const VERDICT_LABELS: Record<string, string> = {
   ready: 'Ready for paper deployment',
   watch: 'Needs monitoring',
@@ -1152,6 +1154,14 @@ export default function StudioSimulationsPage({
                   ? signalDiagnostics.summary.map((item) => normalizeSimulationSummary(String(item), report.verdict))
                   : [];
                 const candidateComparisons = asArray(signalDiagnostics.candidateComparisons).map(asRecord);
+                const aiInputSummary = asRecord(aiEvaluation?.inputSummary);
+                const aiEventSample = asRecord(aiInputSummary.eventSample);
+                const aiLocalAnalysis = asRecord(aiInputSummary.localAnalysis);
+                const aiTradeAndExit = asRecord(aiLocalAnalysis.tradeAndExitPerformance);
+                const aiTradeAvailability = asRecord(aiTradeAndExit.availability);
+                const aiOrderExecutionExperiments = asArray(aiTradeAndExit.orderExecutionByExperiment);
+                const aiExitEngineExperiments = asArray(aiTradeAndExit.exitEngineByExperiment);
+                const aiExitEngineRules = asArray(aiTradeAndExit.exitEngineByRule);
                 const aiPayload = asRecord(aiEvaluation?.evaluation);
                 const aiSummary = String(aiPayload.summary ?? aiEvaluation?.summary ?? '');
                 const aiStrengths = asArray(aiPayload.strengths ?? aiEvaluation?.strengths).map(String);
@@ -1159,6 +1169,63 @@ export default function StudioSimulationsPage({
                 const aiRiskWarnings = asArray(aiPayload.riskWarnings ?? aiEvaluation?.riskWarnings).map(String);
                 const aiNextActions = asArray(aiPayload.nextActions ?? aiEvaluation?.nextActions).map(String);
                 const aiRecommendation = String(aiPayload.recommendation ?? aiPayload.paperTestRecommendation ?? aiEvaluation?.recommendation ?? 'n/a');
+                const aiEvidenceText = [aiSummary, ...aiStrengths, ...aiWeaknesses, ...aiRiskWarnings, ...aiNextActions].join('\n');
+                const hasOrderPnlEvidence = Boolean(aiTradeAvailability.orderLevelExpectedPnl) && aiOrderExecutionExperiments.length > 0;
+                const hasExitSnapshotEvidence = Boolean(aiTradeAvailability.exitStateSnapshots) && (aiExitEngineExperiments.length > 0 || aiExitEngineRules.length > 0);
+                const unsupportedOrderPnlClaim = !hasOrderPnlEvidence && containsAnyText(aiEvidenceText, [
+                  /order-level expected PnL/i,
+                  /expectedPnl/i,
+                  /PnL is uniformly negative/i,
+                  /negative order-level expected/i
+                ]);
+                const unsupportedExitSnapshotClaim = !hasExitSnapshotEvidence && containsAnyText(aiEvidenceText, [
+                  /Exit Engine snapshots/i,
+                  /favorable excursion/i,
+                  /MFE/i,
+                  /MAE/i,
+                  /no_rule_triggered/i
+                ]);
+                const aiInputSignalMetrics = asRecord(aiLocalAnalysis.signalMetrics);
+                const aiInputTarget = aiInputSignalMetrics.targetSignalsPerDay;
+                const aiEvaluationStale = metrics.targetSignalsPerDay != null && aiInputTarget == null;
+                const evidenceIssues = [
+                  unsupportedOrderPnlClaim ? 'The saved LLM/manual evaluation claims order-level expected PnL behavior, but this AI attachment has no sampled orderExecutionByExperiment data.' : null,
+                  unsupportedExitSnapshotClaim ? 'The saved LLM/manual evaluation claims Exit Engine snapshot behavior, but this AI attachment has no sampled exitEngineByExperiment or exitEngineByRule data.' : null,
+                  aiEvaluationStale ? `The saved LLM/manual evaluation used a stale signal reference: its input target was n/a, while the current report target is ${formatDecimal(metrics.targetSignalsPerDay, 4)}.` : null
+                ].filter(Boolean);
+                const baselineRisk = asRecord(asRecord(signalDiagnostics.baseline).riskMetrics);
+                const baselineOrders = asRecord(asRecord(signalDiagnostics.baseline).orderMetrics);
+                const baselineAllowed = asNumber(baselineRisk.allowed);
+                const avgPerDay = asNumber(metrics.avgSignalsPerDay);
+                const signalExcessText = targetPerDay && targetPerDay > 0
+                  ? `${formatDecimal(avgPerDay, 4)} signals/day vs ${formatDecimal(targetPerDay, 4)} reference/day (${formatRatio(Math.max(avgPerDay / targetPerDay - 1, 0))} above reference).`
+                  : `${formatDecimal(avgPerDay, 4)} signals/day; no valid reference/day was available when this AI evaluation was created.`;
+                const bestCandidate = candidateComparisons[0] ?? {};
+                const bestCandidateOrderEvents = asNumber(bestCandidate.orderEvents);
+                const deterministicConclusions = {
+                  program: [
+                    evidenceIssues.length
+                      ? 'The saved LLM/manual evaluation has unsupported or stale evidence claims; treat those lines as invalid until regenerated.'
+                      : 'No active program blocker is shown in the deterministic report.',
+                    'DirectionAlternationRate/trendFlipRate = 1.0 is a replay metric semantics issue under emits_on_direction_change_only, not proof that the market trend labels are wrong.'
+                  ],
+                  simulation: [
+                    'The deterministic simulation does not contain broker-realized trade-by-trade PnL, and this AI attachment has no sampled order-level expected PnL rows; it cannot prove uniformly negative PnL.',
+                    `Order simulation evidence is execution-quality only here: ${formatDecimal(baselineOrders.orderEvents, 0)} order events, ${formatDecimal(baselineOrders.rejectedOrderEvents, 0)} rejects, avgExpectedSlippage ${formatDecimal(baselineOrders.avgExpectedSlippage, 2)}, avgFillProbability ${formatDecimal(baselineOrders.avgFillProbability, 2)}, avgPLoss ${formatDecimal(baselineOrders.avgPLoss, 2)}.`
+                  ],
+                  strategy: [
+                    signalExcessText,
+                    `ADX-only candidates did not reduce raw signal frequency: best candidate stayed at ${formatDecimal(bestCandidate.avgSignalsPerDay, 4)} signals/day and only reduced allowed/order events from ${formatDecimal(baselineAllowed, 0)} to ${formatDecimal(bestCandidateOrderEvents, 0)}.`
+                  ],
+                  actions: [
+                    suggestedSweepAvailable
+                      ? 'Run Suggested Sweep: yes. It tests structural signal-source changes such as trend persistence and stronger slope state, which directly target excessive signal frequency.'
+                      : `Run Suggested Sweep: no further automatic candidates are available${suggestedSweepStopSummary ? ` (${suggestedSweepStopSummary})` : ''}.`,
+                    recommendationPatch?.applicable
+                      ? 'Workflow Patch: yes, because a verified candidate improved the configured/backtest reference and has concrete operations.'
+                      : 'Workflow Patch: no. The current verified candidates did not improve the signal-frequency reference, so applying a patch would be arbitrary.'
+                  ]
+                };
                 const baselineSignalCount = asNumber(metrics.signalCount);
                 const verdictLabel = VERDICT_LABELS[report.verdict] ?? report.verdict;
                 const latestMc = mcAnalyses[0] ?? null;
@@ -1254,7 +1321,41 @@ export default function StudioSimulationsPage({
                             <div className={styles.metric}><span className={styles.metricLabel}>Confidence</span><div className={styles.metricValue}>{aiEvaluation.confidenceScore == null ? 'n/a' : formatDecimal(aiEvaluation.confidenceScore, 2)}</div></div>
                             <div className={styles.metric}><span className={styles.metricLabel}>LLM Log</span><div className={styles.metricValue}>{aiEvaluation.llmLogId ?? 'n/a'}</div></div>
                             <div className={styles.metric}><span className={styles.metricLabel}>Updated</span><div className={styles.metricValue}>{formatTime(aiEvaluation.updatedAt)}</div></div>
+                            <div className={styles.metric}><span className={styles.metricLabel}>Order samples</span><div className={styles.metricValue}>{formatDecimal(aiEventSample.orderEvents, 0)}</div></div>
+                            <div className={styles.metric}><span className={styles.metricLabel}>Exit samples</span><div className={styles.metricValue}>{formatDecimal(aiEventSample.exitEvents, 0)}</div></div>
+                            <div className={styles.aiConclusionPanel}>
+                              <div className={styles.aiEvalSectionTitle}>Deterministic conclusion</div>
+                              {evidenceIssues.length ? (
+                                <div className={styles.aiEvidenceWarning}>
+                                  {evidenceIssues.map((item, index) => <div key={index}>{item}</div>)}
+                                </div>
+                              ) : null}
+                              <div className={styles.aiConclusionGrid}>
+                                <div>
+                                  <div className={styles.aiEvalSectionTitle}>Program</div>
+                                  <ul className={styles.aiEvalList}>{deterministicConclusions.program.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                                </div>
+                                <div>
+                                  <div className={styles.aiEvalSectionTitle}>Simulation</div>
+                                  <ul className={styles.aiEvalList}>{deterministicConclusions.simulation.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                                </div>
+                                <div>
+                                  <div className={styles.aiEvalSectionTitle}>Strategy</div>
+                                  <ul className={styles.aiEvalList}>{deterministicConclusions.strategy.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                                </div>
+                                <div>
+                                  <div className={styles.aiEvalSectionTitle}>Actions</div>
+                                  <ul className={styles.aiEvalList}>{deterministicConclusions.actions.map((item, index) => <li key={index}>{item}</li>)}</ul>
+                                </div>
+                              </div>
+                            </div>
                             {aiSummary ? <p className={styles.aiEvalSummary}>{aiSummary}</p> : null}
+                            {aiEvaluation.inputSummary ? (
+                              <p className={clsx(styles.fieldHint, styles.aiEvidenceHint)}>
+                                Evidence coverage: order-level expected PnL claims require sampled order events ({String(aiTradeAvailability.orderLevelExpectedPnl ?? false)});
+                                Exit Engine snapshot claims require sampled exit events ({String(aiTradeAvailability.exitStateSnapshots ?? false)}).
+                              </p>
+                            ) : null}
                             {aiEvaluation.error ? <div className={styles.errorText}>{aiEvaluation.error}</div> : null}
                             {aiStrengths.length ? (
                               <div><div className={styles.aiEvalSectionTitle}>Strengths</div><ul className={styles.aiEvalList}>{aiStrengths.map((item, index) => <li key={index}>{item}</li>)}</ul></div>
@@ -1379,19 +1480,32 @@ export default function StudioSimulationsPage({
                               </div>
                             </div>
                             <p className={styles.aiEvalSummary}>{recommendationPatch.summary || recommendationPatch.reason}</p>
-                            <div className={styles.aiEvalSectionTitle}>Patch preview</div>
-                            <pre className={styles.simCodeBlock}>{formatJsonPreview({
-                              candidate: recommendationPatch.candidate,
-                              operations: recommendationPatch.operations,
-                              patch: recommendationPatch.patch
-                            })}</pre>
+                            <div className={styles.aiEvalSectionTitle}>{recommendationPatch.applicable ? 'Patch preview' : 'Decision evidence'}</div>
+                            {recommendationPatch.applicable ? (
+                              <pre className={styles.simCodeBlock}>{formatJsonPreview({
+                                operations: recommendationPatch.operations,
+                                patch: recommendationPatch.patch
+                              })}</pre>
+                            ) : (
+                              <>
+                                <p className={styles.fieldHint}>
+                                  No workflow draft patch is available because the verified candidate did not improve the configured/backtest reference enough to be safely applied.
+                                  The object below is evidence for the decision, not an applicable patch.
+                                </p>
+                                <pre className={styles.simCodeBlock}>{formatJsonPreview({
+                                  candidateEvidence: recommendationPatch.candidate,
+                                  reason: recommendationPatch.reason,
+                                  summary: recommendationPatch.summary
+                                })}</pre>
+                              </>
+                            )}
                             <button
                               className={styles.secondaryButton}
                               type="button"
                               disabled={!onApplyRecommendationPatch || !recommendationPatch.applicable || applyingRecommendationPatch}
                               onClick={() => void applyRecommendationPatch()}
                             >
-                              {applyingRecommendationPatch ? 'Applying...' : 'Apply to Workflow Draft'}
+                              {applyingRecommendationPatch ? 'Applying...' : recommendationPatch.applicable ? 'Apply to Workflow Draft' : 'No verified patch to apply'}
                             </button>
                           </>
                         ) : (

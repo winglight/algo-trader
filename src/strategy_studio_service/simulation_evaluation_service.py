@@ -115,9 +115,16 @@ class StudioSimulationAiEvaluationService:
         exit_events = await self._runner.repository.get_exit_events(run_id, limit=analysis_limit) if analysis_limit else []
         order_events = await self._runner.repository.get_order_events(run_id, limit=analysis_limit) if analysis_limit else []
         monte_carlo_stress = await self._monte_carlo_stress_summary(run_id)
+        event_sample = {
+            "requestedLimit": analysis_limit,
+            "riskEvents": len(risk_events),
+            "exitEvents": len(exit_events),
+            "orderEvents": len(order_events),
+        }
         return {
             "runId": run_id,
             "llmInputMode": "brief_prompt_with_json_attachment",
+            "eventSample": event_sample,
             "workflow": dict(report.workflow),
             "window": dict(report.window),
             "template": dict(report.template),
@@ -137,6 +144,10 @@ class StudioSimulationAiEvaluationService:
                 "Do not invent performance for parameters outside candidateComparisons.",
                 "Untested recommendations must be labeled as next experiments, not verified optimizations.",
                 "Detailed event rows are intentionally not provided to the LLM; use the attached local analysis only.",
+                "Only discuss order-level expected PnL when localAnalysis.tradeAndExitPerformance.orderExecutionByExperiment is non-empty.",
+                "Only discuss Exit Engine snapshots when localAnalysis.tradeAndExitPerformance.exitEngineByExperiment or exitEngineByRule is non-empty.",
+                "Classify conclusions into programIssues, simulationIssues, and strategyIssues.",
+                "State whether the user should run suggested sweep and whether the workflow patch should be applied, with reasons.",
                 "When candidateDesignRequest.needed is true, provide concrete structural workflowCandidates; avoid mechanical HMA/ADX-only sweeps.",
             ],
             "generatedAt": report.generated_at.isoformat(),
@@ -233,9 +244,9 @@ class StudioSimulationAiEvaluationService:
                     "orderLevelExpectedPnl": bool(order_events),
                     "exitStateSnapshots": bool(exit_events),
                     "note": (
-                        "Simulation attachment provides aggregated order-level expected PnL and Exit Engine state "
-                        "snapshots. It does not claim broker-realized trade-by-trade PnL unless closed trade records "
-                        "are added to the simulation artifact."
+                        "Simulation attachment provides order-level expected PnL and Exit Engine state aggregates only "
+                        "when sampled order/exit events are included. If those aggregate arrays are empty, the reviewer "
+                        "must not infer expected PnL or Exit Engine snapshot behavior from this AI attachment."
                     ),
                 },
                 "orderExecutionByExperiment": StudioSimulationAiEvaluationService._order_execution_performance(order_events),
@@ -412,9 +423,12 @@ class StudioSimulationAiEvaluationService:
             "attachment_context_hint": (
                 f"{attachment_name} contains the deterministic report summary and local aggregate analysis. "
                 "It intentionally excludes raw event rows. Use tradeAndExitPerformance for order-level expected PnL "
-                "and parameter-level Exit Engine performance. Use monteCarloStress only as aggregate stress evidence, "
+                "only when orderExecutionByExperiment is non-empty, and use Exit Engine performance only when "
+                "exitEngineByExperiment or exitEngineByRule is non-empty. If those arrays are empty, state that the "
+                "AI attachment does not contain sampled evidence for that claim. Use monteCarloStress only as aggregate stress evidence, "
                 "not as a replacement for deterministic signal-quality findings. Use issueClassification to separate "
                 "simulation-data limitations from strategy-quality problems and code/configuration problems. "
+                "Return actionDecisions.runSuggestedSweep and actionDecisions.workflowPatch with explicit shouldRun/shouldApply booleans and reasons. "
                 "If candidateDesignRequest.needed is true, include workflowCandidates with concrete nodeOverrides "
                 "or runtimeSpecOverrides that can be used as the next simulation candidates; do not propose another "
                 "mechanical HMA/ADX-only sweep."

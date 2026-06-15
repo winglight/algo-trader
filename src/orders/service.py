@@ -24,7 +24,12 @@ from src.ib.client import IBAsyncClient
 from src.ib.supervisor import IBClientSupervisor
 from src.ib.exceptions import IBOrderError
 from src.ib.contract_builder import normalize_index_future_exchange
-from src.ib.orders import FutureOrderRequest, OptionOrderRequest, OrderResult, StockOrderRequest
+from src.ib.orders import (
+    FutureOrderRequest,
+    OptionOrderRequest,
+    OrderResult,
+    StockOrderRequest,
+)
 from src.redis_client.pubsub import PubSubChannel
 from src.market_data.pricing import PriceNormalizer
 from src.common.orders import OrderSide
@@ -81,7 +86,9 @@ _INDEX_FUTURE_CANONICAL: dict[str, str] = {
     "MKH": "M2K",
 }
 
-_INDEX_FUTURE_ALIASES: tuple[str, ...] = tuple(sorted(_INDEX_FUTURE_CANONICAL.keys(), key=len, reverse=True))
+_INDEX_FUTURE_ALIASES: tuple[str, ...] = tuple(
+    sorted(_INDEX_FUTURE_CANONICAL.keys(), key=len, reverse=True)
+)
 _INDEX_FUTURE_CANONICAL_TO_ALIASES: dict[str, tuple[str, ...]] = {}
 for _alias, _canonical in _INDEX_FUTURE_CANONICAL.items():
     bucket = _INDEX_FUTURE_CANONICAL_TO_ALIASES.setdefault(_canonical, set())
@@ -119,6 +126,7 @@ def _extract_signal_id(payload: Mapping[str, Any]) -> str | None:
             continue
         return str(value)
     return None
+
 
 def _matches_index_future(symbol: str | None) -> bool:
     symbol_key = (symbol or "").strip().upper()
@@ -346,9 +354,13 @@ class OrderExecutionService:
             "market_auto_cancel_delay_seconds",
             market_auto_cancel_delay,
         )
-        self._market_auto_cancel_delay = max(float(configured_market_auto_cancel_delay), 0.0)
+        self._market_auto_cancel_delay = max(
+            float(configured_market_auto_cancel_delay), 0.0
+        )
         self._market_cancel_identifier_poll_interval = 0.1
-        self._market_cancel_identifier_timeout = max(self._market_auto_cancel_delay, 0.5)
+        self._market_cancel_identifier_timeout = max(
+            self._market_auto_cancel_delay, 0.5
+        )
         self._ib_time_zone = _IB_DEFAULT_TIMEZONE
         self._market_cancel_exhausted: set[int] = set()
         self._market_cancel_sync_attempted: set[int] = set()
@@ -367,7 +379,9 @@ class OrderExecutionService:
             "zombie_order_age_threshold_seconds",
             max(self._market_auto_cancel_delay * 5.0, 15.0),
         )
-        self._zombie_age_threshold = max(float(configured_zombie_age_threshold), self._market_auto_cancel_delay)
+        self._zombie_age_threshold = max(
+            float(configured_zombie_age_threshold), self._market_auto_cancel_delay
+        )
         self._ib_gateway_auto_restart_enabled = bool(
             getattr(settings, "ib_gateway_auto_restart_enabled", False)
         )
@@ -377,13 +391,23 @@ class OrderExecutionService:
         )
         self._ib_gateway_auto_restart_cooldown_seconds = max(
             0.0,
-            float(getattr(settings, "ib_gateway_auto_restart_cooldown_seconds", 300.0) or 300.0),
+            float(
+                getattr(settings, "ib_gateway_auto_restart_cooldown_seconds", 300.0)
+                or 300.0
+            ),
         )
         self._ib_gateway_auto_restart_pending_order_threshold = max(
             1,
-            int(getattr(settings, "ib_gateway_auto_restart_pending_order_threshold", 1) or 1),
+            int(
+                getattr(settings, "ib_gateway_auto_restart_pending_order_threshold", 1)
+                or 1
+            ),
         )
-        restart_base_url = str(getattr(settings, "ib_gateway_restart_base_url", "") or "").strip().rstrip("/")
+        restart_base_url = (
+            str(getattr(settings, "ib_gateway_restart_base_url", "") or "")
+            .strip()
+            .rstrip("/")
+        )
         self._ib_gateway_restart_base_url = restart_base_url or None
         self._ib_gateway_failure_streak = 0
         self._ib_gateway_last_restart_monotonic = 0.0
@@ -474,7 +498,9 @@ class OrderExecutionService:
         )
         await self._maybe_restart_ib_gateway(context=context, stuck_orders=stuck_orders)
 
-    async def _maybe_restart_ib_gateway(self, *, context: str, stuck_orders: int) -> None:
+    async def _maybe_restart_ib_gateway(
+        self, *, context: str, stuck_orders: int
+    ) -> None:
         if not self._ib_gateway_auto_restart_enabled:
             return
         if not self._ib_gateway_restart_base_url:
@@ -491,7 +517,9 @@ class OrderExecutionService:
                 < self._ib_gateway_auto_restart_cooldown_seconds
             ):
                 return
-            url = f"{self._ib_gateway_restart_base_url}/system/runtime/ib-gateway/restart"
+            url = (
+                f"{self._ib_gateway_restart_base_url}/system/runtime/ib-gateway/restart"
+            )
             try:
                 result = await invoke_runtime_action(
                     url,
@@ -540,7 +568,9 @@ class OrderExecutionService:
             return True
         if self._is_terminal_order_status(order.status):
             return True
-        remaining_quantity = self._safe_float(getattr(order, "remaining_quantity", None))
+        remaining_quantity = self._safe_float(
+            getattr(order, "remaining_quantity", None)
+        )
         if remaining_quantity is not None and abs(remaining_quantity) > 1e-9:
             return True
         return False
@@ -569,7 +599,9 @@ class OrderExecutionService:
             return False
         if self._order_has_execution_history(order):
             return False
-        remaining_quantity = self._safe_float(getattr(order, "remaining_quantity", None))
+        remaining_quantity = self._safe_float(
+            getattr(order, "remaining_quantity", None)
+        )
         if remaining_quantity is not None and remaining_quantity > 1e-9:
             return False
         return True
@@ -598,7 +630,11 @@ class OrderExecutionService:
         if existing_account and target_account and existing_account != target_account:
             return False
 
-        if existing.side is not None and target.side is not None and existing.side != target.side:
+        if (
+            existing.side is not None
+            and target.side is not None
+            and existing.side != target.side
+        ):
             return False
 
         if self._order_has_trade_activity(existing):
@@ -648,6 +684,7 @@ class OrderExecutionService:
 
         existing_perm = self._normalise_identifier(existing.ib_perm_id)
         target_perm = self._normalise_identifier(target_perm_id or target.ib_perm_id)
+        target_client = self._normalise_identifier(target.client_order_id)
         active_target_statuses = {
             OrderStatus.SUBMITTED,
             OrderStatus.PENDING_SUBMIT,
@@ -704,9 +741,7 @@ class OrderExecutionService:
             existing_symbol = self._normalize_symbol_for_match(existing.symbol)
             target_symbol = self._normalize_symbol_for_match(target.symbol)
             cross_symbol_recycle = bool(
-                existing_symbol
-                and target_symbol
-                and existing_symbol != target_symbol
+                existing_symbol and target_symbol and existing_symbol != target_symbol
             )
             if target.status in active_target_statuses:
                 if existing_empty_terminal and delta_seconds >= 30:
@@ -725,17 +760,16 @@ class OrderExecutionService:
                         and delta_seconds >= 1800
                     ):
                         return "terminal_order_id_recycled_active_target_perm_mismatch"
+                    if target_client is not None and delta_seconds >= 1800:
+                        return "terminal_order_id_recycled_active_target_client_ref"
                     return None
                 # Broker order ids can be recycled quickly after reconnect.
                 # For older terminal orders, allow rebinding to the newer
                 # active target so fills are not attached to stale rows.
-                if (
-                    delta_seconds >= 900
-                    and (
-                        target_perm is None
-                        or existing_perm is None
-                        or existing_perm != target_perm
-                    )
+                if delta_seconds >= 900 and (
+                    target_perm is None
+                    or existing_perm is None
+                    or existing_perm != target_perm
                 ):
                     return "terminal_order_id_recycled_active_target"
                 # A new submission can stay in Submitted briefly while IB has
@@ -751,7 +785,11 @@ class OrderExecutionService:
                 return None
             if cross_symbol_recycle and delta_seconds >= 900:
                 return "cross_symbol_terminal_order_id_recycled"
-            if existing_empty_terminal and target.status in terminal_statuses and delta_seconds >= 30:
+            if (
+                existing_empty_terminal
+                and target.status in terminal_statuses
+                and delta_seconds >= 30
+            ):
                 return "empty_terminal_order_id_recycled_terminal_target"
             return "terminal_order_id_recycled"
 
@@ -794,10 +832,14 @@ class OrderExecutionService:
             return None
         fill_ts = self._ensure_aware_datetime(fill_time)
         existing_time = self._ensure_aware_datetime(
-            existing_order.executed_at or existing_order.order_timestamp or existing_order.created_at
+            existing_order.executed_at
+            or existing_order.order_timestamp
+            or existing_order.created_at
         )
         target_time = self._ensure_aware_datetime(
-            target_order.executed_at or target_order.order_timestamp or target_order.created_at
+            target_order.executed_at
+            or target_order.order_timestamp
+            or target_order.created_at
         )
         if fill_ts is None or existing_time is None or target_time is None:
             return None
@@ -812,46 +854,49 @@ class OrderExecutionService:
 
     async def _monitor_zombie_orders(self) -> None:
         """Periodically check for stuck orders that lack broker identifiers."""
-        
+
         while True:
             try:
                 await asyncio.sleep(self._zombie_check_interval)
-                
+
                 open_orders = await self._repository.list_open_orders()
                 if not open_orders:
                     continue
-                    
+
                 now = datetime.now(timezone.utc)
                 threshold = timedelta(seconds=self._zombie_age_threshold)
-                
+
                 for order in open_orders:
                     # Skip if we have a broker ID - it's being managed by IB
                     if order.ib_order_id:
                         continue
-                        
+
                     # Skip if not in a submitted/pending state
-                    if order.status not in (OrderStatus.SUBMITTED, OrderStatus.PENDING_SUBMIT):
+                    if order.status not in (
+                        OrderStatus.SUBMITTED,
+                        OrderStatus.PENDING_SUBMIT,
+                    ):
                         continue
-                        
+
                     created_at = order.created_at
                     if created_at is None:
                         continue
-                        
+
                     if created_at.tzinfo is None:
                         created_at = created_at.replace(tzinfo=timezone.utc)
                     else:
                         created_at = created_at.astimezone(timezone.utc)
-                        
+
                     age = now - created_at
                     if age < threshold:
                         continue
-                        
+
                     LOGGER.warning(
                         "Detected zombie order %s (age=%.1fs, no broker ID). Marking as INACTIVE.",
                         order.id,
                         age.total_seconds(),
                     )
-                    
+
                     try:
                         reason_text = "Auto-inactive: zombie order (no broker ID)"
                         await self._repository.update_fields(
@@ -864,8 +909,10 @@ class OrderExecutionService:
                         )
                         self._clear_fill_markers(order.id)  # type: ignore[arg-type]
                     except Exception:
-                        LOGGER.exception("Failed to deactivate zombie order %s", order.id)
-                        
+                        LOGGER.exception(
+                            "Failed to deactivate zombie order %s", order.id
+                        )
+
             except asyncio.CancelledError:
                 break
             except Exception:
@@ -971,11 +1018,17 @@ class OrderExecutionService:
         cutoff = datetime.now(timezone.utc) - window
         return event_time < cutoff, event_time, cutoff
 
-    def _release_exec_match(self, exec_id: str | None, *, expected_order_id: int | None = None) -> None:
+    def _release_exec_match(
+        self, exec_id: str | None, *, expected_order_id: int | None = None
+    ) -> None:
         if not exec_id:
             return
         current = self._exec_match_cache.get(exec_id)
-        if expected_order_id is not None and current is not None and current != expected_order_id:
+        if (
+            expected_order_id is not None
+            and current is not None
+            and current != expected_order_id
+        ):
             return
         self._exec_match_cache.pop(exec_id, None)
 
@@ -1015,7 +1068,9 @@ class OrderExecutionService:
                 return reduce_flag
         return False
 
-    async def _enforce_global_risk_gate(self, submission: OrderSubmission | None = None) -> None:
+    async def _enforce_global_risk_gate(
+        self, submission: OrderSubmission | None = None
+    ) -> None:
         if self._is_reduce_only_submission(submission):
             return
         manager = getattr(self, "_redis_manager", None)
@@ -1041,7 +1096,9 @@ class OrderExecutionService:
                     raise ValueError("invalid halt until timestamp")
                 if until.tzinfo is None:
                     until = until.replace(tzinfo=timezone.utc)
-                is_global_halt = datetime.now(timezone.utc) < until.astimezone(timezone.utc)
+                is_global_halt = datetime.now(timezone.utc) < until.astimezone(
+                    timezone.utc
+                )
             except Exception:
                 is_global_halt = False
         if daily_halt or is_global_halt:
@@ -1104,15 +1161,23 @@ class OrderExecutionService:
         fill_section = message.get("fill")
         if isinstance(fill_section, Mapping):
             marker = _marker_from_payload(
-                fill_section.get("execution") if isinstance(fill_section.get("execution"), Mapping) else None,
-                fill_section.get("commissionReport") if isinstance(fill_section.get("commissionReport"), Mapping) else None,
+                fill_section.get("execution")
+                if isinstance(fill_section.get("execution"), Mapping)
+                else None,
+                fill_section.get("commissionReport")
+                if isinstance(fill_section.get("commissionReport"), Mapping)
+                else None,
             )
             if marker:
                 return marker
 
         return _marker_from_payload(
-            message.get("execution") if isinstance(message.get("execution"), Mapping) else None,
-            message.get("commissionReport") if isinstance(message.get("commissionReport"), Mapping) else None,
+            message.get("execution")
+            if isinstance(message.get("execution"), Mapping)
+            else None,
+            message.get("commissionReport")
+            if isinstance(message.get("commissionReport"), Mapping)
+            else None,
         )
 
     def _normalise_side(self, side: OrderSide | str) -> OrderSide:
@@ -1191,7 +1256,11 @@ class OrderExecutionService:
     ) -> str | None:
         if effect is PositionEffect.OPEN:
             return "O"
-        if effect in {PositionEffect.CLOSE, PositionEffect.REDUCE, PositionEffect.REVERSE}:
+        if effect in {
+            PositionEffect.CLOSE,
+            PositionEffect.REDUCE,
+            PositionEffect.REVERSE,
+        }:
             return "C"
         return None
 
@@ -1222,11 +1291,15 @@ class OrderExecutionService:
             if from_payload is not None:
                 return from_payload
             from_ib_payload = self._position_effect_from_ib_open_close(
-                self._metadata_text(container, "ib_open_close", "ibOpenClose", "openClose")
+                self._metadata_text(
+                    container, "ib_open_close", "ibOpenClose", "openClose"
+                )
             )
             if from_ib_payload is not None:
                 return from_ib_payload
-            execution_kind = self._metadata_text(container, "execution_kind", "executionKind")
+            execution_kind = self._metadata_text(
+                container, "execution_kind", "executionKind"
+            )
             if execution_kind and execution_kind.strip().lower() == "exit":
                 return PositionEffect.CLOSE
             if self._metadata_text(container, "exit_id", "exitId"):
@@ -1259,7 +1332,9 @@ class OrderExecutionService:
                 return text
         return None
 
-    def _iter_order_payload_mappings(self, order: OrderRecord) -> list[Mapping[str, Any]]:
+    def _iter_order_payload_mappings(
+        self, order: OrderRecord
+    ) -> list[Mapping[str, Any]]:
         raw_payload = order.raw_payload
         if not isinstance(raw_payload, Mapping):
             return []
@@ -1273,7 +1348,11 @@ class OrderExecutionService:
         if order is None:
             return False
         effect = self._infer_position_effect_from_order_payload(order)
-        if effect in {PositionEffect.CLOSE, PositionEffect.REDUCE, PositionEffect.REVERSE}:
+        if effect in {
+            PositionEffect.CLOSE,
+            PositionEffect.REDUCE,
+            PositionEffect.REVERSE,
+        }:
             return True
         if effect is PositionEffect.OPEN:
             return False
@@ -1340,18 +1419,38 @@ class OrderExecutionService:
         *,
         symbol: str,
         account: str | None = None,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
     ) -> Any:
         client = await self._ensure_ib_client()
         try:
             positions = await client.get_positions()
         except Exception as exc:
-            raise OrderExecutionError("Failed to load current positions for exit signal") from exc
+            raise OrderExecutionError(
+                "Failed to load current positions for exit signal"
+            ) from exc
         normalized_symbol = (symbol or "").strip().upper()
         normalized_account = self._normalize_account(account)
+        normalized_local_symbol = str(local_symbol or "").strip().upper()
+        matches: list[Any] = []
         for position in positions:
             if normalized_account:
-                position_account = self._normalize_account(getattr(position, "account", None))
+                position_account = self._normalize_account(
+                    getattr(position, "account", None)
+                )
                 if position_account and position_account != normalized_account:
+                    continue
+            if contract_id is not None:
+                position_contract_id = self._safe_int(
+                    getattr(position, "contract_id", None)
+                )
+                if position_contract_id != contract_id:
+                    continue
+            if normalized_local_symbol:
+                position_local_symbol = (
+                    str(getattr(position, "local_symbol", "") or "").strip().upper()
+                )
+                if position_local_symbol != normalized_local_symbol:
                     continue
             symbol_candidates = {
                 str(getattr(position, "symbol", "") or "").strip().upper(),
@@ -1363,8 +1462,14 @@ class OrderExecutionService:
             quantity = self._safe_float(getattr(position, "position", None))
             if quantity is None or abs(quantity) <= 1e-9:
                 continue
-            return position
-        return None
+            matches.append(position)
+        if not matches:
+            return None
+        if contract_id is None and not normalized_local_symbol and len(matches) > 1:
+            raise OrderExecutionError(
+                f"multiple_open_contracts_match_symbol:{normalized_symbol}"
+            )
+        return matches[0]
 
     @staticmethod
     def _intent_order_type(value: str) -> OrderType:
@@ -1423,10 +1528,13 @@ class OrderExecutionService:
             )
         if self._startup_reconcile_task is None or self._startup_reconcile_task.done():
             self._startup_reconcile_task = asyncio.create_task(
-                self._reconcile_market_timeouts_on_startup(), name="orders_startup_reconcile"
+                self._reconcile_market_timeouts_on_startup(),
+                name="orders_startup_reconcile",
             )
 
-    async def backfill_missing_trade_attributions(self, *, refresh_all: bool = False) -> int:
+    async def backfill_missing_trade_attributions(
+        self, *, refresh_all: bool = False
+    ) -> int:
         target_records = await self._repository.list_filled_orders_for_attribution(
             only_missing=not refresh_all
         )
@@ -1494,7 +1602,7 @@ class OrderExecutionService:
                 await task
             except asyncio.CancelledError:
                 pass
-        
+
         zombie_task = self._zombie_monitor_task
         self._zombie_monitor_task = None
         if zombie_task is not None:
@@ -1537,14 +1645,22 @@ class OrderExecutionService:
         """Submit a standardized OrderIntent through the normal order path."""
 
         metadata = dict(intent.metadata or {})
-        metadata_exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
+        metadata_exec_plan_id = self._metadata_text(
+            metadata, "exec_plan_id", "execPlanId"
+        )
         metadata_sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
-        metadata_position_effect = self._metadata_text(metadata, "position_effect", "positionEffect")
-        metadata_ib_open_close = self._metadata_text(metadata, "ib_open_close", "ibOpenClose", "openClose")
+        metadata_position_effect = self._metadata_text(
+            metadata, "position_effect", "positionEffect"
+        )
+        metadata_ib_open_close = self._metadata_text(
+            metadata, "ib_open_close", "ibOpenClose", "openClose"
+        )
         metadata_account = self._metadata_text(metadata, "account")
         metadata_exchange = self._metadata_text(metadata, "exchange")
         metadata_currency = self._metadata_text(metadata, "currency")
-        metadata_sec_type = self._metadata_text(metadata, "sec_type", "secType") or "STK"
+        metadata_sec_type = (
+            self._metadata_text(metadata, "sec_type", "secType") or "STK"
+        )
         metadata_notes = self._metadata_text(metadata, "notes", "note")
         position_qty: float | None = self._safe_float(
             metadata.get("current_position")
@@ -1574,7 +1690,9 @@ class OrderExecutionService:
             raw_metadata.setdefault("current_position", position_qty)
             raw_metadata.setdefault("position", position_qty)
         package_id = self._metadata_int(metadata, "package_id", "packageId")
-        workflow_id = intent.trace.workflow_id or self._metadata_text(metadata, "workflow_id", "workflowId")
+        workflow_id = intent.trace.workflow_id or self._metadata_text(
+            metadata, "workflow_id", "workflowId"
+        )
         spec_hash = self._metadata_text(metadata, "spec_hash", "specHash")
         package_version_id = self._metadata_int(
             metadata,
@@ -1594,14 +1712,20 @@ class OrderExecutionService:
             side=OrderSide.BUY if intent.side == "buy" else OrderSide.SELL,
             quantity=float(intent.quantity),
             order_type=self._intent_order_type(intent.order_type),
-            limit_price=float(intent.limit_price) if intent.limit_price is not None else None,
-            stop_price=float(intent.stop_price) if intent.stop_price is not None else None,
+            limit_price=float(intent.limit_price)
+            if intent.limit_price is not None
+            else None,
+            stop_price=float(intent.stop_price)
+            if intent.stop_price is not None
+            else None,
             account=metadata_account,
             exchange=metadata_exchange,
             currency=metadata_currency,
             sec_type=metadata_sec_type,
             command_id=intent.intent_id,
-            client_order_id=self._metadata_text(metadata, "client_order_id", "clientOrderId"),
+            client_order_id=self._metadata_text(
+                metadata, "client_order_id", "clientOrderId"
+            ),
             order_source=self._normalise_runtime_order_source(runtime_source),
             strategy=intent.trace.strategy_id,
             strategy_name=self._metadata_text(metadata, "strategy_name", "strategyName")
@@ -1629,9 +1753,13 @@ class OrderExecutionService:
                 "package_version_id": package_version_id,
                 "deployment_id": deployment_id,
                 "position_group_id": position_group_id,
-                "signal_node_id": self._metadata_text(metadata, "signal_node_id", "signalNodeId"),
+                "signal_node_id": self._metadata_text(
+                    metadata, "signal_node_id", "signalNodeId"
+                ),
                 "ee_rule_id": self._metadata_text(metadata, "ee_rule_id", "eeRuleId"),
-                "intent_type": self._metadata_text(metadata, "intent_type", "intentType"),
+                "intent_type": self._metadata_text(
+                    metadata, "intent_type", "intentType"
+                ),
                 "correlation_id": intent.trace.correlation_id,
                 "current_position": position_qty,
                 "position": position_qty,
@@ -1649,14 +1777,22 @@ class OrderExecutionService:
             deployment_id=deployment_id,
             position_group_id=position_group_id,
             order_spec_id=self._metadata_text(metadata, "order_spec_id", "orderSpecId"),
-            signal_node_id=self._metadata_text(metadata, "signal_node_id", "signalNodeId"),
+            signal_node_id=self._metadata_text(
+                metadata, "signal_node_id", "signalNodeId"
+            ),
             ee_rule_id=self._metadata_text(metadata, "ee_rule_id", "eeRuleId"),
             intent_type=self._metadata_text(metadata, "intent_type", "intentType"),
             intent_id=intent.intent_id,
             correlation_id=intent.trace.correlation_id,
-            pricing_policy=self._metadata_text(metadata, "pricing_policy", "pricingPolicy"),
-            pricing_trace_json=self._metadata_mapping(metadata, "pricing_trace", "pricingTrace"),
-            metrics_owner_id=self._metadata_text(metadata, "metrics_owner_id", "metricsOwnerId"),
+            pricing_policy=self._metadata_text(
+                metadata, "pricing_policy", "pricingPolicy"
+            ),
+            pricing_trace_json=self._metadata_mapping(
+                metadata, "pricing_trace", "pricingTrace"
+            ),
+            metrics_owner_id=self._metadata_text(
+                metadata, "metrics_owner_id", "metricsOwnerId"
+            ),
             outside_rth=self._boolish(metadata.get("outside_rth"))
             if "outside_rth" in metadata
             else self._boolish(metadata.get("outsideRth")),
@@ -1681,7 +1817,18 @@ class OrderExecutionService:
                 f"exit_order_already_pending:{signal.symbol}:{pending.id}"
             )
 
-        position = await self._load_open_position(symbol=signal.symbol, account=account)
+        local_symbol = self._metadata_text(metadata, "local_symbol", "localSymbol")
+        contract_id = self._safe_int(
+            self._metadata_text(
+                metadata, "contract_id", "contractId", "ib_contract_id", "ibContractId"
+            )
+        )
+        position = await self._load_open_position(
+            symbol=signal.symbol,
+            account=account,
+            contract_id=contract_id,
+            local_symbol=local_symbol,
+        )
         if position is None:
             raise OrderExecutionError("No open position for exit signal")
 
@@ -1702,19 +1849,49 @@ class OrderExecutionService:
             raise OrderExecutionError("exit quantity must be greater than zero")
 
         close_side = OrderSide.SELL if position_qty > 0 else OrderSide.BUY
-        strategy_id = signal.trace.strategy_id or self._metadata_text(metadata, "strategy_id", "strategyId")
-        strategy_name = self._metadata_text(metadata, "strategy_name", "strategyName") or strategy_id
+        strategy_id = signal.trace.strategy_id or self._metadata_text(
+            metadata, "strategy_id", "strategyId"
+        )
+        strategy_name = (
+            self._metadata_text(metadata, "strategy_name", "strategyName")
+            or strategy_id
+        )
         is_strategy_intent_exit = (
             str(signal.reason_code or "").strip().lower().startswith("intent_")
-            or str(signal.reason or "").strip().lower() == "strategy intent requested exit"
+            or str(signal.reason or "").strip().lower()
+            == "strategy intent requested exit"
         )
         exec_plan_id = self._metadata_text(metadata, "exec_plan_id", "execPlanId")
         sim_run_id = self._metadata_text(metadata, "sim_run_id", "simRunId")
-        workflow_id = signal.trace.workflow_id or self._metadata_text(metadata, "workflow_id", "workflowId")
+        workflow_id = signal.trace.workflow_id or self._metadata_text(
+            metadata, "workflow_id", "workflowId"
+        )
         spec_hash = self._metadata_text(metadata, "spec_hash", "specHash")
-        sec_type = self._metadata_text(metadata, "sec_type", "secType") or getattr(position, "sec_type", None) or "STK"
-        exchange = self._metadata_text(metadata, "exchange") or getattr(position, "exchange", None)
-        currency = self._metadata_text(metadata, "currency") or getattr(position, "currency", None)
+        sec_type = (
+            self._metadata_text(metadata, "sec_type", "secType")
+            or getattr(position, "sec_type", None)
+            or "STK"
+        )
+        exchange = self._metadata_text(metadata, "exchange") or getattr(
+            position, "exchange", None
+        )
+        currency = self._metadata_text(metadata, "currency") or getattr(
+            position, "currency", None
+        )
+        position_local_symbol = local_symbol or getattr(position, "local_symbol", None)
+        position_trading_class = self._metadata_text(
+            metadata, "trading_class", "tradingClass"
+        ) or getattr(position, "trading_class", None)
+        position_contract_id = contract_id or self._safe_int(
+            getattr(position, "contract_id", None)
+        )
+        contract_fingerprint = self._metadata_text(
+            metadata, "contract_fingerprint", "contractFingerprint"
+        ) or (
+            f"conid:{position_contract_id}"
+            if position_contract_id is not None
+            else None
+        )
         raw_metadata = {
             **metadata,
             "execution_kind": "exit",
@@ -1724,7 +1901,10 @@ class OrderExecutionService:
             "reason_code": signal.reason_code,
             "current_position": position_qty,
             "position": position_qty,
-            "close_position": signal.action == "close" or submit_quantity >= absolute_position,
+            "contract_id": position_contract_id,
+            "local_symbol": position_local_symbol,
+            "close_position": signal.action == "close"
+            or submit_quantity >= absolute_position,
             "reduce_only": True,
         }
         notes_parts = [f"exit_signal:{signal.reason_code}"]
@@ -1739,6 +1919,13 @@ class OrderExecutionService:
             exchange=exchange,
             currency=currency,
             sec_type=str(sec_type).strip().upper() or "STK",
+            local_symbol=str(position_local_symbol).strip()
+            if position_local_symbol
+            else None,
+            trading_class=str(position_trading_class).strip()
+            if position_trading_class
+            else None,
+            contract_fingerprint=contract_fingerprint,
             command_id=signal.exit_id,
             order_source=OrderSource.RISK,
             strategy=strategy_id if is_strategy_intent_exit else None,
@@ -1758,6 +1945,8 @@ class OrderExecutionService:
                 "decision_trace_id": signal.trace.decision_trace_id,
                 "sim_run_id": sim_run_id,
                 "exec_plan_id": exec_plan_id,
+                "contract_id": position_contract_id,
+                "local_symbol": position_local_symbol,
                 "metadata": raw_metadata,
             },
             workflow_id=workflow_id,
@@ -1765,7 +1954,9 @@ class OrderExecutionService:
             decision_trace_id=signal.trace.decision_trace_id,
             sim_run_id=sim_run_id,
             exec_plan_id=exec_plan_id,
-            metrics_owner_id=self._metadata_text(metadata, "metrics_owner_id", "metricsOwnerId"),
+            metrics_owner_id=self._metadata_text(
+                metadata, "metrics_owner_id", "metricsOwnerId"
+            ),
         )
         return await self.submit_order(submission)
 
@@ -1799,7 +1990,9 @@ class OrderExecutionService:
         # Global risk gate check from Redis
         await self._enforce_global_risk_gate(submission)
 
-        command_id = _truncate_varchar(self._normalise_identifier(submission.command_id))
+        command_id = _truncate_varchar(
+            self._normalise_identifier(submission.command_id)
+        )
         if command_id is not None:
             submission.command_id = command_id
             existing = await self._repository.get_by_command_id(command_id)
@@ -1831,8 +2024,14 @@ class OrderExecutionService:
             submission.order_type = order_type
 
         submission.order_source = self._normalise_order_source(submission.order_source)
-        raw_payload_for_effect = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
-        raw_effect = raw_payload_for_effect.get("position_effect") or raw_payload_for_effect.get("positionEffect")
+        raw_payload_for_effect = (
+            submission.raw_payload
+            if isinstance(submission.raw_payload, Mapping)
+            else {}
+        )
+        raw_effect = raw_payload_for_effect.get(
+            "position_effect"
+        ) or raw_payload_for_effect.get("positionEffect")
         raw_ib_open_close = (
             submission.ib_open_close
             or raw_payload_for_effect.get("ib_open_close")
@@ -1844,10 +2043,9 @@ class OrderExecutionService:
             or self._normalise_position_effect(raw_effect)
             or self._position_effect_from_ib_open_close(raw_ib_open_close)
         )
-        submission.ib_open_close = (
-            self._normalise_ib_open_close(raw_ib_open_close)
-            or self._ib_open_close_from_position_effect(submission.position_effect)
-        )
+        submission.ib_open_close = self._normalise_ib_open_close(
+            raw_ib_open_close
+        ) or self._ib_open_close_from_position_effect(submission.position_effect)
 
         if order_type not in {
             OrderType.MARKET,
@@ -1875,13 +2073,25 @@ class OrderExecutionService:
 
         if normalized_sec_type == "FUT":
             sec_type = "FUT"
-            currency = (submission.currency or self._settings.default_future_currency).strip().upper()
+            currency = (
+                (submission.currency or self._settings.default_future_currency)
+                .strip()
+                .upper()
+            )
         elif normalized_sec_type in {"OPT", "IOPT"}:
             sec_type = "OPT"
-            currency = (submission.currency or self._settings.default_stock_currency).strip().upper()
+            currency = (
+                (submission.currency or self._settings.default_stock_currency)
+                .strip()
+                .upper()
+            )
         else:
             sec_type = "STK"
-            currency = (submission.currency or self._settings.default_stock_currency).strip().upper()
+            currency = (
+                (submission.currency or self._settings.default_stock_currency)
+                .strip()
+                .upper()
+            )
         submission.currency = currency
 
         command_id = submission.command_id or str(uuid4())
@@ -1900,12 +2110,18 @@ class OrderExecutionService:
                 "Failed to persist order prior to IB submission",
                 extra={
                     "orders.symbol": submission.symbol,
-                    "orders.side": submission.side.value if isinstance(submission.side, OrderSide) else submission.side,
+                    "orders.side": submission.side.value
+                    if isinstance(submission.side, OrderSide)
+                    else submission.side,
                     "orders.quantity": submission.quantity,
-                    "orders.type": submission.order_type.value if isinstance(submission.order_type, OrderType) else submission.order_type,
+                    "orders.type": submission.order_type.value
+                    if isinstance(submission.order_type, OrderType)
+                    else submission.order_type,
                 },
             )
-            raise OrderExecutionError("failed to persist order before submission") from exc
+            raise OrderExecutionError(
+                "failed to persist order before submission"
+            ) from exc
 
         try:
             result = await self._submit_to_ib(
@@ -1966,6 +2182,7 @@ class OrderExecutionService:
     ) -> OrderResult:
         client = await self._ensure_ib_client()
         if sec_type == "FUT":
+            contract_id = self._contract_id_from_submission(submission)
             request = FutureOrderRequest(
                 symbol=submission.symbol,
                 side=submission.side.value,
@@ -1979,6 +2196,7 @@ class OrderExecutionService:
                 multiplier=submission.multiplier,
                 local_symbol=submission.local_symbol,
                 trading_class=submission.trading_class,
+                contract_id=contract_id,
                 tif=tif,
                 account=submission.account,
                 client_order_id=submission.client_order_id,
@@ -2089,9 +2307,17 @@ class OrderExecutionService:
         sec_type = (order.sec_type or "STK").strip().upper() or "STK"
         exchange = self._normalise_exchange(order.symbol, sec_type, order.exchange)
         if sec_type == "FUT":
-            currency = (order.currency or self._settings.default_future_currency).strip().upper()
+            currency = (
+                (order.currency or self._settings.default_future_currency)
+                .strip()
+                .upper()
+            )
         else:
-            currency = (order.currency or self._settings.default_stock_currency).strip().upper()
+            currency = (
+                (order.currency or self._settings.default_stock_currency)
+                .strip()
+                .upper()
+            )
         tif = self._settings.default_time_in_force.strip().upper()
 
         submission = OrderSubmission(
@@ -2230,7 +2456,9 @@ class OrderExecutionService:
             raise OrderNotFoundError(
                 f"order not found for identifiers: {joined or 'none provided'}"
             )
-        return await self._cancel_record(record, reason, wait_for_identifier=wait_for_identifier)
+        return await self._cancel_record(
+            record, reason, wait_for_identifier=wait_for_identifier
+        )
 
     async def cancel_all_orders(self, *, reason: str | None = None) -> BulkCancelResult:
         """Cancel all active orders and report the outcome."""
@@ -2341,7 +2569,9 @@ class OrderExecutionService:
                 updated,
                 trigger=trigger,
             ):
-                self._schedule_metrics_followup_sync(trigger=trigger, request_id=request_id)
+                self._schedule_metrics_followup_sync(
+                    trigger=trigger, request_id=request_id
+                )
 
     def _should_schedule_metrics_followup(
         self,
@@ -2365,7 +2595,9 @@ class OrderExecutionService:
                 return True
         return False
 
-    def _schedule_metrics_followup_sync(self, *, trigger: str, request_id: str | None) -> None:
+    def _schedule_metrics_followup_sync(
+        self, *, trigger: str, request_id: str | None
+    ) -> None:
         existing = self._metrics_followup_sync_task
         if existing is not None and not existing.done():
             return
@@ -2375,7 +2607,9 @@ class OrderExecutionService:
         )
         self._metrics_followup_sync_task = task
 
-    async def _run_metrics_followup_sync(self, *, trigger: str, request_id: str | None) -> None:
+    async def _run_metrics_followup_sync(
+        self, *, trigger: str, request_id: str | None
+    ) -> None:
         try:
             await asyncio.sleep(self._metrics_followup_sync_delay)
             await self.start_manual_sync_with_broker(
@@ -2415,7 +2649,9 @@ class OrderExecutionService:
         if buffer <= timedelta(0):
             buffer = timedelta(minutes=5)
         backfill_filters: dict[str | None, datetime] = {}
-        stale_cutoff_time = None if include_stale else self._trade_update_cutoff_timestamp()
+        stale_cutoff_time = (
+            None if include_stale else self._trade_update_cutoff_timestamp()
+        )
         filtered_metrics: list[OrderRecord] = []
         stale_skipped = 0
         for record in missing_metrics:
@@ -2473,13 +2709,15 @@ class OrderExecutionService:
                 client_settings = getattr(client, "_settings", None)
                 original_account = getattr(client_settings, "account", None)
                 for account, since_time in sorted(
-                    backfill_filters.items(), key=lambda item: ((item[0] or ""), item[1])
+                    backfill_filters.items(),
+                    key=lambda item: ((item[0] or ""), item[1]),
                 ):
                     target_account = account or original_account
                     try:
                         if (
                             client_settings is not None
-                            and getattr(client_settings, "account", None) != target_account
+                            and getattr(client_settings, "account", None)
+                            != target_account
                         ):
                             client_settings.account = target_account  # type: ignore[attr-defined]
                         execution_updates = await poll_exec(since=since_time)
@@ -2489,7 +2727,8 @@ class OrderExecutionService:
                     finally:
                         if (
                             client_settings is not None
-                            and getattr(client_settings, "account", None) != original_account
+                            and getattr(client_settings, "account", None)
+                            != original_account
                         ):
                             client_settings.account = original_account  # type: ignore[attr-defined]
                 try:
@@ -2519,11 +2758,15 @@ class OrderExecutionService:
                     update.ib_order_id,
                     update.client_order_id,
                     extra={
-                        "orders.update.source": (update.message or {}).get("source") if isinstance(update.message, dict) else None,
+                        "orders.update.source": (update.message or {}).get("source")
+                        if isinstance(update.message, dict)
+                        else None,
                         "orders.update.commission": update.commission,
                         "orders.update.realized_pnl": update.realized_pnl,
                         "orders.update.unrealized_pnl": update.unrealized_pnl,
-                        "orders.update.exec_keys": ",".join(exec_keys) if exec_keys else None,
+                        "orders.update.exec_keys": ",".join(exec_keys)
+                        if exec_keys
+                        else None,
                         "orders.update.perm_id": perm_key,
                     },
                 )
@@ -2536,7 +2779,9 @@ class OrderExecutionService:
                 return []
 
             await self._flush_order_updates()
-            LOGGER.info("Broker synchronisation applied updates to %s orders", len(processed))
+            LOGGER.info(
+                "Broker synchronisation applied updates to %s orders", len(processed)
+            )
             return [processed[order_id] for order_id in sorted(processed)]
         finally:
             self._contextual_match_window = original_window
@@ -2564,6 +2809,7 @@ class OrderExecutionService:
             hint = symbols[0] if symbols else None
             _symbol_hint_cache["value"] = hint
             return hint
+
         exec_keys = self._extract_execution_identifiers(update)
         for key in exec_keys:
             cached_id = self._exec_match_cache.get(key)
@@ -2637,7 +2883,9 @@ class OrderExecutionService:
                         order = existing
                     else:
                         update_symbol = _resolve_symbol_hint()
-                        existing_symbol = self._normalize_symbol_for_match(existing.symbol)
+                        existing_symbol = self._normalize_symbol_for_match(
+                            existing.symbol
+                        )
                         if (
                             update_symbol
                             and existing_symbol
@@ -2677,8 +2925,14 @@ class OrderExecutionService:
                             {"ib_perm_id": normalized_perm},
                         )
                     except IntegrityError:
-                        conflict = await self._repository.get_by_ib_perm_id(normalized_perm)
-                        if conflict is not None and conflict.id is not None and conflict.id != order.id:
+                        conflict = await self._repository.get_by_ib_perm_id(
+                            normalized_perm
+                        )
+                        if (
+                            conflict is not None
+                            and conflict.id is not None
+                            and conflict.id != order.id
+                        ):
                             LOGGER.info(
                                 "Clearing conflicting permId %s from order %s before assignment to %s",
                                 normalized_perm,
@@ -2690,13 +2944,25 @@ class OrderExecutionService:
                                     "orders.target_id": order.id,
                                 },
                             )
-                            base_update = getattr(type(self._repository), "update_fields", None)
+                            base_update = getattr(
+                                type(self._repository), "update_fields", None
+                            )
                             if base_update is None:
-                                await self._repository.update_fields(conflict.id, {"ib_perm_id": None})
-                                await self._repository.update_fields(order.id, {"ib_perm_id": normalized_perm})
+                                await self._repository.update_fields(
+                                    conflict.id, {"ib_perm_id": None}
+                                )
+                                await self._repository.update_fields(
+                                    order.id, {"ib_perm_id": normalized_perm}
+                                )
                             else:
-                                await base_update(self._repository, conflict.id, {"ib_perm_id": None})
-                                await base_update(self._repository, order.id, {"ib_perm_id": normalized_perm})
+                                await base_update(
+                                    self._repository, conflict.id, {"ib_perm_id": None}
+                                )
+                                await base_update(
+                                    self._repository,
+                                    order.id,
+                                    {"ib_perm_id": normalized_perm},
+                                )
                         else:
                             raise
 
@@ -2794,7 +3060,9 @@ class OrderExecutionService:
         ib_open_close_value = _truncate_varchar(
             self._normalise_ib_open_close(submission.ib_open_close)
         )
-        position_effect_value = self._normalise_position_effect(submission.position_effect)
+        position_effect_value = self._normalise_position_effect(
+            submission.position_effect
+        )
 
         record = OrderRecord(
             command_id=command_id_value,
@@ -2846,7 +3114,8 @@ class OrderExecutionService:
             ee_rule_id=_truncate_varchar(submission.ee_rule_id),
             intent_type=_truncate_varchar(submission.intent_type),
             intent_id=_truncate_varchar(submission.intent_id),
-            correlation_id=_truncate_varchar(submission.correlation_id) or decision_trace_id,
+            correlation_id=_truncate_varchar(submission.correlation_id)
+            or decision_trace_id,
             pricing_policy=_truncate_varchar(submission.pricing_policy),
             pricing_trace_json=dict(submission.pricing_trace_json)
             if isinstance(submission.pricing_trace_json, Mapping)
@@ -2868,7 +3137,9 @@ class OrderExecutionService:
     def _resolve_submission_metrics_owner(
         self, submission: OrderSubmission
     ) -> str | None:
-        owner = self._normalise_identifier(getattr(submission, "metrics_owner_id", None))
+        owner = self._normalise_identifier(
+            getattr(submission, "metrics_owner_id", None)
+        )
         if owner:
             return owner
         payload = submission.raw_payload
@@ -2975,7 +3246,9 @@ class OrderExecutionService:
                 extra={
                     "orders.id": order.id,
                     "orders.ib_order_id": ib_order_id,
-                    "orders.status": status.value if isinstance(status, OrderStatus) else status,
+                    "orders.status": status.value
+                    if isinstance(status, OrderStatus)
+                    else status,
                 },
             )
             status = OrderStatus.SUBMITTED
@@ -3005,6 +3278,44 @@ class OrderExecutionService:
             exchange_value = result.contract.get("exchange")
             if isinstance(exchange_value, str) and exchange_value.strip():
                 updates["exchange"] = exchange_value.strip().upper()
+            primary_exchange_value = result.contract.get(
+                "primaryExchange"
+            ) or result.contract.get("primary_exchange")
+            if (
+                isinstance(primary_exchange_value, str)
+                and primary_exchange_value.strip()
+            ):
+                updates["primary_exchange"] = primary_exchange_value.strip().upper()
+            local_symbol_value = result.contract.get(
+                "localSymbol"
+            ) or result.contract.get("local_symbol")
+            if isinstance(local_symbol_value, str) and local_symbol_value.strip():
+                updates["local_symbol"] = local_symbol_value.strip()
+            trading_class_value = result.contract.get(
+                "tradingClass"
+            ) or result.contract.get("trading_class")
+            if isinstance(trading_class_value, str) and trading_class_value.strip():
+                updates["trading_class"] = trading_class_value.strip()
+            last_trade_date_value = (
+                result.contract.get("lastTradeDateOrContractMonth")
+                or result.contract.get("last_trade_date")
+                or result.contract.get("lastTradeDate")
+            )
+            if isinstance(last_trade_date_value, str) and last_trade_date_value.strip():
+                updates["last_trade_date"] = last_trade_date_value.strip()
+            con_id_value = self._safe_int(
+                result.contract.get("conId") or result.contract.get("con_id")
+            )
+            if con_id_value is not None:
+                updates["contract_fingerprint"] = f"conid:{con_id_value}"
+            elif (
+                "contract_fingerprint" not in updates
+                and isinstance(local_symbol_value, str)
+                and local_symbol_value.strip()
+            ):
+                updates[
+                    "contract_fingerprint"
+                ] = f"local:{local_symbol_value.strip().upper()}"
 
         if ib_order_id:
             # Check if this ib_order_id already exists for a different order
@@ -3118,7 +3429,10 @@ class OrderExecutionService:
                 order.command_id,
             )
 
-        if submission.client_order_id and submission.client_order_id != order.client_order_id:
+        if (
+            submission.client_order_id
+            and submission.client_order_id != order.client_order_id
+        ):
             updates["client_order_id"] = submission.client_order_id
         if filled is not None:
             existing_filled = order.filled_quantity
@@ -3141,9 +3455,9 @@ class OrderExecutionService:
             if existing_filled_value is not None and filled < existing_filled_value:
                 candidate_filled = existing_filled_value
 
-            if (
-                merged_filled_value is not None
-                and (candidate_filled is None or merged_filled_value > candidate_filled + 1e-9)
+            if merged_filled_value is not None and (
+                candidate_filled is None
+                or merged_filled_value > candidate_filled + 1e-9
             ):
                 updates["filled_quantity"] = merged_filled
             else:
@@ -3155,7 +3469,9 @@ class OrderExecutionService:
             existing_remaining = order.remaining_quantity
             try:
                 existing_remaining_value = (
-                    float(existing_remaining) if existing_remaining is not None else None
+                    float(existing_remaining)
+                    if existing_remaining is not None
+                    else None
                 )
             except (TypeError, ValueError):
                 existing_remaining_value = None
@@ -3174,12 +3490,9 @@ class OrderExecutionService:
             ):
                 candidate_remaining = existing_remaining_value
 
-            if (
-                merged_remaining_value is not None
-                and (
-                    candidate_remaining is None
-                    or merged_remaining_value < candidate_remaining - 1e-9
-                )
+            if merged_remaining_value is not None and (
+                candidate_remaining is None
+                or merged_remaining_value < candidate_remaining - 1e-9
             ):
                 updates["remaining_quantity"] = merged_remaining
             else:
@@ -3265,7 +3578,9 @@ class OrderExecutionService:
         if isinstance(source_timestamp, datetime):
             if source_timestamp.tzinfo is None:
                 source_timestamp = source_timestamp.replace(tzinfo=timezone.utc)
-            is_recent = datetime.now(timezone.utc) - source_timestamp <= timedelta(seconds=30)
+            is_recent = datetime.now(timezone.utc) - source_timestamp <= timedelta(
+                seconds=30
+            )
         else:
             is_recent = True
 
@@ -3313,7 +3628,9 @@ class OrderExecutionService:
             if target is not None:
                 allow_metrics = self._allow_trade_metric_updates(
                     target,
-                    updates.get("status") if isinstance(updates.get("status"), OrderStatus) else None,
+                    updates.get("status")
+                    if isinstance(updates.get("status"), OrderStatus)
+                    else None,
                 )
             else:
                 allow_metrics = True
@@ -3419,7 +3736,9 @@ class OrderExecutionService:
                 update_client = self._normalise_identifier(update.client_order_id)
                 record_client = self._normalise_identifier(record.client_order_id)
                 if update_client and record_client != update_client:
-                    candidate = await self._repository.get_by_client_order_id(update_client)
+                    candidate = await self._repository.get_by_client_order_id(
+                        update_client
+                    )
                     if candidate is not None and candidate.id != record.id:
                         can_reassign = await self._can_reassign_ib_order_id(
                             existing=record,
@@ -3463,7 +3782,9 @@ class OrderExecutionService:
                                         record.id,
                                         {"ib_order_id": None},
                                     )
-                                except Exception:  # pragma: no cover - defensive logging
+                                except (
+                                    Exception
+                                ):  # pragma: no cover - defensive logging
                                     LOGGER.exception(
                                         "Failed to release conflicting ib_order_id %s from order %s during locate",
                                         identifier,
@@ -3483,13 +3804,19 @@ class OrderExecutionService:
                                             "orders.released_from": record.id,
                                         },
                                     )
-                            if candidate.id is not None and self._normalise_identifier(candidate.ib_order_id) != identifier:
+                            if (
+                                candidate.id is not None
+                                and self._normalise_identifier(candidate.ib_order_id)
+                                != identifier
+                            ):
                                 try:
                                     await self._repository.update_fields(
                                         candidate.id,
                                         {"ib_order_id": identifier},
                                     )
-                                except Exception:  # pragma: no cover - defensive logging
+                                except (
+                                    Exception
+                                ):  # pragma: no cover - defensive logging
                                     LOGGER.exception(
                                         "Failed assigning ib_order_id %s to order %s during locate",
                                         identifier,
@@ -3500,12 +3827,17 @@ class OrderExecutionService:
                                         },
                                     )
                                 else:
-                                    candidate = await self._repository.get_by_id(candidate.id) or candidate
+                                    candidate = (
+                                        await self._repository.get_by_id(candidate.id)
+                                        or candidate
+                                    )
                             record = candidate
             if record is not None:
                 context = self._extract_trade_match_context(update)
                 symbol_candidates = (
-                    self._symbol_candidates_for_match(context) if context is not None else ()
+                    self._symbol_candidates_for_match(context)
+                    if context is not None
+                    else ()
                 )
                 record_symbol = self._normalize_symbol_for_match(record.symbol)
                 if (
@@ -3515,16 +3847,21 @@ class OrderExecutionService:
                 ):
                     alternate = await self._match_order_by_context(update)
                     if alternate is not None and alternate.id != record.id:
-                        alternate_symbol = self._normalize_symbol_for_match(alternate.symbol)
+                        alternate_symbol = self._normalize_symbol_for_match(
+                            alternate.symbol
+                        )
                         if symbol_candidates and (
-                            not alternate_symbol or alternate_symbol not in symbol_candidates
+                            not alternate_symbol
+                            or alternate_symbol not in symbol_candidates
                         ):
                             LOGGER.warning(
                                 "Skipped ib_order_id reassignment due to symbol mismatch (ib_order_id=%s from=%s to=%s symbols=%s alternate_symbol=%s)",
                                 identifier,
                                 record.id,
                                 alternate.id,
-                                ",".join(symbol_candidates) if symbol_candidates else None,
+                                ",".join(symbol_candidates)
+                                if symbol_candidates
+                                else None,
                                 alternate_symbol,
                                 extra={
                                     "orders.ib_order_id": identifier,
@@ -3548,7 +3885,11 @@ class OrderExecutionService:
                                     target_perm_id=perm_identifier,
                                 )
                                 can_reassign = reuse_reason is not None
-                            if can_reassign and record.id is not None and alternate.id is not None:
+                            if (
+                                can_reassign
+                                and record.id is not None
+                                and alternate.id is not None
+                            ):
                                 if reuse_reason:
                                     LOGGER.info(
                                         "Allowing ib_order_id reuse after symbol mismatch (ib_order_id=%s from=%s to=%s reason=%s symbols=%s)",
@@ -3556,14 +3897,18 @@ class OrderExecutionService:
                                         record.id,
                                         alternate.id,
                                         reuse_reason,
-                                        ",".join(symbol_candidates) if symbol_candidates else None,
+                                        ",".join(symbol_candidates)
+                                        if symbol_candidates
+                                        else None,
                                     )
                                 try:
                                     await self._repository.update_fields(
                                         record.id,
                                         {"ib_order_id": None},
                                     )
-                                except Exception:  # pragma: no cover - defensive logging
+                                except (
+                                    Exception
+                                ):  # pragma: no cover - defensive logging
                                     LOGGER.exception(
                                         "Failed to release conflicting ib_order_id %s from order %s after symbol mismatch",
                                         identifier,
@@ -3581,7 +3926,9 @@ class OrderExecutionService:
                                             alternate.id,
                                             {"ib_order_id": identifier},
                                         )
-                                    except Exception:  # pragma: no cover - defensive logging
+                                    except (
+                                        Exception
+                                    ):  # pragma: no cover - defensive logging
                                         LOGGER.exception(
                                             "Failed assigning ib_order_id %s to order %s after symbol mismatch",
                                             identifier,
@@ -3605,7 +3952,9 @@ class OrderExecutionService:
                                             },
                                         )
                                         alternate = (
-                                            await self._repository.get_by_id(alternate.id)
+                                            await self._repository.get_by_id(
+                                                alternate.id
+                                            )
                                             or alternate
                                         )
                                         record = alternate
@@ -3615,7 +3964,9 @@ class OrderExecutionService:
                                     identifier,
                                     record.id,
                                     alternate.id,
-                                    ",".join(symbol_candidates) if symbol_candidates else None,
+                                    ",".join(symbol_candidates)
+                                    if symbol_candidates
+                                    else None,
                                     extra={
                                         "orders.ib_order_id": identifier,
                                         "orders.reassigned_from": record.id,
@@ -3625,13 +3976,11 @@ class OrderExecutionService:
                                 record = None
                     else:
                         record = None
-        if (
-            record is not None
-            and record.id is not None
-            and ib_identifier
-        ):
+        if record is not None and record.id is not None and ib_identifier:
             context = self._extract_trade_match_context(update)
-            event_ts = self._ensure_aware_datetime(context.event_time) if context else None
+            event_ts = (
+                self._ensure_aware_datetime(context.event_time) if context else None
+            )
             matched_ts = self._ensure_aware_datetime(
                 record.executed_at or record.order_timestamp or record.created_at
             )
@@ -3667,7 +4016,9 @@ class OrderExecutionService:
                             or alternate.created_at
                         )
                         record_perm = self._normalise_identifier(record.ib_perm_id)
-                        alternate_perm = self._normalise_identifier(alternate.ib_perm_id)
+                        alternate_perm = self._normalise_identifier(
+                            alternate.ib_perm_id
+                        )
                         force_reassign = (
                             alternate_ts is not None
                             and abs((event_ts - alternate_ts).total_seconds()) <= 300
@@ -3758,7 +4109,9 @@ class OrderExecutionService:
                     can_reassign = reuse_reason is not None
                 if can_reassign:
                     try:
-                        await self._repository.update_fields(record.id, {"ib_order_id": None})
+                        await self._repository.update_fields(
+                            record.id, {"ib_order_id": None}
+                        )
                     except Exception:  # pragma: no cover - defensive logging
                         LOGGER.exception(
                             "Failed releasing conflicting ib_order_id %s from order %s while preferring permId %s",
@@ -3781,7 +4134,9 @@ class OrderExecutionService:
         elif record is None and perm_record is not None:
             record = perm_record
         if record is None and update.client_order_id:
-            record = await self._repository.get_by_client_order_id(update.client_order_id)
+            record = await self._repository.get_by_client_order_id(
+                update.client_order_id
+            )
         if record is None:
             exec_candidates = self._extract_execution_identifiers(update)
             if exec_candidates:
@@ -3824,10 +4179,14 @@ class OrderExecutionService:
         symbol_candidates = self._symbol_candidates_for_match(context)
         account = context.account
         metrics_only = bool(getattr(update, "metrics_only", False))
-        stale_update, event_timestamp, cutoff_ts = self._is_trade_update_stale(update, context)
+        stale_update, event_timestamp, cutoff_ts = self._is_trade_update_stale(
+            update, context
+        )
         if stale_update:
             update.suppress_retry = True
-            stale_key = self._build_unmatched_signature(update, context, symbol_candidates, account)
+            stale_key = self._build_unmatched_signature(
+                update, context, symbol_candidates, account
+            )
             if stale_key:
                 stale_key = f"stale|{stale_key}"
             should_log_stale = True
@@ -3873,7 +4232,9 @@ class OrderExecutionService:
             elif self._extract_execution_identifiers(update):
                 has_fill_signal = True
             else:
-                message = update.message if isinstance(update.message, Mapping) else None
+                message = (
+                    update.message if isinstance(update.message, Mapping) else None
+                )
                 if isinstance(message, Mapping):
                     if isinstance(message.get("fill"), Mapping):
                         has_fill_signal = True
@@ -3940,7 +4301,9 @@ class OrderExecutionService:
                         extra={
                             "orders.match.account": account,
                             "orders.match.event_time": (
-                                context.event_time.isoformat() if context.event_time else None
+                                context.event_time.isoformat()
+                                if context.event_time
+                                else None
                             ),
                         },
                     )
@@ -3964,7 +4327,9 @@ class OrderExecutionService:
                     window=fallback_window,
                     limit=50,
                 )
-                fallback = self._select_commission_backfill_candidate(candidates, context)
+                fallback = self._select_commission_backfill_candidate(
+                    candidates, context
+                )
                 if fallback is not None:
                     LOGGER.info(
                         "Matched trade update to order %s via commission backfill fallback (metrics_only=%s)",
@@ -3973,7 +4338,9 @@ class OrderExecutionService:
                         extra={
                             "orders.match.account": account,
                             "orders.match.event_time": (
-                                context.event_time.isoformat() if context.event_time else None
+                                context.event_time.isoformat()
+                                if context.event_time
+                                else None
                             ),
                             "orders.match.symbols": symbol_filter or "ANY",
                         },
@@ -3997,7 +4364,9 @@ class OrderExecutionService:
         if keys:
             warn_key = keys[0]
         if warn_key is None:
-            warn_key = self._build_unmatched_signature(update, context, symbol_candidates, account)
+            warn_key = self._build_unmatched_signature(
+                update, context, symbol_candidates, account
+            )
         should_warn = True
         if warn_key is not None:
             should_warn = self._register_unmatched_warning(warn_key)
@@ -4052,8 +4421,12 @@ class OrderExecutionService:
         update_client = self._normalise_identifier(update.client_order_id)
         strong_identifier_match = any(
             (
-                candidate_ib is not None and update_ib is not None and candidate_ib == update_ib,
-                candidate_perm is not None and update_perm is not None and candidate_perm == update_perm,
+                candidate_ib is not None
+                and update_ib is not None
+                and candidate_ib == update_ib,
+                candidate_perm is not None
+                and update_perm is not None
+                and candidate_perm == update_perm,
                 candidate_client is not None
                 and update_client is not None
                 and candidate_client == update_client,
@@ -4079,11 +4452,11 @@ class OrderExecutionService:
             return True
 
         candidate_time = self._ensure_aware_datetime(
-            candidate.order_timestamp
-            or candidate.updated_at
-            or candidate.created_at
+            candidate.order_timestamp or candidate.updated_at or candidate.created_at
         )
-        event_time = self._ensure_aware_datetime(context.event_time) or self._ensure_aware_datetime(update.event_time)
+        event_time = self._ensure_aware_datetime(
+            context.event_time
+        ) or self._ensure_aware_datetime(update.event_time)
         if candidate_time is None or event_time is None:
             return False
 
@@ -4092,7 +4465,10 @@ class OrderExecutionService:
             self._transient_terminal_status_grace,
             timedelta(minutes=5),
         )
-        return abs((event_time - candidate_time).total_seconds()) > recovery_window.total_seconds()
+        return (
+            abs((event_time - candidate_time).total_seconds())
+            > recovery_window.total_seconds()
+        )
 
     def _extract_perm_identifier(self, update: TradeUpdate) -> str | None:
         message = update.message if isinstance(update.message, Mapping) else None
@@ -4153,7 +4529,11 @@ class OrderExecutionService:
         if isinstance(message, Mapping):
             contract = message.get("contract")
             if isinstance(contract, Mapping):
-                symbol_hint = contract.get("symbol") or contract.get("tradingClass") or contract.get("localSymbol")
+                symbol_hint = (
+                    contract.get("symbol")
+                    or contract.get("tradingClass")
+                    or contract.get("localSymbol")
+                )
             fill_section = message.get("fill")
             if isinstance(fill_section, Mapping):
                 exec_map = fill_section.get("execution")
@@ -4175,11 +4555,15 @@ class OrderExecutionService:
         for execution in execution_sources:
             exec_id = exec_id or self._normalise_identifier(execution.get("execId"))
             if not fill_time:
-                fill_time = self._ensure_aware_datetime(self._parse_datetime_hint(execution.get("time")))
+                fill_time = self._ensure_aware_datetime(
+                    self._parse_datetime_hint(execution.get("time"))
+                )
             if quantity is None:
                 quantity = self._safe_float(execution.get("shares"))
             if price is None:
-                price = self._safe_float(execution.get("price")) or self._safe_float(execution.get("avgPrice"))
+                price = self._safe_float(execution.get("price")) or self._safe_float(
+                    execution.get("avgPrice")
+                )
             if symbol_hint is None:
                 symbol_hint = execution.get("symbol") or execution.get("tradingClass")
         if exec_id is None:
@@ -4197,23 +4581,64 @@ class OrderExecutionService:
                     break
             if exec_id is None:
                 for commission in commission_sources:
-                    perm_candidate = commission.get("permId") or commission.get("perm_id")
+                    perm_candidate = commission.get("permId") or commission.get(
+                        "perm_id"
+                    )
                     perm_id = self._normalise_identifier(perm_candidate)
                     if perm_id:
                         exec_id = perm_id
                         break
         if exec_id is None:
             return None
+
+        def _commission_report_is_effective(report: Mapping[str, Any]) -> bool:
+            report_exec_id = self._normalise_identifier(
+                report.get("execId") or report.get("exec_id")
+            )
+            if report_exec_id:
+                return True
+            for key in (
+                "commission",
+                "realizedPNL",
+                "realized",
+                "realizedPnl",
+                "mktRealizedPNL",
+                "unrealizedPNL",
+                "unrealized",
+                "unrealizedPnl",
+                "mktUnrealizedPNL",
+            ):
+                value = self._extract_numeric_value(report.get(key))
+                if value is not None and abs(value) > 1e-9:
+                    return True
+            return False
+
+        commission_sources = [
+            commission
+            for commission in commission_sources
+            if _commission_report_is_effective(commission)
+        ]
         commission_value: float | None = None
         realized_value: float | None = None
         currency: str | None = None
         for commission in commission_sources:
             if commission_value is None:
-                commission_value = self._extract_numeric_value(commission.get("commission"))
-            if realized_value is None:
-                realized_value = self._extract_numeric_value(
-                    commission.get("realizedPNL") or commission.get("realized") or commission.get("realizedPnl")
+                commission_value = self._extract_numeric_value(
+                    commission.get("commission")
                 )
+            if realized_value is None:
+                for key in ("realizedPNL", "realized", "realizedPnl", "mktRealizedPNL"):
+                    if key not in commission:
+                        continue
+                    candidate_realized = self._extract_numeric_value(
+                        commission.get(key)
+                    )
+                    if (
+                        candidate_realized is not None
+                        and abs(candidate_realized) > 1e-9
+                    ):
+                        realized_value = candidate_realized
+                        break
             if currency is None:
                 raw_currency = commission.get("currency")
                 if isinstance(raw_currency, str) and raw_currency.strip():
@@ -4221,10 +4646,14 @@ class OrderExecutionService:
         if commission_value is None and isinstance(message, Mapping):
             status_map = message.get("status")
             if isinstance(status_map, Mapping) and commission_value is None:
-                commission_value = self._extract_numeric_value(status_map.get("commission"))
+                commission_value = self._extract_numeric_value(
+                    status_map.get("commission")
+                )
             exec_map = message.get("execution")
             if isinstance(exec_map, Mapping) and commission_value is None:
-                commission_value = self._extract_numeric_value(exec_map.get("commission"))
+                commission_value = self._extract_numeric_value(
+                    exec_map.get("commission")
+                )
         if update.last_fill_quantity is not None and quantity is None:
             quantity = self._safe_float(update.last_fill_quantity)
         if update.last_fill_price is not None and price is None:
@@ -4232,7 +4661,9 @@ class OrderExecutionService:
         if update.avg_fill_price is not None and price is None:
             price = self._safe_float(update.avg_fill_price)
         if fill_time is None:
-            fill_time = self._ensure_aware_datetime(update.event_time) or datetime.now(timezone.utc)
+            fill_time = self._ensure_aware_datetime(update.event_time) or datetime.now(
+                timezone.utc
+            )
         if fill_time.tzinfo is None:
             fill_time = fill_time.replace(tzinfo=timezone.utc)
         return _ExecutionFill(
@@ -4292,9 +4723,7 @@ class OrderExecutionService:
             ):
                 get_by_id = getattr(self._repository, "get_by_id", None)
                 existing_owner = (
-                    await get_by_id(existing.order_id)
-                    if callable(get_by_id)
-                    else None
+                    await get_by_id(existing.order_id) if callable(get_by_id) else None
                 )
                 reassignment_reason = (
                     self._fill_reassignment_reason(
@@ -4341,7 +4770,9 @@ class OrderExecutionService:
                     reassignment_reason,
                     extra={
                         "orders.exec_id": fill.exec_id,
-                        "orders.previous_order_id": previous.order_id if previous is not None else existing.order_id,
+                        "orders.previous_order_id": previous.order_id
+                        if previous is not None
+                        else existing.order_id,
                         "orders.new_order_id": order.id,
                         "orders.reassign_reason": reassignment_reason,
                     },
@@ -4356,7 +4787,9 @@ class OrderExecutionService:
                             exc_info=True,
                         )
                 if moved is not None:
-                    stored_timestamp = self._ensure_aware_datetime(moved.fill_time) or stored_timestamp
+                    stored_timestamp = (
+                        self._ensure_aware_datetime(moved.fill_time) or stored_timestamp
+                    )
 
             updates: dict[str, Any] = {}
             if fill.quantity is not None and existing.quantity is None:
@@ -4367,20 +4800,35 @@ class OrderExecutionService:
                 existing.commission is None
                 or abs(existing.commission - fill.commission) > 1e-9
             ):
-                updates["commission"] = self._normalise_commission_value(fill.commission)
+                updates["commission"] = self._normalise_commission_value(
+                    fill.commission
+                )
             if fill.realized_pnl is not None and (
                 existing.realized_pnl is None
                 or abs(existing.realized_pnl - fill.realized_pnl) > 1e-9
             ):
                 updates["realized_pnl"] = fill.realized_pnl
-            if fill.currency and (existing.currency or "").strip().upper() != (fill.currency or "").strip().upper():
+            if (
+                fill.currency
+                and (existing.currency or "").strip().upper()
+                != (fill.currency or "").strip().upper()
+            ):
                 updates["currency"] = fill.currency.strip().upper()
                 updates["commission_currency"] = fill.currency.strip().upper()
             # Propagate multiplier when absent
             try:
                 normalizer = PriceNormalizer()
-                ctx = normalizer.resolve(order.symbol, order.sec_type or "", update.message.get("contract") if isinstance(update.message, Mapping) else None)
-                if getattr(existing, "price_multiplier", None) in (None, 0) and ctx.scale:
+                ctx = normalizer.resolve(
+                    order.symbol,
+                    order.sec_type or "",
+                    update.message.get("contract")
+                    if isinstance(update.message, Mapping)
+                    else None,
+                )
+                if (
+                    getattr(existing, "price_multiplier", None) in (None, 0)
+                    and ctx.scale
+                ):
                     updates["price_multiplier"] = ctx.scale
             except Exception:
                 pass
@@ -4388,7 +4836,9 @@ class OrderExecutionService:
                 updates["fill_time"] = fill.fill_time
 
             if updates:
-                refreshed = await self._repository.update_fill_fields(fill.exec_id, **updates)
+                refreshed = await self._repository.update_fill_fields(
+                    fill.exec_id, **updates
+                )
                 if refreshed is not None:
                     stored_timestamp = self._ensure_aware_datetime(refreshed.fill_time)
                     try:
@@ -4452,10 +4902,11 @@ class OrderExecutionService:
             existing_qty = self._safe_float(order.quantity)
             age_ok = False
             if reference_time is not None:
-                age_ok = (datetime.now(timezone.utc) - reference_time) >= timedelta(minutes=2)
-            qty_filled = (
-                existing_qty is None
-                or existing_filled >= max(existing_qty - 1e-9, 0.0)
+                age_ok = (datetime.now(timezone.utc) - reference_time) >= timedelta(
+                    minutes=2
+                )
+            qty_filled = existing_qty is None or existing_filled >= max(
+                existing_qty - 1e-9, 0.0
             )
             needs_trade_metric_backfill = any(
                 getattr(order, field_name, None) is None
@@ -4475,7 +4926,9 @@ class OrderExecutionService:
                     LOGGER.warning(
                         "Skipped fill attachment on stale terminal order (order_id=%s status=%s exec_id=%s)",
                         order.id,
-                        order.status.value if isinstance(order.status, OrderStatus) else order.status,
+                        order.status.value
+                        if isinstance(order.status, OrderStatus)
+                        else order.status,
                         fill.exec_id,
                         extra={
                             "orders.id": order.id,
@@ -4485,7 +4938,12 @@ class OrderExecutionService:
                             else order.status,
                         },
                     )
-                    return False, self._ensure_aware_datetime(fill.fill_time), False, True
+                    return (
+                        False,
+                        self._ensure_aware_datetime(fill.fill_time),
+                        False,
+                        True,
+                    )
 
         order_symbol = self._normalize_symbol_for_match(order.symbol)
         fill_symbol = self._normalize_symbol_for_match(fill.symbol)
@@ -4503,15 +4961,25 @@ class OrderExecutionService:
                 try:
                     await self._schedule_unmatched_retry(update)
                 except Exception:
-                    LOGGER.debug("Failed to schedule retry for symbol mismatch", exc_info=True)
+                    LOGGER.debug(
+                        "Failed to schedule retry for symbol mismatch", exc_info=True
+                    )
                 return False, self._ensure_aware_datetime(fill.fill_time), False, False
             order = alternate
         # Resolve price multiplier from contract metadata when available
         price_multiplier: float | None = None
-        metadata = update.message.get("contract") if isinstance(update.message, Mapping) else None
+        metadata = (
+            update.message.get("contract")
+            if isinstance(update.message, Mapping)
+            else None
+        )
         try:
             normalizer = PriceNormalizer()
-            ctx = normalizer.resolve(order.symbol, order.sec_type or "", metadata if isinstance(metadata, Mapping) else None)
+            ctx = normalizer.resolve(
+                order.symbol,
+                order.sec_type or "",
+                metadata if isinstance(metadata, Mapping) else None,
+            )
             price_multiplier = ctx.scale
         except Exception:
             price_multiplier = None
@@ -4534,12 +5002,18 @@ class OrderExecutionService:
 
         source_basis = "|".join(
             [
-                "exec", fill.exec_id,
-                "t", _format_dt(fill.fill_time),
-                "q", _hash_token(fill.quantity),
-                "p", _hash_token(fill.price),
-                "c", _hash_token(fill.commission),
-                "r", _hash_token(fill.realized_pnl),
+                "exec",
+                fill.exec_id,
+                "t",
+                _format_dt(fill.fill_time),
+                "q",
+                _hash_token(fill.quantity),
+                "p",
+                _hash_token(fill.price),
+                "c",
+                _hash_token(fill.commission),
+                "r",
+                _hash_token(fill.realized_pnl),
             ]
         )
         source_hash = hashlib.sha1(source_basis.encode("utf-8")).hexdigest()
@@ -4613,7 +5087,9 @@ class OrderExecutionService:
         )
         if created and self._settings.enable_child_fill_orders:
             try:
-                await self._spawn_child_order_from_fill(order, stored, had_prior_fill=parent_had_prior_fill)
+                await self._spawn_child_order_from_fill(
+                    order, stored, had_prior_fill=parent_had_prior_fill
+                )
             except Exception:
                 LOGGER.warning(
                     "Failed to persist child order for fill",
@@ -4663,7 +5139,11 @@ class OrderExecutionService:
             or abs(existing.realized_pnl - fill.realized_pnl) > 1e-9
         ):
             updates["realized_pnl"] = fill.realized_pnl
-        if fill.currency and (existing.currency or "").strip().upper() != fill.currency.strip().upper():
+        if (
+            fill.currency
+            and (existing.currency or "").strip().upper()
+            != fill.currency.strip().upper()
+        ):
             updates["currency"] = fill.currency.strip().upper()
             updates["commission_currency"] = fill.currency.strip().upper()
         if fill.fill_time and existing.fill_time is None:
@@ -4687,12 +5167,16 @@ class OrderExecutionService:
             return
         quantity_raw = fill.quantity
         try:
-            quantity_value = abs(float(quantity_raw)) if quantity_raw is not None else None
+            quantity_value = (
+                abs(float(quantity_raw)) if quantity_raw is not None else None
+            )
         except (TypeError, ValueError):
             quantity_value = None
         if quantity_value is None or quantity_value <= 0:
             return
-        executed_at = self._ensure_aware_datetime(fill.fill_time) or datetime.now(timezone.utc)
+        executed_at = self._ensure_aware_datetime(fill.fill_time) or datetime.now(
+            timezone.utc
+        )
         child = OrderRecord(
             command_id=f"fill:{parent.id}:{fill.exec_id}",
             ib_order_id=None,
@@ -4773,15 +5257,15 @@ class OrderExecutionService:
             },
         )
 
-    async def _refresh_order_metrics(self, order_id: int, *, force_trade_metrics: bool = False) -> None:
+    async def _refresh_order_metrics(
+        self, order_id: int, *, force_trade_metrics: bool = False
+    ) -> None:
         """Recompute aggregated trade metrics for an order after fill migration."""
 
         try:
             order = await self._repository.get_by_id(order_id)
         except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception(
-                "Failed to fetch order %s for metric refresh", order_id
-            )
+            LOGGER.exception("Failed to fetch order %s for metric refresh", order_id)
             return
         if order is None:
             return
@@ -4800,9 +5284,12 @@ class OrderExecutionService:
         filled_snapshot: float | None = None
         pending_status_hint: OrderStatus | None = None
         if aggregated:
-            pending_status_hint = self._infer_trade_metric_status(order, {}, aggregated, None)
-            allow_trade_metrics = force_trade_metrics or self._allow_trade_metric_updates(
-                order, pending_status_hint
+            pending_status_hint = self._infer_trade_metric_status(
+                order, {}, aggregated, None
+            )
+            allow_trade_metrics = (
+                force_trade_metrics
+                or self._allow_trade_metric_updates(order, pending_status_hint)
             )
             updates, last_fill_time = self._build_fill_metric_updates(
                 order,
@@ -4815,7 +5302,10 @@ class OrderExecutionService:
                     filled_snapshot = float(updates["filled_quantity"])
                 except (TypeError, ValueError):
                     filled_snapshot = None
-            if pending_status_hint is OrderStatus.FILLED and order.status is not OrderStatus.FILLED:
+            if (
+                pending_status_hint is OrderStatus.FILLED
+                and order.status is not OrderStatus.FILLED
+            ):
                 updates["status"] = OrderStatus.FILLED
         else:
             updates = {}
@@ -4842,13 +5332,14 @@ class OrderExecutionService:
         if filled_snapshot is None:
             try:
                 filled_snapshot = (
-                    float(order.filled_quantity) if order.filled_quantity is not None else None
+                    float(order.filled_quantity)
+                    if order.filled_quantity is not None
+                    else None
                 )
             except (TypeError, ValueError):
                 filled_snapshot = None
-        if (
-            order.status is OrderStatus.FILLED
-            and (filled_snapshot is None or filled_snapshot <= tolerance)
+        if order.status is OrderStatus.FILLED and (
+            filled_snapshot is None or filled_snapshot <= tolerance
         ):
             # Avoid downgrading a filled order to inactive during metric refresh.
             await self._refresh_trade_attribution_if_needed(order)
@@ -4902,7 +5393,9 @@ class OrderExecutionService:
             return None
         quantity = self._safe_float(order.quantity)
         side_value = getattr(order.side, "value", order.side) or order.action
-        raw_payload = order.raw_payload if isinstance(order.raw_payload, Mapping) else {}
+        raw_payload = (
+            order.raw_payload if isinstance(order.raw_payload, Mapping) else {}
+        )
         raw_metadata = raw_payload.get("metadata")
         metadata = raw_metadata if isinstance(raw_metadata, Mapping) else {}
         preview = FilledOrderSnapshot(
@@ -4916,8 +5409,15 @@ class OrderExecutionService:
             strategy_id=self._normalise_identifier(order.metrics_owner_id)
             or self._normalise_identifier(order.strategy),
             strategy_name=self._normalise_identifier(order.strategy_name),
-            current_position=self._resolve_trade_attribution_position_hint(raw_payload, metadata),
-            close_only=self._resolve_trade_attribution_close_only(raw_payload, metadata),
+            current_position=self._resolve_trade_attribution_position_hint(
+                raw_payload, metadata
+            ),
+            close_only=self._resolve_trade_attribution_close_only(
+                raw_payload, metadata
+            ),
+            local_symbol=order.local_symbol,
+            contract_fingerprint=order.contract_fingerprint,
+            last_trade_date=order.last_trade_date,
         )
         attributions = build_close_order_attributions(
             [self._to_filled_order_snapshot(record) for record in records] + [preview]
@@ -4934,7 +5434,9 @@ class OrderExecutionService:
         if quantity is None:
             quantity = self._safe_float(record.quantity)
         side_value = getattr(record.side, "value", record.side) or record.action
-        raw_payload = record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+        raw_payload = (
+            record.raw_payload if isinstance(record.raw_payload, Mapping) else {}
+        )
         raw_metadata = raw_payload.get("metadata")
         metadata = raw_metadata if isinstance(raw_metadata, Mapping) else {}
         return FilledOrderSnapshot(
@@ -4948,8 +5450,15 @@ class OrderExecutionService:
             strategy_id=self._normalise_identifier(record.metrics_owner_id)
             or self._normalise_identifier(record.strategy),
             strategy_name=self._normalise_identifier(record.strategy_name),
-            current_position=self._resolve_trade_attribution_position_hint(raw_payload, metadata),
-            close_only=self._resolve_trade_attribution_close_only(raw_payload, metadata),
+            current_position=self._resolve_trade_attribution_position_hint(
+                raw_payload, metadata
+            ),
+            close_only=self._resolve_trade_attribution_close_only(
+                raw_payload, metadata
+            ),
+            local_symbol=record.local_symbol,
+            contract_fingerprint=record.contract_fingerprint,
+            last_trade_date=record.last_trade_date,
         )
 
     def _resolve_trade_attribution_position_hint(
@@ -4958,7 +5467,13 @@ class OrderExecutionService:
         metadata: Mapping[str, Any],
     ) -> float | None:
         for container in (raw_payload, metadata):
-            for key in ("current_position", "currentPosition", "position", "net_position", "netPosition"):
+            for key in (
+                "current_position",
+                "currentPosition",
+                "position",
+                "net_position",
+                "netPosition",
+            ):
                 if key not in container:
                     continue
                 value = self._safe_float(container.get(key))
@@ -4980,7 +5495,9 @@ class OrderExecutionService:
                 return True
             if self._boolish(container.get("reduceOnly")) is True:
                 return True
-            execution_kind = self._metadata_text(container, "execution_kind", "executionKind")
+            execution_kind = self._metadata_text(
+                container, "execution_kind", "executionKind"
+            )
             if execution_kind and execution_kind.strip().lower() == "exit":
                 return True
             if self._metadata_text(container, "exit_id", "exitId"):
@@ -5004,15 +5521,22 @@ class OrderExecutionService:
             }
         else:
             payload = attribution.as_persistence_payload()
-            payload.update(self._resolve_trade_attribution_owner_payload(order, attribution))
+            payload.update(
+                self._resolve_trade_attribution_owner_payload(order, attribution)
+            )
             current_effect = self._normalise_position_effect(order.position_effect)
-            if current_effect in {None, PositionEffect.UNKNOWN} and self._order_is_exit_submission(order):
+            if current_effect in {
+                None,
+                PositionEffect.UNKNOWN,
+            } and self._order_is_exit_submission(order):
                 payload["position_effect"] = PositionEffect.CLOSE
         current_links = list(order.entry_order_links or [])
         current_strategy_ids = list(order.entry_strategy_ids or [])
         current_strategy_names = list(order.entry_strategy_names or [])
         current_opened_at = self._ensure_aware_datetime(order.position_opened_at)
-        target_opened_at = self._ensure_aware_datetime(payload.get("position_opened_at"))
+        target_opened_at = self._ensure_aware_datetime(
+            payload.get("position_opened_at")
+        )
         target_links = list(payload.get("entry_order_links") or [])
         target_strategy_ids = list(payload.get("entry_strategy_ids") or [])
         target_strategy_names = list(payload.get("entry_strategy_names") or [])
@@ -5027,7 +5551,9 @@ class OrderExecutionService:
             and order.metrics_owner_id
             == payload.get("metrics_owner_id", order.metrics_owner_id)
             and self._normalise_position_effect(order.position_effect)
-            == self._normalise_position_effect(payload.get("position_effect", order.position_effect))
+            == self._normalise_position_effect(
+                payload.get("position_effect", order.position_effect)
+            )
         ):
             return False
         updated = await self._repository.update_fields(order.id, payload)
@@ -5107,7 +5633,8 @@ class OrderExecutionService:
             ranked.items(),
             key=lambda pair: (
                 float(pair[1].get("quantity") or 0.0),
-                self._ensure_aware_datetime(pair[1].get("opened_at")) or datetime.min.replace(tzinfo=timezone.utc),
+                self._ensure_aware_datetime(pair[1].get("opened_at"))
+                or datetime.min.replace(tzinfo=timezone.utc),
                 pair[0],
             ),
         )
@@ -5122,7 +5649,9 @@ class OrderExecutionService:
     ) -> None:
         reason = "attribution_builder_returned_empty"
         order_account = self._normalise_identifier(order.account)
-        order_side = self._normalise_identifier(getattr(order.side, "value", order.side) or order.action)
+        order_side = self._normalise_identifier(
+            getattr(order.side, "value", order.side) or order.action
+        )
         opposite_side = None
         if order_side == "BUY":
             opposite_side = "SELL"
@@ -5178,11 +5707,15 @@ class OrderExecutionService:
                 "pnl": order.pnl,
                 "executed_to": executed_to.isoformat(),
                 "reason": reason,
-                "candidate_order_ids": [record.id for record in records if record.id is not None],
+                "candidate_order_ids": [
+                    record.id for record in records if record.id is not None
+                ],
             },
         )
 
-    async def _persist_metric_snapshot(self, order_id: int, fields: Mapping[str, Any]) -> None:
+    async def _persist_metric_snapshot(
+        self, order_id: int, fields: Mapping[str, Any]
+    ) -> None:
         """Persist monetary, fill, and derived terminal status snapshots immediately."""
 
         if not fields:
@@ -5240,7 +5773,9 @@ class OrderExecutionService:
         update: TradeUpdate,
     ) -> OrderRecord | None:
         lookup_ids: list[str] = []
-        ib_id = self._normalise_identifier(order.ib_order_id) or self._normalise_identifier(update.ib_order_id)
+        ib_id = self._normalise_identifier(
+            order.ib_order_id
+        ) or self._normalise_identifier(update.ib_order_id)
         if ib_id:
             lookup_ids.append(ib_id)
         perm_id = self._extract_perm_identifier(update)
@@ -5390,9 +5925,8 @@ class OrderExecutionService:
             last_fill_time = agg_fill_time
 
         executed_at_snapshot = self._ensure_aware_datetime(order.executed_at)
-        if (
-            last_fill_time is not None
-            and (executed_at_snapshot is None or executed_at_snapshot < last_fill_time)
+        if last_fill_time is not None and (
+            executed_at_snapshot is None or executed_at_snapshot < last_fill_time
         ):
             updates.setdefault("executed_at", last_fill_time)
 
@@ -5435,7 +5969,9 @@ class OrderExecutionService:
         if not aggregated:
             return last_fill_time
 
-        pending_status_hint = self._infer_trade_metric_status(order, {}, aggregated, None)
+        pending_status_hint = self._infer_trade_metric_status(
+            order, {}, aggregated, None
+        )
         if pending_status_hint is not OrderStatus.FILLED:
             return last_fill_time
 
@@ -5453,7 +5989,9 @@ class OrderExecutionService:
             updates.setdefault("executed_at", recovered_fill_time)
         return recovered_fill_time or last_fill_time
 
-    def _extract_trade_match_context(self, update: TradeUpdate) -> _TradeMatchContext | None:
+    def _extract_trade_match_context(
+        self, update: TradeUpdate
+    ) -> _TradeMatchContext | None:
         message = update.message if isinstance(update.message, Mapping) else None
         context = _TradeMatchContext()
         context.event_time = self._ensure_aware_datetime(update.event_time)
@@ -5498,7 +6036,9 @@ class OrderExecutionService:
         if message:
             contract = message.get("contract")
             if isinstance(contract, Mapping):
-                context.symbol = self._normalize_symbol_for_match(contract.get("symbol"))
+                context.symbol = self._normalize_symbol_for_match(
+                    contract.get("symbol")
+                )
                 context.local_symbol = self._normalize_symbol_for_match(
                     contract.get("localSymbol")
                 )
@@ -5511,7 +6051,9 @@ class OrderExecutionService:
                     context.symbol = self._normalize_symbol_for_match(
                         order_section.get("symbol")
                     )
-                context.total_quantity = self._safe_float(order_section.get("totalQuantity"))
+                context.total_quantity = self._safe_float(
+                    order_section.get("totalQuantity")
+                )
                 account = self._normalize_account(order_section.get("account"))
                 if account:
                     context.account = account
@@ -5521,13 +6063,21 @@ class OrderExecutionService:
             status_section = message.get("status")
             if isinstance(status_section, Mapping):
                 if context.filled_quantity is None:
-                    context.filled_quantity = self._safe_float(status_section.get("filled"))
+                    context.filled_quantity = self._safe_float(
+                        status_section.get("filled")
+                    )
                 if context.remaining_quantity is None:
-                    context.remaining_quantity = self._safe_float(status_section.get("remaining"))
+                    context.remaining_quantity = self._safe_float(
+                        status_section.get("remaining")
+                    )
                 if context.avg_price is None:
-                    context.avg_price = self._safe_float(status_section.get("avgFillPrice"))
+                    context.avg_price = self._safe_float(
+                        status_section.get("avgFillPrice")
+                    )
                 if context.last_price is None:
-                    context.last_price = self._safe_float(status_section.get("lastFillPrice"))
+                    context.last_price = self._safe_float(
+                        status_section.get("lastFillPrice")
+                    )
             fill_section = message.get("fill")
             if isinstance(fill_section, Mapping):
                 if not context.event_time_is_precise:
@@ -5535,7 +6085,9 @@ class OrderExecutionService:
                 execution = fill_section.get("execution")
                 if isinstance(execution, Mapping):
                     if context.last_fill_quantity is None:
-                        context.last_fill_quantity = self._safe_float(execution.get("shares"))
+                        context.last_fill_quantity = self._safe_float(
+                            execution.get("shares")
+                        )
                     if context.avg_price is None:
                         context.avg_price = self._safe_float(execution.get("avgPrice"))
                     if context.last_price is None:
@@ -5549,20 +6101,29 @@ class OrderExecutionService:
                     if account and context.account is None:
                         context.account = account
 
-        if context.symbol is None and context.trading_class is None and context.local_symbol is None:
+        if (
+            context.symbol is None
+            and context.trading_class is None
+            and context.local_symbol is None
+        ):
             return None
 
         if context.event_time is None and update.event_time is not None:
             context.event_time = self._ensure_aware_datetime(update.event_time)
 
         if context.total_quantity is None and (
-            context.filled_quantity is not None and context.remaining_quantity is not None
+            context.filled_quantity is not None
+            and context.remaining_quantity is not None
         ):
-            context.total_quantity = context.filled_quantity + context.remaining_quantity
+            context.total_quantity = (
+                context.filled_quantity + context.remaining_quantity
+            )
 
         return context
 
-    def _contextual_match_windows(self, context: _TradeMatchContext) -> tuple[timedelta, ...]:
+    def _contextual_match_windows(
+        self, context: _TradeMatchContext
+    ) -> tuple[timedelta, ...]:
         base = self._contextual_match_window
         if base <= timedelta(0):
             base = timedelta(minutes=15)
@@ -5634,7 +6195,9 @@ class OrderExecutionService:
 
         target_total = context.total_quantity
         candidate_total = self._safe_float(order.quantity)
-        price_hint = context.avg_price if context.avg_price is not None else context.last_price
+        price_hint = (
+            context.avg_price if context.avg_price is not None else context.last_price
+        )
         candidate_price = (
             self._safe_float(order.avg_fill_price)
             or self._safe_float(order.fill_price)
@@ -5642,12 +6205,19 @@ class OrderExecutionService:
             or self._safe_float(order.price)
         )
 
-        quantity_hint_available = target_total is not None and candidate_total is not None
+        quantity_hint_available = (
+            target_total is not None and candidate_total is not None
+        )
         price_hint_available = price_hint is not None and candidate_price is not None
         time_hint_available = event_time is not None and order_time is not None
 
         available_hints = sum(
-            hint for hint in (quantity_hint_available, price_hint_available, time_hint_available)
+            hint
+            for hint in (
+                quantity_hint_available,
+                price_hint_available,
+                time_hint_available,
+            )
         )
         if available_hints == 0:
             return None
@@ -5676,7 +6246,11 @@ class OrderExecutionService:
                 score += delta / weight
                 matched += 1
 
-        if quantity_hint_available and target_total is not None and candidate_total is not None:
+        if (
+            quantity_hint_available
+            and target_total is not None
+            and candidate_total is not None
+        ):
             diff = abs(candidate_total - target_total)
             tolerance = max(0.01, abs(target_total) * 0.05, abs(candidate_total) * 0.05)
             if diff <= tolerance:
@@ -5689,7 +6263,10 @@ class OrderExecutionService:
                 remaining_hint = self._safe_float(context.remaining_quantity)
 
                 partial_fill_hint = False
-                if last_fill_qty is not None and abs(last_fill_qty) <= small_fill_threshold:
+                if (
+                    last_fill_qty is not None
+                    and abs(last_fill_qty) <= small_fill_threshold
+                ):
                     partial_fill_hint = True
                 elif (
                     filled_total_hint is not None
@@ -5717,7 +6294,11 @@ class OrderExecutionService:
                     )
                     return None
 
-        if price_hint_available and price_hint is not None and candidate_price is not None:
+        if (
+            price_hint_available
+            and price_hint is not None
+            and candidate_price is not None
+        ):
             price_tolerance = max(0.5, abs(price_hint) * 0.005)
             if abs(candidate_price - price_hint) > price_tolerance:
                 LOGGER.debug(
@@ -5743,7 +6324,11 @@ class OrderExecutionService:
         best: tuple[OrderRecord, float] | None = None
         event_time = self._ensure_aware_datetime(context.event_time)
         for candidate in candidates:
-            order_time = candidate.executed_at or candidate.order_timestamp or candidate.created_at
+            order_time = (
+                candidate.executed_at
+                or candidate.order_timestamp
+                or candidate.created_at
+            )
             order_time = self._ensure_aware_datetime(order_time)
             if event_time is not None and order_time is not None:
                 delta = abs((order_time - event_time).total_seconds())
@@ -5763,18 +6348,40 @@ class OrderExecutionService:
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
 
+    def _contract_id_from_submission(self, submission: OrderSubmission) -> int | None:
+        fingerprint = str(submission.contract_fingerprint or "").strip().lower()
+        if fingerprint.startswith("conid:"):
+            parsed = self._safe_int(fingerprint.split(":", 1)[1])
+            if parsed is not None:
+                return parsed
+        raw_payload = (
+            submission.raw_payload
+            if isinstance(submission.raw_payload, Mapping)
+            else {}
+        )
+        return self._safe_int(
+            raw_payload.get("contract_id")
+            or raw_payload.get("contractId")
+            or raw_payload.get("conId")
+            or raw_payload.get("con_id")
+        )
+
     @staticmethod
     def _round_currency(value: float | None) -> float | None:
         if value is None:
             return None
-        quantized = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        quantized = Decimal(str(value)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         return float(quantized)
 
     @staticmethod
     def _round_price(value: float | None) -> float | None:
         if value is None:
             return None
-        quantized = Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        quantized = Decimal(str(value)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         return float(quantized)
 
     @staticmethod
@@ -5784,6 +6391,14 @@ class OrderExecutionService:
         except (TypeError, ValueError):
             return None
         if not math.isfinite(result):
+            return None
+        return result
+
+    @staticmethod
+    def _safe_int(value: Any) -> int | None:
+        try:
+            result = int(str(value).strip())
+        except (TypeError, ValueError):
             return None
         return result
 
@@ -5807,7 +6422,11 @@ class OrderExecutionService:
         if status is OrderStatus.FILLED:
             return True
         try:
-            filled_snapshot = float(getattr(order, "filled_quantity", None)) if order is not None else None
+            filled_snapshot = (
+                float(getattr(order, "filled_quantity", None))
+                if order is not None
+                else None
+            )
         except (TypeError, ValueError):
             filled_snapshot = None
         if filled_snapshot is not None and filled_snapshot > 0.0:
@@ -5846,7 +6465,9 @@ class OrderExecutionService:
             return False
         return True
 
-    def _is_unconfirmed_empty_inactive_payload(self, update: TradeUpdate | None) -> bool:
+    def _is_unconfirmed_empty_inactive_payload(
+        self, update: TradeUpdate | None
+    ) -> bool:
         if update is None:
             return False
         if self._coerce_status(update.status) is not OrderStatus.INACTIVE:
@@ -6008,7 +6629,9 @@ class OrderExecutionService:
                     return canonical or alias
         return letters or text
 
-    def _symbol_candidates_for_match(self, context: _TradeMatchContext) -> tuple[str, ...]:
+    def _symbol_candidates_for_match(
+        self, context: _TradeMatchContext
+    ) -> tuple[str, ...]:
         candidates: list[str] = []
         seen: set[str] = set()
 
@@ -6133,10 +6756,17 @@ class OrderExecutionService:
                 return
             self._unmatched_retry_tasks.pop(retry_key, None)
         self._unmatched_retry_tasks[retry_key] = asyncio.create_task(
-            self._retry_unmatched_update(update, self._unmatched_retry_attempts, self._unmatched_retry_delay, retry_key)
+            self._retry_unmatched_update(
+                update,
+                self._unmatched_retry_attempts,
+                self._unmatched_retry_delay,
+                retry_key,
+            )
         )
 
-    async def _retry_unmatched_update(self, update: TradeUpdate, attempts: int, delay: float, tag: str) -> None:
+    async def _retry_unmatched_update(
+        self, update: TradeUpdate, attempts: int, delay: float, tag: str
+    ) -> None:
         for _ in range(max(int(attempts), 0)):
             await asyncio.sleep(max(float(delay), 0.0))
             try:
@@ -6254,7 +6884,10 @@ class OrderExecutionService:
                 refreshed = await self._repository.get_by_id(order_id)
                 if refreshed is not None:
                     record = refreshed
-            if record.status in _TERMINAL_STATUSES or (record.filled_quantity or 0.0) > 0:
+            if (
+                record.status in _TERMINAL_STATUSES
+                or (record.filled_quantity or 0.0) > 0
+            ):
                 self._market_cancel_exhausted.discard(order_id)
                 return
             try:
@@ -6361,8 +6994,12 @@ class OrderExecutionService:
         source = message.get("source") if isinstance(message, Mapping) else None
         return str(source or "").strip()
 
-    def _status_publish_signature(self, record: OrderRecord) -> tuple[tuple[str, Any], ...]:
-        payload = self._serialise_record(record, datetime(1970, 1, 1, tzinfo=timezone.utc))
+    def _status_publish_signature(
+        self, record: OrderRecord
+    ) -> tuple[tuple[str, Any], ...]:
+        payload = self._serialise_record(
+            record, datetime(1970, 1, 1, tzinfo=timezone.utc)
+        )
         payload.pop("timestamp", None)
         return tuple(sorted(payload.items(), key=lambda item: item[0]))
 
@@ -6374,9 +7011,9 @@ class OrderExecutionService:
     ) -> bool:
         if previous_record is None:
             return True
-        return self._status_publish_signature(previous_record) != self._status_publish_signature(
-            current_record
-        )
+        return self._status_publish_signature(
+            previous_record
+        ) != self._status_publish_signature(current_record)
 
     def _has_fill_signal(
         self,
@@ -6402,7 +7039,9 @@ class OrderExecutionService:
             )
             message = update.message if isinstance(update.message, Mapping) else None
             if isinstance(message, Mapping):
-                if isinstance(message.get("fill"), Mapping) or isinstance(message.get("execution"), Mapping):
+                if isinstance(message.get("fill"), Mapping) or isinstance(
+                    message.get("execution"), Mapping
+                ):
                     return True
         if order is not None:
             candidates.append(self._safe_float(order.filled_quantity))
@@ -6429,18 +7068,29 @@ class OrderExecutionService:
 
     def _merge_status_values(self, current: Any, incoming: Any) -> Any:
         current_status = self._coerce_status(current) if current is not None else None
-        incoming_status = self._coerce_status(incoming) if incoming is not None else None
+        incoming_status = (
+            self._coerce_status(incoming) if incoming is not None else None
+        )
         if incoming_status is None:
             return current
         if current_status is None:
             return incoming_status
-        if current_status is OrderStatus.FILLED or incoming_status is OrderStatus.FILLED:
+        if (
+            current_status is OrderStatus.FILLED
+            or incoming_status is OrderStatus.FILLED
+        ):
             return OrderStatus.FILLED
-        if self._is_terminal_order_status(current_status) and not self._is_terminal_order_status(incoming_status):
+        if self._is_terminal_order_status(
+            current_status
+        ) and not self._is_terminal_order_status(incoming_status):
             return current_status
-        if self._is_terminal_order_status(incoming_status) and not self._is_terminal_order_status(current_status):
+        if self._is_terminal_order_status(
+            incoming_status
+        ) and not self._is_terminal_order_status(current_status):
             return incoming_status
-        if self._status_priority(incoming_status) >= self._status_priority(current_status):
+        if self._status_priority(incoming_status) >= self._status_priority(
+            current_status
+        ):
             return incoming_status
         return current_status
 
@@ -6450,11 +7100,15 @@ class OrderExecutionService:
         order: OrderRecord,
         candidate: OrderStatus | None,
     ) -> timedelta:
-        if candidate in {
-            OrderStatus.INACTIVE,
-            OrderStatus.CANCELLED,
-            OrderStatus.API_CANCELLED,
-        } and order.order_type is OrderType.MARKET:
+        if (
+            candidate
+            in {
+                OrderStatus.INACTIVE,
+                OrderStatus.CANCELLED,
+                OrderStatus.API_CANCELLED,
+            }
+            and order.order_type is OrderType.MARKET
+        ):
             return self._transient_market_terminal_status_grace
         return self._transient_terminal_status_grace
 
@@ -6473,7 +7127,9 @@ class OrderExecutionService:
             OrderStatus.API_CANCELLED,
         }:
             return False
-        if self._has_fill_signal(update=latest_update, merged_updates=merged_updates, order=order):
+        if self._has_fill_signal(
+            update=latest_update, merged_updates=merged_updates, order=order
+        ):
             return False
         rejection_reason = merged_updates.get("rejection_reason")
         if rejection_reason not in (None, ""):
@@ -6498,7 +7154,10 @@ class OrderExecutionService:
     ) -> bool:
         if order.order_type is not OrderType.MARKET:
             return False
-        if self._coerce_status(merged_updates.get("status")) is not OrderStatus.INACTIVE:
+        if (
+            self._coerce_status(merged_updates.get("status"))
+            is not OrderStatus.INACTIVE
+        ):
             return False
         if self._is_terminal_order_status(order.status):
             return False
@@ -6507,7 +7166,9 @@ class OrderExecutionService:
         source = self._trade_update_source(latest_update)
         if source not in _TRANSIENT_TERMINAL_STATUS_SOURCES:
             return False
-        if self._has_fill_signal(update=latest_update, merged_updates=merged_updates, order=order):
+        if self._has_fill_signal(
+            update=latest_update, merged_updates=merged_updates, order=order
+        ):
             return False
         filled_value = self._safe_float(merged_updates.get("filled_quantity"))
         if filled_value is not None and filled_value > 1e-9:
@@ -6517,14 +7178,18 @@ class OrderExecutionService:
             return False
         return True
 
-    def _schedule_deferred_terminal_flush(self, order_id: int, ready_at: datetime) -> None:
+    def _schedule_deferred_terminal_flush(
+        self, order_id: int, ready_at: datetime
+    ) -> None:
         existing = self._deferred_terminal_flush_tasks.pop(order_id, None)
         if existing is not None and not existing.done():
             existing.cancel()
 
         async def _wake() -> None:
             try:
-                delay = max((ready_at - datetime.now(timezone.utc)).total_seconds(), 0.0)
+                delay = max(
+                    (ready_at - datetime.now(timezone.utc)).total_seconds(), 0.0
+                )
                 if delay > 0:
                     await asyncio.sleep(delay)
                 self._flush_event.set()
@@ -6596,7 +7261,9 @@ class OrderExecutionService:
         message = str(origin).lower()
         if "uq_orders_ib_order_id" in message:
             return True
-        return "ib_order_id" in message and ("duplicate" in message or "unique" in message)
+        return "ib_order_id" in message and (
+            "duplicate" in message or "unique" in message
+        )
 
     async def _flush_order_updates(self) -> None:
         self._flush_event.clear()
@@ -6605,7 +7272,9 @@ class OrderExecutionService:
             if not pending:
                 due_now = {
                     order_id: deferred
-                    for order_id, deferred in list(self._deferred_terminal_updates.items())
+                    for order_id, deferred in list(
+                        self._deferred_terminal_updates.items()
+                    )
                     if deferred.ready_at <= datetime.now(timezone.utc)
                 }
                 if not due_now:
@@ -6629,8 +7298,12 @@ class OrderExecutionService:
             if not buffered:
                 continue
             while True:
-                buffered = await self._pull_newly_buffered_updates_for_flush(order_id, buffered)
-                base_order = next((item.order for item in buffered if item.order is not None), None)
+                buffered = await self._pull_newly_buffered_updates_for_flush(
+                    order_id, buffered
+                )
+                base_order = next(
+                    (item.order for item in buffered if item.order is not None), None
+                )
                 if base_order is None:
                     base_order = await self._repository.get_by_id(order_id)
                     if base_order is None:
@@ -6648,7 +7321,9 @@ class OrderExecutionService:
                 if not merged:
                     break
 
-                extra_buffered = await self._pull_newly_buffered_updates_for_flush(order_id, [])
+                extra_buffered = await self._pull_newly_buffered_updates_for_flush(
+                    order_id, []
+                )
                 if extra_buffered:
                     buffered.extend(extra_buffered)
                     continue
@@ -6663,9 +7338,12 @@ class OrderExecutionService:
                 latest_update=latest_update,
                 latest_event_time=latest_event_time,
             ):
-                ready_at = latest_event_time + self._transient_terminal_status_grace_window(
-                    order=base_order,
-                    candidate=self._coerce_status(merged.get("status")),
+                ready_at = (
+                    latest_event_time
+                    + self._transient_terminal_status_grace_window(
+                        order=base_order,
+                        candidate=self._coerce_status(merged.get("status")),
+                    )
                 )
                 self._deferred_terminal_updates[order_id] = _DeferredTerminalUpdate(
                     order=self._snapshot_order(base_order),
@@ -6688,7 +7366,12 @@ class OrderExecutionService:
                         "orders.ib_order_id": base_order.ib_order_id,
                     },
                 )
-                for key in ("status", "filled_quantity", "remaining_quantity", "avg_fill_price"):
+                for key in (
+                    "status",
+                    "filled_quantity",
+                    "remaining_quantity",
+                    "avg_fill_price",
+                ):
                     merged.pop(key, None)
                 if not merged:
                     continue
@@ -6699,12 +7382,16 @@ class OrderExecutionService:
                 updated = await self._repository.update_fields(order_id, merged)
             except Exception as exc:
                 retried = False
-                if "ib_order_id" in merged and self._is_duplicate_ib_order_id_error(exc):
+                if "ib_order_id" in merged and self._is_duplicate_ib_order_id_error(
+                    exc
+                ):
                     retry_payload = dict(merged)
                     retry_payload.pop("ib_order_id", None)
                     if retry_payload:
                         try:
-                            updated = await self._repository.update_fields(order_id, retry_payload)
+                            updated = await self._repository.update_fields(
+                                order_id, retry_payload
+                            )
                             retried = True
                             LOGGER.warning(
                                 "Dropped conflicting ib_order_id during flush for order %s",
@@ -6770,7 +7457,9 @@ class OrderExecutionService:
     async def _reconcile_market_timeouts_on_startup(self) -> None:
         try:
             try:
-                await self.sync_with_broker(lookback=timedelta(minutes=5), match_window=timedelta(minutes=10))
+                await self.sync_with_broker(
+                    lookback=timedelta(minutes=5), match_window=timedelta(minutes=10)
+                )
             except Exception:
                 pass
             open_orders = await self._repository.list_open_orders()
@@ -6817,7 +7506,9 @@ class OrderExecutionService:
         metrics_only = bool(getattr(update, "metrics_only", False))
         if not metrics_only:
             new_status = self._coerce_status(update.status)
-            empty_inactive_update = self._is_unconfirmed_empty_inactive_update(order, update)
+            empty_inactive_update = self._is_unconfirmed_empty_inactive_update(
+                order, update
+            )
             if new_status is not None:
                 if new_status is OrderStatus.PENDING_SUBMIT:
                     new_status = OrderStatus.SUBMITTED
@@ -6832,7 +7523,10 @@ class OrderExecutionService:
                         },
                     )
                     new_status = None
-                if order.status is OrderStatus.FILLED and new_status is OrderStatus.INACTIVE:
+                if (
+                    order.status is OrderStatus.FILLED
+                    and new_status is OrderStatus.INACTIVE
+                ):
                     new_status = None
                 terminal_statuses = {
                     OrderStatus.FILLED,
@@ -6889,7 +7583,9 @@ class OrderExecutionService:
                             reuse_reason,
                         )
                     try:
-                        await self._repository.update_fields(existing_order.id, {"ib_order_id": None})
+                        await self._repository.update_fields(
+                            existing_order.id, {"ib_order_id": None}
+                        )
                     except Exception:
                         LOGGER.exception(
                             "Failed to release conflicting ib_order_id %s from order %s during update",
@@ -6927,16 +7623,84 @@ class OrderExecutionService:
                         },
                     )
 
+        message = update.message if isinstance(update.message, Mapping) else None
+        contract = message.get("contract") if isinstance(message, Mapping) else None
+        if isinstance(contract, Mapping):
+            exchange_value = contract.get("exchange")
+            if (
+                isinstance(exchange_value, str)
+                and exchange_value.strip()
+                and not order.exchange
+            ):
+                updates["exchange"] = exchange_value.strip().upper()
+            primary_exchange_value = contract.get("primaryExchange") or contract.get(
+                "primary_exchange"
+            )
+            if (
+                isinstance(primary_exchange_value, str)
+                and primary_exchange_value.strip()
+                and not order.primary_exchange
+            ):
+                updates["primary_exchange"] = primary_exchange_value.strip().upper()
+            local_symbol_value = contract.get("localSymbol") or contract.get(
+                "local_symbol"
+            )
+            if (
+                isinstance(local_symbol_value, str)
+                and local_symbol_value.strip()
+                and not order.local_symbol
+            ):
+                updates["local_symbol"] = local_symbol_value.strip()
+            trading_class_value = contract.get("tradingClass") or contract.get(
+                "trading_class"
+            )
+            if (
+                isinstance(trading_class_value, str)
+                and trading_class_value.strip()
+                and not order.trading_class
+            ):
+                updates["trading_class"] = trading_class_value.strip()
+            last_trade_date_value = (
+                contract.get("lastTradeDateOrContractMonth")
+                or contract.get("last_trade_date")
+                or contract.get("lastTradeDate")
+            )
+            if (
+                isinstance(last_trade_date_value, str)
+                and last_trade_date_value.strip()
+                and not order.last_trade_date
+            ):
+                updates["last_trade_date"] = last_trade_date_value.strip()
+            if not order.contract_fingerprint:
+                con_id_value = self._safe_int(
+                    contract.get("conId") or contract.get("con_id")
+                )
+                if con_id_value is not None:
+                    updates["contract_fingerprint"] = f"conid:{con_id_value}"
+                elif isinstance(local_symbol_value, str) and local_symbol_value.strip():
+                    updates[
+                        "contract_fingerprint"
+                    ] = f"local:{local_symbol_value.strip().upper()}"
+
         update_ib_open_close = self._extract_ib_open_close(update)
-        if update_ib_open_close and update_ib_open_close != self._normalise_ib_open_close(order.ib_open_close):
+        if (
+            update_ib_open_close
+            and update_ib_open_close
+            != self._normalise_ib_open_close(order.ib_open_close)
+        ):
             updates["ib_open_close"] = update_ib_open_close
         update_effect = self._position_effect_from_ib_open_close(update_ib_open_close)
         current_effect = self._normalise_position_effect(order.position_effect)
-        if update_effect is not None and current_effect in {None, PositionEffect.UNKNOWN}:
+        if update_effect is not None and current_effect in {
+            None,
+            PositionEffect.UNKNOWN,
+        }:
             updates["position_effect"] = update_effect
 
         order_pk = order.id
-        last_marker = self._last_trade_event.get(order_pk) if order_pk is not None else None
+        last_marker = (
+            self._last_trade_event.get(order_pk) if order_pk is not None else None
+        )
         out_of_order = False
         if order_pk is not None:
             if last_marker is not None and arrival_time < last_marker:
@@ -6972,7 +7736,9 @@ class OrderExecutionService:
                 return True
             return False
 
-        def _extract_commission_value(message: Mapping[str, Any] | None) -> float | None:
+        def _extract_commission_value(
+            message: Mapping[str, Any] | None
+        ) -> float | None:
             """Fallback extractor for commission when top-level field is missing.
 
             Searches common IB payload sections for a usable commission value.
@@ -7034,7 +7800,9 @@ class OrderExecutionService:
                         continue
             return False
 
-        def _extract_pnl_value(message: Mapping[str, Any] | None, component: str) -> float | None:
+        def _extract_pnl_value(
+            message: Mapping[str, Any] | None, component: str
+        ) -> float | None:
             if not isinstance(message, Mapping):
                 return None
             containers: list[Any] = []
@@ -7047,7 +7815,12 @@ class OrderExecutionService:
             if component == "realized":
                 keys = ("realizedPNL", "mktRealizedPNL", "realized", "realizedPnl")
             else:
-                keys = ("unrealizedPNL", "mktUnrealizedPNL", "unrealized", "unrealizedPnl")
+                keys = (
+                    "unrealizedPNL",
+                    "mktUnrealizedPNL",
+                    "unrealized",
+                    "unrealizedPnl",
+                )
             for container in containers:
                 if not isinstance(container, Mapping):
                     continue
@@ -7062,7 +7835,9 @@ class OrderExecutionService:
                         return value
             return None
 
-        message_mapping = update.message if isinstance(update.message, Mapping) else None
+        message_mapping = (
+            update.message if isinstance(update.message, Mapping) else None
+        )
         fill_level_update = False
         if message_mapping is not None:
             fill_section = message_mapping.get("fill")
@@ -7110,7 +7885,9 @@ class OrderExecutionService:
             if fill_belongs_to_other_order:
                 return order
             try:
-                aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
+                aggregated_metrics = await self._repository.aggregate_fill_metrics(
+                    order_pk
+                )
             except Exception:  # pragma: no cover - defensive logging
                 aggregated_metrics = None
                 LOGGER.warning(
@@ -7119,7 +7896,10 @@ class OrderExecutionService:
                 )
         elif order_pk is not None:
             try:
-                fill_metrics_updated, last_fill_time = await self._backfill_existing_fill_metrics_from_update(
+                (
+                    fill_metrics_updated,
+                    last_fill_time,
+                ) = await self._backfill_existing_fill_metrics_from_update(
                     order,
                     update,
                 )
@@ -7131,7 +7911,9 @@ class OrderExecutionService:
                 )
             if fill_metrics_updated:
                 try:
-                    aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
+                    aggregated_metrics = await self._repository.aggregate_fill_metrics(
+                        order_pk
+                    )
                 except Exception:  # pragma: no cover - defensive logging
                     aggregated_metrics = None
                     LOGGER.warning(
@@ -7144,9 +7926,15 @@ class OrderExecutionService:
             if not metrics_only
             else False
         )
-        if empty_inactive_update and aggregated_metrics is None and order_pk is not None:
+        if (
+            empty_inactive_update
+            and aggregated_metrics is None
+            and order_pk is not None
+        ):
             try:
-                aggregated_metrics = await self._repository.aggregate_fill_metrics(order_pk)
+                aggregated_metrics = await self._repository.aggregate_fill_metrics(
+                    order_pk
+                )
             except Exception:  # pragma: no cover - defensive logging
                 aggregated_metrics = None
                 LOGGER.warning(
@@ -7161,7 +7949,9 @@ class OrderExecutionService:
                 aggregated_metrics,
                 update,
             )
-            allow_trade_metrics_initial = self._allow_trade_metric_updates(order, pending_status_hint)
+            allow_trade_metrics_initial = self._allow_trade_metric_updates(
+                order, pending_status_hint
+            )
             metric_updates, last_fill_time = self._build_fill_metric_updates(
                 order,
                 aggregated_metrics,
@@ -7173,7 +7963,13 @@ class OrderExecutionService:
             aggregated_metric_fields = {
                 key
                 for key, value in metric_updates.items()
-                if (value is not None and (not isinstance(value, (int, float)) or abs(float(value)) > epsilon))
+                if (
+                    value is not None
+                    and (
+                        not isinstance(value, (int, float))
+                        or abs(float(value)) > epsilon
+                    )
+                )
             }
             if any(field in metric_updates for field in trade_metric_fields):
                 trade_metrics_applied = True
@@ -7261,7 +8057,9 @@ class OrderExecutionService:
 
             return None
 
-        metric_details_present = _has_commission_details(message_mapping) or _has_pnl_details(message_mapping)
+        metric_details_present = _has_commission_details(
+            message_mapping
+        ) or _has_pnl_details(message_mapping)
         marker_registered = False
         if order_pk is not None and (fill_level_update or metric_details_present):
             marker = self._extract_fill_marker(message_mapping)
@@ -7274,11 +8072,17 @@ class OrderExecutionService:
         elif fill_tracked:
             accumulate_metrics = fill_recorded
         else:
-            accumulate_metrics = marker_registered and (fill_level_update or metric_details_present)
+            accumulate_metrics = marker_registered and (
+                fill_level_update or metric_details_present
+            )
 
         # Backfill monetary metrics when aggregation did not provide them.
-        pending_status_hint = self._infer_trade_metric_status(order, updates, aggregated_metrics, update)
-        allow_trade_metrics_now = self._allow_trade_metric_updates(order, pending_status_hint)
+        pending_status_hint = self._infer_trade_metric_status(
+            order, updates, aggregated_metrics, update
+        )
+        allow_trade_metrics_now = self._allow_trade_metric_updates(
+            order, pending_status_hint
+        )
         if allow_trade_metrics_now:
             tolerance = 1e-9
             pnl_details_present = _has_pnl_details(update.message)
@@ -7300,7 +8104,9 @@ class OrderExecutionService:
                     allow_update = True
                     incoming_magnitude = abs(realised_float)
                     existing_magnitude = (
-                        abs(existing_realized) if existing_realized is not None else None
+                        abs(existing_realized)
+                        if existing_realized is not None
+                        else None
                     )
                     if incoming_magnitude <= tolerance and order.realized_pnl is None:
                         allow_update = False
@@ -7320,7 +8126,11 @@ class OrderExecutionService:
                         allow_update = False
                     if allow_update:
                         if accumulate_metrics:
-                            base = existing_realized if existing_realized is not None else 0.0
+                            base = (
+                                existing_realized
+                                if existing_realized is not None
+                                else 0.0
+                            )
                             updates["realized_pnl"] = base + realised_float
                         else:
                             updates["realized_pnl"] = realized
@@ -7342,7 +8152,9 @@ class OrderExecutionService:
                     allow_update = True
                     incoming_magnitude = abs(unrealised_float)
                     existing_magnitude = (
-                        abs(existing_unrealized) if existing_unrealized is not None else None
+                        abs(existing_unrealized)
+                        if existing_unrealized is not None
+                        else None
                     )
                     if incoming_magnitude <= tolerance and order.unrealized_pnl is None:
                         allow_update = False
@@ -7363,7 +8175,9 @@ class OrderExecutionService:
                     if allow_update:
                         if accumulate_metrics:
                             base = (
-                                existing_unrealized if existing_unrealized is not None else 0.0
+                                existing_unrealized
+                                if existing_unrealized is not None
+                                else 0.0
                             )
                             updates["unrealized_pnl"] = base + unrealised_float
                         else:
@@ -7373,9 +8187,7 @@ class OrderExecutionService:
 
             if applied_realized or applied_unrealized:
                 realised_component = (
-                    updates["realized_pnl"]
-                    if applied_realized
-                    else order.realized_pnl
+                    updates["realized_pnl"] if applied_realized else order.realized_pnl
                 )
                 unrealised_component = (
                     updates["unrealized_pnl"]
@@ -7386,11 +8198,11 @@ class OrderExecutionService:
                 unrealised_float = _coerce_float(unrealised_component) or 0.0
                 pnl_total = realised_float + unrealised_float
                 existing_pnl = _coerce_float(order.pnl)
-                if (
-                    order.pnl is None
-                    or (
-                        accumulate_metrics
-                        and (existing_pnl is None or abs(existing_pnl - pnl_total) > tolerance)
+                if order.pnl is None or (
+                    accumulate_metrics
+                    and (
+                        existing_pnl is None
+                        or abs(existing_pnl - pnl_total) > tolerance
                     )
                 ):
                     updates["pnl"] = pnl_total
@@ -7435,14 +8247,24 @@ class OrderExecutionService:
                             allow_update = False
                     if allow_update:
                         incoming_value = (
-                            commission_float if commission_float is not None else commission_value
+                            commission_float
+                            if commission_float is not None
+                            else commission_value
                         )
-                        normalised_incoming = self._normalise_commission_value(incoming_value)
+                        normalised_incoming = self._normalise_commission_value(
+                            incoming_value
+                        )
                         if normalised_incoming is not None:
                             if accumulate_metrics:
-                                base = existing_commission if existing_commission is not None else 0.0
+                                base = (
+                                    existing_commission
+                                    if existing_commission is not None
+                                    else 0.0
+                                )
                                 total = base + normalised_incoming
-                                combined = self._normalise_commission_value(total) or total
+                                combined = (
+                                    self._normalise_commission_value(total) or total
+                                )
                                 updates["commission"] = combined
                             else:
                                 updates["commission"] = normalised_incoming
@@ -7451,6 +8273,7 @@ class OrderExecutionService:
         if not metrics_only and update.rejection_reason is not None:
             text = str(update.rejection_reason).strip()
             updates["rejection_reason"] = text or None
+
             def _normalize_status(value: Any) -> OrderStatus | None:
                 if isinstance(value, OrderStatus):
                     return value
@@ -7464,7 +8287,9 @@ class OrderExecutionService:
                 OrderStatus.REJECTED,
                 OrderStatus.INACTIVE,
             }
-            status_hint = _normalize_status(updates.get("status")) or _normalize_status(update.status)
+            status_hint = _normalize_status(updates.get("status")) or _normalize_status(
+                update.status
+            )
             if status_hint is None and order.status in failure_statuses:
                 status_hint = order.status
             if text and status_hint in failure_statuses:
@@ -7472,18 +8297,17 @@ class OrderExecutionService:
                 merged_notes = self._merge_notes(current_notes, text)
                 if merged_notes is not None and merged_notes != current_notes:
                     updates["notes"] = merged_notes
-                if (
-                    updates.get("status") is None
-                    and order.status not in {
-                        OrderStatus.FILLED,
-                        OrderStatus.CANCELLED,
-                        OrderStatus.API_CANCELLED,
-                    }
-                ):
+                if updates.get("status") is None and order.status not in {
+                    OrderStatus.FILLED,
+                    OrderStatus.CANCELLED,
+                    OrderStatus.API_CANCELLED,
+                }:
                     updates["status"] = status_hint or OrderStatus.REJECTED
 
         if not metrics_only:
-            empty_inactive_update = self._is_unconfirmed_empty_inactive_update(order, update)
+            empty_inactive_update = self._is_unconfirmed_empty_inactive_update(
+                order, update
+            )
             if update.filled is not None and not empty_inactive_update:
                 current_filled = updates.get("filled_quantity")
                 if current_filled is None:
@@ -7493,7 +8317,9 @@ class OrderExecutionService:
                     current_float = _coerce_float(current_filled)
                     if current_float is None:
                         updates["filled_quantity"] = update.filled
-                    elif filled_float is not None and filled_float > current_float + 1e-9:
+                    elif (
+                        filled_float is not None and filled_float > current_float + 1e-9
+                    ):
                         updates["filled_quantity"] = update.filled
 
             if update.remaining is not None and not empty_inactive_update:
@@ -7505,28 +8331,41 @@ class OrderExecutionService:
                     current_float = _coerce_float(current_remaining)
                     if current_float is None:
                         updates["remaining_quantity"] = update.remaining
-                    elif remaining_float is not None and remaining_float < current_float - 1e-9:
+                    elif (
+                        remaining_float is not None
+                        and remaining_float < current_float - 1e-9
+                    ):
                         updates["remaining_quantity"] = update.remaining
 
         status_for_update = updates.get("status")
         filled_signal_candidate = updates.get("filled_quantity", order.filled_quantity)
         filled_signal_value = self._safe_float(filled_signal_candidate)
         update_filled_value = self._safe_float(getattr(update, "filled", None))
-        update_last_fill_value = self._safe_float(getattr(update, "last_fill_quantity", None))
+        update_last_fill_value = self._safe_float(
+            getattr(update, "last_fill_quantity", None)
+        )
         has_positive_fill_signal = any(
             value is not None and value > 0.0
-            for value in (filled_signal_value, update_filled_value, update_last_fill_value)
+            for value in (
+                filled_signal_value,
+                update_filled_value,
+                update_last_fill_value,
+            )
         )
         allowed_for_inference = status_for_update is None or status_for_update in {
             OrderStatus.SUBMITTED,
             OrderStatus.PRESUBMITTED,
             OrderStatus.UNKNOWN,
         }
-        if status_for_update in {
-            OrderStatus.INACTIVE,
-            OrderStatus.CANCELLED,
-            OrderStatus.API_CANCELLED,
-        } and has_positive_fill_signal:
+        if (
+            status_for_update
+            in {
+                OrderStatus.INACTIVE,
+                OrderStatus.CANCELLED,
+                OrderStatus.API_CANCELLED,
+            }
+            and has_positive_fill_signal
+        ):
             allowed_for_inference = True
         if metrics_only:
             allowed_for_inference = False
@@ -7544,11 +8383,19 @@ class OrderExecutionService:
             }:
                 filled_candidate = updates.get("filled_quantity", order.filled_quantity)
                 filled_positive = self._safe_float(filled_candidate)
-                last_fill_positive = self._safe_float(getattr(update, "last_fill_quantity", None))
-                update_filled_positive = self._safe_float(getattr(update, "filled", None))
+                last_fill_positive = self._safe_float(
+                    getattr(update, "last_fill_quantity", None)
+                )
+                update_filled_positive = self._safe_float(
+                    getattr(update, "filled", None)
+                )
                 allow_inactive_recovery = any(
                     value is not None and value > 0.0
-                    for value in (filled_positive, last_fill_positive, update_filled_positive)
+                    for value in (
+                        filled_positive,
+                        last_fill_positive,
+                        update_filled_positive,
+                    )
                 )
             if not allow_inactive_recovery:
                 allowed_for_inference = False
@@ -7576,18 +8423,24 @@ class OrderExecutionService:
                 remaining_total_raw = order.remaining_quantity
 
             try:
-                quantity_total = float(order.quantity) if order.quantity is not None else None
+                quantity_total = (
+                    float(order.quantity) if order.quantity is not None else None
+                )
             except (TypeError, ValueError):
                 quantity_total = None
 
             try:
-                filled_total = float(filled_total_raw) if filled_total_raw is not None else None
+                filled_total = (
+                    float(filled_total_raw) if filled_total_raw is not None else None
+                )
             except (TypeError, ValueError):
                 filled_total = None
 
             try:
                 remaining_total = (
-                    float(remaining_total_raw) if remaining_total_raw is not None else None
+                    float(remaining_total_raw)
+                    if remaining_total_raw is not None
+                    else None
                 )
             except (TypeError, ValueError):
                 remaining_total = None
@@ -7614,7 +8467,11 @@ class OrderExecutionService:
                 updates["status"] = OrderStatus.FILLED
                 if order.executed_at is None:
                     updates.setdefault("executed_at", event_time)
-            elif remaining_exhausted and filled_total is not None and filled_total <= tolerance:
+            elif (
+                remaining_exhausted
+                and filled_total is not None
+                and filled_total <= tolerance
+            ):
                 updates["status"] = OrderStatus.INACTIVE
                 updates["remaining_quantity"] = 0.0
                 if "filled_quantity" not in updates and quantity_total is not None:
@@ -7652,7 +8509,9 @@ class OrderExecutionService:
             final_aggregated = aggregated_metrics
             if final_aggregated is None:
                 try:
-                    final_aggregated = await self._repository.aggregate_fill_metrics(order.id)
+                    final_aggregated = await self._repository.aggregate_fill_metrics(
+                        order.id
+                    )
                 except Exception:  # pragma: no cover - defensive logging
                     final_aggregated = None
                     LOGGER.warning(
@@ -7696,14 +8555,25 @@ class OrderExecutionService:
 
         for monetary_field in ("commission", "realized_pnl", "unrealized_pnl", "pnl"):
             if monetary_field in updates:
-                rounded = self._round_currency(self._safe_float(updates[monetary_field]))
+                rounded = self._round_currency(
+                    self._safe_float(updates[monetary_field])
+                )
                 if monetary_field == "commission" and rounded is not None:
                     rounded = abs(rounded)
                 updates[monetary_field] = rounded
 
         if metrics_only and updates:
-            allowed_metric_fields = {"commission", "realized_pnl", "unrealized_pnl", "pnl"}
-            updates = {key: value for key, value in updates.items() if key in allowed_metric_fields}
+            allowed_metric_fields = {
+                "commission",
+                "realized_pnl",
+                "unrealized_pnl",
+                "pnl",
+            }
+            updates = {
+                key: value
+                for key, value in updates.items()
+                if key in allowed_metric_fields
+            }
 
         if not updates:
             return order
@@ -7763,7 +8633,10 @@ class OrderExecutionService:
             identifier = self._resolve_broker_identifier(current)
             if identifier is not None:
                 return current
-            if current.status in _TERMINAL_STATUSES or (current.filled_quantity or 0.0) > 0:
+            if (
+                current.status in _TERMINAL_STATUSES
+                or (current.filled_quantity or 0.0) > 0
+            ):
                 return current
             if time.monotonic() >= deadline:
                 return current
@@ -7798,16 +8671,23 @@ class OrderExecutionService:
                     try:
                         await self.handle_trade_update(update)
                     except Exception:
-                        LOGGER.debug("Failed to apply open-order update prior to cancel", exc_info=True)
+                        LOGGER.debug(
+                            "Failed to apply open-order update prior to cancel",
+                            exc_info=True,
+                        )
                 try:
                     await self._flush_order_updates()
                 except Exception:
-                    LOGGER.debug("Order update flush failed after open-order sync", exc_info=True)
+                    LOGGER.debug(
+                        "Order update flush failed after open-order sync", exc_info=True
+                    )
                 refreshed = await self._repository.get_by_id(order.id)
                 if refreshed is not None:
                     order = refreshed
         except Exception:
-            LOGGER.warning("Failed to synchronise open orders prior to cancellation", exc_info=True)
+            LOGGER.warning(
+                "Failed to synchronise open orders prior to cancellation", exc_info=True
+            )
 
         identifier = self._resolve_broker_identifier(order)
         if identifier is None and wait_for_identifier:
@@ -7817,7 +8697,9 @@ class OrderExecutionService:
                 poll_interval=self._market_cancel_identifier_poll_interval,
             )
             if awaited is None:
-                raise OrderNotFoundError(f"order {order.id} disappeared during cancellation")
+                raise OrderNotFoundError(
+                    f"order {order.id} disappeared during cancellation"
+                )
             order = awaited
             identifier = self._resolve_broker_identifier(order)
             if identifier is None and (
@@ -7844,7 +8726,9 @@ class OrderExecutionService:
             previous_order = self._snapshot_order(order)
             updated = await self._repository.update_fields(order.id, updates)
             if updated is None:
-                raise OrderNotFoundError(f"failed to update order {order.id} after local cancellation")
+                raise OrderNotFoundError(
+                    f"failed to update order {order.id} after local cancellation"
+                )
             await self._maybe_publish_status(
                 updated,
                 event_time,
@@ -7874,12 +8758,8 @@ class OrderExecutionService:
             if aggregated_fill is not None:
                 fill_total = max(fill_total, aggregated_fill)
         quantity_total = self._safe_float(order.quantity)
-        is_effectively_filled = (
-            fill_total > tolerance
-            and (
-                quantity_total is None
-                or fill_total >= max(quantity_total - tolerance, 0.0)
-            )
+        is_effectively_filled = fill_total > tolerance and (
+            quantity_total is None or fill_total >= max(quantity_total - tolerance, 0.0)
         )
         if is_effectively_filled:
             updates: dict[str, Any] = {
@@ -7901,7 +8781,9 @@ class OrderExecutionService:
         previous_order = self._snapshot_order(order)
         updated = await self._repository.update_fields(order.id, updates)
         if updated is None:
-            raise OrderNotFoundError(f"failed to update order {order.id} after cancellation")
+            raise OrderNotFoundError(
+                f"failed to update order {order.id} after cancellation"
+            )
         await self._maybe_publish_status(
             updated,
             event_time,
@@ -7969,7 +8851,10 @@ class OrderExecutionService:
         try:
             registrar(self._handle_ib_connection_state)
         except Exception:  # pragma: no cover - defensive logging
-            LOGGER.debug("Failed to register IB connection listener for orders service", exc_info=True)
+            LOGGER.debug(
+                "Failed to register IB connection listener for orders service",
+                exc_info=True,
+            )
             return
         self._ib_connection_listener_client = client
 
@@ -7981,7 +8866,9 @@ class OrderExecutionService:
         if self._ib_connection_listener_client is client:
             self._ib_connection_listener_client = None
 
-    def _handle_ib_connection_state(self, state: str, payload: Mapping[str, Any]) -> None:
+    def _handle_ib_connection_state(
+        self, state: str, payload: Mapping[str, Any]
+    ) -> None:
         if state != "restored":
             return
         reconnect_reason = str(payload.get("reconnect_reason") or "")
@@ -7992,7 +8879,9 @@ class OrderExecutionService:
             name="orders_ib_restored_sync",
         )
 
-    async def _sync_after_ib_connectivity_restored(self, payload: Mapping[str, Any]) -> None:
+    async def _sync_after_ib_connectivity_restored(
+        self, payload: Mapping[str, Any]
+    ) -> None:
         try:
             job_id, started = await self.start_manual_sync_with_broker(
                 trigger="ib_connectivity_restored",
@@ -8065,7 +8954,9 @@ class OrderExecutionService:
         if update and update.message:
             payload["event"] = dict(update.message)
         payload["status_changed"] = status_changed
-        await self._publisher.publish(self._channel(self._settings.redis_status_channel), payload)
+        await self._publisher.publish(
+            self._channel(self._settings.redis_status_channel), payload
+        )
 
     async def _maybe_publish_fill(
         self,
@@ -8092,7 +8983,9 @@ class OrderExecutionService:
                 payload["last_fill_price"] = update.last_fill_price
             if update.last_fill_quantity is not None:
                 payload["last_fill_quantity"] = update.last_fill_quantity
-        await self._publisher.publish(self._channel(self._settings.redis_fill_channel), payload)
+        await self._publisher.publish(
+            self._channel(self._settings.redis_fill_channel), payload
+        )
 
     async def _publish_sync_completion(
         self,
@@ -8133,7 +9026,9 @@ class OrderExecutionService:
         except Exception:
             LOGGER.exception("orders.sync.publish_failed")
 
-    def _serialise_record(self, record: OrderRecord, event_time: datetime) -> dict[str, Any]:
+    def _serialise_record(
+        self, record: OrderRecord, event_time: datetime
+    ) -> dict[str, Any]:
         payload = {
             "id": record.id,
             "command_id": record.command_id,

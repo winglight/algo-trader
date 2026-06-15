@@ -10,6 +10,7 @@ import os
 import signal
 import subprocess
 import sys
+from bisect import bisect_right
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,7 @@ from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evalua
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
+    compute_trend_bias_series as _shared_compute_trend_bias_series,
     emit_trendtracker_state_machine_signals,
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
@@ -186,6 +188,13 @@ class _ExperimentResult:
     warnings: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class _TrendBiasLookup:
+    timestamps: list[datetime]
+    biases: list[str | None]
+    has_bars: bool
+
+
 class StudioSimulationRunner:
     def __init__(
         self,
@@ -193,15 +202,18 @@ class StudioSimulationRunner:
         repository: StudioSimulationRepository,
         *,
         asset_simulation_service: SimulationService | None = None,
+        backtest_runner: Any | None = None,
     ) -> None:
         self._studio_service = studio_service
         self._repository = repository
         self._asset_simulation_service = asset_simulation_service
+        self._backtest_runner = backtest_runner
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._worker_processes: dict[str, subprocess.Popen[Any]] = {}
         self._cancel_requested: set[str] = set()
         self._conditions: dict[str, asyncio.Condition] = {}
         self._stream_versions: dict[str, int] = {}
+        self._backtest_signal_target_cache: dict[tuple[str, tuple[str, ...], str, int | None], tuple[float, str]] = {}
         self._run_lock = asyncio.Lock()
         self._execution_mode = self._resolve_execution_mode(os.getenv("STUDIO_SIM_EXECUTION_MODE"))
         self._replay_workers = self._coerce_positive_int(os.getenv("STUDIO_SIM_REPLAY_PROCESS_WORKERS"), 1) or 1
@@ -470,7 +482,16 @@ class StudioSimulationRunner:
                 reason="No verified parameter candidate comparisons are available.",
                 summary="Run Phase 3 parameter sweep before applying workflow changes from simulation.",
             )
-        target = self._coerce_float(metrics.get("targetSignalsPerDay"), 4.0) if isinstance(metrics, Mapping) else 4.0
+        target = self._coerce_optional_float(metrics.get("targetSignalsPerDay")) if isinstance(metrics, Mapping) else None
+        if target is None or target <= 0:
+            return StudioSimulationRecommendationPatchResponse(
+                runId=run_id,
+                workflowId=run.workflow_id,
+                workflowVersion=run.workflow_version,
+                applicable=False,
+                reason="No configured or backtest-derived signal-frequency reference is available.",
+                summary="Workflow draft patches are only generated after the simulation report has a valid Reference/day baseline.",
+            )
         baseline_avg = self._coerce_float(metrics.get("avgSignalsPerDay"), 0.0) if isinstance(metrics, Mapping) else 0.0
         baseline_gap = abs(baseline_avg - target)
         best_comparison = min(
@@ -600,7 +621,9 @@ class StudioSimulationRunner:
         )
         if not comparisons:
             return False
-        target = self._coerce_float(metrics.get("targetSignalsPerDay"), 4.0) if isinstance(metrics, Mapping) else 4.0
+        target = self._coerce_optional_float(metrics.get("targetSignalsPerDay")) if isinstance(metrics, Mapping) else None
+        if target is None or target <= 0:
+            return False
         baseline_avg = self._coerce_float(metrics.get("avgSignalsPerDay"), 0.0) if isinstance(metrics, Mapping) else 0.0
         baseline_gap = abs(baseline_avg - target)
         candidates = [dict(item) for item in self._parameter_candidates(request, workflow) if isinstance(item, Mapping)]
@@ -674,6 +697,7 @@ class StudioSimulationRunner:
                 workflow_id=request.workflow_id,
                 inline_workflow=None,
             )
+            await self._prime_backtest_signal_target(request, workflow)
             template_ids = self._template_ids(request)
             await self._repository.update_run(
                 run_id,
@@ -943,72 +967,78 @@ class StudioSimulationRunner:
             },
         )
         await self._notify(run_id)
-        replay_task = asyncio.create_task(self._run_workflow_replay(workflow, request, replay_data))
+        signals = self._compute_strategy_replay_signals(workflow, replay_data, request, experiment_id)
+        signal_source = "optimized_strategy_replay" if signals else "workflow_replay_subprocess"
         heartbeat_count = 0
-        while not replay_task.done():
-            with contextlib.suppress(asyncio.TimeoutError):
-                output = await asyncio.wait_for(asyncio.shield(replay_task), timeout=_EXPERIMENT_HEARTBEAT_SECONDS)
-                break
-            heartbeat_count += 1
-            now = datetime.now(UTC)
-            elapsed_seconds = int((now - started_at).total_seconds())
-            await self._repository.update_run(
-                run_id,
-                progress=progress_start,
-                status_message=f"Experiment {experiment_index}/{experiment_total}: {experiment_id} still running ({elapsed_seconds}s elapsed).",
-            )
-            await self._repository.save_stage(
-                run_id=run_id,
-                stage_id=stage_id,
-                status="running",
-                progress=0.0,
-                summary={
-                    "stageId": stage_id,
-                    "phaseLabel": "Experiment",
-                    "experimentId": experiment_id,
-                    "experimentIndex": experiment_index,
-                    "experimentTotal": experiment_total,
-                    "kind": kind,
-                    "scope": ["simulation", "workflow_replay"],
-                },
-                diagnostics={
-                    "label": label,
-                    "primaryBars": bar_count,
-                    "primarySymbol": replay_data.primary_symbol,
-                    "primaryTimeframe": replay_data.primary_timeframe,
-                    "progressWindow": progress_window,
-                    "heartbeatAt": now.isoformat(),
-                    "heartbeatCount": heartbeat_count,
-                    "elapsedSeconds": elapsed_seconds,
-                    "note": f"Heartbeat {heartbeat_count}: replay still running after {elapsed_seconds}s for {bar_count} {replay_data.primary_timeframe} bar(s).",
-                },
-                started_at=started_at,
-                finished_at=None,
-            )
-            await self._log(
-                run_id,
-                "info",
-                f"Experiment {experiment_index}/{experiment_total} heartbeat: {experiment_id}",
-                {
-                    "kind": kind,
-                    "label": label,
-                    "experimentId": experiment_id,
-                    "experimentIndex": experiment_index,
-                    "experimentTotal": experiment_total,
-                    "primaryBars": bar_count,
-                    "primaryTimeframe": replay_data.primary_timeframe,
-                    "elapsedSeconds": elapsed_seconds,
-                    "heartbeatCount": heartbeat_count,
-                    "progressStart": progress_start,
-                    "progressEnd": progress_end,
-                },
-            )
-            await self._notify(run_id)
-        else:
-            output = await replay_task
-        signals = self._normalize_signals(self._extract_replay_signal_rows(output), request, experiment_id)
-        if not self._signals_align_to_replay_bars(signals, replay_data.primary_bars):
-            signals = self._compute_strategy_replay_signals(workflow, replay_data, request, experiment_id)
+        if not signals:
+            replay_task = asyncio.create_task(self._run_workflow_replay(workflow, request, replay_data))
+            while not replay_task.done():
+                with contextlib.suppress(asyncio.TimeoutError):
+                    output = await asyncio.wait_for(asyncio.shield(replay_task), timeout=_EXPERIMENT_HEARTBEAT_SECONDS)
+                    break
+                heartbeat_count += 1
+                now = datetime.now(UTC)
+                elapsed_seconds = int((now - started_at).total_seconds())
+                await self._repository.update_run(
+                    run_id,
+                    progress=progress_start,
+                    status_message=f"Experiment {experiment_index}/{experiment_total}: {experiment_id} still running ({elapsed_seconds}s elapsed).",
+                )
+                await self._repository.save_stage(
+                    run_id=run_id,
+                    stage_id=stage_id,
+                    status="running",
+                    progress=0.0,
+                    summary={
+                        "stageId": stage_id,
+                        "phaseLabel": "Experiment",
+                        "experimentId": experiment_id,
+                        "experimentIndex": experiment_index,
+                        "experimentTotal": experiment_total,
+                        "kind": kind,
+                        "scope": ["simulation", "workflow_replay"],
+                    },
+                    diagnostics={
+                        "label": label,
+                        "primaryBars": bar_count,
+                        "primarySymbol": replay_data.primary_symbol,
+                        "primaryTimeframe": replay_data.primary_timeframe,
+                        "progressWindow": progress_window,
+                        "heartbeatAt": now.isoformat(),
+                        "heartbeatCount": heartbeat_count,
+                        "elapsedSeconds": elapsed_seconds,
+                        "signalSource": signal_source,
+                        "note": f"Heartbeat {heartbeat_count}: replay still running after {elapsed_seconds}s for {bar_count} {replay_data.primary_timeframe} bar(s).",
+                    },
+                    started_at=started_at,
+                    finished_at=None,
+                )
+                await self._log(
+                    run_id,
+                    "info",
+                    f"Experiment {experiment_index}/{experiment_total} heartbeat: {experiment_id}",
+                    {
+                        "kind": kind,
+                        "label": label,
+                        "experimentId": experiment_id,
+                        "experimentIndex": experiment_index,
+                        "experimentTotal": experiment_total,
+                        "primaryBars": bar_count,
+                        "primaryTimeframe": replay_data.primary_timeframe,
+                        "elapsedSeconds": elapsed_seconds,
+                        "heartbeatCount": heartbeat_count,
+                        "progressStart": progress_start,
+                        "progressEnd": progress_end,
+                    },
+                )
+                await self._notify(run_id)
+            else:
+                output = await replay_task
+            signals = self._normalize_signals(self._extract_replay_signal_rows(output), request, experiment_id)
+            if not self._signals_align_to_replay_bars(signals, replay_data.primary_bars):
+                signals = self._compute_strategy_replay_signals(workflow, replay_data, request, experiment_id)
+                if signals:
+                    signal_source = "optimized_strategy_replay_after_unaligned_workflow_output"
         signal_metrics = self._signal_metrics(signals, request, workflow)
         risk_events = self._build_risk_events(signals, experiment_id, workflow, request)
         allowed_signals = self._allowed_signals(signals, risk_events)
@@ -1118,6 +1148,7 @@ class StudioSimulationRunner:
                 "progressWindow": progress_window,
                 "heartbeatAt": finished_at.isoformat(),
                 "heartbeatCount": heartbeat_count,
+                "signalSource": signal_source,
                 "elapsedSeconds": elapsed_seconds,
                 "signals": len(signals),
                 "riskEvents": len(risk_events),
@@ -1650,6 +1681,7 @@ class StudioSimulationRunner:
         _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
         atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
         volume_sma = self._sma_series(volumes, volume_sma_len)
+        trend_context = self._build_trend_guardrail_context(workflow, replay_data)
         signal_rules = config.get("signalRules") if isinstance(config.get("signalRules"), Mapping) else {}
         directions = [
             str(item).strip().upper()
@@ -1704,7 +1736,15 @@ class StudioSimulationRunner:
                 continue
             previous_action = action
             timestamp = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
-            risk = self._evaluate_trend_guardrail_for_signal(workflow, replay_data, action, timestamp, close, adx_value)
+            risk = self._evaluate_trend_guardrail_for_signal(
+                workflow,
+                replay_data,
+                action,
+                timestamp,
+                close,
+                adx_value,
+                trend_context=trend_context,
+            )
             signals.append(
                 {
                     "timestamp": timestamp,
@@ -1769,6 +1809,8 @@ class StudioSimulationRunner:
         timestamp: str | None,
         price: float,
         adx: float | None,
+        *,
+        trend_context: Mapping[str, _TrendBiasLookup] | None = None,
     ) -> dict[str, Any]:
         guardrail = self._find_node(workflow, "risk.trend_guardrails")
         config = dict(getattr(guardrail, "config", {}) or {}) if guardrail is not None else {}
@@ -1782,11 +1824,14 @@ class StudioSimulationRunner:
             feature_configs = self._mtf_feature_configs_by_timeframe(workflow, replay_data)
             mtf_diagnostics: dict[str, Any] = {}
             for timeframe in confirming:
-                bias, status = self._trend_bias_context_at(
-                    replay_data.bars_by_key.get((replay_data.primary_symbol, timeframe), []),
-                    timestamp,
-                    feature_configs.get(timeframe, {}),
-                )
+                if trend_context is not None:
+                    bias, status = self._trend_bias_context_from_lookup(trend_context.get(timeframe), timestamp)
+                else:
+                    bias, status = self._trend_bias_context_at(
+                        replay_data.bars_by_key.get((replay_data.primary_symbol, timeframe), []),
+                        timestamp,
+                        feature_configs.get(timeframe, {}),
+                    )
                 mtf_diagnostics[timeframe] = {
                     "status": status,
                     "bias": bias,
@@ -1817,6 +1862,46 @@ class StudioSimulationRunner:
             },
             "effectiveQty": 1.0 if decision == "allow" else 0.0,
         }
+
+    def _build_trend_guardrail_context(
+        self,
+        workflow: Any,
+        replay_data: _ReplayData,
+    ) -> dict[str, _TrendBiasLookup]:
+        guardrail = self._find_node(workflow, "risk.trend_guardrails")
+        config = dict(getattr(guardrail, "config", {}) or {}) if guardrail is not None else {}
+        if not bool(config.get("requireMtfAlignment", False)):
+            return {}
+        feature_configs = self._mtf_feature_configs_by_timeframe(workflow, replay_data)
+        context: dict[str, _TrendBiasLookup] = {}
+        for timeframe in self._required_mtf_timeframes(config, replay_data):
+            bars = replay_data.bars_by_key.get((replay_data.primary_symbol, timeframe), [])
+            series = _shared_compute_trend_bias_series(bars, feature_configs.get(timeframe, {}))
+            context[timeframe] = _TrendBiasLookup(
+                timestamps=[point.timestamp if point.timestamp.tzinfo else point.timestamp.replace(tzinfo=UTC) for point in series],
+                biases=[point.bias for point in series],
+                has_bars=bool(bars),
+            )
+        return context
+
+    @staticmethod
+    def _trend_bias_context_from_lookup(
+        lookup: _TrendBiasLookup | None,
+        timestamp: str | None,
+    ) -> tuple[str | None, str]:
+        if lookup is None or not lookup.has_bars:
+            return None, "no_bars"
+        target = StudioSimulationRunner._parse_dt(timestamp)
+        if target is None:
+            return None, "invalid_timestamp"
+        target = target if target.tzinfo else target.replace(tzinfo=UTC)
+        index = bisect_right(lookup.timestamps, target) - 1
+        if index < 0:
+            return None, "no_aligned_bar"
+        bias = lookup.biases[index]
+        if bias is None:
+            return None, "warmup"
+        return bias, "ready"
 
     def _required_mtf_timeframes(self, guardrail_config: Mapping[str, Any], replay_data: _ReplayData) -> list[str]:
         mtf_config = guardrail_config.get("mtfAlignment")
@@ -1983,17 +2068,79 @@ class StudioSimulationRunner:
         if spec_target is not None and spec_target > 0:
             return spec_target, spec_source
         backtest_target = self._backtest_baseline_trades_per_day(request, workflow)
-        if backtest_target is not None and backtest_target > 0:
-            return backtest_target, "latest_matching_backtest.tradesPerDay"
+        if backtest_target is not None and backtest_target[0] > 0:
+            return backtest_target
         return None, "not_configured"
 
-    def _backtest_baseline_trades_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> float | None:
+    def _backtest_target_cache_key(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+    ) -> tuple[str, tuple[str, ...], str, int | None]:
         workflow_id = str(getattr(workflow, "workflow_id", "") or request.workflow_id or "")
+        symbols = tuple(sorted(str(item).strip().upper() for item in request.symbols if str(item).strip()))
+        return (workflow_id, symbols, str(request.timeframe or "").strip(), request.workflow_version)
+
+    async def _prime_backtest_signal_target(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+    ) -> None:
+        cache_key = self._backtest_target_cache_key(request, workflow)
+        if cache_key in self._backtest_signal_target_cache:
+            return
+        runner = getattr(self, "_backtest_runner", None)
+        if runner is None or not hasattr(runner, "list_runs") or not hasattr(runner, "get_report_summary_async"):
+            return
+        workflow_id, requested_symbols, timeframe, workflow_version = cache_key
+        if not workflow_id:
+            return
+        try:
+            runs = list(runner.list_runs(workflow_id=workflow_id))
+        except Exception:
+            return
+        for run in runs:
+            if getattr(run, "status", None) != "completed":
+                continue
+            if workflow_version is not None and getattr(run, "workflow_version", None) not in {None, workflow_version}:
+                continue
+            run_timeframe = str(getattr(run, "timeframe", "") or "").strip()
+            if timeframe and run_timeframe and run_timeframe != timeframe:
+                continue
+            run_symbols = {
+                str(item).strip().upper()
+                for item in getattr(run, "symbols", []) or []
+                if str(item).strip()
+            }
+            if requested_symbols and run_symbols and not set(requested_symbols).intersection(run_symbols):
+                continue
+            try:
+                report = await runner.get_report_summary_async(getattr(run, "run_id"))
+            except Exception:
+                continue
+            target = self._trades_per_day_from_backtest_report(report)
+            if target is None or target <= 0:
+                continue
+            run_id = str(getattr(run, "run_id", "") or "")
+            trades = dict(getattr(report, "trades", {}) or {})
+            source = f"latest_matching_backtest.{run_id}.tradesPerYear"
+            trades_per_year = self._coerce_optional_float(trades.get("tradesPerYear"))
+            if trades_per_year is not None:
+                source = f"{source}={round(trades_per_year, 4)}"
+            self._backtest_signal_target_cache[cache_key] = (target, source)
+            return
+
+    def _backtest_baseline_trades_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> tuple[float, str] | None:
+        cache_key = self._backtest_target_cache_key(request, workflow)
+        cached = getattr(self, "_backtest_signal_target_cache", {}).get(cache_key)
+        if cached is not None:
+            return cached
+        workflow_id = cache_key[0]
         requested_symbols = {str(item).strip().upper() for item in request.symbols if str(item).strip()}
         base_path = Path("data/strategy-studio/backtests")
         if not workflow_id or not base_path.exists():
             return None
-        candidates: list[tuple[datetime, float]] = []
+        candidates: list[tuple[datetime, float, str]] = []
         for report_path in base_path.glob("*/report_summary.json"):
             try:
                 payload = json.loads(report_path.read_text(encoding="utf-8"))
@@ -2026,11 +2173,33 @@ class StudioSimulationRunner:
             if trades_per_year <= 0:
                 continue
             updated = datetime.fromtimestamp(report_path.stat().st_mtime, tz=UTC)
-            candidates.append((updated, round(trades_per_year / _TRADING_DAYS_PER_YEAR, 4)))
+            candidates.append(
+                (
+                    updated,
+                    round(trades_per_year / _TRADING_DAYS_PER_YEAR, 4),
+                    f"latest_matching_backtest_file.{report_path.parent.name}.tradesPerYear={round(trades_per_year, 4)}",
+                )
+            )
         if not candidates:
             return None
         candidates.sort(key=lambda item: item[0], reverse=True)
-        return candidates[0][1]
+        return candidates[0][1], candidates[0][2]
+
+    def _trades_per_day_from_backtest_report(self, report: Any) -> float | None:
+        trades = dict(getattr(report, "trades", {}) or {})
+        trades_per_year = self._coerce_optional_float(trades.get("tradesPerYear"))
+        if trades_per_year is None:
+            trade_count = self._coerce_optional_float(trades.get("total"))
+            window = dict(getattr(report, "window", {}) or {})
+            start = self._parse_dt(window.get("startTime"))
+            end = self._parse_dt(window.get("endTime"))
+            if trade_count is None or trade_count <= 0 or start is None or end is None or end <= start:
+                return None
+            days = max((end - start).total_seconds() / 86400.0, 1.0)
+            trades_per_year = trade_count * _CALENDAR_DAYS_PER_YEAR / days
+        if trades_per_year <= 0:
+            return None
+        return round(trades_per_year / _TRADING_DAYS_PER_YEAR, 4)
 
     def _find_numeric_config(self, value: Any, keys: Sequence[str], prefix: str) -> tuple[float | None, str]:
         if not isinstance(value, Mapping):
@@ -4116,7 +4285,9 @@ class StudioSimulationRunner:
     def _candidate_frequency_note(baseline: _ExperimentResult, candidates: list[_ExperimentResult]) -> str:
         if not candidates:
             return "No parameter candidates were verified in this run."
-        target = float(baseline.signal_metrics.get("targetSignalsPerDay") or 4.0)
+        target = StudioSimulationRunner._coerce_optional_float(baseline.signal_metrics.get("targetSignalsPerDay"))
+        if target is None or target <= 0:
+            return "No configured/backtest signal-frequency target was available for candidate pacing comparison."
         baseline_avg = float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0)
         baseline_gap = abs(baseline_avg - target)
         best = min(candidates, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))

@@ -3,6 +3,8 @@ from types import SimpleNamespace
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
+from ib_async import Future
+
 from src.market_data.config import MarketDataServiceSettings, MarketDataSubscription
 from src.market_data.service import MarketDataService, _SubscriptionHandle
 
@@ -59,6 +61,105 @@ async def test_historical_fetch_clears_future_local_symbol(monkeypatch):
     assert "lastTradeDateOrContractMonth" not in metadata
     assert "reference_date" in metadata
     assert metadata.get("include_expired") is True
+
+
+@pytest.mark.asyncio
+async def test_historical_fetch_uses_request_end_for_default_index_future_contract(monkeypatch):
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        local_symbol="MNQM6",
+        enable_bars=False,
+        enable_dom=False,
+        enable_ticker=False,
+        metadata={
+            "localSymbol": "MNQM6",
+            "lastTradeDateOrContractMonth": "20260619",
+        },
+    )
+
+    async def fake_resolve_subscription(*args, **kwargs):
+        return config, None
+
+    captured: dict[str, object] = {}
+
+    async def fake_resolve_contract(cfg):
+        contract = service._default_contract_factory(cfg)
+        captured.setdefault("reference_dates", []).append(cfg.metadata.get("reference_date"))
+        captured["local_symbol"] = getattr(contract, "localSymbol", None)
+        captured["expiry"] = getattr(contract, "lastTradeDateOrContractMonth", None)
+        captured["metadata"] = dict(cfg.metadata or {})
+        return contract
+
+    async def fake_ensure_ib_client():
+        return _EmptyHistoricalClient()
+
+    monkeypatch.setattr(service, "_resolve_subscription", fake_resolve_subscription)
+    monkeypatch.setattr(service, "_resolve_contract", fake_resolve_contract)
+    monkeypatch.setattr(service, "_ensure_ib_client", fake_ensure_ib_client)
+
+    start = datetime(2026, 6, 10, tzinfo=timezone.utc)
+    end = datetime(2026, 6, 16, tzinfo=timezone.utc)
+    await service.fetch_direct_bars("MNQ", timeframe="bar_1h", start=start, end=end)
+
+    assert captured["local_symbol"] == "MNQU6"
+    assert captured["expiry"] == "20260918"
+    assert captured["reference_dates"] == ["2026-06-16T00:00:00+00:00"]
+    metadata = captured.get("metadata", {})
+    assert isinstance(metadata, dict)
+    assert "localSymbol" not in metadata
+    assert "lastTradeDateOrContractMonth" not in metadata
+    assert metadata.get("include_expired") is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_contract_ignores_stale_qualified_index_future_contract(monkeypatch):
+    settings = MarketDataServiceSettings()
+    service = MarketDataService(settings)
+
+    stale_contract = Future("MNQ", "20260619", "CME", localSymbol="MNQM6")
+    stale_contract.conId = 750150193
+    config = MarketDataSubscription(
+        symbol="MNQ",
+        sec_type="FUT",
+        exchange="CME",
+        local_symbol=None,
+        contract=stale_contract,
+        enable_bars=True,
+        enable_dom=False,
+        enable_ticker=False,
+        bar_timeframe="bar_5m",
+        metadata={
+            "localSymbol": "MNQM6",
+            "lastTradeDateOrContractMonth": "20260619",
+            "reference_date": "2026-06-15T04:00:00+00:00",
+        },
+    )
+
+    captured: dict[str, object] = {}
+
+    class _Client:
+        async def qualify_contract(self, contract):
+            captured["local_symbol"] = getattr(contract, "localSymbol", None)
+            captured["expiry"] = getattr(contract, "lastTradeDateOrContractMonth", None)
+            contract.conId = 770561201
+            return contract
+
+    async def fake_ensure_ib_client():
+        return _Client()
+
+    monkeypatch.setattr(service, "_ensure_ib_client", fake_ensure_ib_client)
+
+    contract = await service._resolve_contract(config)
+
+    assert captured["local_symbol"] == "MNQU6"
+    assert captured["expiry"] == "20260918"
+    assert getattr(contract, "conId", None) == 770561201
+    assert config.local_symbol == "MNQU6"
 
 
 @pytest.mark.asyncio

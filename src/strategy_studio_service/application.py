@@ -531,6 +531,7 @@ def create_app(
                 service,
                 simulation_repository,
                 asset_simulation_service=SimulationService(repository=asset_sim_repository),
+                backtest_runner=backtest_runner,
             )
             async def _schedule_simulation_post_run_mc(run_id: str, request: Any) -> None:
                 config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo_stress", None)

@@ -518,6 +518,35 @@ def _contract_debug_snapshot(contract: Any) -> dict[str, Any]:
     return snapshot
 
 
+def _is_default_index_future_root_config(config: MarketDataSubscription) -> bool:
+    symbol = str(config.symbol or "").strip().upper()
+    if not symbol or symbol not in INDEX_FUTURE_SYMBOLS:
+        return False
+    return normalize_contract_local_symbol(config.local_symbol) is None
+
+
+def _strip_stale_index_future_contract_metadata(
+    metadata: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    cleaned = dict(metadata or {})
+    for key in (
+        "localSymbol",
+        "local_symbol",
+        "ibLocalSymbol",
+        "ib_local_symbol",
+        "conId",
+        "con_id",
+        "expiry",
+        "lastTradeDateOrContractMonth",
+        "lastTradeDate",
+        "last_trade_date",
+        "contractMonth",
+        "contract_month",
+    ):
+        cleaned.pop(key, None)
+    return cleaned
+
+
 def _option_reference_price_from_snapshot(snapshot: Mapping[str, Any] | None) -> float | None:
     if not isinstance(snapshot, Mapping):
         return None
@@ -3101,7 +3130,11 @@ class MarketDataService:
 
             if existing_handle is not None:
                 existing_config = existing_handle.config
-                config.contract = existing_handle.contract or existing_config.contract
+                if _is_default_index_future_root_config(config):
+                    config.contract = None
+                    config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)
+                else:
+                    config.contract = existing_handle.contract or existing_config.contract
                 existing_sec_type = (existing_config.sec_type or "STK").upper()
                 current_sec_type = (config.sec_type or "STK").upper()
                 if current_sec_type == "STK":
@@ -4885,6 +4918,10 @@ class MarketDataService:
         await self._resubscribe_active_streams()
 
     async def _resolve_contract(self, config: MarketDataSubscription) -> Any:
+        if _is_default_index_future_root_config(config):
+            config.contract = None
+            config.metadata = _strip_stale_index_future_contract_metadata(config.metadata)
+
         contract = config.contract
         if isinstance(contract, Contract) and getattr(contract, "conId", None):
             return contract
@@ -5505,6 +5542,8 @@ class MarketDataService:
         explicit_local_symbol = normalize_contract_local_symbol(local_symbol)
 
         is_index_future = is_index_future_symbol(symbol)
+        default_index_future_request = is_index_future and not explicit_local_symbol
+        contract_reference_date = end_utc.isoformat()
         chunks: list[tuple[datetime, datetime]] = []
         max_chunk_span = _historical_chunk_max_span(interval_td)
         
@@ -5556,29 +5595,21 @@ class MarketDataService:
 
             # Handle futures expiry logic
             if is_index_future or req_config.sec_type == "FUT":
-                # Use chunk_end as reference date to find the contract valid for this chunk
-                req_config.metadata["reference_date"] = chunk_end.date().isoformat()
+                req_config.metadata["reference_date"] = (
+                    contract_reference_date
+                    if default_index_future_request
+                    else chunk_end.isoformat()
+                )
                 req_config.metadata["include_expired"] = True
                 # Clear existing contract to force re-resolution
                 req_config.contract = None
             if (is_index_future or req_config.sec_type == "FUT") and not explicit_local_symbol:
                 req_config.local_symbol = None
-                if req_config.metadata:
-                    cleaned_metadata = dict(req_config.metadata)
-                    for key in (
-                        "localSymbol",
-                        "local_symbol",
-                        "conId",
-                        "con_id",
-                        "expiry",
-                        "lastTradeDateOrContractMonth",
-                        "lastTradeDate",
-                        "last_trade_date",
-                        "contractMonth",
-                        "contract_month",
-                    ):
-                        cleaned_metadata.pop(key, None)
-                    req_config.metadata = cleaned_metadata
+                req_config.metadata = _strip_stale_index_future_contract_metadata(
+                    req_config.metadata
+                )
+                req_config.metadata["reference_date"] = contract_reference_date
+                req_config.metadata["include_expired"] = True
 
             try:
                 contract = await self._resolve_contract(req_config)
@@ -6239,6 +6270,9 @@ class MarketDataService:
         metadata = _flatten_subscription_metadata(
             config.metadata if isinstance(config.metadata, Mapping) else None
         )
+        if _is_default_index_future_root_config(config):
+            metadata = _strip_stale_index_future_contract_metadata(metadata)
+            config.metadata = metadata or None
 
         params = ContractParams(
             symbol=config.symbol,

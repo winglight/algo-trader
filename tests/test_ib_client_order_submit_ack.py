@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from src.common.ib_gateway import IBGatewaySettings
-from src.ib.client import IBAsyncClient, _trade_to_update
+from src.ib.client import IBAsyncClient, _build_execution_update, _trade_to_update
 
 
 class _PendingTrade:
@@ -83,6 +83,124 @@ def test_trade_update_does_not_treat_order_id_as_perm_id_identifier() -> None:
     assert update.ib_order_id == 290
     assert isinstance(update.message, dict)
     assert "order_identifier" not in update.message
+
+
+def test_execution_update_extracts_dict_commission_report_metrics() -> None:
+    update = _build_execution_update(
+        {
+            "orderId": 5837,
+            "execId": "0000e1a7.6a434733.01.01",
+            "time": "20260615 03:17:11",
+            "price": 30214.25,
+            "shares": 1,
+            "cumQty": 1,
+            "avgPrice": 30214.25,
+            "permId": 1527727119,
+        },
+        source="commissionReportEvent",
+        commission_report={
+            "execId": "0000e1a7.6a434733.01.01",
+            "commission": 0.62,
+            "currency": "USD",
+            "realizedPNL": 129.88,
+        },
+    )
+
+    assert update is not None
+    assert update.ib_order_id == 5837
+    assert update.commission == pytest.approx(0.62)
+    assert update.realized_pnl == pytest.approx(129.88)
+    assert update.message["execution"]["execId"] == "0000e1a7.6a434733.01.01"
+    assert update.message["execution"]["permId"] == 1527727119
+    assert update.message["commissionReport"]["realizedPNL"] == pytest.approx(129.88)
+
+
+def test_execution_update_ignores_empty_zero_commission_report_placeholder() -> None:
+    update = _build_execution_update(
+        {
+            "orderId": 5837,
+            "execId": "0000e1a7.6a434733.01.01",
+            "time": "20260615 03:17:11",
+            "price": 30214.25,
+            "shares": 1,
+            "cumQty": 1,
+            "avgPrice": 30214.25,
+            "permId": 1527727119,
+        },
+        source="commissionReportEvent",
+        commission_report={
+            "execId": "",
+            "commission": 0.0,
+            "currency": "USD",
+            "realizedPNL": 0.0,
+        },
+    )
+
+    assert update is not None
+    assert update.commission is None
+    assert update.realized_pnl is None
+    assert update.message["commissionReport"]["commission"] == pytest.approx(0.0)
+    assert update.message["commissionReport"]["realizedPNL"] == pytest.approx(0.0)
+
+
+def test_execution_update_preserves_commission_but_ignores_zero_realized_placeholder() -> None:
+    update = _build_execution_update(
+        {
+            "orderId": 5837,
+            "execId": "0000e1a7.6a434733.01.01",
+            "time": "20260615 03:17:11",
+            "price": 30214.25,
+            "shares": 1,
+            "cumQty": 1,
+            "avgPrice": 30214.25,
+            "permId": 1527727119,
+        },
+        source="commissionReportEvent",
+        commission_report={
+            "execId": "0000e1a7.6a434733.01.01",
+            "commission": 0.62,
+            "currency": "USD",
+            "realizedPNL": 0.0,
+        },
+    )
+
+    assert update is not None
+    assert update.commission == pytest.approx(0.62)
+    assert update.realized_pnl is None
+
+
+def test_trade_update_ignores_empty_zero_commission_report_placeholder() -> None:
+    trade = SimpleNamespace(
+        order=SimpleNamespace(orderId=5837, permId=1527727119),
+        orderStatus=SimpleNamespace(
+            status="Filled",
+            filled=1.0,
+            remaining=0.0,
+            avgFillPrice=30214.25,
+            lastFillPrice=30214.25,
+            lastFillQty=1.0,
+            commission=None,
+            whyHeld=None,
+            warningText=None,
+        ),
+        contract=SimpleNamespace(symbol="MNQ", exchange="CME", secType="FUT"),
+        commissionReport={
+            "execId": "",
+            "commission": 0.0,
+            "currency": "USD",
+            "realizedPNL": 0.0,
+        },
+        advancedError=None,
+        warningText=None,
+        log=[],
+    )
+
+    update = _trade_to_update(trade, "commissionReportEvent")
+
+    assert update.commission is None
+    assert update.realized_pnl is None
+    assert update.message["commissionReport"]["commission"] == pytest.approx(0.0)
+    assert update.message["commissionReport"]["realizedPNL"] == pytest.approx(0.0)
 
 
 @pytest.mark.asyncio
