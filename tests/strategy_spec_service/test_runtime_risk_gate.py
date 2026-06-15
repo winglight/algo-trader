@@ -1533,6 +1533,49 @@ async def test_record_workflow_runtime_events_writes_risk_node_log() -> None:
 
 
 @pytest.mark.asyncio
+async def test_record_workflow_runtime_events_trace_id_includes_timestamp_and_unique_token() -> None:
+    repository = _FakeRepository()
+    service = StrategySpecService(repository=repository)
+    workflow_event = {
+        "nodeId": "trend_guardrails",
+        "nodeType": "risk.trend_guardrails",
+        "kind": "node_completed",
+        "timestamp": "2026-06-03T11:40:15Z",
+        "metrics": {
+            "explain": {
+                "decision": {
+                    "action": "HOLD",
+                    "reason": "trend_guardrails blocked entry",
+                    "symbol": "MNQ",
+                },
+                "stats": {"block": 1, "allow": 0, "score": 0.4},
+                "guardrails": {
+                    "preEntryRisk": {
+                        "decision": "block",
+                        "reasons": ["1h trend conflict"],
+                    }
+                },
+            }
+        },
+    }
+
+    await service._record_workflow_runtime_events(
+        deployment={"deployment_id": 8, "package_id": 3, "version_id": 5},
+        run_id="run-1",
+        workflow_events=[workflow_event, workflow_event],
+    )
+
+    risk_trace_ids = [
+        item["trace_id"]
+        for item in repository.events
+        if item["event_name"] == "workflow.risk_node_evaluated"
+    ]
+    assert len(risk_trace_ids) == 2
+    assert len(set(risk_trace_ids)) == 2
+    assert all("20260603T114015" in trace_id for trace_id in risk_trace_ids)
+
+
+@pytest.mark.asyncio
 async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)

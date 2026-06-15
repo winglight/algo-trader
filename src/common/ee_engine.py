@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any, Literal
+from datetime import UTC, datetime, timezone
+from typing import Any, Literal, Mapping, Sequence
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -85,6 +85,145 @@ class EEMarketSnapshot(BaseModel):
     atr: float | None = None
     bar_index: int | None = Field(default=None, alias="barIndex")
     data_age_seconds: float | None = Field(default=None, alias="dataAgeSeconds")
+    signal_action: Literal["BUY", "SELL", "HOLD"] | None = Field(default=None, alias="signalAction")
+    signal_side: Literal["long", "short"] | None = Field(default=None, alias="signalSide")
+
+
+def ee_signal_context_from_action(action: Any = None, side: Any = None) -> tuple[Literal["BUY", "SELL", "HOLD"] | None, Literal["long", "short"] | None]:
+    action_text = str(action or "").strip().upper()
+    side_text = str(side or "").strip().lower()
+    if action_text in {"BUY", "LONG"} or side_text in {"buy", "long"}:
+        return "BUY", "long"
+    if action_text in {"SELL", "SHORT"} or side_text in {"sell", "short"}:
+        return "SELL", "short"
+    if action_text == "HOLD":
+        return "HOLD", None
+    return None, None
+
+
+def extract_ee_atr_period(ee_spec: ExitEngineSpec) -> int:
+    strategy_spec = ee_spec.strategy_ee_spec
+    if strategy_spec is None:
+        return 14
+    for rule in [*strategy_spec.layers.risk, *strategy_spec.layers.profit, *strategy_spec.layers.state]:
+        for key in ("atrPeriod", "period", "lookback"):
+            value = rule.params.get(key)
+            if value is None:
+                continue
+            try:
+                parsed = int(value)
+            except (TypeError, ValueError):
+                continue
+            if parsed > 0:
+                return parsed
+    return 14
+
+
+def ee_runtime_interval_seconds(ee_spec: ExitEngineSpec) -> int | None:
+    strategy_spec = ee_spec.strategy_ee_spec
+    if strategy_spec is None or strategy_spec.runtime.timeframe is None:
+        return None
+    return _timeframe_seconds(str(strategy_spec.runtime.timeframe))
+
+
+def estimate_ee_atr(
+    bars: Sequence[Mapping[str, Any]],
+    index: int,
+    ee_spec: ExitEngineSpec,
+) -> float | None:
+    values = estimate_ee_atr_series(bars, ee_spec)
+    if index < 0 or index >= len(values):
+        return None
+    return values[index]
+
+
+def estimate_ee_atr_series(
+    bars: Sequence[Mapping[str, Any]],
+    ee_spec: ExitEngineSpec,
+) -> list[float | None]:
+    period = extract_ee_atr_period(ee_spec)
+    result: list[float | None] = [None] * len(bars)
+    if period <= 0 or len(bars) <= 1:
+        return result
+    interval_seconds = ee_runtime_interval_seconds(ee_spec)
+    true_ranges: list[float] = [0.0] * len(bars)
+    for cursor in range(1, len(bars)):
+        current = bars[cursor]
+        previous = bars[cursor - 1]
+        high = _coerce_float(current.get("high"), _coerce_float(current.get("close"), 0.0))
+        low = _coerce_float(current.get("low"), _coerce_float(current.get("close"), 0.0))
+        previous_close = _coerce_float(previous.get("close"), _coerce_float(previous.get("open"), 0.0))
+        if high < low:
+            high, low = low, high
+        if _bar_gap_exceeds_intraday_interval(current, previous, interval_seconds=interval_seconds):
+            true_ranges[cursor] = high - low
+            continue
+        true_ranges[cursor] = max(high - low, abs(high - previous_close), abs(low - previous_close))
+
+    prefix: list[float] = [0.0] * (len(true_ranges) + 1)
+    for cursor, value in enumerate(true_ranges):
+        prefix[cursor + 1] = prefix[cursor] + value
+    for cursor in range(1, len(bars)):
+        start = max(1, cursor - period + 1)
+        count = cursor - start + 1
+        if count > 0:
+            result[cursor] = (prefix[cursor + 1] - prefix[start]) / count
+    return result
+
+
+def _bar_gap_exceeds_intraday_interval(
+    current: Mapping[str, Any],
+    previous: Mapping[str, Any],
+    *,
+    interval_seconds: int | None,
+) -> bool:
+    if interval_seconds is None or interval_seconds <= 0 or interval_seconds >= 86400:
+        return False
+    current_ts = _parse_timestamp(current.get("timestamp") or current.get("time") or current.get("end") or current.get("start"))
+    previous_ts = _parse_timestamp(previous.get("timestamp") or previous.get("time") or previous.get("end") or previous.get("start"))
+    if current_ts is None or previous_ts is None:
+        return False
+    return (current_ts - previous_ts).total_seconds() > (interval_seconds * 2)
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if value is None:
+        return None
+    try:
+        text = str(value)
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _timeframe_seconds(timeframe: str) -> int | None:
+    text = str(timeframe or "").strip().lower()
+    if text.startswith("bar_"):
+        text = text[4:]
+    unit = text[-1:] if text else ""
+    raw_value = text[:-1]
+    if unit not in {"s", "m", "h", "d"} or not raw_value.isdigit():
+        return None
+    value = max(int(raw_value), 1)
+    if unit == "s":
+        return value
+    if unit == "m":
+        return value * 60
+    if unit == "h":
+        return value * 3600
+    return value * 86400
+
+
+def _coerce_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
 
 
 class EEAction(BaseModel):
@@ -128,6 +267,9 @@ def evaluate_ee(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapsh
     candidates: list[EEDecision] = []
     for rule in rules.state:
         _apply_state_rule(context, rule, market)
+        candidate = _evaluate_state_rule(spec, context, market, rule)
+        if candidate is not None:
+            candidates.append(candidate)
     for rule in rules.risk:
         candidate = _evaluate_risk_rule(spec, context, market, rule)
         if candidate is not None:
@@ -169,6 +311,57 @@ def _apply_state_rule(context: EEContext, rule: EERuleSpec, market: EEMarketSnap
         context.state = "TRAILING"
     elif context.risk.current_rr >= 1.0:
         context.state = "PROTECTED"
+
+
+def _evaluate_state_rule(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapshot, rule: EERuleSpec) -> EEDecision | None:
+    if not rule.enabled:
+        return None
+    if rule.rule_id != "reverse_signal.reduce_then_close":
+        if rule.rule_id == "emergency_exit.engine_or_order_error":
+            return _evaluate_emergency_exit_rule(spec, context, rule, layer="state")
+        return None
+    signal_side = market.signal_side or ee_signal_context_from_action(market.signal_action)[1]
+    if signal_side is None or signal_side == context.position.side:
+        return None
+    policy = str(rule.params.get("policy") or "reduce_then_close").strip().lower()
+    if policy == "ignore":
+        return None
+    if policy == "reduce_only":
+        return _decision(
+            spec,
+            context,
+            "PARTIAL_EXIT",
+            "state",
+            rule.rule_id,
+            75,
+            "reverse_signal",
+            target_price=market.price,
+            close_percent=50,
+            extra_explanation={
+                "policy": policy,
+                "signalAction": market.signal_action,
+                "signalSide": signal_side,
+                "positionSide": context.position.side,
+            },
+        )
+    if policy not in {"reduce_then_close", "close_immediately", "close_only"}:
+        return None
+    return _decision(
+        spec,
+        context,
+        "EXIT_POSITION",
+        "state",
+        rule.rule_id,
+        75,
+        "reverse_signal",
+        target_price=market.price,
+        extra_explanation={
+            "policy": policy,
+            "signalAction": market.signal_action,
+            "signalSide": signal_side,
+            "positionSide": context.position.side,
+        },
+    )
 
 
 def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapshot, rule: EERuleSpec) -> EEDecision | None:
@@ -333,28 +526,40 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
                 },
             )
     if rule.rule_id == "emergency_exit.engine_or_order_error":
-        triggered = (
-            context.state == "ERROR"
-            or params.get("triggered") is True
-            or params.get("engineError") is True
-            or params.get("orderError") is True
-        )
-        if triggered:
-            return _decision(
-                spec,
-                context,
-                "EXIT_POSITION",
-                "risk",
-                rule.rule_id,
-                100,
-                "emergency_exit",
-                extra_explanation={
-                    "engineError": params.get("engineError") is True or context.state == "ERROR",
-                    "orderError": params.get("orderError") is True,
-                    "triggered": True,
-                },
-            )
+        return _evaluate_emergency_exit_rule(spec, context, rule, layer="risk")
     return None
+
+
+def _evaluate_emergency_exit_rule(
+    spec: ExitEngineSpec,
+    context: EEContext,
+    rule: EERuleSpec,
+    *,
+    layer: Literal["risk", "state"] = "state",
+) -> EEDecision | None:
+    params = rule.params
+    triggered = (
+        context.state == "ERROR"
+        or params.get("triggered") is True
+        or params.get("engineError") is True
+        or params.get("orderError") is True
+    )
+    if not triggered:
+        return None
+    return _decision(
+        spec,
+        context,
+        "EXIT_POSITION",
+        layer,
+        rule.rule_id,
+        100,
+        "emergency_exit",
+        extra_explanation={
+            "engineError": params.get("engineError") is True or context.state == "ERROR",
+            "orderError": params.get("orderError") is True,
+            "triggered": True,
+        },
+    )
 
 
 def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapshot, rule: EERuleSpec) -> EEDecision | None:

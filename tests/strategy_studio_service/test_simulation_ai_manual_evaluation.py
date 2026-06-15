@@ -234,7 +234,8 @@ async def test_generate_simulation_ai_evaluation_sends_analysis_as_attachment() 
 
     assert result["status"] == "evaluated"
     assert llm_service.variables is not None
-    assert "review_brief" in llm_service.variables
+    assert "review_brief" not in llm_service.variables
+    assert "attachment_context_hint" not in llm_service.variables
     assert "simulation" not in llm_service.variables
     files = llm_service.variables["files"]
     assert files[0]["name"] == "simulation_analysis.json"
@@ -245,7 +246,6 @@ async def test_generate_simulation_ai_evaluation_sends_analysis_as_attachment() 
     assert attached["monteCarloStress"]["reliability"]["worstScenario"]["expectedSlippage"] == 5.25
     assert attached["candidateDesignRequest"]["needed"] is True
     assert "single-parameter HMA length sweeps" in attached["candidateDesignRequest"]["avoid"]
-    assert "workflowCandidates" in llm_service.variables["attachment_context_hint"]
     assert "sampleEventIds" not in json.dumps(attached["monteCarloStress"])
     assert "eventSamples" not in attached
     assert attached["localAnalysis"]["topRiskBlockReasons"][0]["reason"] == "1d trend unavailable."

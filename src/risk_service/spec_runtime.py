@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, evaluate_ee
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, ee_signal_context_from_action, evaluate_ee
 from src.common.orders import OrderSide
 from src.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
 from src.risk.engine import RiskDecision
@@ -457,6 +457,8 @@ def evaluate_exit_v2(
     state_store: SpecEEStateStore | None = None,
     holding_bars: int | None = None,
     holding_seconds: int | None = None,
+    signal_action: str | None = None,
+    signal_side: str | None = None,
 ) -> dict[str, Any]:
     ee_spec = record.exit_engine_spec
     if ee_spec is None or not ee_spec.enabled:
@@ -488,10 +490,16 @@ def evaluate_exit_v2(
                 currentPrice=float(market_price),
             )
         )
+        snapshot_signal_action, snapshot_signal_side = ee_signal_context_from_action(signal_action, signal_side)
         decision = evaluate_ee(
             ee_spec,
             context,
-            EEMarketSnapshot(price=float(market_price), atr=atr),
+            EEMarketSnapshot(
+                price=float(market_price),
+                atr=atr,
+                signalAction=snapshot_signal_action,
+                signalSide=snapshot_signal_side,
+            ),
         )
         payload = decision.model_dump(by_alias=True, mode="json")
         payload.update(
@@ -554,10 +562,16 @@ def evaluate_exit_v2(
             context.state_metrics.holding_seconds = 0
     if holding_seconds is not None:
         context.state_metrics.holding_seconds = max(0, int(holding_seconds))
+    snapshot_signal_action, snapshot_signal_side = ee_signal_context_from_action(signal_action, signal_side)
     decision = evaluate_ee(
         ee_spec,
         context,
-        EEMarketSnapshot(price=float(market_price), atr=atr),
+        EEMarketSnapshot(
+            price=float(market_price),
+            atr=atr,
+            signalAction=snapshot_signal_action,
+            signalSide=snapshot_signal_side,
+        ),
     )
     payload = decision.model_dump(by_alias=True, mode="json")
     payload.update(

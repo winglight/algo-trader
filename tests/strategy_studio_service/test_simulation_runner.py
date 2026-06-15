@@ -106,6 +106,29 @@ def _runner(asset_service: _CapturingAssetSimulationService) -> StudioSimulation
     return runner
 
 
+def _reverse_signal_ee(policy: str = "close_immediately"):
+    return simulation_runner_module.ExitEngineSpec.model_validate(
+        {
+            "schemaVersion": "ee.v2",
+            "strategyEESpec": {
+                "layers": {
+                    "risk": [],
+                    "profit": [],
+                    "state": [
+                        {
+                            "ruleId": "reverse_signal.reduce_then_close",
+                            "layer": "state",
+                            "type": "reverseSignal",
+                            "enabled": True,
+                            "params": {"policy": policy},
+                        }
+                    ],
+                }
+            },
+        }
+    )
+
+
 class _StreamRepository:
     def __init__(self, run: StudioSimulationRunSummary) -> None:
         self.run = run
@@ -200,6 +223,33 @@ def test_simulation_bar_subscriptions_project_request_symbol_and_keep_secondary_
         ("MES", "1h"),
         ("MES", "1d"),
     }
+
+
+def test_simulation_secondary_timeframe_loads_warmup_history() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    start = request.start_time
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="bars_1d", type="source.market_bars", enabled=True, config={"symbol": "MNQ", "timeframe": "1d"}),
+            SimpleNamespace(
+                node_id="guardrails",
+                type="risk.trend_guardrails",
+                config={
+                    "requireMtfAlignment": True,
+                    "mtfAlignment": {"requiredTimeframes": ["1d"], "trendFeatureRefs": [{"nodeId": "ind_1d", "timeframe": "1d"}]},
+                },
+            ),
+            SimpleNamespace(node_id="ind_1d", type="feature.indicator_pack", enabled=True, config={"timeframe": "1d", "hmaLen": 55}),
+        ],
+    )
+    subscriptions = runner._derive_bar_subscriptions(workflow, request)
+    primary = next(item for item in subscriptions if item.timeframe == "5m" and item.node_id is None)
+    daily = next(item for item in subscriptions if item.timeframe == "1d" and item.node_id == "bars_1d")
+
+    assert runner._subscription_history_start(primary, request, workflow) == start
+    assert runner._subscription_history_start(daily, request, workflow) == start - timedelta(days=165)
 
 
 def test_market_data_coverage_allows_trailing_higher_timeframe_gap() -> None:
@@ -368,6 +418,91 @@ async def test_backtest_baseline_target_uses_latest_matching_backtest_runner() -
         5.2356,
         "latest_matching_backtest.sbt_latest.tradesPerYear=1308.8946",
     )
+
+
+@pytest.mark.asyncio
+async def test_backtest_baseline_target_falls_back_to_latest_workflow_backtest_when_version_changed() -> None:
+    class _BacktestRunner:
+        def list_runs(self, workflow_id: str | None = None) -> list[SimpleNamespace]:
+            assert workflow_id == "wf-test"
+            return [
+                SimpleNamespace(
+                    run_id="sbt_previous_version",
+                    workflow_id="wf-test",
+                    workflow_version=25,
+                    status="completed",
+                    symbols=["MNQ"],
+                    timeframe="5m",
+                )
+            ]
+
+        async def get_report_summary_async(self, run_id: str) -> SimpleNamespace:
+            assert run_id == "sbt_previous_version"
+            return SimpleNamespace(
+                trades={"tradesPerYear": 1321.389},
+                window={
+                    "startTime": "2024-06-03T04:00:00+00:00",
+                    "endTime": "2026-06-15T03:59:59+00:00",
+                },
+            )
+
+    runner = _runner(_CapturingAssetSimulationService())
+    runner._backtest_runner = _BacktestRunner()
+    runner._backtest_signal_target_cache = {}
+    request = _request()
+    request.workflow_id = "wf-test"
+    request.workflow_version = 26
+    workflow = SimpleNamespace(workflow_id="wf-test")
+
+    await runner._prime_backtest_signal_target(request, workflow)
+
+    assert runner._target_signals_per_day(request, workflow) == (
+        5.2856,
+        "latest_matching_backtest.sbt_previous_version.tradesPerYear=1321.389;workflowVersion=25",
+    )
+
+
+@pytest.mark.asyncio
+async def test_backtest_baseline_target_marks_risk_disabled_backtest_informational() -> None:
+    class _BacktestRunner:
+        def list_runs(self, workflow_id: str | None = None) -> list[SimpleNamespace]:
+            assert workflow_id == "wf-test"
+            return [
+                SimpleNamespace(
+                    run_id="sbt_ee_only",
+                    workflow_id="wf-test",
+                    workflow_version=1,
+                    status="completed",
+                    symbols=["MNQ"],
+                    timeframe="5m",
+                )
+            ]
+
+        async def get_report_summary_async(self, run_id: str) -> SimpleNamespace:
+            assert run_id == "sbt_ee_only"
+            return SimpleNamespace(
+                trades={"tradesPerYear": 1250.0},
+                request={"risk": {"enabled": False, "reason": "studio_backtest_runs_ee_only"}},
+            )
+
+    runner = _runner(_CapturingAssetSimulationService())
+    runner._backtest_runner = _BacktestRunner()
+    runner._backtest_signal_target_cache = {}
+    request = _request()
+    request.workflow_id = "wf-test"
+    request.workflow_version = 1
+    workflow = SimpleNamespace(
+        workflow_id="wf-test",
+        nodes=[SimpleNamespace(type="risk.trend_guardrails", config={"requireMtfAlignment": True})],
+    )
+
+    await runner._prime_backtest_signal_target(request, workflow)
+    metrics = runner._signal_metrics([_signal_with(action="BUY"), _signal_with(action="SELL")], request, workflow)
+
+    assert metrics["targetSignalsPerDay"] == 5.0
+    assert metrics["targetSignalsComparable"] is False
+    assert "riskPolicy=incompatible" in metrics["targetSignalsSource"]
+    assert metrics["excessSignalRatio"] is None
 
 
 @pytest.mark.asyncio
@@ -1231,6 +1366,109 @@ def test_signal_rule_engine_replay_emits_atr_for_runtime_risk() -> None:
     assert any(signal.get("atr") is not None for signal in signals)
 
 
+def test_signal_rule_engine_replay_emits_per_bar_same_direction_candidates() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(120)
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(
+                node_id="ind_5m",
+                type="feature.indicator_pack",
+                config={"hmaLen": 10, "rsiLen": 5, "adxLen": 5, "adxSmooth": 5},
+            ),
+        ]
+    )
+    replay_data = _ReplayData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=bars,
+        subscriptions=[_BarSubscription(node_id=None, symbol="MNQ", timeframe="5m")],
+        bars_by_key={("MNQ", "5m"): bars},
+        bars_by_node={},
+    )
+    config = {
+        "strategyType": "mnq_trend_tracker_pro",
+        "directions": ["BUY"],
+        "signalRules": {
+            "BUY": {
+                "minScore": 2,
+                "conditions": ["price_above_hma", "adx_above_threshold"],
+            }
+        },
+    }
+
+    signals = runner._compute_signal_rule_engine_replay(workflow, replay_data, request, config, "baseline")
+    buy_timestamps = [signal["timestamp"] for signal in signals if signal.get("action") == "BUY"]
+    metrics = runner._signal_metrics(signals, request, workflow)
+
+    assert len(buy_timestamps) > 3
+    assert all(signal.get("replaySource") == "simulation_runner_signal_rule_engine_per_bar" for signal in signals)
+    assert metrics["directionRepeatRate"] > 0
+    assert metrics["directionSequencePolicy"] == "raw_signal_sequence"
+
+
+def test_flat_entry_filter_skips_same_direction_candidates_while_position_open() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(5)
+    signals = [
+        _signal_with(timestamp=bars[index]["timestamp"].isoformat(), action="BUY", side="BUY", price=100 + index, entryPrice=100 + index)
+        for index in range(4)
+    ]
+
+    executable = runner._filter_flat_entry_signals(signals, bars, None, request)
+
+    assert len(executable) == 1
+    assert executable[0]["timestamp"] == bars[0]["timestamp"].isoformat()
+
+
+def test_flat_entry_filter_ignores_opposite_signal_without_reverse_rule() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(5)
+    signals = [
+        _signal_with(timestamp=bars[0]["timestamp"].isoformat(), action="BUY", side="BUY", price=100, entryPrice=100),
+        _signal_with(timestamp=bars[1]["timestamp"].isoformat(), action="SELL", side="SELL", price=99, entryPrice=99),
+        _signal_with(timestamp=bars[2]["timestamp"].isoformat(), action="SELL", side="SELL", price=98, entryPrice=98),
+    ]
+
+    executable = runner._filter_flat_entry_signals(signals, bars, None, request)
+
+    assert [signal["timestamp"] for signal in executable] == [bars[0]["timestamp"].isoformat()]
+
+
+def test_flat_entry_filter_reverse_signal_policy_allows_same_bar_reversal() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(5)
+    signals = [
+        _signal_with(timestamp=bars[0]["timestamp"].isoformat(), action="BUY", side="BUY", price=100, entryPrice=100),
+        _signal_with(timestamp=bars[1]["timestamp"].isoformat(), action="SELL", side="SELL", price=99, entryPrice=99),
+    ]
+
+    executable = runner._filter_flat_entry_signals(signals, bars, _reverse_signal_ee("close_immediately"), request)
+
+    assert [signal["timestamp"] for signal in executable] == [
+        bars[0]["timestamp"].isoformat(),
+        bars[1]["timestamp"].isoformat(),
+    ]
+
+
+def test_flat_entry_filter_reverse_signal_ignore_policy_keeps_position_open() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = _bars(5)
+    signals = [
+        _signal_with(timestamp=bars[0]["timestamp"].isoformat(), action="BUY", side="BUY", price=100, entryPrice=100),
+        _signal_with(timestamp=bars[1]["timestamp"].isoformat(), action="SELL", side="SELL", price=99, entryPrice=99),
+    ]
+
+    executable = runner._filter_flat_entry_signals(signals, bars, _reverse_signal_ee("ignore"), request)
+
+    assert [signal["timestamp"] for signal in executable] == [bars[0]["timestamp"].isoformat()]
+
+
 def test_trend_guardrail_uses_mtf_alignment_required_timeframes() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     start = datetime(2026, 4, 13, tzinfo=timezone.utc)
@@ -1532,6 +1770,282 @@ def test_trade_ledger_closes_trade_and_computes_performance() -> None:
     assert metrics["totalPnl"] == 5.52
     assert metrics["winRate"] == 1.0
     assert metrics["tradesPerYear"] == 252.0
+
+
+def test_trade_ledger_uses_ee_stop_and_take_profit_targets() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    ee_spec = {
+        "schemaVersion": "ee.v2",
+        "strategyEESpec": {
+            "layers": {
+                "risk": [
+                    {
+                        "ruleId": "hard_stop.fixed_points",
+                        "layer": "risk",
+                        "type": "hard_stop",
+                        "enabled": True,
+                        "params": {"points": 10},
+                    }
+                ],
+                "profit": [
+                    {
+                        "ruleId": "take_profit.rr",
+                        "layer": "profit",
+                        "type": "take_profit",
+                        "enabled": True,
+                        "params": {"rr": 1},
+                    }
+                ],
+                "protective": [],
+                "time": [],
+                "portfolio": [],
+            }
+        },
+    }
+    parsed_ee = simulation_runner_module.ExitEngineSpec.model_validate(ee_spec)
+    signals = [
+        _signal_with(timestamp="2026-04-13T14:00:00+00:00", price=100.0, entryPrice=100.0, quantity=1),
+        _signal_with(timestamp="2026-04-13T14:10:00+00:00", price=112.0, entryPrice=112.0, quantity=1),
+    ]
+    order_events = [
+        {
+            "experimentId": "baseline",
+            "timestamp": signal["timestamp"],
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": signal["entryPrice"],
+            "orderPricing": {"effectiveEntryPrice": signal["entryPrice"]},
+            "assetSimulation": {"summary": {"expected_slippage": 1.0, "fill_prob_30s": 0.95, "p_loss": 0.1}},
+        }
+        for signal in signals
+    ]
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "open": 100.0, "high": 111.0, "low": 99.0, "close": 110.0},
+        {"timestamp": "2026-04-13T14:10:00+00:00", "open": 112.0, "high": 112.0, "low": 112.0, "close": 112.0},
+        {"timestamp": "2026-04-13T14:15:00+00:00", "open": 112.0, "high": 123.0, "low": 111.0, "close": 122.0},
+    ]
+
+    trades = runner._build_trade_events(signals, order_events, "baseline", bars, parsed_ee, request)
+
+    assert [trade["exitReason"] for trade in trades] == ["take_profit_rr", "take_profit_rr"]
+    assert [trade["exitPrice"] for trade in trades] == [110.0, 122.0]
+
+
+def test_trade_ledger_opposite_signal_is_ignored_without_reverse_rule() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "open": 99.0, "high": 99.0, "low": 99.0, "close": 99.0},
+        {"timestamp": "2026-04-13T14:10:00+00:00", "open": 98.0, "high": 98.0, "low": 98.0, "close": 98.0},
+        {"timestamp": "2026-04-13T14:15:00+00:00", "open": 97.0, "high": 97.0, "low": 97.0, "close": 97.0},
+    ]
+    signals = [
+        _signal_with(timestamp="2026-04-13T14:00:00+00:00", action="BUY", side="BUY", price=100.0, entryPrice=100.0),
+        _signal_with(timestamp="2026-04-13T14:05:00+00:00", action="SELL", side="SELL", price=99.0, entryPrice=99.0),
+        _signal_with(timestamp="2026-04-13T14:10:00+00:00", action="SELL", side="SELL", price=98.0, entryPrice=98.0),
+    ]
+    order_events = [
+        {
+            "experimentId": "baseline",
+            "timestamp": "2026-04-13T14:00:00+00:00",
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": 100.0,
+            "orderPricing": {"effectiveEntryPrice": 100.0},
+            "assetSimulation": {},
+        },
+        {
+            "experimentId": "baseline",
+            "timestamp": "2026-04-13T14:10:00+00:00",
+            "symbol": "MNQ",
+            "side": "SELL",
+            "quantity": 1,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": 98.0,
+            "orderPricing": {"effectiveEntryPrice": 98.0},
+            "assetSimulation": {},
+        },
+    ]
+
+    trades = runner._build_trade_events(signals, order_events, "baseline", bars, None, request)
+
+    assert [trade["side"] for trade in trades] == ["LONG"]
+    assert trades[0]["entryTime"] == "2026-04-13T14:00:00+00:00"
+    assert trades[0]["exitReason"] == "end_of_window"
+
+
+def test_trade_ledger_reverse_signal_policy_closes_and_reopens_same_bar() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "open": 100.0, "high": 100.0, "low": 100.0, "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "open": 99.0, "high": 99.0, "low": 99.0, "close": 99.0},
+        {"timestamp": "2026-04-13T14:10:00+00:00", "open": 98.0, "high": 98.0, "low": 98.0, "close": 98.0},
+    ]
+    signals = [
+        _signal_with(timestamp="2026-04-13T14:00:00+00:00", action="BUY", side="BUY", price=100.0, entryPrice=100.0),
+        _signal_with(timestamp="2026-04-13T14:05:00+00:00", action="SELL", side="SELL", price=99.0, entryPrice=99.0),
+    ]
+    order_events = [
+        {
+            "experimentId": "baseline",
+            "timestamp": signal["timestamp"],
+            "symbol": "MNQ",
+            "side": signal["side"],
+            "quantity": 1,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": signal["entryPrice"],
+            "orderPricing": {"effectiveEntryPrice": signal["entryPrice"]},
+            "assetSimulation": {},
+        }
+        for signal in signals
+    ]
+
+    trades = runner._build_trade_events(signals, order_events, "baseline", bars, _reverse_signal_ee("close_immediately"), request)
+
+    assert [trade["side"] for trade in trades] == ["LONG", "SHORT"]
+    assert [trade["entryTime"] for trade in trades] == [
+        "2026-04-13T14:00:00+00:00",
+        "2026-04-13T14:05:00+00:00",
+    ]
+    assert trades[0]["exitReason"] == "reverse_signal"
+    assert trades[0]["exitTime"] == "2026-04-13T14:05:00+00:00"
+
+
+def test_exit_events_pass_atr_to_ee_for_trailing_atr_rules() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    ee_spec = {
+        "schemaVersion": "ee.v2",
+        "strategyEESpec": {
+            "layers": {
+                "risk": [
+                    {
+                        "ruleId": "hard_stop.atr_multiple",
+                        "layer": "risk",
+                        "type": "hard_stop",
+                        "enabled": True,
+                        "params": {"value": 1, "atrPeriod": 1},
+                    }
+                ],
+                "profit": [
+                    {
+                        "ruleId": "take_profit.rr",
+                        "layer": "profit",
+                        "type": "take_profit",
+                        "enabled": True,
+                        "params": {"rr": 2},
+                    },
+                    {
+                        "ruleId": "trailing_stop.atr",
+                        "layer": "profit",
+                        "type": "trailing_stop",
+                        "enabled": True,
+                        "params": {"activateAtRR": 1, "atrMultiple": 0.5, "monotonic": True},
+                    },
+                ],
+                "protective": [],
+                "time": [],
+                "portfolio": [],
+            }
+        },
+    }
+    parsed_ee = simulation_runner_module.ExitEngineSpec.model_validate(ee_spec)
+    signals = [_signal_with(timestamp="2026-04-13T14:05:00+00:00", price=100.0, entryPrice=100.0)]
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "open": 100.0, "high": 100.5, "low": 99.5, "close": 100.0},
+        {"timestamp": "2026-04-13T14:10:00+00:00", "open": 100.0, "high": 102.0, "low": 101.0, "close": 102.0},
+        {"timestamp": "2026-04-13T14:15:00+00:00", "open": 102.0, "high": 103.0, "low": 102.0, "close": 103.0},
+    ]
+
+    events = runner._build_exit_events(signals, "baseline", bars, parsed_ee)
+    actions = [
+        (
+            event["decision"]["action"]["type"],
+            event["decision"]["source"]["ruleId"],
+            event["decision"]["explanation"]["initialRiskPoints"],
+        )
+        for event in events
+    ]
+
+    assert actions[0] == ("PLACE_STOP", "hard_stop.atr_multiple", 1.0)
+    assert ("PLACE_TAKE_PROFIT", "take_profit.rr", 1.0) in actions
+    assert ("MOVE_STOP", "trailing_stop.atr", 1.0) in actions
+
+
+def test_trade_and_exit_events_precompute_ee_atr_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    ee_spec = {
+        "schemaVersion": "ee.v2",
+        "strategyEESpec": {
+            "layers": {
+                "risk": [
+                    {
+                        "ruleId": "hard_stop.atr_multiple",
+                        "layer": "risk",
+                        "type": "hard_stop",
+                        "enabled": True,
+                        "params": {"value": 1, "atrPeriod": 1},
+                    }
+                ],
+                "profit": [],
+                "protective": [],
+                "time": [],
+                "portfolio": [],
+            }
+        },
+    }
+    parsed_ee = simulation_runner_module.ExitEngineSpec.model_validate(ee_spec)
+    signal = _signal_with(timestamp="2026-04-13T14:05:00+00:00", price=100.0, entryPrice=100.0)
+    order_events = [
+        {
+            "experimentId": "baseline",
+            "timestamp": signal["timestamp"],
+            "symbol": "MNQ",
+            "side": "BUY",
+            "quantity": 1,
+            "status": "simulated",
+            "orderType": "MKT",
+            "timeInForce": "DAY",
+            "entryPrice": signal["entryPrice"],
+            "orderPricing": {"effectiveEntryPrice": signal["entryPrice"]},
+            "assetSimulation": {},
+        }
+    ]
+    bars = [
+        {"timestamp": "2026-04-13T14:00:00+00:00", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+        {"timestamp": "2026-04-13T14:05:00+00:00", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0},
+        {"timestamp": "2026-04-13T14:10:00+00:00", "open": 100.0, "high": 102.0, "low": 100.0, "close": 101.0},
+    ]
+    calls = 0
+
+    def fake_estimate_ee_atr_series(_bars: list[dict[str, object]], _ee_spec: object) -> list[float | None]:
+        nonlocal calls
+        calls += 1
+        return [None, 1.0, 1.0]
+
+    monkeypatch.setattr(simulation_runner_module, "estimate_ee_atr_series", fake_estimate_ee_atr_series)
+
+    runner._build_exit_events([signal], "baseline", bars, parsed_ee)
+    runner._build_trade_events([signal], order_events, "baseline", bars, parsed_ee, request)
+
+    assert calls == 2
 
 
 @pytest.mark.parametrize(
