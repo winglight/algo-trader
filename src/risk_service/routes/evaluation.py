@@ -440,6 +440,8 @@ async def evaluate_exit_engine_v2(payload: dict[str, object], request: Request) 
             state_store=getattr(request.app.state, "spec_ee_state_store", None),
             holding_bars=holding_bars,
             holding_seconds=holding_seconds,
+            signal_action=str(payload.get("signalAction") or payload.get("signal_action") or "") or None,
+            signal_side=str(payload.get("signalSide") or payload.get("signal_side") or "") or None,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

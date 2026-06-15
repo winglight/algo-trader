@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, ee_signal_context_from_action, estimate_ee_atr_series, evaluate_ee
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
@@ -162,6 +162,7 @@ class _BarSubscription:
     node_id: str | None
     symbol: str
     timeframe: str
+    history_lookback: str | None = None
 
 
 @dataclass
@@ -201,8 +202,11 @@ class _TradeLedgerPosition:
     entry_bar_index: int
     point_value: float
     entry_order: dict[str, Any]
+    ee_context: EEContext | None = None
     mfe_points: float = 0.0
     mae_points: float = 0.0
+    stop_loss: float | None = None
+    take_profit: float | None = None
 
 
 @dataclass(frozen=True)
@@ -850,22 +854,39 @@ class StudioSimulationRunner:
         template_ids: list[str],
     ) -> _ReplayData:
         started_at = datetime.now(UTC)
+        subscriptions = self._derive_bar_subscriptions(workflow, request)
+        inferred_timeframes = [item.timeframe for item in subscriptions]
+        request.timeframes = list(dict.fromkeys([request.timeframe, *request.timeframes, *inferred_timeframes]))
         await self._repository.update_run(run_id, progress=0.08, status_message="Loading historical market data.")
         await self._log(run_id, "info", "Loading historical market data", {"symbols": request.symbols, "timeframes": request.timeframes})
         await self._notify(run_id)
-        subscriptions = self._derive_bar_subscriptions(workflow, request)
         bars_by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
         bars_by_node: dict[str, list[dict[str, Any]]] = {}
+        load_start_by_key: dict[tuple[str, str], datetime] = {}
         for subscription in subscriptions:
-            bars = await asyncio.to_thread(self._load_cached_bars, subscription.symbol, subscription.timeframe, request.start_time, request.end_time)
+            key = (subscription.symbol, subscription.timeframe)
+            load_start = self._subscription_history_start(subscription, request, workflow)
+            current = load_start_by_key.get(key)
+            load_start_by_key[key] = load_start if current is None else min(current, load_start)
+        for subscription in subscriptions:
+            key = (subscription.symbol, subscription.timeframe)
+            if key not in bars_by_key:
+                bars = await asyncio.to_thread(self._load_cached_bars, subscription.symbol, subscription.timeframe, load_start_by_key[key], request.end_time)
+                if not bars:
+                    raise ValueError(f"No historical bars available for {subscription.symbol} {subscription.timeframe}.")
+                bars_by_key[key] = bars
+            bars = bars_by_key[key]
             if not bars:
                 raise ValueError(f"No historical bars available for {subscription.symbol} {subscription.timeframe}.")
-            bars_by_key[(subscription.symbol, subscription.timeframe)] = bars
             if subscription.node_id:
                 bars_by_node[subscription.node_id] = bars
         primary_symbol = request.symbols[0]
         primary_timeframe = request.timeframe
-        primary_bars = bars_by_key.get((primary_symbol, primary_timeframe), [])
+        primary_bars = [
+            bar
+            for bar in bars_by_key.get((primary_symbol, primary_timeframe), [])
+            if (self._parse_dt(bar.get("timestamp") or bar.get("time")) or request.start_time) >= request.start_time
+        ]
         if not primary_bars:
             raise ValueError(f"No primary historical bars available for {primary_symbol} {primary_timeframe}.")
         coverage_warnings = self._validate_market_data_coverage(
@@ -1061,10 +1082,11 @@ class StudioSimulationRunner:
         allowed_signals = self._allowed_signals(signals, risk_events)
         ee_spec = self._resolve_ee_spec(workflow)
         exit_events = self._build_exit_events(allowed_signals, experiment_id, replay_data.primary_bars, ee_spec)
-        order_events = await self._build_order_events(run_id, allowed_signals, request, workflow, experiment_id)
+        executable_entry_signals = self._filter_flat_entry_signals(allowed_signals, replay_data.primary_bars, ee_spec, request)
+        order_events = await self._build_order_events(run_id, executable_entry_signals, request, workflow, experiment_id)
         order_metrics = self._order_metrics(order_events)
         trade_events = self._build_trade_events(
-            allowed_signals,
+            executable_entry_signals,
             order_events,
             experiment_id,
             replay_data.primary_bars,
@@ -1381,12 +1403,13 @@ class StudioSimulationRunner:
             comparisons=comparisons,
         )
         target = self._coerce_optional_float(signal_metrics.get("targetSignalsPerDay"))
+        target_comparable = bool(signal_metrics.get("targetSignalsComparable", True))
         avg_signals = float(signal_metrics.get("avgSignalsPerDay") or 0.0)
         alternation_rate = float(signal_metrics.get("directionAlternationRate") or 0.0)
         expected_slippage = float(order_metrics.get("avgExpectedSlippage") or 0.0)
         pressure = 0.0
         confidence_components: list[dict[str, Any]] = []
-        if target is not None and target > 0:
+        if target_comparable and target is not None and target > 0:
             signal_pressure = max((avg_signals / target) - 1.0, 0.0)
             pressure += signal_pressure
             confidence_components.append(
@@ -1517,7 +1540,7 @@ class StudioSimulationRunner:
         seen_pairs: set[tuple[str, str]] = set()
         request_symbol = str(request.symbols[0]).strip().upper()
 
-        def append(node_id: str | None, symbol: Any, timeframe: Any) -> None:
+        def append(node_id: str | None, symbol: Any, timeframe: Any, history_lookback: Any = None) -> None:
             symbol_text = request_symbol or str(symbol or request_symbol).strip().upper()
             timeframe_text = str(timeframe or request.timeframe).strip()
             if not symbol_text or not timeframe_text:
@@ -1530,7 +1553,14 @@ class StudioSimulationRunner:
                 return
             seen.add(key)
             seen_pairs.add(pair)
-            subscriptions.append(_BarSubscription(node_id=node_id, symbol=symbol_text, timeframe=timeframe_text))
+            subscriptions.append(
+                _BarSubscription(
+                    node_id=node_id,
+                    symbol=symbol_text,
+                    timeframe=timeframe_text,
+                    history_lookback=str(history_lookback).strip() if history_lookback else None,
+                )
+            )
 
         append(None, request_symbol, request.timeframe)
         for timeframe in request.timeframes:
@@ -1541,11 +1571,65 @@ class StudioSimulationRunner:
             if str(getattr(node, "type", "") or "") not in {"input.market_bars", "source.market_bars"}:
                 continue
             config = dict(getattr(node, "config", {}) or {})
-            append(str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "") or None, config.get("symbol"), config.get("timeframe"))
+            append(
+                str(getattr(node, "node_id", "") or getattr(node, "nodeId", "") or "") or None,
+                config.get("symbol"),
+                config.get("timeframe"),
+                config.get("historyLookback") or config.get("duration") or config.get("lookbackBars"),
+            )
         for target in getattr(getattr(workflow, "execution_profile", None), "subscription_targets", []) or []:
             if str(getattr(target, "stream", "") or "") == "bars":
-                append(None, getattr(target, "symbol", None), getattr(target, "timeframe", None))
+                append(None, getattr(target, "symbol", None), getattr(target, "timeframe", None), getattr(target, "history_lookback", None))
         return subscriptions
+
+    def _subscription_history_start(
+        self,
+        subscription: _BarSubscription,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+    ) -> datetime:
+        if subscription.symbol == str(request.symbols[0]).strip().upper() and subscription.timeframe == request.timeframe:
+            return request.start_time
+        lookback_bars = self._subscription_lookback_bars(subscription, workflow)
+        timeframe_seconds = max(self._timeframe_seconds(subscription.timeframe), 1)
+        return request.start_time - timedelta(seconds=timeframe_seconds * lookback_bars)
+
+    def _subscription_lookback_bars(self, subscription: _BarSubscription, workflow: Any) -> int:
+        explicit = self._lookback_bars_from_text(subscription.history_lookback)
+        lookback = explicit if explicit is not None else 0
+        node = self._find_node_by_id(workflow, subscription.node_id) if subscription.node_id else None
+        if node is not None:
+            config = dict(getattr(node, "config", {}) or {})
+            lookback = max(lookback, self._coerce_positive_int(config.get("lookbackBars"), 0))
+        for config in self._mtf_feature_configs_by_timeframe(workflow, _ReplayData(
+            primary_symbol=subscription.symbol,
+            primary_timeframe=subscription.timeframe,
+            primary_bars=[],
+            subscriptions=[],
+        )).values():
+            timeframe = str(config.get("timeframe") or "").strip()
+            if timeframe and timeframe != subscription.timeframe:
+                continue
+            hma_len = self._coerce_positive_int(config.get("hmaLen"), 55)
+            rsi_len = self._coerce_positive_int(config.get("rsiLen"), 14)
+            adx_len = self._coerce_positive_int(config.get("adxLen"), 14)
+            adx_smooth = self._coerce_positive_int(config.get("adxSmooth"), 14)
+            lookback = max(lookback, hma_len * 3, rsi_len + 20, adx_len + adx_smooth + 20)
+        return min(max(lookback, 80), 5000)
+
+    @staticmethod
+    def _lookback_bars_from_text(value: Any) -> int | None:
+        if value is None:
+            return None
+        text = str(value).strip().lower()
+        if not text:
+            return None
+        parts = text.split()
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].startswith("bar"):
+            return max(int(parts[0]), 1)
+        if text.isdigit():
+            return max(int(text), 1)
+        return None
 
     def _validate_market_data_coverage(
         self,
@@ -1732,7 +1816,6 @@ class StudioSimulationRunner:
             if str(item).strip()
         ]
         signals: list[dict[str, Any]] = []
-        previous_action: str | None = None
         for index, bar in enumerate(bars):
             close = closes[index]
             hma_value = hma_values[index]
@@ -1775,9 +1858,6 @@ class StudioSimulationRunner:
                 continue
             candidates.sort(key=lambda item: item[1], reverse=True)
             action, score, passed = candidates[0]
-            if previous_action == action:
-                continue
-            previous_action = action
             timestamp = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
             risk = self._evaluate_trend_guardrail_for_signal(
                 workflow,
@@ -1806,7 +1886,7 @@ class StudioSimulationRunner:
                     "hma": hma_value,
                     "preEntryRisk": risk,
                     "experimentId": experiment_id,
-                    "replaySource": "simulation_runner_signal_rule_engine",
+                    "replaySource": "simulation_runner_signal_rule_engine_per_bar",
                 }
             )
         return signals
@@ -2070,12 +2150,13 @@ class StudioSimulationRunner:
         denominator = max(len(sides) - 1, 1)
         target, target_source = self._target_signals_per_day(request, workflow)
         avg = annualized_signals / _TRADING_DAYS_PER_YEAR
+        target_comparable = self._target_source_is_policy_comparable(target_source)
         sequence_policy = (
             "emits_on_direction_change_only"
-            if any(str(item.get("replaySource") or "") == "simulation_runner_signal_rule_engine" for item in signals)
+            if any(str(item.get("replaySource") or "") in {"simulation_runner_trendtracker_2_pro"} for item in signals)
             else "raw_signal_sequence"
         )
-        excess = round(max(avg / target - 1.0, 0.0), 4) if target is not None and target > 0 else None
+        excess = round(max(avg / target - 1.0, 0.0), 4) if target_comparable and target is not None and target > 0 else None
         return {
             "signalCount": len(signals),
             "windowDays": round(days, 2),
@@ -2085,6 +2166,8 @@ class StudioSimulationRunner:
             "avgSignalsPerDay": round(avg, 4),
             "targetSignalsPerDay": target,
             "targetSignalsSource": target_source,
+            "targetSignalsComparable": target_comparable,
+            "targetSignalsCompatibility": self._target_source_compatibility_note(target_source),
             "optimizationObjective": "workflow_parameter_quality",
             "primaryObjective": "maximize risk-adjusted order/exit performance while preserving backtest-like trade activity",
             "excessSignalRatio": excess,
@@ -2142,36 +2225,42 @@ class StudioSimulationRunner:
             runs = list(runner.list_runs(workflow_id=workflow_id))
         except Exception:
             return
-        for run in runs:
-            if getattr(run, "status", None) != "completed":
-                continue
-            if workflow_version is not None and getattr(run, "workflow_version", None) not in {None, workflow_version}:
-                continue
-            run_timeframe = str(getattr(run, "timeframe", "") or "").strip()
-            if timeframe and run_timeframe and run_timeframe != timeframe:
-                continue
-            run_symbols = {
-                str(item).strip().upper()
-                for item in getattr(run, "symbols", []) or []
-                if str(item).strip()
-            }
-            if requested_symbols and run_symbols and not set(requested_symbols).intersection(run_symbols):
-                continue
-            try:
-                report = await runner.get_report_summary_async(getattr(run, "run_id"))
-            except Exception:
-                continue
-            target = self._trades_per_day_from_backtest_report(report)
-            if target is None or target <= 0:
-                continue
-            run_id = str(getattr(run, "run_id", "") or "")
-            trades = dict(getattr(report, "trades", {}) or {})
-            source = f"latest_matching_backtest.{run_id}.tradesPerYear"
-            trades_per_year = self._coerce_optional_float(trades.get("tradesPerYear"))
-            if trades_per_year is not None:
-                source = f"{source}={round(trades_per_year, 4)}"
-            self._backtest_signal_target_cache[cache_key] = (target, source)
-            return
+        for require_same_version in (True, False):
+            for run in runs:
+                if getattr(run, "status", None) != "completed":
+                    continue
+                run_version = getattr(run, "workflow_version", None)
+                if require_same_version and workflow_version is not None and run_version not in {None, workflow_version}:
+                    continue
+                run_timeframe = str(getattr(run, "timeframe", "") or "").strip()
+                if timeframe and run_timeframe and run_timeframe != timeframe:
+                    continue
+                run_symbols = {
+                    str(item).strip().upper()
+                    for item in getattr(run, "symbols", []) or []
+                    if str(item).strip()
+                }
+                if requested_symbols and run_symbols and not set(requested_symbols).intersection(run_symbols):
+                    continue
+                try:
+                    report = await runner.get_report_summary_async(getattr(run, "run_id"))
+                except Exception:
+                    continue
+                target = self._trades_per_day_from_backtest_report(report)
+                if target is None or target <= 0:
+                    continue
+                run_id = str(getattr(run, "run_id", "") or "")
+                trades = dict(getattr(report, "trades", {}) or {})
+                source = f"latest_matching_backtest.{run_id}.tradesPerYear"
+                trades_per_year = self._coerce_optional_float(trades.get("tradesPerYear"))
+                if trades_per_year is not None:
+                    source = f"{source}={round(trades_per_year, 4)}"
+                if not require_same_version and run_version is not None and workflow_version is not None and run_version != workflow_version:
+                    source = f"{source};workflowVersion={run_version}"
+                if self._workflow_applies_pre_entry_risk(workflow) and self._backtest_report_has_risk_disabled(report):
+                    source = f"{source};riskPolicy=incompatible(backtest_risk_disabled,simulation_pre_entry_risk_enabled)"
+                self._backtest_signal_target_cache[cache_key] = (target, source)
+                return
 
     def _backtest_baseline_trades_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> tuple[float, str] | None:
         cache_key = self._backtest_target_cache_key(request, workflow)
@@ -2216,17 +2305,44 @@ class StudioSimulationRunner:
             if trades_per_year <= 0:
                 continue
             updated = datetime.fromtimestamp(report_path.stat().st_mtime, tz=UTC)
+            source = f"latest_matching_backtest_file.{report_path.parent.name}.tradesPerYear={round(trades_per_year, 4)}"
+            if self._workflow_applies_pre_entry_risk(workflow) and self._backtest_payload_has_risk_disabled(payload):
+                source = f"{source};riskPolicy=incompatible(backtest_risk_disabled,simulation_pre_entry_risk_enabled)"
             candidates.append(
                 (
                     updated,
                     round(trades_per_year / _TRADING_DAYS_PER_YEAR, 4),
-                    f"latest_matching_backtest_file.{report_path.parent.name}.tradesPerYear={round(trades_per_year, 4)}",
+                    source,
                 )
             )
         if not candidates:
             return None
         candidates.sort(key=lambda item: item[0], reverse=True)
         return candidates[0][1], candidates[0][2]
+
+    def _workflow_applies_pre_entry_risk(self, workflow: Any) -> bool:
+        return self._find_node(workflow, "risk.trend_guardrails") is not None
+
+    @staticmethod
+    def _backtest_report_has_risk_disabled(report: Any) -> bool:
+        request_payload = getattr(report, "request", None)
+        return StudioSimulationRunner._backtest_payload_has_risk_disabled({"request": request_payload})
+
+    @staticmethod
+    def _backtest_payload_has_risk_disabled(payload: Mapping[str, Any]) -> bool:
+        request_payload = payload.get("request") if isinstance(payload.get("request"), Mapping) else {}
+        risk_payload = request_payload.get("risk") if isinstance(request_payload.get("risk"), Mapping) else {}
+        return risk_payload.get("enabled") is False
+
+    @staticmethod
+    def _target_source_is_policy_comparable(source: str) -> bool:
+        return "riskPolicy=incompatible" not in str(source or "")
+
+    @staticmethod
+    def _target_source_compatibility_note(source: str) -> str:
+        if StudioSimulationRunner._target_source_is_policy_comparable(source):
+            return "comparable"
+        return "reference backtest disabled Risk while this simulation applies workflow pre-entry Risk, so the reference is informational only"
 
     def _trades_per_day_from_backtest_report(self, report: Any) -> float | None:
         trades = dict(getattr(report, "trades", {}) or {})
@@ -2431,6 +2547,42 @@ class StudioSimulationRunner:
             for signal in signals
             if self._timestamp_iso(signal.get("timestamp"))
         }
+        ee_atr_values = estimate_ee_atr_series(bars, ee_spec) if ee_spec is not None else None
+
+        def append_ee_decision(*, bar_time: str, close_price: float, bar_index: int, signal: Mapping[str, Any] | None = None) -> str | None:
+            nonlocal position, ee_context
+            if position is None or ee_spec is None or ee_context is None:
+                return None
+            signal_action, signal_side = self._ee_signal_context(signal)
+            decision = evaluate_ee(
+                ee_spec,
+                ee_context,
+                EEMarketSnapshot(
+                    price=close_price,
+                    timestamp=bar_time,
+                    atr=ee_atr_values[bar_index] if ee_atr_values is not None and 0 <= bar_index < len(ee_atr_values) else None,
+                    barIndex=bar_index,
+                    signalAction=signal_action,
+                    signalSide=signal_side,
+                ),
+            )
+            events.append(
+                {
+                    "experimentId": experiment_id,
+                    "timestamp": bar_time,
+                    "symbol": position.get("symbol"),
+                    "side": position.get("side"),
+                    "decision": decision.model_dump(by_alias=True, mode="json"),
+                    "source": "evaluate_ee",
+                }
+            )
+            if decision.action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                reason = str(decision.action.reason or decision.action.type)
+                position = None
+                ee_context = None
+                return reason
+            return None
+
         for index, bar in enumerate(bars):
             bar_time = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
             close = self._coerce_float(bar.get("close"), 0.0)
@@ -2441,29 +2593,8 @@ class StudioSimulationRunner:
                 current_time = self._parse_dt(bar_time)
                 if entry_time is not None and current_time is not None:
                     ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
-                decision = evaluate_ee(
-                    ee_spec,
-                    ee_context,
-                    EEMarketSnapshot(
-                        price=close,
-                        timestamp=bar_time,
-                        atr=None,
-                        barIndex=index,
-                    ),
-                )
-                events.append(
-                    {
-                        "experimentId": experiment_id,
-                        "timestamp": bar_time,
-                        "symbol": position.get("symbol"),
-                        "side": position.get("side"),
-                        "decision": decision.model_dump(by_alias=True, mode="json"),
-                        "source": "evaluate_ee",
-                    }
-                )
-                if decision.action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
-                    position = None
-                    ee_context = None
+                exit_reason = append_ee_decision(bar_time=bar_time, close_price=close, bar_index=index, signal=signal)
+                if exit_reason is not None and exit_reason != "reverse_signal":
                     continue
             if signal is None:
                 continue
@@ -2472,19 +2603,7 @@ class StudioSimulationRunner:
             if next_position_side is None:
                 continue
             if position is not None and position.get("side") != next_position_side:
-                events.append(
-                    {
-                        "experimentId": experiment_id,
-                        "timestamp": bar_time,
-                        "symbol": signal.get("symbol"),
-                        "side": side,
-                        "decision": {"action": {"type": "EXIT_POSITION", "reason": "opposite_signal"}},
-                        "source": "signal_position_transition",
-                        "previousPosition": position,
-                    }
-                )
-                position = None
-                ee_context = None
+                continue
             if position is None:
                 entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price"), close)
                 quantity = self._coerce_float(signal.get("quantity"), 1.0)
@@ -2505,6 +2624,7 @@ class StudioSimulationRunner:
                             entryTime=bar_time,
                         )
                     )
+                    append_ee_decision(bar_time=bar_time, close_price=close, bar_index=index, signal=signal)
         return events
 
     def _build_trade_events(
@@ -2525,6 +2645,7 @@ class StudioSimulationRunner:
             if self._timestamp_iso(signal.get("timestamp"))
         }
         orders_by_key = self._simulated_entry_orders_by_key(order_events)
+        ee_atr_values = estimate_ee_atr_series(bars, ee_spec) if ee_spec is not None else None
 
         def close_position(
             *,
@@ -2583,6 +2704,27 @@ class StudioSimulationRunner:
             position = None
             ee_context = None
 
+        def apply_ee_decision(decision: Any, *, bar_time: str, close_price: float, bar_index: int) -> str | None:
+            nonlocal position
+            if position is None:
+                return None
+            action = decision.action
+            target_price = action.target_price
+            if target_price is not None and action.type in {"PLACE_STOP", "MOVE_STOP"}:
+                position.stop_loss = float(target_price)
+            elif target_price is not None and action.type in {"PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
+                position.take_profit = float(target_price)
+            elif action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                close_position(
+                    exit_time=bar_time,
+                    exit_price=float(target_price if target_price is not None else close_price),
+                    exit_bar_index=bar_index,
+                    reason=str(action.reason or action.type),
+                    ee_decision=decision.model_dump(by_alias=True, mode="json"),
+                )
+                return str(action.reason or action.type)
+            return None
+
         for index, bar in enumerate(bars):
             bar_time = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
             if not bar_time:
@@ -2593,25 +2735,37 @@ class StudioSimulationRunner:
                 points = (close - position.entry_price) * (1.0 if position.side == "LONG" else -1.0)
                 position.mfe_points = max(position.mfe_points, points)
                 position.mae_points = min(position.mae_points, points)
+                target_exit = self._trade_target_exit(position, bar)
+                if target_exit is not None:
+                    reason, fill_price = target_exit
+                    close_position(
+                        exit_time=bar_time,
+                        exit_price=fill_price,
+                        exit_bar_index=index,
+                        reason=reason,
+                    )
+                    continue
                 if ee_spec is not None and ee_context is not None:
                     ee_context.state_metrics.holding_bars += 1
                     entry_time = self._parse_dt(position.entry_time)
                     current_time = self._parse_dt(bar_time)
                     if entry_time is not None and current_time is not None:
                         ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
+                    signal_action, signal_side = self._ee_signal_context(signal)
                     decision = evaluate_ee(
                         ee_spec,
                         ee_context,
-                        EEMarketSnapshot(price=close, timestamp=bar_time, atr=None, barIndex=index),
+                        EEMarketSnapshot(
+                            price=close,
+                            timestamp=bar_time,
+                            atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
+                            barIndex=index,
+                            signalAction=signal_action,
+                            signalSide=signal_side,
+                        ),
                     )
-                    if decision.action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
-                        close_position(
-                            exit_time=bar_time,
-                            exit_price=close,
-                            exit_bar_index=index,
-                            reason=str(decision.action.reason or decision.action.type),
-                            ee_decision=decision.model_dump(by_alias=True, mode="json"),
-                        )
+                    exit_reason = apply_ee_decision(decision, bar_time=bar_time, close_price=close, bar_index=index)
+                    if exit_reason is not None and exit_reason != "reverse_signal":
                         continue
             if signal is None:
                 continue
@@ -2620,12 +2774,7 @@ class StudioSimulationRunner:
             if next_position_side is None:
                 continue
             if position is not None and position.side != next_position_side:
-                close_position(
-                    exit_time=bar_time,
-                    exit_price=close,
-                    exit_bar_index=index,
-                    reason="opposite_signal",
-                )
+                continue
             if position is not None:
                 continue
             order_event = self._match_simulated_entry_order(orders_by_key, signal, bar_time, side)
@@ -2667,6 +2816,21 @@ class StudioSimulationRunner:
                         entryTime=bar_time,
                     )
                 )
+                position.ee_context = ee_context
+                signal_action, signal_side = self._ee_signal_context(signal)
+                decision = evaluate_ee(
+                    ee_spec,
+                    ee_context,
+                    EEMarketSnapshot(
+                        price=close,
+                        timestamp=bar_time,
+                        atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
+                        barIndex=index,
+                        signalAction=signal_action,
+                        signalSide=signal_side,
+                    ),
+                )
+                apply_ee_decision(decision, bar_time=bar_time, close_price=close, bar_index=index)
         if position is not None and bars:
             last_bar = bars[-1]
             last_time = self._timestamp_iso(last_bar.get("timestamp") or last_bar.get("time"))
@@ -2678,6 +2842,152 @@ class StudioSimulationRunner:
                     reason="end_of_window",
                 )
         return events
+
+    def _filter_flat_entry_signals(
+        self,
+        signals: list[dict[str, Any]],
+        bars: list[dict[str, Any]],
+        ee_spec: ExitEngineSpec | None,
+        request: StudioSimulationRunCreateRequest,
+    ) -> list[dict[str, Any]]:
+        executable: list[dict[str, Any]] = []
+        position: _TradeLedgerPosition | None = None
+        ee_context: EEContext | None = None
+        signals_by_time = {
+            self._timestamp_iso(signal.get("timestamp")): signal
+            for signal in signals
+            if self._timestamp_iso(signal.get("timestamp"))
+        }
+        ee_atr_values = estimate_ee_atr_series(bars, ee_spec) if ee_spec is not None else None
+
+        def close_position() -> None:
+            nonlocal position, ee_context
+            position = None
+            ee_context = None
+
+        def apply_ee_decision(decision: Any) -> str | None:
+            nonlocal position
+            if position is None:
+                return None
+            action = decision.action
+            target_price = action.target_price
+            if target_price is not None and action.type in {"PLACE_STOP", "MOVE_STOP"}:
+                position.stop_loss = float(target_price)
+            elif target_price is not None and action.type in {"PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
+                position.take_profit = float(target_price)
+            elif action.type in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                close_position()
+                return str(action.reason or action.type)
+            return None
+
+        for index, bar in enumerate(bars):
+            bar_time = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
+            if not bar_time:
+                continue
+            close = self._coerce_float(bar.get("close"), 0.0)
+            if position is not None:
+                if self._trade_target_exit(position, bar) is not None:
+                    close_position()
+                elif ee_spec is not None and ee_context is not None:
+                    ee_context.state_metrics.holding_bars += 1
+                    entry_time = self._parse_dt(position.entry_time)
+                    current_time = self._parse_dt(bar_time)
+                    if entry_time is not None and current_time is not None:
+                        ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
+                    signal = signals_by_time.get(bar_time)
+                    signal_action, signal_side = self._ee_signal_context(signal)
+                    decision = evaluate_ee(
+                        ee_spec,
+                        ee_context,
+                        EEMarketSnapshot(
+                            price=close,
+                            timestamp=bar_time,
+                            atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
+                            barIndex=index,
+                            signalAction=signal_action,
+                            signalSide=signal_side,
+                        ),
+                    )
+                    apply_ee_decision(decision)
+            signal = signals_by_time.get(bar_time)
+            if signal is None:
+                continue
+            side = str(signal.get("action") or signal.get("side") or "").upper()
+            next_position_side = "LONG" if side == "BUY" else "SHORT" if side == "SELL" else None
+            if next_position_side is None:
+                continue
+            if position is not None and position.side != next_position_side:
+                continue
+            if position is not None:
+                continue
+            executable.append(signal)
+            entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price"), close)
+            quantity = self._coerce_float(signal.get("riskAdjustedQuantity") or signal.get("quantity"), float(request.execution.default_quantity or 1.0))
+            symbol = str(signal.get("symbol") or request.symbols[0])
+            position = _TradeLedgerPosition(
+                symbol=symbol,
+                side=next_position_side,
+                quantity=quantity,
+                entry_price=entry_price,
+                entry_time=bar_time,
+                entry_bar_index=index,
+                point_value=self._default_point_value(symbol) or 1.0,
+                entry_order={},
+            )
+            if ee_spec is not None:
+                ee_context = EEContext(
+                    position=EEPosition(
+                        symbol=symbol,
+                        side="long" if next_position_side == "LONG" else "short",
+                        quantity=quantity,
+                        entryPrice=entry_price,
+                        entryTime=bar_time,
+                    )
+                )
+                position.ee_context = ee_context
+                signal_action, signal_side = self._ee_signal_context(signal)
+                decision = evaluate_ee(
+                    ee_spec,
+                    ee_context,
+                    EEMarketSnapshot(
+                        price=close,
+                        timestamp=bar_time,
+                        atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
+                        barIndex=index,
+                        signalAction=signal_action,
+                        signalSide=signal_side,
+                    ),
+                )
+                apply_ee_decision(decision)
+        return executable
+
+    @staticmethod
+    def _ee_signal_context(signal: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+        if signal is None:
+            return None, None
+        return ee_signal_context_from_action(signal.get("action"), signal.get("side"))
+
+    def _trade_target_exit(self, position: _TradeLedgerPosition, bar: Mapping[str, Any]) -> tuple[str, float] | None:
+        if position.stop_loss is None and position.take_profit is None:
+            return None
+        high = self._coerce_float(bar.get("high"), self._coerce_float(bar.get("close"), position.entry_price))
+        low = self._coerce_float(bar.get("low"), self._coerce_float(bar.get("close"), position.entry_price))
+        open_price = self._coerce_float(bar.get("open"), self._coerce_float(bar.get("close"), position.entry_price))
+        if high < low:
+            high, low = low, high
+        stop_loss = position.stop_loss
+        take_profit = position.take_profit
+        if position.side == "LONG":
+            if stop_loss is not None and low <= stop_loss:
+                return "stop_loss", max(low, min(high, min(stop_loss, open_price)))
+            if take_profit is not None and high >= take_profit:
+                return "take_profit", max(low, min(high, max(take_profit, open_price)))
+        else:
+            if stop_loss is not None and high >= stop_loss:
+                return "stop_loss", max(low, min(high, max(stop_loss, open_price)))
+            if take_profit is not None and low <= take_profit:
+                return "take_profit", max(low, min(high, min(take_profit, open_price)))
+        return None
 
     @classmethod
     def _simulated_entry_orders_by_key(cls, order_events: list[dict[str, Any]]) -> dict[tuple[str | None, str], list[dict[str, Any]]]:
@@ -4550,8 +4860,11 @@ class StudioSimulationRunner:
         }
         verdict_text = verdict_labels.get(verdict, verdict)
         target = self._coerce_optional_float(metrics.get("targetSignalsPerDay"))
+        target_comparable = bool(metrics.get("targetSignalsComparable", True))
         target_text = (
             f" versus the configured/backtest pacing reference of {target}"
+            if target_comparable and target is not None and target > 0
+            else f"; reference {target} is informational only because {metrics.get('targetSignalsCompatibility')}"
             if target is not None and target > 0
             else "; no trade-frequency target was configured or matched from backtest"
         )
@@ -4561,7 +4874,7 @@ class StudioSimulationRunner:
         ]
         if candidates:
             comparable = [item for item in candidates if self._candidate_is_comparable(baseline, item)]
-            if comparable and target is not None and target > 0:
+            if comparable and target_comparable and target is not None and target > 0:
                 baseline_gap = abs(float(metrics.get("avgSignalsPerDay") or 0.0) - target)
                 best = min(comparable, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
                 best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
@@ -4579,7 +4892,11 @@ class StudioSimulationRunner:
     def _recommendations(self, baseline: _ExperimentResult, candidates: list[_ExperimentResult], verdict: str) -> list[dict[str, Any]]:
         metrics = baseline.signal_metrics
         recommendations: list[dict[str, Any]] = []
-        if metrics.get("excessSignalRatio") is not None and float(metrics.get("excessSignalRatio") or 0.0) > 0.25:
+        if (
+            bool(metrics.get("targetSignalsComparable", True))
+            and metrics.get("excessSignalRatio") is not None
+            and float(metrics.get("excessSignalRatio") or 0.0) > 0.25
+        ):
             candidate_note = self._candidate_frequency_note(baseline, candidates)
             recommendations.append(
                 {
@@ -4641,6 +4958,8 @@ class StudioSimulationRunner:
         if not candidates:
             return "No parameter candidates were verified in this run."
         target = StudioSimulationRunner._coerce_optional_float(baseline.signal_metrics.get("targetSignalsPerDay"))
+        if not bool(baseline.signal_metrics.get("targetSignalsComparable", True)):
+            return "The backtest-derived reference is informational only because its Risk policy is not comparable with this simulation."
         if target is None or target <= 0:
             return "No configured/backtest signal-frequency target was available for candidate pacing comparison."
         baseline_avg = float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0)

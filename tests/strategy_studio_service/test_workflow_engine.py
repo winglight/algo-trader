@@ -133,6 +133,77 @@ def test_intraday_atr_ignores_cross_session_timestamp_gap() -> None:
     assert atr[-1] == pytest.approx(10.0)
 
 
+@pytest.mark.asyncio
+async def test_indicator_pack_sorts_bars_before_calculating_atr() -> None:
+    start = datetime(2026, 6, 10, 14, 0, tzinfo=UTC)
+    bars: list[dict[str, object]] = []
+    for index in range(20):
+        timestamp = start + timedelta(minutes=5 * index)
+        close = 100.0 + index
+        bars.append(
+            {
+                "timestamp": timestamp.isoformat(),
+                "time": timestamp.isoformat(),
+                "symbol": "MNQ",
+                "high": close + 5.0,
+                "low": close - 5.0,
+                "close": close,
+            }
+        )
+    reversed_bars = list(reversed(bars))
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="features_5m",
+        type="feature.indicator_pack",
+        title="5m Features",
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-test",
+        name="ATR Sort Test",
+        nodes=[node],
+    )
+
+    output = await engine._execute_indicator_pack(  # noqa: SLF001
+        node,
+        {"bars": reversed_bars},
+        WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+    )
+
+    latest = output["data"]["latest"]
+    assert latest["timestamp"] == bars[-1]["time"]
+    assert latest["close"] == pytest.approx(119.0)
+    assert latest["atr"] == pytest.approx(10.0)
+
+
+@pytest.mark.asyncio
+async def test_market_bars_source_sorts_inline_bars_before_slicing_lookback() -> None:
+    bars = _build_bars_from(datetime(2026, 6, 10, 14, 0, tzinfo=UTC), 60)
+    reversed_bars = list(reversed(bars))
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="bars_5m",
+        type="source.market_bars",
+        title="5m Bars",
+        config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 50},
+    )
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-test",
+        name="Bars Sort Test",
+        executionProfile={"symbol": "MNQ", "timeframe": "5m"},
+        nodes=[node],
+    )
+
+    output = await engine._execute_market_bars(  # noqa: SLF001
+        node,
+        {},
+        WorkflowExecutionContext(workflow=workflow, inputs={"bars": reversed_bars}, variables={}),
+    )
+
+    assert len(output["bars"]) == 50
+    assert output["bars"][0]["timestamp"] == bars[10]["timestamp"]
+    assert output["bars"][-1]["timestamp"] == bars[-1]["timestamp"]
+
+
 def _build_downtrend_bars(count: int = 720) -> list[dict[str, object]]:
     start = datetime(2026, 1, 1, tzinfo=UTC)
     bars: list[dict[str, object]] = []
@@ -1241,6 +1312,47 @@ async def test_debug_run_trend_guardrails_returns_degraded_decision(tmp_path) ->
     assert debug_run.output["data"]["preEntryRisk"]["decision"] == "degrade"
     assert debug_run.output["data"]["executionTarget"] == "limit"
     assert debug_run.output["data"]["effectiveQuantity"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_trend_guardrails_block_preserves_original_entry_action() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="trend_guardrails",
+        type="risk.trend_guardrails",
+        title="Trend Guardrails",
+        config={"requireMtfAlignment": True},
+    )
+
+    output = await engine._execute_trend_guardrails(  # noqa: SLF001
+        node,
+        {
+            "decision": {
+                "type": "decision_result",
+                "data": {
+                    "symbol": "MNQ",
+                    "action": "SELL",
+                    "side": "SELL",
+                    "quantity": 1.0,
+                    "timestamp": "2026-06-15T10:00:00+00:00",
+                },
+            },
+            "features": {"data": {"latest": {"close": 30547.0, "hma": 30647.0, "adx": 28.94}}},
+            "trendFeatures": {"data": {"latest": {"close": 30680.0, "hma": 30600.0}}},
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="Guardrail Test"),
+            inputs={},
+            variables={},
+        ),
+    )
+
+    data = output["data"]
+    assert data["action"] == "HOLD"
+    assert data["blockedAction"] == "SELL"
+    assert data["blockedSide"] == "SELL"
+    assert data["preEntryRisk"]["decision"] == "block"
+    assert data["preEntryRisk"]["direction"] == "short"
 
 
 @pytest.mark.asyncio

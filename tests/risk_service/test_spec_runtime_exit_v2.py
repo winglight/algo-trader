@@ -188,6 +188,91 @@ def test_exit_v2_rejects_missing_strategy_ee_without_explicit_legacy_fallback() 
     assert response["reason"] == "strategy exit engine spec is missing or disabled"
 
 
+def test_exit_v2_reverse_signal_uses_common_ee_policy() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.reverse",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [],
+                    "profit": [],
+                    "state": [
+                        {
+                            "ruleId": "reverse_signal.reduce_then_close",
+                            "layer": "state",
+                            "type": "reverseSignal",
+                            "enabled": True,
+                            "params": {"policy": "close_immediately"},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+
+    response = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=100,
+        market_price=99,
+        side="long",
+        signal_action="SELL",
+        decision_trace_id="dt-reverse",
+    )
+
+    assert response["permitted"] is True
+    assert response["action"]["type"] == "EXIT_POSITION"
+    assert response["action"]["reason"] == "reverse_signal"
+    assert response["source"]["layer"] == "state"
+    assert response["source"]["ruleId"] == "reverse_signal.reduce_then_close"
+
+
+def test_exit_v2_reverse_signal_ignore_policy_does_not_exit() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.reverse.ignore",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [],
+                    "profit": [],
+                    "state": [
+                        {
+                            "ruleId": "reverse_signal.reduce_then_close",
+                            "layer": "state",
+                            "type": "reverseSignal",
+                            "enabled": True,
+                            "params": {"policy": "ignore"},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+
+    response = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=100,
+        market_price=99,
+        side="long",
+        signal_action="SELL",
+        decision_trace_id="dt-reverse-ignore",
+    )
+
+    assert response["permitted"] is True
+    assert response["action"]["type"] == "NO_ACTION"
+
+
 def test_exit_v2_resets_state_when_same_symbol_position_reopens_with_new_entry() -> None:
     record = _record(
         {

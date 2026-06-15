@@ -1145,12 +1145,10 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             description="Evaluate a completed Strategy Studio simulation and return structured review JSON.",
             template=(
                 "You are a senior quantitative strategy simulation reviewer. Return strict JSON only.\n"
-                "Evaluate this completed Strategy Studio simulation using only the brief and attached deterministic analysis JSON.\n"
+                "Evaluate this completed Strategy Studio simulation using only the attached simulation_analysis.json file.\n"
                 "Do not invent results for untested parameters. If a candidate or parameter was not evaluated, label it as a next experiment.\n"
                 "Focus on risk policy, Exit Engine, Order Spec, order pricing, signal frequency, trend stability, and deployment readiness.\n"
-                "Review brief: {{review_brief}}\n"
-                "Attachment instructions: {{attachment_context_hint}}\n"
-                "Attached files: {{files}}\n"
+                "The attachment contains the deterministic report summary, local aggregate analysis, constraints, Monte Carlo stress summary when available, and candidate design request.\n"
                 "Do not ask for or rely on raw event rows; use the local aggregate analysis in the attachment.\n"
                 "Only evaluate metrics that are present in the attachment. Omit unsupported topics instead of explaining missing evidence. "
                 "Discuss PnL/performance only when tradeAndExitPerformance.availability.closedTradePnl is true, and use only "

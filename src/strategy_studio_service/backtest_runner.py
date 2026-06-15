@@ -16,7 +16,16 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
 from uuid import uuid4
 
-from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, evaluate_ee
+from src.common.ee_engine import (
+    EEContext,
+    EEMarketSnapshot,
+    EEPosition,
+    ee_signal_context_from_action,
+    estimate_ee_atr,
+    estimate_ee_atr_series,
+    evaluate_ee,
+    extract_ee_atr_period,
+)
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
@@ -50,7 +59,6 @@ from .workflow_engine import (
     _atr_series as _engine_atr_series,
     _extract_signal_rows as _engine_extract_signal_rows,
     _hma_series as _engine_hma_series,
-    _parse_timestamp as _engine_parse_timestamp,
     _percentile_linear as _engine_percentile_linear,
     _rsi_series as _engine_rsi_series,
 )
@@ -1014,6 +1022,10 @@ class StudioBacktestRunner:
             )
         for index, bar in enumerate(bars):
             current_time = bar["timestamp"]
+            if signals is not None:
+                signal = signals[index]
+            else:
+                raise ValueError("Workflow did not produce vectorized signal rows for the requested backtest.")
             fill_price = self._fill_price(bar, request.execution)
             if pending_signal is not None:
                 position, cash = self._apply_signal(
@@ -1039,6 +1051,10 @@ class StudioBacktestRunner:
                 )
             if position is not None:
                 if ee_spec is not None and position.ee_context is not None:
+                    signal_action, signal_side = ee_signal_context_from_action(
+                        signal.get("action") if isinstance(signal, Mapping) else None,
+                        signal.get("side") if isinstance(signal, Mapping) else None,
+                    )
                     position.ee_context.state_metrics.holding_bars += 1
                     position.ee_context.state_metrics.holding_seconds = int(
                         max((current_time - position.entry_time).total_seconds(), 0.0)
@@ -1051,6 +1067,8 @@ class StudioBacktestRunner:
                             timestamp=current_time.isoformat(),
                             atr=ee_atr_values[index] if ee_atr_values is not None else None,
                             barIndex=index,
+                            signalAction=signal_action,
+                            signalSide=signal_side,
                         ),
                     )
                     action = decision.action.type
@@ -1071,10 +1089,6 @@ class StudioBacktestRunner:
                                 position.stop_loss = float(decision.action.target_price)
                             elif action in {"PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
                                 position.take_profit = float(decision.action.target_price)
-            if signals is not None:
-                signal = signals[index]
-            else:
-                raise ValueError("Workflow did not produce vectorized signal rows for the requested backtest.")
             if signal is not None:
                 pending_signal = signal
             open_value = 0.0
@@ -1492,7 +1506,7 @@ class StudioBacktestRunner:
                     initial_risk = value
                     break
             elif rule.rule_id == "hard_stop.atr_multiple":
-                atr = self._estimate_atr(bars, index, ee_spec)
+                atr = estimate_ee_atr(bars, index, ee_spec)
                 multiplier = float(rule.params.get("atrMultiplier") or rule.params.get("multiplier") or 0)
                 if atr is not None and multiplier > 0:
                     initial_risk = atr * multiplier
@@ -1523,108 +1537,13 @@ class StudioBacktestRunner:
         return float(resolve_index_future_point_value(symbol) or 1.0)
 
     def _estimate_atr(self, bars: list[dict[str, Any]], index: int, ee_spec: ExitEngineSpec) -> float | None:
-        period = self._extract_atr_period(ee_spec)
-        if period <= 0 or index <= 0:
-            return None
-        interval_seconds = self._ee_runtime_interval_seconds(ee_spec)
-        start = max(1, index - period + 1)
-        true_ranges: list[float] = []
-        for cursor in range(start, index + 1):
-            current = bars[cursor]
-            previous = bars[cursor - 1]
-            high = float(current["high"])
-            low = float(current["low"])
-            previous_close = float(previous["close"])
-            if self._bar_gap_exceeds_intraday_interval(
-                current,
-                previous,
-                interval_seconds=interval_seconds,
-            ):
-                true_ranges.append(high - low)
-                continue
-            true_ranges.append(
-                max(
-                    high - low,
-                    abs(high - previous_close),
-                    abs(low - previous_close),
-                )
-            )
-        if not true_ranges:
-            return None
-        return sum(true_ranges) / len(true_ranges)
+        return estimate_ee_atr(bars, index, ee_spec)
 
     def _extract_atr_period(self, ee_spec: ExitEngineSpec) -> int:
-        strategy_spec = ee_spec.strategy_ee_spec
-        if strategy_spec is None:
-            return 0
-        for rule in [*strategy_spec.layers.risk, *strategy_spec.layers.profit]:
-            period = rule.params.get("atrPeriod")
-            if period is not None:
-                return max(int(period), 1)
-        return 14
+        return extract_ee_atr_period(ee_spec)
 
     def _estimate_atr_series(self, bars: list[dict[str, Any]], ee_spec: ExitEngineSpec) -> list[float | None]:
-        period = self._extract_atr_period(ee_spec)
-        result: list[float | None] = [None] * len(bars)
-        if period <= 0 or len(bars) <= 1:
-            return result
-        interval_seconds = self._ee_runtime_interval_seconds(ee_spec)
-
-        true_ranges: list[float] = [0.0] * len(bars)
-        for index in range(1, len(bars)):
-            current = bars[index]
-            previous = bars[index - 1]
-            high = float(current["high"])
-            low = float(current["low"])
-            previous_close = float(previous["close"])
-            if self._bar_gap_exceeds_intraday_interval(
-                current,
-                previous,
-                interval_seconds=interval_seconds,
-            ):
-                true_ranges[index] = high - low
-                continue
-            true_ranges[index] = max(
-                high - low,
-                abs(high - previous_close),
-                abs(low - previous_close),
-            )
-
-        prefix: list[float] = [0.0] * (len(true_ranges) + 1)
-        for index, value in enumerate(true_ranges):
-            prefix[index + 1] = prefix[index] + value
-
-        for index in range(1, len(bars)):
-            start = max(1, index - period + 1)
-            count = index - start + 1
-            if count > 0:
-                result[index] = (prefix[index + 1] - prefix[start]) / count
-        return result
-
-    def _ee_runtime_interval_seconds(self, ee_spec: ExitEngineSpec) -> int | None:
-        strategy_spec = ee_spec.strategy_ee_spec
-        if strategy_spec is None or strategy_spec.runtime.timeframe is None:
-            return None
-        return self._timeframe_seconds(str(strategy_spec.runtime.timeframe))
-
-    @staticmethod
-    def _bar_gap_exceeds_intraday_interval(
-        current: Mapping[str, Any],
-        previous: Mapping[str, Any],
-        *,
-        interval_seconds: int | None,
-    ) -> bool:
-        if interval_seconds is None or interval_seconds <= 0 or interval_seconds >= 86400:
-            return False
-        current_ts = _engine_parse_timestamp(
-            current.get("timestamp") or current.get("time") or current.get("end") or current.get("start")
-        )
-        previous_ts = _engine_parse_timestamp(
-            previous.get("timestamp") or previous.get("time") or previous.get("end") or previous.get("start")
-        )
-        if current_ts is None or previous_ts is None:
-            return False
-        return (current_ts - previous_ts).total_seconds() > (interval_seconds * 2)
+        return estimate_ee_atr_series(bars, ee_spec)
 
     def _build_report(self, run_id: str, workflow: Any) -> StudioBacktestReportResponse:
         state = self._state(run_id)

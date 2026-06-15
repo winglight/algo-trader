@@ -340,6 +340,25 @@ def _extract_runtime_signal_rows(payload: Any) -> list[dict[str, Any]]:
     return _extract_signal_rows(payload)
 
 
+def _sort_bars_chronologically(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    parsed: list[tuple[int, datetime | None, dict[str, Any]]] = []
+    has_timestamp = False
+    for index, row in enumerate(rows):
+        timestamp = _parse_timestamp(row.get("timestamp") or row.get("time") or row.get("end") or row.get("start"))
+        if timestamp is not None:
+            has_timestamp = True
+        parsed.append((index, timestamp, row))
+    if not has_timestamp:
+        return rows
+    return [
+        row
+        for index, timestamp, row in sorted(
+            parsed,
+            key=lambda item: (item[1] is None, item[1] or datetime.max.replace(tzinfo=UTC), item[0]),
+        )
+    ]
+
+
 def _wma_series(values: Sequence[float | None], period: int) -> list[float | None]:
     result: list[float | None] = []
     weights = list(range(1, period + 1))
@@ -1427,7 +1446,7 @@ class StrategyStudioWorkflowEngine:
         required_lookback = self._required_lookback_for_node(context.workflow, node.node_id)
         lookback_bars = max(configured_lookback, required_lookback)
         if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
-            normalized_bars = [dict(item) for item in bars if isinstance(item, Mapping)]
+            normalized_bars = _sort_bars_chronologically([dict(item) for item in bars if isinstance(item, Mapping)])
             if not normalized_bars:
                 raise RuntimeError("Inline bars input is empty.")
             if len(normalized_bars) >= lookback_bars:
@@ -1461,6 +1480,7 @@ class StrategyStudioWorkflowEngine:
                 start=start,
                 end=end,
             )
+            api_result = _sort_bars_chronologically(api_result)
             if len(api_result) >= required_lookback:
                 return {
                     "symbol": symbol,
@@ -1478,6 +1498,7 @@ class StrategyStudioWorkflowEngine:
             start=start,
             end=end,
         )
+        local_result = _sort_bars_chronologically(local_result)
         if len(local_result) >= required_lookback:
             return {
                 "symbol": symbol,
@@ -1500,6 +1521,7 @@ class StrategyStudioWorkflowEngine:
             interval_seconds=interval_seconds,
             source="ib",
         )
+        api_result = _sort_bars_chronologically(api_result)
         if len(api_result) < required_lookback:
             raise RuntimeError(
                 f"Market bars are insufficient for workflow execution: required {required_lookback}, got {len(api_result)}."
@@ -1515,7 +1537,7 @@ class StrategyStudioWorkflowEngine:
         }
 
     def _build_market_bars_output(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        bars = [dict(item) for item in payload.get("bars", []) if isinstance(item, Mapping)]
+        bars = _sort_bars_chronologically([dict(item) for item in payload.get("bars", []) if isinstance(item, Mapping)])
         return {
             "type": "market_bars",
             "data": {
@@ -2210,9 +2232,11 @@ class StrategyStudioWorkflowEngine:
                 },
             }
 
+        bars = _sort_bars_chronologically([dict(item) for item in bars if isinstance(item, Mapping)])
         closes = [_coerce_float(bar.get("close")) for bar in bars]
         highs = [_coerce_float(bar.get("high")) for bar in bars]
         lows = [_coerce_float(bar.get("low")) for bar in bars]
+        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
         hma_len = max(_coerce_int(node.config.get("hmaLen"), default=55), 1)
         rsi_len = max(_coerce_int(node.config.get("rsiLen"), default=14), 1)
         adx_len = max(_coerce_int(node.config.get("adxLen"), default=14), 1)
@@ -2657,6 +2681,8 @@ class StrategyStudioWorkflowEngine:
         data = dict(signal_data)
         data["preEntryRisk"] = result.to_payload()
         if result.decision == "block":
+            data["blockedAction"] = signal_data.get("action")
+            data["blockedSide"] = signal_data.get("side") or signal_data.get("action")
             data["action"] = "HOLD"
             data["reason"] = "trend_guardrails blocked entry"
         elif result.decision == "degrade":
@@ -2726,7 +2752,9 @@ class StrategyStudioWorkflowEngine:
                 raw_bars = raw_bars.get("bars") or raw_bars.get("rows")
         if not isinstance(raw_bars, Sequence) or isinstance(raw_bars, (str, bytes)):
             raise RuntimeError("Volatility range gate requires bars input.")
-        bars = [dict(item) for item in raw_bars if isinstance(item, Mapping)]
+        bars = self._extract_bars_rows(raw_bars)
+        if not bars:
+            raise RuntimeError("Volatility range gate received empty bars input.")
 
         atr_len = max(_coerce_int(config.get("atrLen"), default=14), 1)
         range_lookback = max(_coerce_int(config.get("rangeLookback"), default=12), 2)
@@ -2945,26 +2973,27 @@ class StrategyStudioWorkflowEngine:
         }
 
     def _extract_bars_rows(self, payload: Any) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
         if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes)):
-            return [dict(item) for item in payload if isinstance(item, Mapping)]
-        if isinstance(payload, Mapping):
+            rows = [dict(item) for item in payload if isinstance(item, Mapping)]
+        elif isinstance(payload, Mapping):
             data = payload.get("data")
             if isinstance(data, Mapping):
                 bars = data.get("bars")
                 if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
-                    return [dict(item) for item in bars if isinstance(item, Mapping)]
-                rows = data.get("rows")
-                if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
-                    return [dict(item) for item in rows if isinstance(item, Mapping)]
+                    rows = [dict(item) for item in bars if isinstance(item, Mapping)]
+                data_rows = data.get("rows")
+                if not rows and isinstance(data_rows, Sequence) and not isinstance(data_rows, (str, bytes)):
+                    rows = [dict(item) for item in data_rows if isinstance(item, Mapping)]
             artifacts = payload.get("artifacts")
-            if isinstance(artifacts, Mapping):
+            if not rows and isinstance(artifacts, Mapping):
                 bars = artifacts.get("bars")
                 if isinstance(bars, Sequence) and not isinstance(bars, (str, bytes)):
-                    return [dict(item) for item in bars if isinstance(item, Mapping)]
-            rows = payload.get("bars")
-            if isinstance(rows, Sequence) and not isinstance(rows, (str, bytes)):
-                return [dict(item) for item in rows if isinstance(item, Mapping)]
-        return []
+                    rows = [dict(item) for item in bars if isinstance(item, Mapping)]
+            payload_rows = payload.get("bars")
+            if not rows and isinstance(payload_rows, Sequence) and not isinstance(payload_rows, (str, bytes)):
+                rows = [dict(item) for item in payload_rows if isinstance(item, Mapping)]
+        return _sort_bars_chronologically(rows)
 
     def _extract_feature_latest(self, payload: Any) -> dict[str, Any]:
         if isinstance(payload, Mapping):
@@ -3228,7 +3257,7 @@ class StrategyStudioWorkflowEngine:
         raw_bars = inputs.get("bars")
         if not isinstance(raw_bars, Sequence) or isinstance(raw_bars, (str, bytes)):
             raise RuntimeError("TrendTracker node requires `bars` input.")
-        bars = [dict(item) for item in raw_bars if isinstance(item, Mapping)]
+        bars = _sort_bars_chronologically([dict(item) for item in raw_bars if isinstance(item, Mapping)])
         if not bars:
             raise RuntimeError("TrendTracker received empty bars input.")
         config = dict(node.config)

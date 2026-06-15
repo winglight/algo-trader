@@ -401,35 +401,8 @@ class StudioSimulationAiEvaluationService:
 
     @staticmethod
     def _llm_variables(summary: Mapping[str, Any]) -> dict[str, Any]:
-        brief = {
-            "runId": summary.get("runId"),
-            "workflow": summary.get("workflow"),
-            "window": summary.get("window"),
-            "verdict": summary.get("verdict"),
-            "confidenceScore": summary.get("confidenceScore"),
-            "localAnalysis": summary.get("localAnalysis"),
-            "monteCarloStress": summary.get("monteCarloStress"),
-            "candidateDesignRequest": summary.get("candidateDesignRequest"),
-            "constraints": summary.get("constraints"),
-        }
         attachment_name = "simulation_analysis.json"
         return {
-            "review_brief": brief,
-            "attachment_context_hint": (
-                f"{attachment_name} contains the deterministic report summary and local aggregate analysis. "
-                "It intentionally excludes raw event rows. Discuss PnL/performance only when "
-                "tradeAndExitPerformance.availability.closedTradePnl is true, using closedTradePerformance from the "
-                "simulation_trade_ledger. Do not use order-level expected PnL, ev_pnl, favorable excursion, MFE/MAE, "
-                "or Exit Engine conversion/harvesting quality as strategy PnL evidence. Use order simulation aggregates "
-                "only for execution quality, and use Exit Engine aggregates only for coverage, action counts, trigger reasons, "
-                "and holding-time metrics. Use monteCarloStress only as aggregate stress evidence, "
-                "not as a replacement for deterministic signal-quality findings. Use issueClassification to separate "
-                "simulation-data limitations from strategy-quality problems and code/configuration problems. "
-                "Return actionDecisions.runSuggestedSweep and actionDecisions.workflowPatch with explicit shouldRun/shouldApply booleans and reasons. "
-                "If candidateDesignRequest.needed is true, include workflowCandidates with concrete nodeOverrides "
-                "or runtimeSpecOverrides that can be used as the next simulation candidates; do not propose another "
-                "mechanical HMA/ADX-only sweep."
-            ),
             "files": [
                 {
                     "name": attachment_name,

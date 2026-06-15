@@ -2583,6 +2583,7 @@ class StrategySpecService:
             node_type = str(event.get("nodeType") or "").strip().lower()
             node_id = str(event.get("nodeId") or "").strip() or None
             timestamp = str(event.get("timestamp") or "").strip() or None
+            trace_token = self._workflow_event_trace_token(timestamp, index=index)
             metrics = dict(event.get("metrics") or {})
             explain = dict(metrics.get("explain") or {})
             summary = dict(explain.get("summary") or {})
@@ -2598,7 +2599,7 @@ class StrategySpecService:
                     event_type="subscription",
                     event_name="historical.bars.loaded",
                     trace_type="workflow_node",
-                    trace_id=f"{run_id}:{node_id or 'market_bars'}:{index}",
+                    trace_id=f"{run_id}:{node_id or 'market_bars'}:{trace_token}:loaded",
                     severity="info",
                     payload={
                         "nodeId": node_id,
@@ -2645,7 +2646,7 @@ class StrategySpecService:
                     event_type="runtime",
                     event_name="workflow.node_completed",
                     trace_type="workflow_node",
-                    trace_id=f"{run_id}:{node_id or 'node'}:{index}:completed",
+                    trace_id=f"{run_id}:{node_id or 'node'}:{trace_token}:completed",
                     severity="info",
                     payload=payload,
                 )
@@ -2660,7 +2661,7 @@ class StrategySpecService:
                         event_type="risk",
                         event_name="workflow.risk_node_evaluated",
                         trace_type="workflow_risk_node",
-                        trace_id=f"{run_id}:{node_id or 'risk_node'}:{index}:evaluated",
+                        trace_id=f"{run_id}:{node_id or 'risk_node'}:{trace_token}:evaluated",
                         severity="info",
                         payload=payload,
                     )
@@ -2675,7 +2676,7 @@ class StrategySpecService:
                     event_type="runtime",
                     event_name="workflow.node_failed",
                     trace_type="workflow_node",
-                    trace_id=f"{run_id}:{node_id or 'node'}:{index}:failed",
+                    trace_id=f"{run_id}:{node_id or 'node'}:{trace_token}:failed",
                     severity="error",
                     payload={
                         "nodeId": node_id,
@@ -2684,6 +2685,12 @@ class StrategySpecService:
                         "error": event.get("error"),
                     },
                 )
+
+    @staticmethod
+    def _workflow_event_trace_token(timestamp: str | None, *, index: int) -> str:
+        parsed = StrategySpecService._parse_datetime(timestamp) or datetime.now(timezone.utc)
+        stamp = parsed.strftime("%Y%m%dT%H%M%S%fZ")
+        return f"{stamp}:{index}:{uuid.uuid4().hex[:8]}"
 
     async def _build_workflow_runtime_inputs(
         self,

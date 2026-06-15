@@ -24,7 +24,7 @@ _EE_RULES: dict[str, dict[str, Any]] = {
     "trailing_stop.atr": {"layer": "profit", "type": "trailingStop"},
     "profit_giveback.percent": {"layer": "profit", "type": "profitGiveback"},
     "reverse_signal.reduce_then_close": {"layer": "state", "type": "reverseSignal"},
-    "emergency_exit.engine_or_order_error": {"layer": "risk", "type": "emergencyExit"},
+    "emergency_exit.engine_or_order_error": {"layer": "state", "type": "emergencyExit"},
 }
 
 _RISK_RULES: set[str] = {

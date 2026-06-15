@@ -104,7 +104,7 @@ def test_ee_template_registry_rules_are_supported_by_validator() -> None:
         else:
             rules = []
             for rule_id in template.rules:
-                layer = "risk" if rule_id.startswith(("hard_stop", "max_unrealized", "time_stop", "stale_data", "emergency_exit")) else "profit"
+                layer = "state" if rule_id.startswith(("reverse_signal", "emergency_exit")) else "risk" if rule_id.startswith(("hard_stop", "max_unrealized", "time_stop", "stale_data")) else "profit"
                 params = {"value": 10} if rule_id == "hard_stop.fixed_points" else {}
                 if rule_id == "hard_stop.atr_multiple":
                     params = {"atrMultiplier": 2.0, "timeframe": template.params.get("timeframe", "5m")}
@@ -424,7 +424,7 @@ def test_evaluate_ee_supports_emergency_exit_rule() -> None:
             [
                 {
                     "ruleId": "emergency_exit.engine_or_order_error",
-                    "layer": "risk",
+                    "layer": "state",
                     "type": "emergencyExit",
                     "enabled": True,
                     "params": {"engineError": True},
@@ -438,6 +438,54 @@ def test_evaluate_ee_supports_emergency_exit_rule() -> None:
 
     assert decision.action.type == "EXIT_POSITION"
     assert decision.source.rule_id == "emergency_exit.engine_or_order_error"
+    assert decision.source.layer == "state"
+
+
+def test_evaluate_ee_reverse_signal_rule_requires_opposite_signal_and_enabled_policy() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "reverse_signal.reduce_then_close",
+                    "layer": "state",
+                    "type": "reverseSignal",
+                    "enabled": True,
+                    "params": {"policy": "close_immediately"},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
+
+    same_side = evaluate_ee(ee, context, EEMarketSnapshot(price=101, signalAction="BUY", signalSide="long"))
+    opposite = evaluate_ee(ee, context, EEMarketSnapshot(price=99, signalAction="SELL", signalSide="short"))
+
+    assert same_side.action.type == "NO_ACTION"
+    assert opposite.action.type == "EXIT_POSITION"
+    assert opposite.action.reason == "reverse_signal"
+    assert opposite.source.rule_id == "reverse_signal.reduce_then_close"
+    assert opposite.explanation["policy"] == "close_immediately"
+
+
+def test_evaluate_ee_reverse_signal_ignore_policy_does_not_exit() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "reverse_signal.reduce_then_close",
+                    "layer": "state",
+                    "type": "reverseSignal",
+                    "enabled": True,
+                    "params": {"policy": "ignore"},
+                }
+            ]
+        )
+    )
+    context = EEContext(position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100))
+
+    decision = evaluate_ee(ee, context, EEMarketSnapshot(price=99, signalAction="SELL", signalSide="short"))
+
+    assert decision.action.type == "NO_ACTION"
 
 
 def test_strategy_studio_export_maps_runtime_ee_spec_to_strategy_spec(tmp_path) -> None:
