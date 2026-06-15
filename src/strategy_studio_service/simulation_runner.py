@@ -41,7 +41,6 @@ from .workflow_engine import (
     _adx_series,
     _atr_series,
     _hma_series,
-    _percentile_linear,
     _rsi_series,
 )
 
@@ -87,6 +86,8 @@ _STAGE_SCOPES: dict[str, list[str]] = {
 
 _SIGNAL_ACTIONS = {"BUY", "SELL", "LONG", "SHORT"}
 _EXPERIMENT_HEARTBEAT_SECONDS = 20.0
+_CALENDAR_DAYS_PER_YEAR = 365.25
+_TRADING_DAYS_PER_YEAR = 250.0
 
 
 def _run_workflow_replay_in_subprocess(
@@ -826,7 +827,7 @@ class StudioSimulationRunner:
         primary_bars = bars_by_key.get((primary_symbol, primary_timeframe), [])
         if not primary_bars:
             raise ValueError(f"No primary historical bars available for {primary_symbol} {primary_timeframe}.")
-        self._validate_market_data_coverage(
+        coverage_warnings = self._validate_market_data_coverage(
             primary_symbol=primary_symbol,
             primary_timeframe=primary_timeframe,
             bars_by_key=bars_by_key,
@@ -861,6 +862,7 @@ class StudioSimulationRunner:
             diagnostics={
                 "source": "HistoricalDataProvider",
                 "coverage": coverage,
+                "coverageWarnings": coverage_warnings,
                 "primaryBars": len(primary_bars),
                 "note": f"Loaded {len(primary_bars)} primary bars for {primary_symbol} {primary_timeframe}.",
             },
@@ -1477,17 +1479,21 @@ class StudioSimulationRunner:
         primary_symbol: str,
         primary_timeframe: str,
         bars_by_key: Mapping[tuple[str, str], list[dict[str, Any]]],
-    ) -> None:
+    ) -> list[str]:
         primary_bars = bars_by_key.get((primary_symbol, primary_timeframe), [])
         primary_start, primary_end = self._bar_time_bounds(primary_bars)
         if primary_start is None or primary_end is None:
-            return
+            return []
+        warnings: list[str] = []
         for (symbol, timeframe), bars in bars_by_key.items():
             if (symbol, timeframe) == (primary_symbol, primary_timeframe):
                 continue
             start, end = self._bar_time_bounds(bars)
             if start is None or end is None:
-                raise ValueError(f"No historical bars available for {symbol} {timeframe} in the requested date range.")
+                raise ValueError(
+                    f"No historical bars available for {symbol} {timeframe} "
+                    "in the requested date range."
+                )
             tolerance = timedelta(seconds=max(self._timeframe_seconds(timeframe), 1))
             if start > primary_start + tolerance:
                 raise ValueError(
@@ -1495,10 +1501,12 @@ class StudioSimulationRunner:
                     f"is later than primary {primary_timeframe} first bar {primary_start.isoformat()}."
                 )
             if end < primary_end - tolerance:
-                raise ValueError(
-                    f"Incomplete historical bars for {symbol} {timeframe}: last bar {end.isoformat()} "
-                    f"is earlier than primary {primary_timeframe} last bar {primary_end.isoformat()}."
+                warnings.append(
+                    f"Trailing historical bars for {symbol} {timeframe} end at {end.isoformat()}, "
+                    f"before primary {primary_timeframe} last bar {primary_end.isoformat()}; "
+                    "replay will use the latest available higher-timeframe context."
                 )
+        return warnings
 
     @classmethod
     def _bar_time_bounds(cls, bars: list[dict[str, Any]]) -> tuple[datetime | None, datetime | None]:
@@ -1593,8 +1601,8 @@ class StudioSimulationRunner:
         if not bar_timestamps:
             return False
         matched = 0
-        for signal in signals:
-            if self._timestamp_iso(signal.get("timestamp")) in bar_timestamps:
+        for signal_row in signals:
+            if self._timestamp_iso(signal_row.get("timestamp")) in bar_timestamps:
                 matched += 1
         return matched > 0
 
@@ -1927,12 +1935,13 @@ class StudioSimulationRunner:
 
     def _signal_metrics(self, signals: list[dict[str, Any]], request: StudioSimulationRunCreateRequest, workflow: Any) -> dict[str, Any]:
         days = max((request.end_time - request.start_time).total_seconds() / 86400.0, 1.0)
+        annualized_signals = len(signals) * _CALENDAR_DAYS_PER_YEAR / days
         sides = [str(item.get("action") or "").upper() for item in signals if str(item.get("action") or "").upper() in {"BUY", "SELL"}]
         flips = sum(1 for previous, current in zip(sides, sides[1:], strict=False) if previous != current)
         repeats = sum(1 for previous, current in zip(sides, sides[1:], strict=False) if previous == current)
         denominator = max(len(sides) - 1, 1)
         target, target_source = self._target_signals_per_day(request, workflow)
-        avg = len(signals) / days
+        avg = annualized_signals / _TRADING_DAYS_PER_YEAR
         sequence_policy = (
             "emits_on_direction_change_only"
             if any(str(item.get("replaySource") or "") == "simulation_runner_signal_rule_engine" for item in signals)
@@ -1942,6 +1951,9 @@ class StudioSimulationRunner:
         return {
             "signalCount": len(signals),
             "windowDays": round(days, 2),
+            "calendarDaysPerYear": _CALENDAR_DAYS_PER_YEAR,
+            "tradingDaysPerYear": _TRADING_DAYS_PER_YEAR,
+            "annualizedSignals": round(annualized_signals, 4),
             "avgSignalsPerDay": round(avg, 4),
             "targetSignalsPerDay": target,
             "targetSignalsSource": target_source,
@@ -1991,19 +2003,30 @@ class StudioSimulationRunner:
             if str(workflow_payload.get("workflowId") or "") != workflow_id:
                 continue
             universe = payload.get("universe") if isinstance(payload.get("universe"), Mapping) else {}
-            symbols = {str(item).strip().upper() for item in universe.get("symbols", []) if str(item).strip()} if isinstance(universe.get("symbols"), Sequence) else set()
+            symbols = (
+                {str(item).strip().upper() for item in universe.get("symbols", []) if str(item).strip()}
+                if isinstance(universe.get("symbols"), Sequence)
+                else set()
+            )
             if requested_symbols and symbols and not requested_symbols.intersection(symbols):
                 continue
             trades = payload.get("trades") if isinstance(payload.get("trades"), Mapping) else {}
+            trades_per_year = self._coerce_optional_float(trades.get("tradesPerYear"))
             trade_count = self._coerce_optional_float(trades.get("total"))
             window = payload.get("window") if isinstance(payload.get("window"), Mapping) else {}
             start = self._parse_dt(window.get("startTime"))
             end = self._parse_dt(window.get("endTime"))
-            if trade_count is None or trade_count <= 0 or start is None or end is None or end <= start:
+            if trades_per_year is None and (
+                trade_count is None or trade_count <= 0 or start is None or end is None or end <= start
+            ):
                 continue
-            days = max((end - start).total_seconds() / 86400.0, 1.0)
+            if trades_per_year is None:
+                days = max((end - start).total_seconds() / 86400.0, 1.0)
+                trades_per_year = trade_count * _CALENDAR_DAYS_PER_YEAR / days
+            if trades_per_year <= 0:
+                continue
             updated = datetime.fromtimestamp(report_path.stat().st_mtime, tz=UTC)
-            candidates.append((updated, round(trade_count / days, 4)))
+            candidates.append((updated, round(trades_per_year / _TRADING_DAYS_PER_YEAR, 4)))
         if not candidates:
             return None
         candidates.sort(key=lambda item: item[0], reverse=True)
@@ -2038,9 +2061,9 @@ class StudioSimulationRunner:
         trade_count_by_day: dict[str, int] = {}
         last_order_by_key: dict[str, datetime] = {}
         positions_by_symbol: dict[str, float] = {}
-        for signal in signals:
-            risk_signal = self._merge_risk_inputs(signal, ee_risk_inputs)
-            pre_entry = signal.get("preEntryRisk")
+        for signal_row in signals:
+            risk_signal = self._merge_risk_inputs(signal_row, ee_risk_inputs)
+            pre_entry = signal_row.get("preEntryRisk")
             rule_results: list[dict[str, Any]] = []
             decision = "allow"
             source = "runtime_risk_spec"
@@ -2090,7 +2113,7 @@ class StudioSimulationRunner:
                 source = "missing_workflow_risk_decision"
                 reasons = ["workflow output did not include preEntryRisk"]
             if decision in {"allow", "allowed", "degrade", "degraded"}:
-                day_key = str(signal.get("timestamp") or "")[:10]
+                day_key = str(signal_row.get("timestamp") or "")[:10]
                 if day_key:
                     trade_count_by_day[day_key] = trade_count_by_day.get(day_key, 0) + 1
                 self._record_risk_allowed_signal(
@@ -2103,9 +2126,9 @@ class StudioSimulationRunner:
             events.append(
                 {
                     "experimentId": experiment_id,
-                    "timestamp": signal.get("timestamp"),
-                    "symbol": signal.get("symbol"),
-                    "side": signal.get("action"),
+                    "timestamp": signal_row.get("timestamp"),
+                    "symbol": signal_row.get("symbol"),
+                    "side": signal_row.get("action"),
                     "decision": decision,
                     "source": source,
                     "reasons": reasons,
@@ -2119,11 +2142,11 @@ class StudioSimulationRunner:
     @staticmethod
     def _allowed_signals(signals: list[dict[str, Any]], risk_events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         allowed: list[dict[str, Any]] = []
-        for signal, risk_event in zip(signals, risk_events, strict=False):
+        for signal_row, risk_event in zip(signals, risk_events, strict=False):
             decision = str(risk_event.get("decision") or "").strip().lower()
             if decision in {"allow", "allowed", "degrade", "degraded"}:
                 event_signal = risk_event.get("signal")
-                next_signal = dict(event_signal) if isinstance(event_signal, Mapping) else dict(signal)
+                next_signal = dict(event_signal) if isinstance(event_signal, Mapping) else dict(signal_row)
                 next_signal["riskDecision"] = decision
                 adjustments = risk_event.get("adjustments")
                 if isinstance(adjustments, Mapping):
@@ -2308,13 +2331,16 @@ class StudioSimulationRunner:
             "maxSlippageTicks": max_slippage_ticks,
             "rejectIfStaleQuoteSeconds": reject_stale_quote_seconds,
         }
-        for signal in signals:
-            price = self._coerce_float(signal.get("price") or signal.get("entryPrice") or signal.get("close"), 0.0)
-            quantity = self._coerce_float(signal.get("riskAdjustedQuantity"), base_quantity)
-            order_pricing = self._order_pricing_decision(order_spec, signal, price, order_type)
+        for signal_row in signals:
+            price = self._coerce_float(
+                signal_row.get("price") or signal_row.get("entryPrice") or signal_row.get("close"),
+                0.0,
+            )
+            quantity = self._coerce_float(signal_row.get("riskAdjustedQuantity"), base_quantity)
+            order_pricing = self._order_pricing_decision(order_spec, signal_row, price, order_type)
             broker_validation = self._broker_order_validation(
                 order_spec,
-                signal,
+                signal_row,
                 quantity=quantity,
                 order_type=order_type,
                 time_in_force=time_in_force,
@@ -2325,15 +2351,15 @@ class StudioSimulationRunner:
             )
             attached_orders = self._attached_order_plan(
                 order_spec,
-                signal,
+                signal_row,
                 quantity=quantity,
                 entry_price=self._coerce_float(order_pricing.get("effectiveEntryPrice"), price),
             )
             common_event = {
                 "experimentId": experiment_id,
-                "timestamp": signal.get("timestamp"),
-                "symbol": signal.get("symbol"),
-                "side": signal.get("action"),
+                "timestamp": signal_row.get("timestamp"),
+                "symbol": signal_row.get("symbol"),
+                "side": signal_row.get("action"),
                 "quantity": quantity,
                 "orderType": order_type,
                 "timeInForce": time_in_force,
@@ -2348,7 +2374,7 @@ class StudioSimulationRunner:
                 "orderLifecycle": self._order_lifecycle(
                     "created",
                     broker_validation=broker_validation,
-                    signal=signal,
+                    signal=signal_row,
                     order_type=order_type,
                     order_pricing=order_pricing,
                 ),
@@ -2357,7 +2383,7 @@ class StudioSimulationRunner:
                 "slippageTicks": request.execution.slippage_ticks,
                 "entryPrice": price,
                 "orderSpec": order_spec,
-                "signal": signal,
+                "signal": signal_row,
             }
             if str(order_pricing.get("status") or "").startswith("rejected"):
                 events.append(
@@ -2379,7 +2405,7 @@ class StudioSimulationRunner:
                         "orderLifecycle": self._order_lifecycle(
                             "rejected",
                             broker_validation=broker_validation,
-                            signal=signal,
+                            signal=signal_row,
                             order_type=order_type,
                             order_pricing=order_pricing,
                         ),
@@ -2388,7 +2414,7 @@ class StudioSimulationRunner:
                 continue
             estimate = await self._asset_level_estimate(
                 run_id,
-                signal,
+                signal_row,
                 request,
                 experiment_id=experiment_id,
                 quantity=quantity,
@@ -2412,7 +2438,7 @@ class StudioSimulationRunner:
                         "submitted",
                         broker_validation=broker_validation,
                         asset_simulation=estimate,
-                        signal=signal,
+                        signal=signal_row,
                         order_type=order_type,
                         order_pricing=order_pricing,
                     ),

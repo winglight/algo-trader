@@ -11,6 +11,7 @@ from src.database.repository import BaseRepository
 from .backtest_schemas import (
     StudioBacktestLogEntry,
     StudioBacktestReportResponse,
+    StudioBacktestReportSummaryResponse,
     StudioBacktestRunCreateRequest,
     StudioBacktestRunSummary,
     StudioBacktestTradeRecord,
@@ -26,6 +27,17 @@ _SIGNAL_CACHE_CHUNKS = "studio_backtest_signal_cache_chunks"
 _CHART_CHUNK_SIZE = 100
 _CURVE_CHUNK_SIZE = 500
 _SIGNAL_CHUNK_SIZE = 1000
+
+_TRADE_SQL_SORT_COLUMNS = {
+    "index": "id",
+    "trade_id": "trade_id",
+    "side": "side",
+    "position": "quantity",
+    "quantity": "quantity",
+    "entry_time": "entry_time",
+    "exit_time": "exit_time",
+    "pnl": "pnl",
+}
 
 
 def _json_dumps(value: Any) -> str:
@@ -43,6 +55,32 @@ def _json_loads(value: Any, default: Any) -> Any:
         except json.JSONDecodeError:
             return default
     return default
+
+
+def _compact_curve_points(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_day: dict[str, float] = {}
+    for row in rows:
+        raw_time = row.get("time") or row.get("timestamp")
+        day = str(raw_time or "")[:10]
+        try:
+            value = float(row.get("value"))
+        except (TypeError, ValueError):
+            continue
+        if day and value == value:
+            by_day[day] = value
+    return [{"time": day, "value": by_day[day]} for day in sorted(by_day)]
+
+
+def _compact_curves_payload(curves: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    def point_list(name: str) -> list[dict[str, Any]]:
+        points = curves.get(name)
+        if not isinstance(points, list):
+            return []
+        return [item for item in points if isinstance(item, dict)]
+
+    return {
+        "equity": _compact_curve_points(point_list("equity")),
+    }
 
 
 class StudioBacktestRepository(BaseRepository):
@@ -349,6 +387,7 @@ class StudioBacktestRepository(BaseRepository):
         chart_payload = dict(report_payload.get("chart") or {})
         bars = list(chart_payload.pop("bars", []) or [])
         curves = dict(report_payload.get("curves") or {})
+        compact_curves = _compact_curves_payload(curves)
         now = datetime.now(UTC)
         await self.execute(f"DELETE FROM {_REPORTS} WHERE run_id = ?", (run_id,))
         await self.execute(f"DELETE FROM {_CHART_CHUNKS} WHERE run_id = ?", (run_id,))
@@ -387,7 +426,7 @@ class StudioBacktestRepository(BaseRepository):
                 run_id,
                 _json_dumps(summary_payload),
                 _json_dumps(summary_payload),
-                _json_dumps({}),
+                _json_dumps(compact_curves),
                 _json_dumps(chart_payload),
                 report.generated_at,
                 now,
@@ -416,6 +455,46 @@ class StudioBacktestRepository(BaseRepository):
         )
         return [StudioBacktestTradeRecord.model_validate(_json_loads(row.get("payload_json"), {})) for row in rows]
 
+    async def get_trades_page(
+        self,
+        run_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 200,
+        sort_by: str = "index",
+        sort_order: str = "asc",
+    ) -> tuple[list[StudioBacktestTradeRecord], int] | None:
+        normalized_sort = str(sort_by or "index").strip().lower()
+        column = _TRADE_SQL_SORT_COLUMNS.get(normalized_sort)
+        if column is None:
+            return None
+        direction = "DESC" if str(sort_order or "asc").strip().lower() == "desc" else "ASC"
+        start = max(int(offset or 0), 0)
+        size = min(max(int(limit or 200), 1), 1000)
+        total_row = await self.fetch_one(f"SELECT COUNT(*) AS count FROM {_TRADES} WHERE run_id = ?", (run_id,))
+        total = int((total_row or {}).get("count") or 0)
+        rows = await self.fetch_all(
+            f"""
+            SELECT payload_json
+            FROM {_TRADES}
+            WHERE run_id = ?
+            ORDER BY {column} {direction}, id ASC
+            LIMIT ? OFFSET ?
+            """,
+            (run_id, size, start),
+        )
+        return [StudioBacktestTradeRecord.model_validate(_json_loads(row.get("payload_json"), {})) for row in rows], total
+
+    async def get_report_summary(self, run_id: str) -> StudioBacktestReportSummaryResponse | None:
+        row = await self.fetch_one(
+            f"SELECT report_summary_json, report_json FROM {_REPORTS} WHERE run_id = ?",
+            (run_id,),
+        )
+        if not row or not (row.get("report_summary_json") or row.get("report_json")):
+            return None
+        payload = _json_loads(row.get("report_summary_json") or row.get("report_json"), {})
+        return StudioBacktestReportSummaryResponse.model_validate(payload)
+
     async def get_report(self, run_id: str) -> StudioBacktestReportResponse | None:
         row = await self.fetch_one(
             f"SELECT report_json, report_summary_json, curves_json, chart_json FROM {_REPORTS} WHERE run_id = ?",
@@ -432,7 +511,18 @@ class StudioBacktestRepository(BaseRepository):
         payload["logs"] = [item.model_dump(mode="json", by_alias=True) for item in await self.get_logs(run_id)]
         return StudioBacktestReportResponse.model_validate(payload)
 
-    async def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
+    async def get_curves(self, run_id: str, *, compact: bool = False) -> dict[str, list[dict[str, Any]]]:
+        if compact:
+            row = await self.fetch_one(f"SELECT curves_json FROM {_REPORTS} WHERE run_id = ?", (run_id,))
+            cached = _json_loads((row or {}).get("curves_json"), {})
+            if isinstance(cached, dict) and any(cached.values()):
+                compact_cached = _compact_curves_payload(cached)
+                if compact_cached != cached:
+                    await self.execute(
+                        f"UPDATE {_REPORTS} SET curves_json = ?, updated_at = ? WHERE run_id = ?",
+                        (_json_dumps(compact_cached), datetime.now(UTC), run_id),
+                    )
+                return compact_cached
         rows = await self.fetch_all(
             f"""
             SELECT curve_name, points_json
@@ -450,6 +540,12 @@ class StudioBacktestRepository(BaseRepository):
             chunk = _json_loads(row.get("points_json"), [])
             if isinstance(chunk, list):
                 curves.setdefault(name, []).extend(item for item in chunk if isinstance(item, dict))
+        if compact:
+            curves = _compact_curves_payload(curves)
+            await self.execute(
+                f"UPDATE {_REPORTS} SET curves_json = ?, updated_at = ? WHERE run_id = ?",
+                (_json_dumps(curves), datetime.now(UTC), run_id),
+            )
         return curves
 
     async def get_chart_bars(self, run_id: str) -> list[dict[str, Any]]:
@@ -463,6 +559,66 @@ class StudioBacktestRepository(BaseRepository):
             if isinstance(chunk, list):
                 bars.extend(item for item in chunk if isinstance(item, dict))
         return bars
+
+    async def get_chart_page(self, run_id: str, *, offset: int = 0, limit: int = 500) -> dict[str, Any] | None:
+        row = await self.fetch_one(
+            f"SELECT chart_json FROM {_REPORTS} WHERE run_id = ?",
+            (run_id,),
+        )
+        if not row:
+            return None
+        start = max(int(offset or 0), 0)
+        size = min(max(int(limit or 500), 1), 20000)
+        count_row = await self.fetch_one(
+            f"SELECT COUNT(*) AS count FROM {_CHART_CHUNKS} WHERE run_id = ?",
+            (run_id,),
+        )
+        chunk_count = int((count_row or {}).get("count") or 0)
+        if chunk_count <= 0:
+            chart = _json_loads(row.get("chart_json"), {})
+            return {**dict(chart if isinstance(chart, Mapping) else {}), "bars": [], "offset": start, "limit": size, "total": 0}
+        first_chunk = start // _CHART_CHUNK_SIZE
+        last_chunk = (start + size - 1) // _CHART_CHUNK_SIZE
+        rows = await self.fetch_all(
+            f"""
+            SELECT chunk_index, bars_json
+            FROM {_CHART_CHUNKS}
+            WHERE run_id = ? AND chunk_index BETWEEN ? AND ?
+            ORDER BY chunk_index ASC
+            """,
+            (run_id, first_chunk, last_chunk),
+        )
+        bars: list[dict[str, Any]] = []
+        for chunk_row in rows:
+            chunk = _json_loads(chunk_row.get("bars_json"), [])
+            if isinstance(chunk, list):
+                bars.extend(item for item in chunk if isinstance(item, dict))
+        selected = bars[start - (first_chunk * _CHART_CHUNK_SIZE) : start - (first_chunk * _CHART_CHUNK_SIZE) + size]
+        last_row = await self.fetch_one(
+            f"SELECT bars_json FROM {_CHART_CHUNKS} WHERE run_id = ? AND chunk_index = ?",
+            (run_id, chunk_count - 1),
+        )
+        last_chunk_bars = _json_loads((last_row or {}).get("bars_json"), [])
+        last_chunk_size = len(last_chunk_bars) if isinstance(last_chunk_bars, list) else 0
+        total = ((chunk_count - 1) * _CHART_CHUNK_SIZE) + last_chunk_size
+        chart = _json_loads(row.get("chart_json"), {})
+        chart_payload = dict(chart if isinstance(chart, Mapping) else {})
+        markers = [item for item in list(chart_payload.get("markers") or []) if isinstance(item, Mapping)]
+        selected_times = {
+            str(item.get("timestamp") or item.get("time") or "")
+            for item in selected
+            if item.get("timestamp") or item.get("time")
+        }
+        chart_payload["bars"] = [dict(item) for item in selected]
+        chart_payload["markers"] = [
+            dict(item)
+            for item in markers
+            if not selected_times or str(item.get("time") or item.get("timestamp") or "") in selected_times
+        ]
+        chart_payload["offset"] = start
+        chart_payload["limit"] = size
+        chart_payload["total"] = total
+        return chart_payload
 
     async def get_cached_signals(self, cache_key: str) -> list[Mapping[str, Any] | None] | None:
         rows = await self.fetch_all(

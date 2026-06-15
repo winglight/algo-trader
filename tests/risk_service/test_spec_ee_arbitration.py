@@ -1391,6 +1391,65 @@ async def test_spec_time_stop_refreshes_opened_at_even_when_cache_is_fresh(monke
 
 
 @pytest.mark.asyncio
+async def test_spec_time_stop_reads_camel_case_order_opened_at(monkeypatch) -> None:
+    old_opened_at = datetime.now(timezone.utc) - timedelta(days=3)
+    new_opened_at = datetime.now(timezone.utc) - timedelta(seconds=20)
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filledQuantity": 1,
+                "account": "DU123",
+                "strategy": "strategy-time",
+                "deploymentId": 9,
+                "executedAt": new_opened_at.isoformat(),
+            }
+        ]
+    )
+    state_store = SpecEEStateStore()
+    stale_context = state_store.get_or_create(
+        record=_time_stop_registry().records_for_symbol("MNQ")[0],
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=30148.81,
+        side="long",
+    )
+    stale_context.state = "ACTIVE"
+    stale_context.state_metrics.holding_bars = 672
+    stale_context.state_metrics.holding_seconds = 201600
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        spec_runtime_registry=_time_stop_registry(),
+        spec_ee_state_store=state_store,
+    )
+    service._spec_position_cache[("MNQ", "DU123")] = _SpecPositionManagementCacheEntry(
+        identities=("spec-deployment:9",),
+        refreshed_at=datetime.now(timezone.utc),
+        source="orders",
+        opened_at=old_opened_at,
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=30148.81,
+            market_price=30140.25,
+        )
+    )
+
+    assert orders.list_calls == 1
+    assert all("time_stop.not_profitable" not in (submission.notes or "") for submission in orders.submissions)
+    cache_entry = service._spec_position_cache[("MNQ", "DU123")]
+    assert cache_entry.opened_at is not None
+    assert abs((cache_entry.opened_at - new_opened_at).total_seconds()) < 1
+
+
+@pytest.mark.asyncio
 async def test_spec_time_stop_does_not_use_state_counter_without_opened_at(monkeypatch) -> None:
     orders = _OrdersClient([])
     state_store = SpecEEStateStore()

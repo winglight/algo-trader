@@ -550,6 +550,8 @@ def evaluate_exit_v2(
         )
     if holding_bars is not None:
         context.state_metrics.holding_bars = max(0, int(holding_bars))
+        if holding_bars == 0 and holding_seconds is None:
+            context.state_metrics.holding_seconds = 0
     if holding_seconds is not None:
         context.state_metrics.holding_seconds = max(0, int(holding_seconds))
     decision = evaluate_ee(

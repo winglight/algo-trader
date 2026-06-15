@@ -5133,6 +5133,8 @@ async def get_strategy_candles(
     strategy_id: int,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
+    offset: int = Query(0, ge=0, description="First candle offset to return"),
+    limit: int = Query(500, ge=1, le=500, description="Maximum candles to return"),
 ) -> dict[str, Any]:
     repository = _get_repository(request)
     performance = _get_performance(request)
@@ -5147,6 +5149,8 @@ async def get_strategy_candles(
             record.id,
             symbol=symbol,
             interval=interval,
+            offset=offset,
+            limit=limit,
             market_data_endpoint=market_endpoint,
         )
     except MarketDataServiceUnavailable as exc:

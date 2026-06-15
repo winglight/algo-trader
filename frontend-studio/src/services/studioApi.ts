@@ -1300,9 +1300,13 @@ export function fetchArtifactPage(artifactId: string, page = 1, pageSize = 20) {
   );
 }
 
-export function fetchArtifactChart(artifactId: string) {
+export function fetchArtifactChart(artifactId: string, params: { offset?: number; limit?: number } = {}) {
+  const query = buildQuery({
+    offset: params.offset === undefined ? undefined : String(Math.max(0, params.offset)),
+    limit: params.limit === undefined ? undefined : String(Math.max(1, params.limit))
+  });
   return requestJson<StudioArtifactChartResponse>(
-    `/strategy-studio/artifacts/${encodeURIComponent(artifactId)}/chart`
+    `/strategy-studio/artifacts/${encodeURIComponent(artifactId)}/chart${query}`
   );
 }
 

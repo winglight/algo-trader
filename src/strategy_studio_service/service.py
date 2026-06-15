@@ -3454,9 +3454,15 @@ class StrategyStudioService:
             rows=page_rows,
         )
 
-    def get_artifact_chart(self, artifact_id: str) -> StrategyStudioArtifactChartResponse:
+    def get_artifact_chart(
+        self,
+        artifact_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 500,
+    ) -> StrategyStudioArtifactChartResponse:
         artifact_type, payload, run = self._resolve_artifact_payload(artifact_id)
-        chart = self._build_artifact_chart(artifact_id, artifact_type, payload, run)
+        chart = self._build_artifact_chart(artifact_id, artifact_type, payload, run, offset=offset, limit=limit)
         return StrategyStudioArtifactChartResponse(artifactId=artifact_id, chart=chart)
 
     def download_artifact(self, artifact_id: str) -> dict[str, Any]:
@@ -4318,14 +4324,41 @@ class StrategyStudioService:
         artifact_type: str,
         payload: Any,
         run: StrategyStudioWorkflowRunState,
+        *,
+        offset: int = 0,
+        limit: int = 500,
     ) -> dict[str, Any]:
+        start = max(int(offset or 0), 0)
+        size = min(max(int(limit or 500), 1), 500)
+
+        def slice_bars(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+            return rows[start : start + size], len(rows)
+
+        def filter_markers(rows: list[dict[str, Any]], bars: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            selected_times = {
+                str(item.get("timestamp") or item.get("time") or "")
+                for item in bars
+                if item.get("timestamp") or item.get("time")
+            }
+            if not selected_times:
+                return []
+            return [
+                item
+                for item in rows
+                if str(item.get("timestamp") or item.get("time") or "") in selected_times
+            ]
+
         if artifact_type == "bars":
             rows = self._artifact_rows("bars", payload)
+            selected_bars, total = slice_bars(rows)
             return {
                 "chartType": "candles_with_markers",
                 "artifactId": artifact_id,
-                "bars": rows,
+                "bars": selected_bars,
                 "markers": [],
+                "offset": start,
+                "limit": size,
+                "total": total,
             }
         if artifact_type == "signals":
             signal_rows = self._artifact_rows("signals", payload)
@@ -4345,11 +4378,15 @@ class StrategyStudioService:
                 for index, row in enumerate(signal_rows)
                 if row.get("timestamp") or row.get("time")
             ]
+            selected_bars, total = slice_bars(bars)
             return {
                 "chartType": "candles_with_markers",
                 "artifactId": artifact_id,
-                "bars": bars,
-                "markers": markers,
+                "bars": selected_bars,
+                "markers": filter_markers(markers, selected_bars),
+                "offset": start,
+                "limit": size,
+                "total": total,
             }
         return {"chartType": "unsupported", "artifactId": artifact_id}
 

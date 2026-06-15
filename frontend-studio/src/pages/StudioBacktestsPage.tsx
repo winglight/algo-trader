@@ -100,6 +100,7 @@ type CompareColumn = {
 };
 type ExitScenarioType = 'fixed' | 'atr' | 'trail_atr';
 const BACKTEST_MARKET_TIMEZONE = 'America/New_York';
+const BACKTEST_CHART_PAGE_SIZE = 500;
 const EXIT_SCENARIO_TYPES: ExitScenarioType[] = ['fixed', 'atr', 'trail_atr'];
 const COMPARE_COLUMNS: CompareColumn[] = [
   { key: 'runId', label: 'Run' },
@@ -517,6 +518,16 @@ type BacktestFormState = {
 const asRecord = (value: unknown): Record<string, unknown> => (
   value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
 );
+
+const MANUAL_AI_EVALUATION_TEMPLATE = JSON.stringify({
+  recommendation: 'paper_test',
+  confidenceScore: 0.72,
+  summary: 'Short human-reviewed assessment of the backtest report.',
+  strengths: [],
+  weaknesses: [],
+  riskWarnings: [],
+  nextActions: []
+}, null, 2);
 
 const asArray = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
@@ -976,16 +987,23 @@ function LineChart({
 function CandleChart({
   chart,
   trades,
-  focusTime
+  focusTime,
+  loadingMore = false,
+  onLoadEarlier,
+  onLoadLater
 }: {
   chart: StudioBacktestReport['chart'];
   trades: StudioBacktestTradeRecord[];
   focusTime?: string | null;
+  loadingMore?: boolean;
+  onLoadEarlier?: () => void;
+  onLoadLater?: () => void;
 }) {
   const [zoom, setZoom] = useState(10);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [hover, setHover] = useState<{ index: number; y: number } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const edgeLoadRef = useRef<{ left: number; right: number }>({ left: 0, right: 0 });
   const [viewportWidth, setViewportWidth] = useState(980);
   useEffect(() => {
     const node = scrollRef.current;
@@ -1083,7 +1101,10 @@ function CandleChart({
   return (
     <div className={styles.interactiveChart}>
       <div className={styles.chartToolbar}>
-        <span>{formatAxisTime(bars[visibleStart]?.timestamp)} - {formatAxisTime(bars[visibleEnd]?.timestamp)}</span>
+        <span>
+          {formatAxisTime(bars[visibleStart]?.timestamp)} - {formatAxisTime(bars[visibleEnd]?.timestamp)}
+          {loadingMore ? ' · Loading more...' : ''}
+        </span>
         <div className={styles.chartButtons}>
           <button type="button" onClick={() => setZoom((current) => Math.max(1, current - 2))}>-</button>
           <button type="button" onClick={() => setZoom(Math.max(1, (viewportWidth - rightPad - 4) / Math.max(bars.length - 1, 1)))}>Fit</button>
@@ -1114,7 +1135,28 @@ function CandleChart({
           <line x1={0} x2={axisWidth} y1={volumeTop} y2={volumeTop} stroke="#e2e8f0" />
           <text x={axisWidth - 12} y={volumeTop + 16} textAnchor="end" fontSize="10" fill="#64748b" fontWeight="700">Vol</text>
         </svg>
-        <div ref={scrollRef} className={styles.chartScroll} onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}>
+        <div
+          ref={scrollRef}
+          className={styles.chartScroll}
+          onScroll={(event) => {
+            const node = event.currentTarget;
+            setScrollLeft(node.scrollLeft);
+            if (loadingMore) return;
+            const now = Date.now();
+            if (node.scrollLeft <= 80 && onLoadEarlier && now - edgeLoadRef.current.left > 800) {
+              edgeLoadRef.current.left = now;
+              onLoadEarlier();
+            }
+            if (
+              node.scrollWidth - node.clientWidth - node.scrollLeft <= 80 &&
+              onLoadLater &&
+              now - edgeLoadRef.current.right > 800
+            ) {
+              edgeLoadRef.current.right = now;
+              onLoadLater();
+            }
+          }}
+        >
         <svg
           className={styles.chartSvg}
           width={width}
@@ -1289,8 +1331,10 @@ export default function StudioBacktestsPage({
   const [selectedLogs, setSelectedLogs] = useState<StudioBacktestLogEntry[]>([]);
   const [aiEvaluation, setAiEvaluation] = useState<StudioBacktestAiEvaluation | null>(null);
   const [aiEvaluationLoading, setAiEvaluationLoading] = useState(false);
-  const [manualAiEvaluationText, setManualAiEvaluationText] = useState('');
+  const [manualAiEvaluationOpen, setManualAiEvaluationOpen] = useState(false);
+  const [manualAiEvaluationText, setManualAiEvaluationText] = useState(MANUAL_AI_EVALUATION_TEMPLATE);
   const [manualAiEvaluationSaving, setManualAiEvaluationSaving] = useState(false);
+  const [manualAiEvaluationError, setManualAiEvaluationError] = useState<string | null>(null);
   const [mcAnalyses, setMcAnalyses] = useState<StudioMonteCarloAnalysisSummary[]>([]);
   const [mcReport, setMcReport] = useState<Record<string, unknown> | null>(null);
   const [mcLoading, setMcLoading] = useState(false);
@@ -1313,10 +1357,13 @@ export default function StudioBacktestsPage({
   const [sortField, setSortField] = useState<SortField>('index');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [compareSort, setCompareSort] = useState<{ key: CompareSortKey; direction: SortDirection } | null>(null);
+  const [chartOffset, setChartOffset] = useState(0);
+  const [loadedChartWindow, setLoadedChartWindow] = useState<string | null>(null);
   const [tradePage, setTradePage] = useState(1);
   const [focusedTradeTime, setFocusedTradeTime] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const createBacktestModalDismiss = useTopModalDismiss(modalOpen, () => setModalOpen(false));
+  const manualAiEvaluationDismiss = useTopModalDismiss(manualAiEvaluationOpen, () => setManualAiEvaluationOpen(false));
   const upsertMonteCarloAnalysis = useCallback((analysis: StudioMonteCarloAnalysisSummary) => {
     setMcAnalyses((current) => [analysis, ...current.filter((item) => item.analysisId !== analysis.analysisId)]);
   }, []);
@@ -1346,6 +1393,7 @@ export default function StudioBacktestsPage({
   const [chartSectionRef, chartVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
   const [tradesSectionRef, tradesVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
   const [logsSectionRef, logsVisible] = useLazyVisible<HTMLDivElement>(Boolean(report), selectedRunId);
+  const chartLoadKey = `${chartOffset}`;
   const tradeLoadKey = `${tradePage}:${sortField}:${sortDir}`;
 
   const loadRuns = useCallback(async () => {
@@ -1452,6 +1500,8 @@ export default function StudioBacktestsPage({
       setReport(null);
       setCurves(null);
       setChart(null);
+      setChartOffset(0);
+      setLoadedChartWindow(null);
       setDetailTrades([]);
       setTradeTotal(0);
       setLoadedTradePage(null);
@@ -1489,6 +1539,8 @@ export default function StudioBacktestsPage({
       setReport(null);
       setCurves(null);
       setChart(null);
+      setChartOffset(0);
+      setLoadedChartWindow(null);
       setDetailTrades([]);
       setTradeTotal(0);
       setLoadedTradePage(null);
@@ -1503,6 +1555,8 @@ export default function StudioBacktestsPage({
       setReport(null);
       setCurves(null);
       setChart(null);
+      setChartOffset(0);
+      setLoadedChartWindow(null);
       setDetailTrades([]);
       setTradeTotal(0);
       setLoadedTradePage(null);
@@ -1517,6 +1571,8 @@ export default function StudioBacktestsPage({
     setCompare(null);
     setCurves(null);
     setChart(null);
+    setChartOffset(0);
+    setLoadedChartWindow(null);
     setDetailTrades([]);
     setTradeTotal(0);
     setLoadedTradePage(null);
@@ -1707,13 +1763,19 @@ export default function StudioBacktestsPage({
   }, [curves, curvesLoading, equityVisible, selectedRunId]);
 
   useEffect(() => {
-    if (!selectedRunId || !chartVisible || chart || chartLoading) return;
+    if (!selectedRunId || !chartVisible || chartLoading || loadedChartWindow === chartLoadKey) return;
     setChartLoading(true);
-    fetchBacktestChart(selectedRunId, { offset: 0, limit: 5000 })
-      .then((response) => setChart(response.chart))
-      .catch(() => setChart({}))
+    fetchBacktestChart(selectedRunId, { offset: chartOffset, limit: BACKTEST_CHART_PAGE_SIZE })
+      .then((response) => {
+        setChart(response.chart);
+        setLoadedChartWindow(chartLoadKey);
+      })
+      .catch(() => {
+        setChart({});
+        setLoadedChartWindow(chartLoadKey);
+      })
       .finally(() => setChartLoading(false));
-  }, [chart, chartLoading, chartVisible, selectedRunId]);
+  }, [chartLoadKey, chartLoading, chartOffset, chartVisible, loadedChartWindow, selectedRunId]);
 
   useEffect(() => {
     if (!selectedRunId || !tradesVisible || tradesLoading || loadedTradePage === tradeLoadKey) return;
@@ -1794,6 +1856,11 @@ export default function StudioBacktestsPage({
     () => trades.map((trade, index) => ({ trade, index })),
     [trades]
   );
+  const chartWindowOffset = asNumber(chart?.offset, chartOffset);
+  const chartBarsCount = chart?.bars?.length ?? 0;
+  const chartTotal = asNumber(chart?.total, 0);
+  const canLoadEarlierChart = chartWindowOffset > 0;
+  const canLoadLaterChart = chartTotal <= 0 || chartWindowOffset + chartBarsCount < chartTotal;
   const pageCount = Math.max(1, Math.ceil((tradeTotal || pageTrades.length) / 12));
   const sortedCompare = useMemo(() => {
     if (!compareSort || !compare) return compare;
@@ -2038,9 +2105,20 @@ export default function StudioBacktestsPage({
     }
   };
 
+  const openManualAiEvaluation = () => {
+    setManualAiEvaluationError(null);
+    const existingEvaluation = asRecord(aiEvaluation?.evaluation);
+    setManualAiEvaluationText(
+      Object.keys(existingEvaluation).length
+        ? JSON.stringify(existingEvaluation, null, 2)
+        : MANUAL_AI_EVALUATION_TEMPLATE
+    );
+    setManualAiEvaluationOpen(true);
+  };
+
   const saveManualAiEvaluation = async () => {
     if (!selectedRunId) return;
-    setError(null);
+    setManualAiEvaluationError(null);
     setManualAiEvaluationSaving(true);
     try {
       const parsed = JSON.parse(manualAiEvaluationText || '{}') as unknown;
@@ -2051,13 +2129,14 @@ export default function StudioBacktestsPage({
         templateId: 'manual',
         evaluation: parsed as Record<string, unknown>
       });
-      setAiEvaluation(response.evaluation);
-      setManualAiEvaluationText('');
-      if (!response.ok && response.error) {
-        setError(response.error);
+      if (!response.ok) {
+        throw new Error(response.error || 'Failed to save manual AI evaluation.');
       }
+      setAiEvaluation(response.evaluation);
+      setError(null);
+      setManualAiEvaluationOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setManualAiEvaluationError(err instanceof Error ? err.message : String(err));
     } finally {
       setManualAiEvaluationSaving(false);
     }
@@ -2625,9 +2704,19 @@ export default function StudioBacktestsPage({
                       : 'Generate a structured review using the backtest report and latest Monte Carlo evidence.'}
                   </p>
                 </div>
-                <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || selectedRun?.status !== 'completed'} onClick={() => void runAiEvaluation()}>
-                  {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
-                </button>
+                <div className={styles.headerActions}>
+                  <button className={styles.secondaryButton} type="button" disabled={aiEvaluationLoading || selectedRun?.status !== 'completed'} onClick={() => void runAiEvaluation()}>
+                    {aiEvaluationLoading ? 'Generating...' : 'Generate AI Evaluation'}
+                  </button>
+                  <button
+                    className={styles.secondaryButton}
+                    type="button"
+                    disabled={manualAiEvaluationSaving || selectedRun?.status !== 'completed'}
+                    onClick={openManualAiEvaluation}
+                  >
+                    Manual Entry
+                  </button>
+                </div>
               </div>
               {aiEvaluation ? (
                 <div className={styles.aiEvalGrid}>
@@ -2645,25 +2734,6 @@ export default function StudioBacktestsPage({
               ) : (
                 <div className={styles.empty}>{aiEvaluationLoading ? 'Loading AI evaluation...' : 'No AI evaluation generated yet.'}</div>
               )}
-              <label className={styles.manualEvaluationField}>
-                Manual AI evaluation JSON
-                <textarea
-                  rows={8}
-                  value={manualAiEvaluationText}
-                  onChange={(event) => setManualAiEvaluationText(event.target.value)}
-                  placeholder='{"recommendation":"paper_test","confidenceScore":0.72,"summary":"...","strengths":[],"weaknesses":[],"riskWarnings":[],"nextActions":[]}'
-                />
-              </label>
-              <div className={styles.headerActions}>
-                <button
-                  className={styles.secondaryButton}
-                  type="button"
-                  disabled={manualAiEvaluationSaving || !manualAiEvaluationText.trim() || selectedRun?.status !== 'completed'}
-                  onClick={() => void saveManualAiEvaluation()}
-                >
-                  {manualAiEvaluationSaving ? 'Saving...' : 'Save Manual Evaluation'}
-                </button>
-              </div>
             </div>
             <div className={styles.card} ref={equitySectionRef}>
               <div className={styles.cardTitle}>Equity Curve</div>
@@ -2676,10 +2746,24 @@ export default function StudioBacktestsPage({
               </div>
             </div>
             <div className={styles.card} ref={chartSectionRef}>
-              <div className={styles.cardTitle}>K-line Signals</div>
+              <div className={styles.cardHeader}>
+                <div className={styles.cardTitle}>K-line Signals</div>
+                <div className={styles.subtitle}>Scroll horizontally to load more bars.</div>
+              </div>
               <div className={styles.chartBox}>
                 {chart?.bars ? (
-                  <MemoCandleChart chart={chart} trades={detailTrades} focusTime={focusedTradeTime} />
+                  <MemoCandleChart
+                    chart={chart}
+                    trades={detailTrades}
+                    focusTime={focusedTradeTime}
+                    loadingMore={chartLoading}
+                    onLoadEarlier={canLoadEarlierChart ? () => setChartOffset(Math.max(0, chartWindowOffset - BACKTEST_CHART_PAGE_SIZE)) : undefined}
+                    onLoadLater={
+                      canLoadLaterChart
+                        ? () => setChartOffset(chartWindowOffset + Math.max(chartBarsCount, BACKTEST_CHART_PAGE_SIZE))
+                        : undefined
+                    }
+                  />
                 ) : (
                   <div className={styles.empty}>{chartLoading || chartVisible ? 'Loading K-line data...' : 'Scroll to load K-line data.'}</div>
                 )}
@@ -2837,6 +2921,47 @@ export default function StudioBacktestsPage({
           </div>
         )}
       </main>
+      {manualAiEvaluationOpen ? (
+        <div className={styles.modalBackdrop} onClick={manualAiEvaluationDismiss.handleBackdropClick}>
+          <div className={styles.modal} role="dialog" aria-modal="true">
+            <div className={styles.cardHeader}>
+              <div>
+                <div className={styles.cardTitle}>Manual AI Evaluation</div>
+                <p className={styles.subtitle}>Paste a structured evaluation JSON to attach it to the current backtest report.</p>
+              </div>
+              <button className={styles.secondaryButton} type="button" onClick={() => setManualAiEvaluationOpen(false)}>
+                Close
+              </button>
+            </div>
+            <label className={styles.manualEvaluationField}>
+              Evaluation JSON
+              <textarea
+                rows={16}
+                value={manualAiEvaluationText}
+                onChange={(event) => setManualAiEvaluationText(event.target.value)}
+                spellCheck={false}
+              />
+              <span className={styles.fieldHint}>
+                Required: recommendation. Optional: confidenceScore from 0 to 1, summary, strengths, weaknesses, riskWarnings, nextActions.
+              </span>
+            </label>
+            {manualAiEvaluationError ? <div className={styles.errorText}>{manualAiEvaluationError}</div> : null}
+            <div className={styles.headerActions}>
+              <button className={styles.secondaryButton} type="button" onClick={() => setManualAiEvaluationOpen(false)}>
+                Cancel
+              </button>
+              <button
+                className={styles.primaryButton}
+                type="button"
+                disabled={manualAiEvaluationSaving || !manualAiEvaluationText.trim() || selectedRun?.status !== 'completed'}
+                onClick={() => void saveManualAiEvaluation()}
+              >
+                {manualAiEvaluationSaving ? 'Saving...' : 'Save Manual Evaluation'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {modalOpen ? (
         <div className={styles.modalBackdrop} onClick={createBacktestModalDismiss.handleBackdropClick}>
           <div className={styles.modal} onClick={(event) => event.stopPropagation()}>

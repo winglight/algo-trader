@@ -1012,6 +1012,8 @@ class StrategyPerformanceService:
         symbol: str | None = None,
         interval: str = DEFAULT_MARKET_INTERVAL,
         duration_seconds: int | None = None,
+        offset: int = 0,
+        limit: int = 500,
         market_data_endpoint: Any | None = None,
     ) -> Mapping[str, Any]:
         fills_result = await self._repository.fetch_fills(strategy_id)
@@ -1065,12 +1067,31 @@ class StrategyPerformanceService:
             if market_response is None:
                 candles = self._build_candles(fills, interval)
                 market_fallback = True
+        total = len(candles)
+        start = max(int(offset or 0), 0)
+        size = min(max(int(limit or 500), 1), 500)
+        selected_candles = candles[start : start + size]
+        if selected_candles:
+            first_time = selected_candles[0].get("timestamp")
+            last_time = selected_candles[-1].get("timestamp")
+            first_dt = self._parse_timestamp(first_time)
+            last_dt = self._parse_timestamp(last_time)
+            if first_dt is not None and last_dt is not None:
+                signals = [
+                    signal
+                    for signal in signals
+                    if (signal_time := self._parse_timestamp(signal.get("timestamp"))) is not None
+                    and first_dt <= signal_time <= last_dt
+                ]
         payload: Dict[str, Any] = {
             "symbol": symbol,
             "interval": interval,
             "interval_seconds": interval_seconds,
             "duration_seconds": requested_duration,
-            "candles": candles,
+            "offset": start,
+            "limit": size,
+            "total": total,
+            "candles": selected_candles,
             "signals": signals,
         }
         if market_source is not None:
@@ -1083,6 +1104,18 @@ class StrategyPerformanceService:
         if symbol and market_fallback:
             payload["market_data_unavailable"] = True
         return payload
+
+    @staticmethod
+    def _parse_timestamp(value: Any) -> datetime | None:
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
     @staticmethod
     def _build_cumulative_pnl(fills: Sequence[FillEvent]) -> List[Dict[str, Any]]:

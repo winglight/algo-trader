@@ -229,6 +229,15 @@ class StudioBacktestRunner:
         state = self._state(run_id)
         items = list(state.trades)
         if not items and self._repository is not None:
+            page = await self._repository.get_trades_page(
+                run_id,
+                offset=offset,
+                limit=limit,
+                sort_by=sort_by,
+                sort_order=sort_order,
+            )
+            if page is not None:
+                return page
             items = await self._repository.get_trades(run_id)
         return self._slice_sorted_trades(items, offset=offset, limit=limit, sort_by=sort_by, sort_order=sort_order)
 
@@ -289,6 +298,13 @@ class StudioBacktestRunner:
         return self._report_summary_from_report(self.get_report(run_id))
 
     async def get_report_summary_async(self, run_id: str) -> StudioBacktestReportSummaryResponse:
+        state = self._state(run_id)
+        if state.report is not None:
+            return self._report_summary_from_report(state.report)
+        if self._repository is not None:
+            summary = await self._repository.get_report_summary(run_id)
+            if summary is not None:
+                return summary
         return self._report_summary_from_report(await self.get_report_async(run_id))
 
     def get_curves(self, run_id: str) -> dict[str, list[dict[str, Any]]]:
@@ -311,10 +327,14 @@ class StudioBacktestRunner:
             payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             curves = dict(payload if isinstance(payload, dict) else {})
             return self._compact_curves(self._curves_with_buy_and_hold(run_id, curves))
+        if self._repository is not None:
+            curves = await self._repository.get_curves(run_id, compact=True)
+            if curves:
+                return curves
         report = await self.get_report_async(run_id)
         return self._compact_curves(self._curves_with_buy_and_hold(run_id, dict(report.curves)))
 
-    def get_chart(self, run_id: str, *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
+    def get_chart(self, run_id: str, *, offset: int = 0, limit: int = 500) -> dict[str, Any]:
         state = self._state(run_id)
         if state.report is not None:
             return self._slice_chart(dict(state.report.chart), offset=offset, limit=limit)
@@ -324,7 +344,7 @@ class StudioBacktestRunner:
             return self._slice_chart(dict(payload if isinstance(payload, dict) else {}), offset=offset, limit=limit)
         return self._slice_chart(dict(self.get_report(run_id).chart), offset=offset, limit=limit)
 
-    async def get_chart_async(self, run_id: str, *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
+    async def get_chart_async(self, run_id: str, *, offset: int = 0, limit: int = 500) -> dict[str, Any]:
         state = self._state(run_id)
         if state.report is not None:
             return self._slice_chart(dict(state.report.chart), offset=offset, limit=limit)
@@ -332,34 +352,39 @@ class StudioBacktestRunner:
         if legacy_path is not None and legacy_path.exists():
             payload = json.loads(legacy_path.read_text(encoding="utf-8"))
             return self._slice_chart(dict(payload if isinstance(payload, dict) else {}), offset=offset, limit=limit)
+        if self._repository is not None:
+            chart = await self._repository.get_chart_page(run_id, offset=offset, limit=limit)
+            if chart is not None:
+                return chart
         report = await self.get_report_async(run_id)
         return self._slice_chart(dict(report.chart), offset=offset, limit=limit)
 
     @staticmethod
     def _compact_curves(curves: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
         def compact_day(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-            by_day: dict[str, dict[str, Any]] = {}
+            by_day: dict[str, float] = {}
             for row in rows:
                 raw_time = row.get("time") or row.get("timestamp")
                 day = str(raw_time or "")[:10]
-                if day:
-                    by_day[day] = row
-            return list(by_day.values())
+                try:
+                    value = float(row.get("value"))
+                except (TypeError, ValueError):
+                    continue
+                if day and value == value:
+                    by_day[day] = value
+            return [{"time": day, "value": by_day[day]} for day in sorted(by_day)]
 
         return {
             "equity": compact_day(list(curves.get("equity") or [])),
-            "buyAndHold": compact_day(list(curves.get("buyAndHold") or [])),
-            "drawdown": compact_day(list(curves.get("drawdown") or [])),
-            "dailyPnl": list(curves.get("dailyPnl") or []),
         }
 
     @staticmethod
-    def _slice_chart(chart: dict[str, Any], *, offset: int = 0, limit: int = 5000) -> dict[str, Any]:
+    def _slice_chart(chart: dict[str, Any], *, offset: int = 0, limit: int = 500) -> dict[str, Any]:
         bars = [item for item in list(chart.get("bars") or []) if isinstance(item, Mapping)]
         markers = [item for item in list(chart.get("markers") or []) if isinstance(item, Mapping)]
         total = len(bars)
         start = max(int(offset or 0), 0)
-        size = min(max(int(limit or 5000), 1), 20000)
+        size = min(max(int(limit or 500), 1), 20000)
         selected = bars[start : start + size]
         selected_times = {
             str(item.get("timestamp") or item.get("time") or "")

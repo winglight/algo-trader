@@ -3153,11 +3153,13 @@ async def get_strategy_candles(
     strategy_id: str,
     request: Request,
     interval: str = Query("5m", description="Requested candle interval"),
+    offset: int = Query(0, ge=0, description="First candle offset to return"),
+    limit: int = Query(500, ge=1, le=500, description="Maximum candles to return"),
     user: AuthenticatedUser = Depends(get_current_user),
 ) -> dict[str, Any]:
     client = _get_strategy_client(request)
     try:
-        return await client.get_candles(strategy_id, interval=interval)
+        return await client.get_candles(strategy_id, interval=interval, offset=offset, limit=limit)
     except StrategyServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -3171,7 +3173,10 @@ async def get_strategy_candles(
         if isinstance(base_url, str) and base_url.strip():
             import httpx
             async with httpx.AsyncClient(base_url=base_url, timeout=timeout_val or 5.0) as hc:
-                resp = await hc.get(f"/strategies/{strategy_id}/candles", params={"interval": interval})
+                resp = await hc.get(
+                    f"/strategies/{strategy_id}/candles",
+                    params={"interval": interval, "offset": offset, "limit": limit},
+                )
                 if resp.status_code >= 400:
                     raise HTTPException(status_code=resp.status_code, detail=None)
                 return resp.json()

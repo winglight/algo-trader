@@ -719,6 +719,59 @@ def test_exit_v2_explicit_holding_bars_override_stale_state_store_metrics() -> N
     assert decision["explanation"]["mfePoints"] == 0
 
 
+def test_exit_v2_missing_opened_at_clears_active_stale_holding_metrics() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.time",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "time_stop.not_profitable",
+                            "layer": "risk",
+                            "type": "timeStop",
+                            "enabled": True,
+                            "params": {"maxHoldingBars": 8, "onlyWhenNotProfitable": True},
+                        }
+                    ],
+                    "profit": [],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+    stale_context = state_store.get_or_create(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=30148.81,
+        side="long",
+    )
+    stale_context.state = "ACTIVE"
+    stale_context.state_metrics.holding_bars = 672
+    stale_context.state_metrics.holding_seconds = 201600
+
+    decision = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=30148.81,
+        market_price=30140.25,
+        side="long",
+        state_store=state_store,
+        holding_bars=0,
+        holding_seconds=None,
+    )
+
+    assert decision["action"]["type"] == "NO_ACTION"
+    assert decision["explanation"]["holdingBars"] == 0
+    assert decision["explanation"]["holdingSeconds"] == 0
+
+
 def test_exit_v2_missing_opened_at_resets_stale_profit_state() -> None:
     record = _record(
         {

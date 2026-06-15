@@ -1114,9 +1114,11 @@ async def get_artifact_page(
 async def get_artifact_chart(
     artifact_id: str,
     request: Request,
+    offset: int = 0,
+    limit: int = 500,
 ) -> StrategyStudioArtifactChartResponse:
     try:
-        return _get_service(request).get_artifact_chart(artifact_id)
+        return _get_service(request).get_artifact_chart(artifact_id, offset=offset, limit=limit)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artifact not found") from exc
 

@@ -109,6 +109,7 @@ import StudioResearchInboxPage from './StudioResearchInboxPage';
 
 type WorkflowDetailTab = 'designer' | 'stage-jobs' | 'checks' | 'runs';
 type StageId = 'screener' | 'technical' | 'options' | 'signal';
+const ARTIFACT_CHART_WINDOW_SIZE = 500;
 type FlowNodeData = {
   title: string;
   nodeType: string;
@@ -2405,10 +2406,14 @@ const buildFlowEdges = (workflow: StudioWorkflowDefinition | null): ReactFlowEdg
 
 function ArtifactCandlesChart({
   bars,
-  markers
+  markers,
+  onLoadEarlier,
+  onLoadLater
 }: {
   bars: ArtifactChartBar[];
   markers: ArtifactChartMarker[];
+  onLoadEarlier?: () => void;
+  onLoadLater?: () => void;
 }) {
   const width = 760;
   const height = 260;
@@ -2463,7 +2468,19 @@ function ArtifactCandlesChart({
     .filter((value) => value >= 0 && value < normalizedBars.length);
 
   return (
-    <div className={styles.chartPanel}>
+    <div
+      className={styles.chartPanel}
+      onWheel={(event) => {
+        if (Math.abs(event.deltaX) < Math.abs(event.deltaY) || Math.abs(event.deltaX) < 24) {
+          return;
+        }
+        if (event.deltaX < 0) {
+          onLoadEarlier?.();
+        } else {
+          onLoadLater?.();
+        }
+      }}
+    >
       <svg viewBox={`0 0 ${width} ${height}`} className={styles.chartSvg} role="img" aria-label="Artifact candle chart">
         <rect x="0" y="0" width={width} height={height} rx="16" fill="#ffffff" />
         {yTicks.map((tick) => {
@@ -2558,6 +2575,11 @@ function StudioWorkbenchPage() {
   const [artifactPreview, setArtifactPreview] = useState<StudioArtifactPreviewResponse | null>(null);
   const [artifactPage, setArtifactPage] = useState<StudioArtifactPageResponse | null>(null);
   const [artifactChart, setArtifactChart] = useState<StudioArtifactChartResponse | null>(null);
+  const [artifactChartOffset, setArtifactChartOffset] = useState(0);
+
+  useEffect(() => {
+    setArtifactChartOffset(0);
+  }, [selectedRunNodeId, workflowRun?.runId]);
 
   const [validationResult, setValidationResult] = useState<StudioWorkflowValidateResponse | null>(null);
   const [bindingResolution, setBindingResolution] = useState<StudioWorkflowBindingResolutionResponse | null>(null);
@@ -3494,7 +3516,7 @@ function StudioWorkbenchPage() {
         const [previewResponse, pageResponse, chartResponse] = await Promise.all([
           fetchArtifactPreview(artifactId),
           fetchArtifactPage(artifactId),
-          fetchArtifactChart(artifactId)
+          fetchArtifactChart(artifactId, { offset: artifactChartOffset, limit: ARTIFACT_CHART_WINDOW_SIZE })
         ]);
         if (cancelled) {
           return;
@@ -3514,7 +3536,7 @@ function StudioWorkbenchPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeView, detailTab, selectedRunNodeId, workflowRun?.runId]);
+  }, [activeView, artifactChartOffset, detailTab, selectedRunNodeId, workflowRun?.runId]);
 
   const updateWorkflowDraft = useCallback(
     (updater: (current: StudioWorkflowDefinition) => StudioWorkflowDefinition) => {
@@ -7747,12 +7769,35 @@ function StudioWorkbenchPage() {
                 ) : null}
                 {artifactChart?.chart ? (
                   <div className={styles.previewBlock}>
-                    {(artifactChart.chart.chartType as string | undefined) === 'candles_with_markers' ? (
-                      <ArtifactCandlesChart
-                        bars={Array.isArray(artifactChart.chart.bars) ? (artifactChart.chart.bars as ArtifactChartBar[]) : []}
-                        markers={Array.isArray(artifactChart.chart.markers) ? (artifactChart.chart.markers as ArtifactChartMarker[]) : []}
-                      />
-                    ) : null}
+                    {(artifactChart.chart.chartType as string | undefined) === 'candles_with_markers'
+                      ? (() => {
+                          const bars = Array.isArray(artifactChart.chart.bars)
+                            ? (artifactChart.chart.bars as ArtifactChartBar[])
+                            : [];
+                          const offsetRaw = Number(artifactChart.chart.offset ?? artifactChartOffset);
+                          const offset = Number.isFinite(offsetRaw) ? offsetRaw : artifactChartOffset;
+                          const totalRaw = Number(artifactChart.chart.total ?? 0);
+                          const total = Number.isFinite(totalRaw) ? totalRaw : 0;
+                          const canLoadEarlier = offset > 0;
+                          const canLoadLater = total <= 0 || offset + bars.length < total;
+                          return (
+                            <ArtifactCandlesChart
+                              bars={bars}
+                              markers={Array.isArray(artifactChart.chart.markers) ? (artifactChart.chart.markers as ArtifactChartMarker[]) : []}
+                              onLoadEarlier={
+                                canLoadEarlier
+                                  ? () => setArtifactChartOffset(Math.max(0, offset - ARTIFACT_CHART_WINDOW_SIZE))
+                                  : undefined
+                              }
+                              onLoadLater={
+                                canLoadLater
+                                  ? () => setArtifactChartOffset(offset + Math.max(bars.length, ARTIFACT_CHART_WINDOW_SIZE))
+                                  : undefined
+                              }
+                            />
+                          );
+                        })()
+                      : null}
                     <pre>{JSON.stringify(artifactChart.chart, null, 2)}</pre>
                   </div>
                 ) : null}

@@ -237,7 +237,7 @@ async def get_backtest_chart(
     run_id: str,
     request: Request,
     offset: int = 0,
-    limit: int = 5000,
+    limit: int = 500,
 ) -> StudioBacktestChartResponse:
     try:
         return StudioBacktestChartResponse(

@@ -1500,8 +1500,10 @@ class StrategyServiceClient:
         strategy_id: StrategyIdentifier,
         *,
         interval: str = "5m",
+        offset: int = 0,
+        limit: int = 500,
     ) -> Mapping[str, Any]:
-        params: dict[str, Any] = {"interval": interval}
+        params: dict[str, Any] = {"interval": interval, "offset": max(int(offset or 0), 0), "limit": max(int(limit or 500), 1)}
         payload = await self._request(
             "GET",
             f"/strategies/{self._encode_id(strategy_id)}/candles",
