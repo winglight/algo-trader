@@ -92,7 +92,7 @@
   - `GET /market/historical?source=cache` 是 Strategy Spec workflow 获取历史 K 线的热缓存接口，只读取 Redis history-cache，不触发本地 Parquet 查询、IB fallback 或 backfill 调度；当缓存为空时返回空 bars，由 workflow 节点按无数据输入继续执行或产出明确的节点结果。
   - `POST /market/subscription/start` 需保持幂等；当相同 `symbol + owner/source + stream` 的订阅已存在时，应优先复用并返回当前订阅状态，不得因重复“开始订阅”请求无条件强制重启已有流。
   - `POST /market/subscription/start` 中任何启用 `bars` 的请求都必须显式提供可规范化的 `bar_timeframe`（旧字段 `bar_interval` 可作为别名先归一到 `bar_timeframe`）。缺少 timeframe 的 bars 订阅必须在接口层以 422 拒绝，不得进入订阅 upsert、不得依赖 metadata 或后续 `list_active()` 推断来创建新订阅。`list_active()` 仅允许为已存在的旧内存状态做只读修复，避免旧脏状态导致快照接口 500。
-  - Strategy Spec 对 Market Data 订阅的自动恢复必须使用统一状态机并暴露到 runtime log payload：`none`（无需恢复）、`queued`（已排队）、`in_progress`（恢复任务执行中）、`skipped_by_cooldown`（冷却窗口内跳过重复恢复）、`start_failed`（恢复调用失败）、`recovered`（恢复完成或确认订阅已恢复）。运行日志文案不得笼统声明“已触发自动恢复”，必须同时返回 `recoveryStatus` / `recoveryReason` / `recoveryUpdatedAt`，如适用还需返回 `recoveryNextAllowedAt` 和失败 `recoveryMessage`。
+  - Strategy Spec 对 Market Data 订阅的自动恢复必须使用统一状态机并暴露到 runtime log payload：`none`（无需恢复）、`queued`（已排队）、`in_progress`（恢复任务执行中）、`skipped_by_cooldown`（冷却窗口内跳过重复恢复）、`start_failed`（恢复调用失败）、`recovered`（恢复完成或确认订阅已恢复）。运行日志文案不得笼统声明“已触发自动恢复”，必须同时返回 `recoveryStatus` / `recoveryReason` / `recoveryUpdatedAt`，如适用还需返回 `recoveryNextAllowedAt` 和失败 `recoveryMessage`；部署详情接口内嵌的 `runtimeLogGroups` 与独立运行日志接口必须使用相同恢复状态机，缺失订阅场景不得因为入口不同显示 `recoveryStatus=none`。
   - Strategy Spec 的 `subscription.start_failed` 事件属于需要用户直接可见的恢复失败事件；runtime log 分组不得被 live subscription 状态行直接遮蔽。只有同一 `subscriptionId` 后续出现更新时间更晚的 `subscription.started`、`subscription.active` 或 `historical.bars.loaded` 成功事件时，才可以隐藏旧失败事件。
   - 新增期权相关接口：
     - `GET /market/options/capabilities`

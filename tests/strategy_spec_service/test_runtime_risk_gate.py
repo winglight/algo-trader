@@ -19,7 +19,11 @@ from src.common.schemas import (
 from src.common.market_data.history_cache import history_cache_bar_key
 from src.redis_client.serialization import serialize_message
 from src.server.risk import OrderEvaluationResponse
-from src.strategy_spec_service.schemas import StrategySpecDeploymentSummary
+from src.strategy_spec_service.schemas import (
+    StrategySpecPerformanceDetailResponse,
+    StrategySpecRuntimeLogGroupsResponse,
+    StrategySpecDeploymentSummary,
+)
 from src.strategy_spec_service.service import StrategySpecService
 from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowDefinition,
@@ -2837,6 +2841,38 @@ async def test_runtime_log_groups_suppresses_missing_when_binding_was_recently_p
     assert response.subscription[0].payload["reason"] is None
     assert response.subscription[0].payload["lastPushedAt"] == now.isoformat()
     assert response.subscription[0].payload["inferredFromProcessedBar"] is True
+
+
+@pytest.mark.asyncio
+async def test_deployment_detail_runtime_logs_enable_market_data_recovery() -> None:
+    deployment = _deployment_row(deployment_id=45, version_id=7)
+    repository = _RuntimeTriggerRepository(deployment)
+    service = StrategySpecService(repository=repository)
+    captured_runtime_log_kwargs: dict[str, object] = {}
+
+    async def _get_bundle(*_args, **_kwargs):
+        return _bundle_with_exit_engine()
+
+    async def _get_runtime_log_groups(deployment_id: int, **kwargs):
+        captured_runtime_log_kwargs.update(kwargs)
+        assert deployment_id == 45
+        return StrategySpecRuntimeLogGroupsResponse()
+
+    async def _build_performance_detail(**kwargs):
+        return StrategySpecPerformanceDetailResponse(
+            scope=str(kwargs.get("scope") or "deployment"),
+            deploymentId=45,
+        )
+
+    service._get_version_bundle_or_raise = _get_bundle  # type: ignore[method-assign]
+    service.get_runtime_log_groups = _get_runtime_log_groups  # type: ignore[method-assign]
+    service._build_performance_detail = _build_performance_detail  # type: ignore[method-assign]
+
+    response = await service.get_deployment_detail(45)
+
+    assert response.deployment.deployment_id == 45
+    assert captured_runtime_log_kwargs["recover_market_data"] is True
+    assert captured_runtime_log_kwargs["load_history_snapshots"] is False
 
 
 @pytest.mark.asyncio
