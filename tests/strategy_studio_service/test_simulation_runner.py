@@ -721,6 +721,85 @@ async def test_order_spec_guard_fields_are_passed_to_asset_simulation() -> None:
 
 
 @pytest.mark.asyncio
+async def test_order_spec_exit_protection_uses_common_runner_plan_in_simulation() -> None:
+    asset_service = _CapturingAssetSimulationService()
+    runner = _runner(asset_service)
+    workflow = _workflow(
+        {
+            "schemaVersion": "order.v2",
+            "orderSpecId": "order.mnq.exit.v1",
+            "enabled": True,
+            "mode": "paper_or_research_only",
+            "defaults": {"orderType": "market", "timeInForce": "DAY"},
+            "capabilities": {"allowedOrderTypes": ["MKT", "LMT"]},
+            "exitProtection": {
+                "enabled": True,
+                "tickSize": 0.25,
+                "trigger": {"mode": "pre_cross", "preExitTicks": 4},
+                "execution": {
+                    "primaryOrderType": "LMT",
+                    "maxInitialSlippageTicks": 8,
+                    "retry": {"enabled": True, "timeoutMs": 400, "maxAttempts": 3, "widenTicksPerAttempt": 4},
+                    "marketFallback": {"enabled": False, "requiresHumanReview": True},
+                },
+            },
+        }
+    )
+    signal = _signal_with(
+        action="SELL",
+        price=30929.25,
+        bid=30920.0,
+        ask=30920.25,
+        positionSide="LONG",
+        targetStopPrice=30931.5,
+    )
+
+    events = await runner._build_order_events("ssim_test", [signal], _request(), workflow, "baseline")
+
+    assert len(events) == 1
+    event = events[0]
+    assert event["orderType"] == "LMT"
+    assert event["orderRunnerPlan"]["status"] == "planned"
+    assert event["orderRunnerPlan"]["runtimeAdapter"] == "simulation"
+    assert event["orderRunnerPlan"]["limitPrice"] == 30929.5
+    assert event["orderPricing"]["entryMode"] == "ORDER_RUNNER_EXIT_PROTECTION"
+    assert event["orderPricing"]["limitPrice"] == 30929.5
+    assert len(asset_service.requests) == 1
+    payload = asset_service.requests[0]
+    assert payload.trade_candidate["order_type"] == "LMT"
+    assert payload.trade_candidate["limit_price"] == 30929.5
+    assert payload.trade_candidate["order_runner_plan"]["limitPrice"] == 30929.5
+
+
+def test_order_spec_exit_protection_augments_monte_carlo_stress() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    stress: dict[str, object] = {}
+
+    runner._augment_order_runner_stress(
+        stress,
+        [
+            {
+                "orderRunnerPlan": {"status": "planned", "attempt": 1},
+                "orderSpec": {
+                    "exitProtection": {
+                        "execution": {
+                            "maxInitialSlippageTicks": 8,
+                            "retry": {"maxAttempts": 3, "widenTicksPerAttempt": 4},
+                            "marketFallback": {"enabled": False},
+                        }
+                    }
+                },
+            }
+        ],
+    )
+
+    assert stress["maxInitialSlippageTicks"] == [6.0, 8.0, 10.0]
+    assert stress["retryMaxAttempts"] == [2, 3, 4]
+    assert stress["widenTicksPerAttempt"] == [3.0, 4.0, 5.0]
+    assert stress["marketFallbackEnabled"] == [False]
+
+
+@pytest.mark.asyncio
 async def test_order_spec_guard_defaults_to_max_slippage_sweep_value() -> None:
     asset_service = _CapturingAssetSimulationService()
     runner = _runner(asset_service)

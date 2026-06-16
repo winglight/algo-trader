@@ -953,6 +953,7 @@ class StudioResearchService:
             description = str(idea.get("title") or idea.get("url") or "No description provided.").strip()
         source_json = dict(source.get("source") or {})
         pinescript = str(source_json.get("pinescript") or "").strip()
+        subtitle_text = str(source_json.get("subtitleText") or "").strip()
         files = [
             {
                 "name": "idea.json",
@@ -970,6 +971,15 @@ class StudioResearchService:
                 }
             )
             attachment_names.append("pinescript.pine")
+        if subtitle_text:
+            files.append(
+                {
+                    "name": "subtitle.txt",
+                    "mime_type": "text/plain",
+                    "content": subtitle_text,
+                }
+            )
+            attachment_names.append("subtitle.txt")
         return {
             "ideaDescription": description,
             "attachment_context_hint": (
@@ -998,7 +1008,6 @@ class StudioResearchService:
             "rightsStatus": source.get("rightsStatus"),
             "mediaUrls": media_urls if isinstance(media_urls, list) else [],
             "githubReadmeMarkdown": source_json.get("githubReadmeMarkdown"),
-            "subtitleText": source_json.get("subtitleText"),
         }
         return {key: value for key, value in idea.items() if value not in (None, "", [])}
 
@@ -1235,7 +1244,7 @@ class StudioResearchService:
         command = next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
         if command is None:
             raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
-        subtitle = self._download_youtube_subtitle(command, url)
+        subtitle = await self._download_youtube_subtitle_async(command, url)
         if not subtitle or not subtitle.get("text"):
             raise RuntimeError("No native YouTube subtitles were found for this video")
         description = str(source_json.get("description") or source.get("title") or "")
@@ -1958,34 +1967,57 @@ class StudioResearchService:
     def _download_youtube_subtitle(self, command: str, url: str) -> dict[str, str] | None:
         with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:
             output = str(Path(tmp_dir) / "subtitle")
-            args = [
-                command,
-                "--cookies-from-browser",
-                "chrome",
-                "--ignore-no-formats-error",
-                "--skip-download",
-                "--write-subs",
-                "--write-auto-subs",
-                "--sub-langs",
-                "en.*,zh.*,zh-Hans,zh-Hant",
-                "--sub-format",
-                "srt/vtt/best",
-                "--output",
-                output,
-                url,
-            ]
-            result = subprocess.run(args, capture_output=True, text=True, timeout=90, check=False)
+            result = subprocess.run(
+                self._youtube_subtitle_args(command, output, url),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             if result.returncode != 0:
                 raise RuntimeError((result.stderr or result.stdout or "subtitle download failed").strip()[-500:])
-            files = sorted(Path(tmp_dir).glob("subtitle.*"))
-            subtitle_file = next((item for item in files if item.suffix.lower() in {".vtt", ".srt"}), None)
-            if subtitle_file is None:
-                return None
-            return {
-                "text": self._clean_subtitle_text(subtitle_file.read_text(encoding="utf-8", errors="replace")),
-                "language": self._subtitle_language_from_path(subtitle_file),
-                "format": subtitle_file.suffix.lstrip(".").lower(),
-            }
+            return self._subtitle_from_download_dir(Path(tmp_dir))
+
+    async def _download_youtube_subtitle_async(self, command: str, url: str) -> dict[str, str] | None:
+        with tempfile.TemporaryDirectory(prefix="studio-youtube-subs-") as tmp_dir:
+            output = str(Path(tmp_dir) / "subtitle")
+            process = await asyncio.create_subprocess_exec(
+                *self._youtube_subtitle_args(command, output, url),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, stderr = await process.communicate()
+            if process.returncode != 0:
+                message = (stderr or stdout or b"subtitle download failed").decode("utf-8", errors="replace")
+                raise RuntimeError(message.strip()[-500:])
+            return self._subtitle_from_download_dir(Path(tmp_dir))
+
+    @staticmethod
+    def _youtube_subtitle_args(command: str, output: str, url: str) -> list[str]:
+        return [
+            command,
+            "--ignore-no-formats-error",
+            "--skip-download",
+            "--write-subs",
+            "--write-auto-subs",
+            "--sub-langs",
+            "en.*,zh.*,zh-Hans,zh-Hant",
+            "--sub-format",
+            "srt/vtt/best",
+            "--output",
+            output,
+            url,
+        ]
+
+    def _subtitle_from_download_dir(self, directory: Path) -> dict[str, str] | None:
+        files = sorted(directory.glob("subtitle.*"))
+        subtitle_file = next((item for item in files if item.suffix.lower() in {".vtt", ".srt"}), None)
+        if subtitle_file is None:
+            return None
+        return {
+            "text": self._clean_subtitle_text(subtitle_file.read_text(encoding="utf-8", errors="replace")),
+            "language": self._subtitle_language_from_path(subtitle_file),
+            "format": subtitle_file.suffix.lstrip(".").lower(),
+        }
 
     @staticmethod
     def _subtitle_language_from_path(path: Path) -> str:

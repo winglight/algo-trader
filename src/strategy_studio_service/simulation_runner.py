@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, ee_signal_context_from_action, estimate_ee_atr_series, evaluate_ee
 from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, run_monte_carlo
+from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
@@ -950,6 +951,7 @@ class StudioSimulationRunner:
                 "latencySeconds": [0, 5, 30],
                 "commissionMultipliers": [1, 1.5, 2],
             }
+        self._augment_order_runner_stress(stress, baseline.order_events)
         request_payload = StudioMonteCarloAnalysisCreateRequest(
             sourceType="studio_simulation",
             sourceRunId=run_id,
@@ -1130,8 +1132,63 @@ class StudioSimulationRunner:
                 "fillModel": request.execution.fill_model,
                 "slippageTicks": request.execution.slippage_ticks,
                 "source": "simulation_runtime_details",
+                "orderRunnerExitProtection": self._order_runner_event_summary(baseline.order_events),
             },
         )
+
+    def _augment_order_runner_stress(self, stress: dict[str, Any], order_events: list[Mapping[str, Any]]) -> None:
+        configs = [self._order_runner_config_from_event(item) for item in order_events]
+        configs = [item for item in configs if item]
+        if not configs:
+            return
+        max_initial = [self._coerce_float(item.get("maxInitialSlippageTicks"), 0.0) for item in configs]
+        retry_attempts = [int(self._coerce_float(item.get("retryMaxAttempts"), 1.0)) for item in configs]
+        widen_ticks = [self._coerce_float(item.get("widenTicksPerAttempt"), 0.0) for item in configs]
+        fallback_enabled = [bool(item.get("marketFallbackEnabled")) for item in configs]
+        if "maxInitialSlippageTicks" not in stress:
+            base = max(max_initial, default=0.0)
+            stress["maxInitialSlippageTicks"] = sorted({max(base - 2.0, 0.0), base, base + 2.0})
+        if "retryMaxAttempts" not in stress:
+            base_attempts = max(retry_attempts, default=1)
+            stress["retryMaxAttempts"] = sorted({max(base_attempts - 1, 1), base_attempts, base_attempts + 1})
+        if "widenTicksPerAttempt" not in stress:
+            base_widen = max(widen_ticks, default=0.0)
+            stress["widenTicksPerAttempt"] = sorted({max(base_widen - 1.0, 0.0), base_widen, base_widen + 1.0})
+        if "marketFallbackEnabled" not in stress:
+            stress["marketFallbackEnabled"] = sorted({False, *fallback_enabled})
+
+    def _order_runner_event_summary(self, order_events: list[Mapping[str, Any]]) -> dict[str, Any]:
+        plans = [item.get("orderRunnerPlan") for item in order_events if isinstance(item.get("orderRunnerPlan"), Mapping)]
+        if not plans:
+            return {"planned": 0, "filled": 0, "fallbackUsed": 0, "avgAttempts": 0.0, "avgRealizedSlippageTicks": 0.0}
+        filled = [item for item in plans if bool(item.get("filled", True))]
+        attempts = [self._coerce_float(item.get("attempts") or item.get("attempt"), 0.0) for item in plans]
+        slippage = [self._coerce_float(item.get("realizedSlippageTicks"), 0.0) for item in filled if item.get("realizedSlippageTicks") is not None]
+        return {
+            "planned": len(plans),
+            "filled": len(filled),
+            "fallbackUsed": sum(1 for item in plans if bool(item.get("fallbackUsed"))),
+            "avgAttempts": sum(attempts) / len(attempts) if attempts else 0.0,
+            "avgRealizedSlippageTicks": sum(slippage) / len(slippage) if slippage else 0.0,
+        }
+
+    @staticmethod
+    def _order_runner_config_from_event(order_event: Mapping[str, Any]) -> dict[str, Any]:
+        order_spec = order_event.get("orderSpec")
+        if not isinstance(order_spec, Mapping):
+            return {}
+        exit_protection = order_spec.get("exitProtection")
+        execution = exit_protection.get("execution") if isinstance(exit_protection, Mapping) else None
+        if not isinstance(execution, Mapping):
+            return {}
+        retry = execution.get("retry") if isinstance(execution.get("retry"), Mapping) else {}
+        fallback = execution.get("marketFallback") if isinstance(execution.get("marketFallback"), Mapping) else {}
+        return {
+            "maxInitialSlippageTicks": execution.get("maxInitialSlippageTicks"),
+            "retryMaxAttempts": retry.get("maxAttempts"),
+            "widenTicksPerAttempt": retry.get("widenTicksPerAttempt"),
+            "marketFallbackEnabled": fallback.get("enabled"),
+        }
 
     @staticmethod
     def _mc_event_row(
@@ -3511,6 +3568,25 @@ class StudioSimulationRunner:
             )
             quantity = self._coerce_float(signal_row.get("riskAdjustedQuantity"), base_quantity)
             order_pricing = self._order_pricing_decision(order_spec, signal_row, price, order_type)
+            order_runner_plan = self._order_runner_exit_plan(
+                order_spec=order_spec,
+                signal=signal_row,
+                quantity=quantity,
+                price=price,
+                experiment_id=experiment_id,
+            )
+            if order_runner_plan is not None and order_runner_plan.get("orderType"):
+                order_type = str(order_runner_plan["orderType"])
+                order_pricing = {
+                    **order_pricing,
+                    "status": "priced",
+                    "entryMode": "ORDER_RUNNER_EXIT_PROTECTION",
+                    "limitFormula": "order_runner",
+                    "fallback": order_runner_plan.get("fallback"),
+                    "limitPrice": order_runner_plan.get("limitPrice"),
+                    "effectiveEntryPrice": order_runner_plan.get("limitPrice") or price,
+                    "orderRunnerPlan": order_runner_plan,
+                }
             broker_validation = self._broker_order_validation(
                 order_spec,
                 signal_row,
@@ -3542,6 +3618,7 @@ class StudioSimulationRunner:
                 "requiresHumanReview": requires_human_review,
                 "orderGuard": order_guard,
                 "orderPricing": order_pricing,
+                "orderRunnerPlan": order_runner_plan,
                 "brokerValidation": broker_validation,
                 "attachedOrders": attached_orders,
                 "orderLifecycle": self._order_lifecycle(
@@ -3603,6 +3680,7 @@ class StudioSimulationRunner:
                 max_slippage_ticks=max_slippage_ticks,
                 reject_stale_quote_seconds=reject_stale_quote_seconds,
                 order_pricing=order_pricing,
+                order_runner_plan=order_runner_plan,
             )
             events.append(
                 {
@@ -3622,6 +3700,82 @@ class StudioSimulationRunner:
             await maybe_report_progress(index)
         return events
 
+    def _order_runner_exit_plan(
+        self,
+        *,
+        order_spec: Mapping[str, Any],
+        signal: Mapping[str, Any],
+        quantity: float,
+        price: float,
+        experiment_id: str,
+    ) -> dict[str, Any] | None:
+        exit_protection = order_spec.get("exitProtection")
+        if not isinstance(exit_protection, Mapping) or not self._coerce_bool(exit_protection.get("enabled"), False):
+            return None
+        target_stop_price = self._coerce_float(
+            signal.get("targetStopPrice")
+            or signal.get("target_stop_price")
+            or signal.get("stopPrice")
+            or signal.get("stop_price"),
+            None,
+        )
+        if target_stop_price is None:
+            return None
+        raw_side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+        if raw_side not in {"BUY", "SELL"}:
+            return None
+        position_side = str(signal.get("positionSide") or signal.get("position_side") or "").strip().upper()
+        if position_side not in {"LONG", "SHORT"}:
+            position_side = "LONG" if raw_side == "SELL" else "SHORT"
+        intent = ExitExecutionIntent.model_validate(
+            {
+                "intentId": str(signal.get("signalId") or signal.get("id") or f"sim-exit-{uuid4().hex[:16]}"),
+                "symbol": str(signal.get("symbol") or ""),
+                "side": raw_side,
+                "quantity": quantity,
+                "positionSide": position_side,
+                "targetStopPrice": target_stop_price,
+                "triggerPrice": self._coerce_float(signal.get("triggerPrice") or signal.get("trigger_price"), price),
+                "reason": str(signal.get("reason") or "simulation_exit_protection"),
+                "decisionTraceId": str(signal.get("decisionTraceId") or signal.get("decision_trace_id") or ""),
+                "orderSpecId": str(order_spec.get("orderSpecId") or order_spec.get("id") or ""),
+                "metadata": {"experimentId": experiment_id},
+            }
+        )
+        quote = ExecutionQuote.model_validate(
+            {
+                "symbol": intent.symbol,
+                "last": price,
+                "bid": self._coerce_float(signal.get("bid") or signal.get("bestBid") or signal.get("best_bid"), None),
+                "ask": self._coerce_float(signal.get("ask") or signal.get("bestAsk") or signal.get("best_ask"), None),
+            }
+        )
+        plan = build_exit_execution_plan(
+            order_spec=order_spec,
+            intent=intent,
+            quote=quote,
+            runtime_adapter="simulation",
+        )
+        action = plan.actions[0] if plan.actions else None
+        return {
+            "schemaVersion": plan.schema_version,
+            "planId": plan.plan_id,
+            "intentId": plan.intent_id,
+            "orderSpecId": plan.order_spec_id,
+            "runtimeAdapter": plan.runtime_adapter,
+            "status": plan.status,
+            "reason": plan.reason,
+            "orderType": action.order_type if action is not None else None,
+            "limitPrice": action.limit_price if action is not None else None,
+            "targetStopPrice": plan.target_stop_price,
+            "preExitPrice": plan.pre_exit_price,
+            "triggerPrice": plan.trigger_price,
+            "attempt": plan.attempt,
+            "fallback": action.metadata.get("fallback_used") if action is not None else None,
+            "trace": plan.trace,
+            "actions": [item.model_dump(by_alias=True) for item in plan.actions],
+        }
+
     async def _asset_level_estimate(
         self,
         run_id: str,
@@ -3640,6 +3794,7 @@ class StudioSimulationRunner:
         quantity: float,
         entry_price: float,
         mark_price: float,
+        order_runner_plan: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if self._asset_simulation_service is None:
             raise RuntimeError("Asset-level SimulationService is required for order simulation.")
@@ -3671,6 +3826,7 @@ class StudioSimulationRunner:
                 "limit_formula": order_pricing.get("limitFormula"),
                 "pricing_fallback": order_pricing.get("fallback"),
                 "order_pricing": dict(order_pricing),
+                "order_runner_plan": dict(order_runner_plan or {}),
                 "signal_timestamp": signal.get("timestamp"),
             },
             payoff_spec={

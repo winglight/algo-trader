@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from src.common.monte_carlo.schemas import MonteCarloInputSet, MonteCarloTrade
 
@@ -175,8 +175,33 @@ async def build_studio_simulation_monte_carlo_input(
             "commissionModel": request.execution.commission_model,
             "fillModel": request.execution.fill_model,
             "slippageTicks": request.execution.slippage_ticks,
+            "orderRunnerExitProtection": _order_runner_trade_summary(trades),
         },
     )
+
+
+def _order_runner_trade_summary(trades: Iterable[Any]) -> dict[str, Any]:
+    plans: list[Mapping[str, Any]] = []
+    for trade in trades:
+        plan = getattr(trade, "orderRunnerPlan", None)
+        if isinstance(plan, Mapping):
+            plans.append(plan)
+    if not plans:
+        return {"planned": 0, "filled": 0, "fallbackUsed": 0, "avgAttempts": 0.0, "avgRealizedSlippageTicks": 0.0}
+    filled = [item for item in plans if bool(item.get("filled", True))]
+    attempts = [_float(item.get("attempts") or item.get("attempt"), 0.0) for item in plans]
+    slippage = [
+        _float(item.get("realizedSlippageTicks"), 0.0)
+        for item in filled
+        if item.get("realizedSlippageTicks") is not None
+    ]
+    return {
+        "planned": len(plans),
+        "filled": len(filled),
+        "fallbackUsed": sum(1 for item in plans if bool(item.get("fallbackUsed"))),
+        "avgAttempts": sum(attempts) / len(attempts) if attempts else 0.0,
+        "avgRealizedSlippageTicks": sum(slippage) / len(slippage) if slippage else 0.0,
+    }
 
 
 def _float(value: Any, default: float) -> float:

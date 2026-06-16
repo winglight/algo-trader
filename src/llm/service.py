@@ -1098,11 +1098,14 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "11. riskSpec.schemaVersion 必须是 risk.v2，eeSpec.schemaVersion 必须是 ee.v2\n"
                 "12. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；没有策略级风控时只能显式使用 use_legacy_asset_risk 或生成 minimal guardrails\n"
                 "13. eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec；缺少策略级 EE 时必须设置 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee\n"
-                "14. 不得依赖本地 Risk、Simulation 或 Exit Engine API 来补全 SPEC\n"
-                "15. Profit-layer exit rules 只能收紧风险，不得放宽已有 stop；ATR/timeframe 必须匹配真实订阅\n"
-                "16. 输出必须包含 validation notes / migration diff 字段，说明 risk/EE/order 是否完整\n"
-                "17. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
-                "18. `preset` 字段必须是完整、可解析的 JSON 对象\n"
+                "14. orderSpec.schemaVersion 必须是 order.v2；capabilities.allowedOrderTypes 只能包含 MKT/LMT，必须声明 brokerSupportsStopOrders=false、brokerSupportsTakeProfitOrders=false\n"
+                "15. orderSpec 必须包含 exitProtection.enabled、trigger、execution；退出保护默认使用 LMT marketable_limit、preExitTicks、maxInitialSlippageTicks、retry.maxAttempts、retry.widenTicksPerAttempt，marketFallback.enabled 默认 false 且 requiresHumanReview=true\n"
+                "16. 不得生成 broker stop/take-profit/bracket 订单作为真实订单类型；止盈止损只能表达为 EE 语义，由通用 Order Runner 转换为 MKT/LMT\n"
+                "17. 不得依赖本地 Risk、Simulation 或 Exit Engine API 来补全 SPEC\n"
+                "18. Profit-layer exit rules 只能收紧风险，不得放宽已有 stop；ATR/timeframe 必须匹配真实订阅\n"
+                "19. 输出必须包含 validation notes / migration diff 字段，说明 risk/EE/order 是否完整\n"
+                "20. 如用户需求不完整，补齐为最小可运行 preset，但不要虚构高风险生产配置\n"
+                "21. `preset` 字段必须是完整、可解析的 JSON 对象\n"
             ),
             output_schema_hint='{"preset":{"id":"","version":"1.0.0","name":"","workflow":{}},"summary":"<string>"}',
             enabled=True,
@@ -1378,10 +1381,12 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "4. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
                 "5. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2。\n"
                 "6. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
-                "7. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
-                "8. symbol/timeframe 变化时必须同步调整 risk/EE 参数，并输出 migrationDiff。\n"
-                "9. 默认不要引入 live 高风险配置。\n"
-                "10. 必须保持结果可通过 Strategy Studio preset validate 和 Risk/EE validate。\n"
+                "7. orderSpec.schemaVersion 必须是 order.v2；必须保留或补齐 exitProtection.trigger / execution；allowedOrderTypes 只能是 MKT/LMT，broker stop/take-profit 支持必须为 false。\n"
+                "8. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
+                "9. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
+                "10. symbol/timeframe 变化时必须同步调整 risk/EE/order 参数，并输出 migrationDiff。\n"
+                "11. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false，启用时必须 requiresHumanReview=true 或显式 liveApproval。\n"
+                "12. 必须保持结果可通过 Strategy Studio preset validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"preset":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
             enabled=True,
@@ -1412,10 +1417,12 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "5. 保持 SPEC V2 字段优先：workflowConfig / universeSpec / dataSubscriptionSpec / runtimeSpecs / simulationSpec。\n"
                 "6. runtimeSpecs 必须包含 riskSpec、eeSpec、orderSpec，且 riskSpec.schemaVersion=risk.v2、eeSpec.schemaVersion=ee.v2。\n"
                 "7. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec。\n"
-                "8. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
-                "9. symbol/timeframe 变化时必须同步调整 risk/EE 参数，并输出 migrationDiff。\n"
-                "10. 默认不要引入 live 高风险配置。\n"
-                "11. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
+                "8. orderSpec.schemaVersion 必须是 order.v2；必须保留或补齐 exitProtection.trigger / execution；allowedOrderTypes 只能是 MKT/LMT，broker stop/take-profit 支持必须为 false。\n"
+                "9. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
+                "10. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
+                "11. symbol/timeframe 变化时必须同步调整 risk/EE/order 参数，并输出 migrationDiff。\n"
+                "12. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false，启用时必须 requiresHumanReview=true 或显式 liveApproval。\n"
+                "13. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
             enabled=True,
@@ -1580,7 +1587,8 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "1. 评估该策略 idea 是否值得进入 Preset / Workflow / Backtest 流程。\n"
                 "2. 重点判断逻辑清晰度、可实现性、过拟合风险、来源可信度和 Studio 兼容性。\n"
                 "3. 如果正文信息不足，请基于附件中的 idea.json 补充判断，但不要编造缺失细节。\n"
-                "4. recommendedAction 只能使用 reject、watch 或 review。\n"
+                "4. 如果存在 subtitle.txt，请把它作为视频转写内容证据；如果存在 pinescript.pine，请把它作为实现细节证据。\n"
+                "5. recommendedAction 只能使用 reject、watch 或 review。\n"
                 "\n"
                 "输出 JSON 结构必须包含:\n"
                 "{\n"

@@ -29,6 +29,7 @@ from src.common.ee_engine import (
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
+from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
     emit_trendtracker_state_machine_signals,
@@ -967,6 +968,7 @@ class StudioBacktestRunner:
         position: _OpenPosition | None = None
         pending_signal: Mapping[str, Any] | None = None
         ee_atr_values = self._estimate_atr_series(bars, ee_spec) if ee_spec is not None else None
+        order_spec = self._resolve_order_spec(workflow)
         notify_interval = max(100, len(bars) // 200)
         signal_key = self._signal_cache_key(workflow, request)
         cached_signals = self._signal_cache.get(signal_key)
@@ -1073,15 +1075,38 @@ class StudioBacktestRunner:
                     )
                     action = decision.action.type
                     if action in {"EXIT_POSITION", "PARTIAL_EXIT"}:
+                        target_price = float(decision.action.target_price or bar["close"])
+                        order_runner_fill_price, order_runner_plan = self._resolve_order_runner_backtest_fill(
+                            order_spec=order_spec,
+                            signal={
+                                **dict(signal or {}),
+                                "symbol": position.symbol,
+                                "action": "SELL" if position.side == "LONG" else "BUY",
+                                "positionSide": position.side,
+                                "quantity": position.quantity,
+                                "targetStopPrice": target_price,
+                                "triggerPrice": float(bar["close"]),
+                                "reason": decision.action.reason,
+                            },
+                            quantity=position.quantity,
+                            price=float(bar["close"]),
+                            bar=bar,
+                        )
+                        close_price = target_price
+                        if order_runner_plan is not None:
+                            if order_runner_fill_price is None:
+                                continue
+                            close_price = order_runner_fill_price
                         position, cash = self._close_position(
                             state=state,
                             position=position,
                             bar=bar,
-                            price=float(decision.action.target_price or bar["close"]),
+                            price=close_price,
                             cash=cash,
                             point_value=point_value,
                             reason=decision.action.reason,
                             ee_rule_id=decision.source.rule_id,
+                            order_runner_plan=order_runner_plan,
                         )
                     elif action in {"PLACE_STOP", "MOVE_STOP", "PLACE_TAKE_PROFIT", "MOVE_TAKE_PROFIT"}:
                         if decision.action.target_price is not None:
@@ -1304,6 +1329,7 @@ class StudioBacktestRunner:
         point_value: float,
         reason: str,
         ee_rule_id: str | None,
+        order_runner_plan: Mapping[str, Any] | None = None,
     ) -> tuple[None, float]:
         exit_time = bar["timestamp"]
         multiplier = 1 if position.side == "LONG" else -1
@@ -1334,6 +1360,7 @@ class StudioBacktestRunner:
             eeRuleId=ee_rule_id,
             grossPnl=gross_pnl,
             commission=commission,
+            orderRunnerPlan=dict(order_runner_plan) if order_runner_plan is not None else None,
         )
         state.trades.append(trade)
         state.markers.append(
@@ -1600,6 +1627,23 @@ class StudioBacktestRunner:
         for trade in state.trades:
             if trade.ee_rule_id:
                 trigger_counts[trade.ee_rule_id] = trigger_counts.get(trade.ee_rule_id, 0) + 1
+        order_runner_plans = [
+            plan
+            for trade in state.trades
+            for plan in [getattr(trade, "orderRunnerPlan", None)]
+            if isinstance(plan, Mapping)
+        ]
+        order_runner_filled = [plan for plan in order_runner_plans if bool(plan.get("filled"))]
+        order_runner_slippage = [
+            float(plan.get("realizedSlippageTicks"))
+            for plan in order_runner_filled
+            if plan.get("realizedSlippageTicks") is not None
+        ]
+        order_runner_attempts = [
+            float(plan.get("attempts"))
+            for plan in order_runner_plans
+            if plan.get("attempts") is not None
+        ]
         generated_at = datetime.now(UTC)
         state.buy_and_hold_curve = self._build_buy_and_hold_curve(state)
         return StudioBacktestReportResponse(
@@ -1654,6 +1698,17 @@ class StudioBacktestRunner:
                 "profitFactor": gross_profit / gross_loss if gross_loss else (gross_profit if gross_profit else 0.0),
                 "avgMae": sum((trade.mae or 0.0) for trade in state.trades) / len(state.trades) if state.trades else 0.0,
                 "avgMfe": sum((trade.mfe or 0.0) for trade in state.trades) / len(state.trades) if state.trades else 0.0,
+                "orderRunnerExitProtection": {
+                    "planned": len(order_runner_plans),
+                    "filled": len(order_runner_filled),
+                    "fallbackUsed": sum(1 for plan in order_runner_plans if bool(plan.get("fallbackUsed"))),
+                    "avgAttempts": sum(order_runner_attempts) / len(order_runner_attempts) if order_runner_attempts else 0.0,
+                    "avgRealizedSlippageTicks": (
+                        sum(order_runner_slippage) / len(order_runner_slippage)
+                        if order_runner_slippage
+                        else 0.0
+                    ),
+                },
             },
             exitEngine={
                 "variantId": state.summary.ee_variant_id,
@@ -2635,6 +2690,12 @@ class StudioBacktestRunner:
             return ExitEngineSpec.model_validate(raw)
         return None
 
+    @staticmethod
+    def _resolve_order_spec(workflow: Any) -> dict[str, Any]:
+        runtime_specs = getattr(workflow, "runtime_specs", None)
+        raw = getattr(runtime_specs, "order_spec", None) if runtime_specs is not None else None
+        return dict(raw) if isinstance(raw, Mapping) else {}
+
     def _extract_latest_signal(self, output: Any) -> Mapping[str, Any] | None:
         if not isinstance(output, Mapping):
             return None
@@ -2664,6 +2725,206 @@ class StudioBacktestRunner:
             base = float(bar["open"])
         offset = execution.slippage_model.ticks * execution.slippage_model.tick_size
         return base + offset
+
+    def _order_runner_exit_plan(
+        self,
+        *,
+        order_spec: Mapping[str, Any],
+        signal: Mapping[str, Any],
+        quantity: float,
+        price: float,
+        attempt: int = 1,
+        market_fallback_approved: bool = False,
+    ) -> dict[str, Any] | None:
+        exit_protection = order_spec.get("exitProtection")
+        if not isinstance(exit_protection, Mapping) or not bool(exit_protection.get("enabled")):
+            return None
+        target_stop_price = self._coerce_optional_numeric_value(
+            signal.get("targetStopPrice")
+            or signal.get("target_stop_price")
+            or signal.get("stopPrice")
+            or signal.get("stop_price")
+        )
+        if target_stop_price is None:
+            return None
+        raw_side = str(signal.get("action") or signal.get("side") or "").strip().upper()
+        if raw_side not in {"BUY", "SELL"}:
+            return None
+        position_side = str(signal.get("positionSide") or signal.get("position_side") or "").strip().upper()
+        if position_side not in {"LONG", "SHORT"}:
+            position_side = "LONG" if raw_side == "SELL" else "SHORT"
+        intent = ExitExecutionIntent.model_validate(
+            {
+                "intentId": str(signal.get("signalId") or signal.get("id") or f"bt-exit-{uuid4().hex[:16]}"),
+                "symbol": str(signal.get("symbol") or ""),
+                "side": raw_side,
+                "quantity": quantity,
+                "positionSide": position_side,
+                "targetStopPrice": target_stop_price,
+                "triggerPrice": self._coerce_numeric_value(signal.get("triggerPrice") or signal.get("trigger_price"), price),
+                "reason": str(signal.get("reason") or "backtest_exit_protection"),
+                "decisionTraceId": str(signal.get("decisionTraceId") or signal.get("decision_trace_id") or ""),
+                "orderSpecId": str(order_spec.get("orderSpecId") or order_spec.get("id") or ""),
+            }
+        )
+        quote = ExecutionQuote.model_validate(
+            {
+                "symbol": intent.symbol,
+                "last": price,
+                "bid": self._coerce_optional_numeric_value(signal.get("bid") or signal.get("bestBid") or signal.get("best_bid")),
+                "ask": self._coerce_optional_numeric_value(signal.get("ask") or signal.get("bestAsk") or signal.get("best_ask")),
+            }
+        )
+        plan = build_exit_execution_plan(
+            order_spec=order_spec,
+            intent=intent,
+            quote=quote,
+            runtime_adapter="backtest",
+            attempt=attempt,
+            market_fallback_approved=market_fallback_approved,
+        )
+        action = plan.actions[0] if plan.actions else None
+        return {
+            "schemaVersion": plan.schema_version,
+            "planId": plan.plan_id,
+            "intentId": plan.intent_id,
+            "orderSpecId": plan.order_spec_id,
+            "runtimeAdapter": plan.runtime_adapter,
+            "status": plan.status,
+            "reason": plan.reason,
+            "orderType": action.order_type if action is not None else None,
+            "limitPrice": action.limit_price if action is not None else None,
+            "targetStopPrice": plan.target_stop_price,
+            "preExitPrice": plan.pre_exit_price,
+            "triggerPrice": plan.trigger_price,
+            "tickSize": plan.tick_size,
+            "attempt": plan.attempt,
+            "trace": plan.trace,
+            "actions": [item.model_dump(by_alias=True) for item in plan.actions],
+        }
+
+    def _resolve_order_runner_backtest_fill(
+        self,
+        *,
+        order_spec: Mapping[str, Any],
+        signal: Mapping[str, Any],
+        quantity: float,
+        price: float,
+        bar: Mapping[str, Any],
+    ) -> tuple[float | None, dict[str, Any] | None]:
+        first_plan = self._order_runner_exit_plan(
+            order_spec=order_spec,
+            signal=signal,
+            quantity=quantity,
+            price=price,
+            attempt=1,
+        )
+        if first_plan is None:
+            return None, None
+        max_attempts = self._order_runner_max_attempts(order_spec)
+        last_plan = first_plan
+        for attempt in range(1, max_attempts + 1):
+            plan = first_plan if attempt == 1 else self._order_runner_exit_plan(
+                order_spec=order_spec,
+                signal=signal,
+                quantity=quantity,
+                price=price,
+                attempt=attempt,
+            )
+            if plan is None:
+                return None, None
+            last_plan = plan
+            if plan.get("status") != "planned":
+                return None, self._enrich_order_runner_backtest_plan(plan, filled=False, attempts=attempt)
+            order_type = str(plan.get("orderType") or "").upper()
+            if order_type == "MKT":
+                return price, self._enrich_order_runner_backtest_plan(
+                    plan,
+                    filled=True,
+                    attempts=attempt,
+                    filled_price=price,
+                    fallback_used=bool(plan.get("reason") == "market_fallback_exit"),
+                )
+            limit_price = self._coerce_optional_numeric_value(plan.get("limitPrice"))
+            if order_type == "LMT" and limit_price is not None and self._order_runner_limit_fills(plan, bar, limit_price):
+                return limit_price, self._enrich_order_runner_backtest_plan(
+                    plan,
+                    filled=True,
+                    attempts=attempt,
+                    filled_price=limit_price,
+                )
+        fallback_plan = self._order_runner_exit_plan(
+            order_spec=order_spec,
+            signal=signal,
+            quantity=quantity,
+            price=price,
+            attempt=max_attempts + 1,
+            market_fallback_approved=False,
+        )
+        if fallback_plan is None:
+            return None, self._enrich_order_runner_backtest_plan(last_plan, filled=False, attempts=max_attempts)
+        if fallback_plan.get("status") == "planned" and str(fallback_plan.get("orderType") or "").upper() == "MKT":
+            return price, self._enrich_order_runner_backtest_plan(
+                fallback_plan,
+                filled=True,
+                attempts=max_attempts + 1,
+                filled_price=price,
+                fallback_used=True,
+            )
+        return None, self._enrich_order_runner_backtest_plan(fallback_plan, filled=False, attempts=max_attempts)
+
+    @staticmethod
+    def _order_runner_max_attempts(order_spec: Mapping[str, Any]) -> int:
+        exit_protection = order_spec.get("exitProtection")
+        execution = exit_protection.get("execution") if isinstance(exit_protection, Mapping) else None
+        retry = execution.get("retry") if isinstance(execution, Mapping) else None
+        try:
+            retry_config = retry if isinstance(retry, Mapping) else {}
+            parsed = int(retry_config.get("maxAttempts") or retry_config.get("max_attempts") or 1)
+        except (TypeError, ValueError):
+            parsed = 1
+        return max(parsed, 1)
+
+    @staticmethod
+    def _order_runner_limit_fills(plan: Mapping[str, Any], bar: Mapping[str, Any], limit_price: float) -> bool:
+        high = StudioBacktestRunner._coerce_optional_numeric_value(bar.get("high")) or limit_price
+        low = StudioBacktestRunner._coerce_optional_numeric_value(bar.get("low")) or limit_price
+        if high < low:
+            high, low = low, high
+        actions = plan.get("actions")
+        action = actions[0] if isinstance(actions, list) and actions and isinstance(actions[0], Mapping) else {}
+        side = str(action.get("side") or "").strip().upper()
+        if side == "SELL":
+            return high >= limit_price
+        if side == "BUY":
+            return low <= limit_price
+        return low <= limit_price <= high
+
+    @staticmethod
+    def _enrich_order_runner_backtest_plan(
+        plan: Mapping[str, Any],
+        *,
+        filled: bool,
+        attempts: int,
+        filled_price: float | None = None,
+        fallback_used: bool = False,
+    ) -> dict[str, Any]:
+        enriched = dict(plan)
+        target = StudioBacktestRunner._coerce_optional_numeric_value(enriched.get("targetStopPrice"))
+        tick_size = StudioBacktestRunner._coerce_optional_numeric_value(enriched.get("tickSize"))
+        limit_price = StudioBacktestRunner._coerce_optional_numeric_value(enriched.get("limitPrice"))
+        enriched.update(
+            {
+                "filled": filled,
+                "attempts": attempts,
+                "plannedLimitPrice": limit_price,
+                "filledPrice": filled_price,
+                "fallbackUsed": fallback_used,
+            }
+        )
+        if target is not None and filled_price is not None and tick_size and tick_size > 0:
+            enriched["realizedSlippageTicks"] = round(abs(filled_price - target) / tick_size, 6)
+        return enriched
 
     def _update_excursion(self, position: _OpenPosition, price: float) -> None:
         favorable = price - position.entry_price if position.side == "LONG" else position.entry_price - price

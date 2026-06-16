@@ -128,6 +128,7 @@
 }
 
 .pinescriptCode,
+.subtitleCode,
 .jsonCode {
   max-height: min(520px, 62vh);
   overflow: auto;

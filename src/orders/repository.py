@@ -828,6 +828,9 @@ class OrderRepository(BaseRepository):
         if query.position_group_id is not None and "position_group_id" in available:
             conditions.append("position_group_id = ?")
             params.append(query.position_group_id)
+        if query.order_spec_id and "order_spec_id" in available:
+            conditions.append("order_spec_id = ?")
+            params.append(query.order_spec_id)
         owner_value = query.metrics_owner_id
         if owner_value and "metrics_owner_id" in available:
             identifier_conditions.append("metrics_owner_id = ?")

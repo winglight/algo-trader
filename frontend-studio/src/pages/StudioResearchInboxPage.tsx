@@ -364,6 +364,7 @@ function StudioResearchInboxPage() {
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [manualInputTarget, setManualInputTarget] = useState<StudioResearchSource | null>(null);
   const [pinescriptModalOpen, setPinescriptModalOpen] = useState(false);
+  const [subtitleModalOpen, setSubtitleModalOpen] = useState(false);
   const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
@@ -379,6 +380,7 @@ function StudioResearchInboxPage() {
   const manualModalDismiss = useTopModalDismiss(manualModalOpen, () => setManualModalOpen(false));
   const sourceManualInputModalDismiss = useTopModalDismiss(Boolean(manualInputTarget), () => setManualInputTarget(null));
   const pinescriptModalDismiss = useTopModalDismiss(pinescriptModalOpen, () => setPinescriptModalOpen(false));
+  const subtitleModalDismiss = useTopModalDismiss(subtitleModalOpen, () => setSubtitleModalOpen(false));
   const jsonModalDismiss = useTopModalDismiss(jsonModalOpen, () => setJsonModalOpen(false));
   const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
@@ -438,6 +440,10 @@ function StudioResearchInboxPage() {
   );
   const selectedPinescript = useMemo(() => {
     const raw = selected?.source?.pinescript;
+    return typeof raw === 'string' ? raw.trim() : '';
+  }, [selected]);
+  const selectedSubtitleText = useMemo(() => {
+    const raw = selected?.source?.subtitleText;
     return typeof raw === 'string' ? raw.trim() : '';
   }, [selected]);
   const manualInputIsUrlBatch = useMemo(() => {
@@ -609,7 +615,11 @@ function StudioResearchInboxPage() {
               setGeneratingSubtitlesId(eventSourceId);
             }
             if (eventType === 'research.subtitles.started') {
-              setFeedback('Subtitle download started.');
+              dispatch(addToast({
+                message: 'Subtitle download started.',
+                variant: 'success',
+                duration: 3000
+              }));
             }
           }
           if (eventType === 'research.subtitles.completed') {
@@ -619,7 +629,11 @@ function StudioResearchInboxPage() {
             const language = typeof payload.subtitleLanguage === 'string' && payload.subtitleLanguage.trim()
               ? payload.subtitleLanguage.trim()
               : '';
-            setFeedback(`Subtitles saved${language ? ` (${language})` : ''}.`);
+            dispatch(addToast({
+              message: `Subtitles saved${language ? ` (${language})` : ''}.`,
+              variant: 'success',
+              duration: 3000
+            }));
           }
           if (eventType === 'research.subtitles.failed') {
             if (eventSourceId) {
@@ -628,7 +642,7 @@ function StudioResearchInboxPage() {
             const message = typeof payload.error === 'string' && payload.error.trim()
               ? payload.error.trim()
               : 'Failed to generate subtitles.';
-            setError(message);
+            dispatch(addToast({ message, variant: 'error', duration: 3000 }));
           }
         } else if (envelope.type === 'error') {
           const message = typeof envelope.message === 'string' ? envelope.message : '';
@@ -648,7 +662,7 @@ function StudioResearchInboxPage() {
       }
       subscription.dispose();
     };
-  }, []);
+  }, [dispatch]);
 
   useEffect(() => {
     if (!selected || selected.sourceType !== 'github' || selectedReadmeMarkdown) {
@@ -966,7 +980,11 @@ function StudioResearchInboxPage() {
       }
       setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
       setSelectedId(result.source.sourceId);
-      setFeedback(result.status === 'queued' ? 'Subtitle download queued.' : 'Subtitle download started.');
+      dispatch(addToast({
+        message: result.status === 'queued' ? 'Subtitle download queued.' : 'Subtitle download started.',
+        variant: 'success',
+        duration: 3000
+      }));
     } catch (nextError) {
       setGeneratingSubtitlesId((current) => current === source.sourceId ? null : current);
       setError(nextError instanceof Error ? nextError.message : 'Failed to generate subtitles.');
@@ -1267,6 +1285,8 @@ function StudioResearchInboxPage() {
                   </strong>
                   <span>Status</span>
                   <strong>{selected.processingStatus}</strong>
+                  <span>Subtitle</span>
+                  <strong>{sourceString(selected.source, 'subtitleStatus') || 'n/a'}</strong>
                   <span>Imported</span>
                   <strong>{formatDateTime(selected.collectedAt)}</strong>
                   <span>Action</span>
@@ -1356,10 +1376,16 @@ function StudioResearchInboxPage() {
                   {selected.sourceType === 'youtube' ? (
                     <button
                       type="button"
-                      onClick={() => void generateSubtitles(selected)}
+                      onClick={() => {
+                        if (selectedSubtitleText) {
+                          setSubtitleModalOpen(true);
+                          return;
+                        }
+                        void generateSubtitles(selected);
+                      }}
                       disabled={generatingSubtitlesId === selected.sourceId}
                     >
-                      {generatingSubtitlesId === selected.sourceId ? 'Generating...' : 'Generate Sub'}
+                      {generatingSubtitlesId === selected.sourceId ? 'Generating...' : selectedSubtitleText ? 'Sub' : 'Generate Sub'}
                     </button>
                   ) : null}
                   <button type="button" onClick={() => setNoteModalOpen(true)}>Add Note</button>
@@ -1474,6 +1500,20 @@ function StudioResearchInboxPage() {
             <pre className={styles.pinescriptCode}>{selectedPinescript || 'No Pinescript saved.'}</pre>
             <div className={styles.modalActions}>
               <button type="button" onClick={() => setPinescriptModalOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {selected && subtitleModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={subtitleModalDismiss.handleBackdropClick}>
+          <div className={styles.modal}>
+            <div className={styles.modalHeader}>
+              <h3>Subtitles</h3>
+              <button type="button" aria-label="Close" onClick={() => setSubtitleModalOpen(false)}>×</button>
+            </div>
+            <pre className={styles.subtitleCode}>{selectedSubtitleText || 'No subtitles saved.'}</pre>
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setSubtitleModalOpen(false)}>Close</button>
             </div>
           </div>
         </div>

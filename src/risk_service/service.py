@@ -37,6 +37,11 @@ from src.common.market_data.bootstrap import (
 )
 from src.common.market_data.metrics import SubscriptionHealthMetrics
 from src.common.market_data.api import MarketDataServiceUnavailable
+from src.common.order_runner import (
+    ExecutionQuote,
+    ExitExecutionIntent,
+    build_exit_execution_plan,
+)
 from src.orders.models import OrderSource, OrderStatus, OrderType
 from src.redis_client.manager import RedisClientManager
 from src.risk.engine import (
@@ -253,6 +258,72 @@ class _TakeProfitTargetState:
 
 
 @dataclass(slots=True)
+class _OrderRunnerExitState:
+    plan_id: str
+    intent_id: str
+    symbol: str
+    account: str | None
+    side: OrderSide
+    quantity: float
+    attempt: int
+    order_id: int | None
+    client_order_id: str | None
+    limit_price: float | None
+    submitted_at: datetime
+    updated_at: datetime
+
+
+@dataclass(slots=True)
+class _OrderRunnerExecutionAudit:
+    plan_id: str
+    intent_id: str | None
+    order_spec_id: str | None
+    symbol: str
+    target_stop_price: float | None
+    planned_limit_price: float | None
+    pre_exit_price: float | None
+    trigger_price: float | None
+    attempt: int
+    status: str
+    fallback_used: bool = False
+    shadow: bool = False
+    review_required: bool = False
+    order_id: int | None = None
+    client_order_id: str | None = None
+    filled_price: float | None = None
+    filled_quantity: float | None = None
+    realized_slippage_ticks: float | None = None
+    tick_size: float | None = None
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "planId": self.plan_id,
+            "intentId": self.intent_id,
+            "orderSpecId": self.order_spec_id,
+            "symbol": self.symbol,
+            "targetStopPrice": self.target_stop_price,
+            "plannedLimitPrice": self.planned_limit_price,
+            "preExitPrice": self.pre_exit_price,
+            "triggerPrice": self.trigger_price,
+            "attempt": self.attempt,
+            "status": self.status,
+            "fallbackUsed": self.fallback_used,
+            "shadow": self.shadow,
+            "reviewRequired": self.review_required,
+            "orderId": self.order_id,
+            "clientOrderId": self.client_order_id,
+            "filledPrice": self.filled_price,
+            "filledQuantity": self.filled_quantity,
+            "realizedSlippageTicks": self.realized_slippage_ticks,
+            "tickSize": self.tick_size,
+            "createdAt": self.created_at.isoformat(),
+            "updatedAt": self.updated_at.isoformat(),
+        }
+
+
+@dataclass(slots=True)
 class _PendingExitAction:
     event: RiskEvent
     action: RiskAction
@@ -426,6 +497,9 @@ class RiskService:
         )
         self._alert_dedup_cache: dict[str, datetime] = {}
         self._exit_symbol_stats: dict[str, ExitSymbolStats] = {}
+        self._order_runner_exit_states: dict[str, _OrderRunnerExitState] = {}
+        self._order_runner_execution_audit: dict[str, _OrderRunnerExecutionAudit] = {}
+        self._order_runner_fallback_approvals: dict[str, dict[str, Any]] = {}
         self._exit_intents: deque[dict[str, Any]] = deque(
             maxlen=max(100, self.settings.event_history_limit * 4)
         )
@@ -2434,6 +2508,7 @@ class RiskService:
         async with self._lock:
             stats_map = {key: value for key, value in self._exit_symbol_stats.items()}
             log_items = list(self._exit_logs)
+            order_runner_audits = list(self._order_runner_execution_audit.values())
         if normalized_symbol:
             stats_map = {
                 key: value
@@ -2444,6 +2519,11 @@ class RiskService:
                 item
                 for item in log_items
                 if self._normalize_symbol(str(item.get("symbol") or "")) == normalized_symbol
+            ]
+            order_runner_audits = [
+                item
+                for item in order_runner_audits
+                if self._normalize_symbol(item.symbol) == normalized_symbol
             ]
 
         all_rules = list(self.engine.list_rules())
@@ -2477,6 +2557,13 @@ class RiskService:
                 symbol
                 for (symbol, _strategy_id) in self._strategy_targets.keys()
                 if symbol and (not normalized_symbol or symbol == normalized_symbol)
+            }
+        )
+        symbols_set.update(
+            {
+                self._normalize_symbol(item.symbol) or ""
+                for item in order_runner_audits
+                if self._normalize_symbol(item.symbol)
             }
         )
         store = self._state_store
@@ -2790,6 +2877,10 @@ class RiskService:
                         "intercepted_orders": stats.intercepted_orders,
                         "blocked_orders": stats.blocked_orders,
                     },
+                    "orderRunnerExitProtection": self._order_runner_audit_summary_for_symbol(
+                        key,
+                        order_runner_audits,
+                    ),
                 }
             )
 
@@ -2812,6 +2903,39 @@ class RiskService:
             "orders": recent_orders,
             "intents": recent_intents,
             "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def _order_runner_audit_summary_for_symbol(
+        self,
+        symbol: str,
+        audits: Sequence[_OrderRunnerExecutionAudit],
+    ) -> dict[str, Any]:
+        normalized_symbol = self._normalize_symbol(symbol)
+        items = [
+            item
+            for item in audits
+            if self._normalize_symbol(item.symbol) == normalized_symbol
+        ]
+        slippage = [
+            float(item.realized_slippage_ticks)
+            for item in items
+            if item.realized_slippage_ticks is not None
+        ]
+        attempts = [float(item.attempt) for item in items]
+        filled = [item for item in items if item.status == "filled"]
+        return {
+            "planned": len(items),
+            "submitted": sum(1 for item in items if item.status in {"submitted", "filled"}),
+            "filled": len(filled),
+            "shadowPlanned": sum(1 for item in items if item.shadow),
+            "reviewRequired": sum(1 for item in items if item.review_required),
+            "fallbackUsed": sum(1 for item in items if item.fallback_used),
+            "avgAttempts": sum(attempts) / len(attempts) if attempts else 0.0,
+            "avgRealizedSlippageTicks": sum(slippage) / len(slippage) if slippage else 0.0,
+            "latest": [
+                item.as_dict()
+                for item in sorted(items, key=lambda audit: audit.updated_at, reverse=True)[:10]
+            ],
         }
 
     async def shutdown(self) -> None:  # pragma: no cover - placeholder for parity
@@ -6967,7 +7091,497 @@ class RiskService:
             command_id, client_order_id = self._build_risk_submission_ids(event, action)
             submission.command_id = command_id
             submission.client_order_id = client_order_id
+            if not self._apply_order_runner_exit_plan(
+                submission=submission,
+                event=event,
+                action=action,
+                position=position,
+            ):
+                return None
         return submission
+
+    def _apply_order_runner_exit_plan(
+        self,
+        *,
+        submission: "OrderSubmissionRequest",
+        event: RiskEvent,
+        action: RiskAction,
+        position: PositionState | None,
+    ) -> bool:
+        if not str(event.rule_id or "").startswith("spec-ee:"):
+            return True
+        metrics = event.metrics or {}
+        order_spec = metrics.get("order_spec") or metrics.get("orderSpec")
+        if not isinstance(order_spec, Mapping):
+            return True
+        if not self._order_runner_exit_protection_enabled(
+            symbol=submission.symbol,
+            metrics=metrics,
+        ):
+            self._append_exit_log(
+                symbol=submission.symbol,
+                event="order_runner.exit.skipped",
+                details={
+                    "reason": "feature_not_enabled_or_not_allowed",
+                    "symbol": submission.symbol,
+                    "deployment_id": self._order_runner_deployment_id(metrics),
+                },
+            )
+            return True
+        target_price = self._to_float(
+            metrics.get("target_price")
+            or metrics.get("stop_threshold")
+            or metrics.get("take_profit_threshold")
+        )
+        market_price = self._to_float(metrics.get("market_price"))
+        if target_price is None or market_price is None:
+            self._append_exit_log(
+                symbol=submission.symbol,
+                event="order_runner.exit.rejected",
+                level="WARN",
+                details={
+                    "reason": "missing_target_or_market_price",
+                    "rule_id": event.rule_id,
+                    "target_price": target_price,
+                    "market_price": market_price,
+                },
+            )
+            return False
+        side = action.side.value if isinstance(action.side, OrderSide) else str(action.side or "").strip().upper()
+        if side not in {"BUY", "SELL"}:
+            return False
+        position_side = self._to_text(metrics.get("position_side"))
+        if position_side is None:
+            position_side = "long" if side == "SELL" else "short"
+        position_side = position_side.strip().upper()
+        if position_side not in {"LONG", "SHORT"}:
+            position_side = "LONG" if side == "SELL" else "SHORT"
+        intent_id = (
+            self._to_text(metrics.get("intent_id"))
+            or self._to_text(metrics.get("decision_trace_id"))
+            or f"risk-exit-{uuid4().hex[:20]}"
+        )
+        order_spec_id = self._to_text(
+            order_spec.get("orderSpecId")
+            or order_spec.get("order_spec_id")
+            or metrics.get("order_spec_id")
+        )
+        intent = ExitExecutionIntent.model_validate(
+            {
+                "intentId": intent_id,
+                "symbol": submission.symbol,
+                "side": side,
+                "quantity": abs(float(action.quantity or submission.quantity or 0.0)),
+                "positionSide": position_side,
+                "targetStopPrice": target_price,
+                "triggerPrice": market_price,
+                "reason": action.description or event.message,
+                "decisionTraceId": self._to_text(metrics.get("decision_trace_id")),
+                "metricsOwnerId": self._to_text(metrics.get("origin_metrics_owner_id"))
+                or self._to_text(metrics.get("metrics_owner_id")),
+                "positionGroupId": getattr(position, "position_group_id", None),
+                "orderSpecId": order_spec_id,
+            }
+        )
+        quote = ExecutionQuote.model_validate(
+            {
+                "symbol": submission.symbol,
+                "last": market_price,
+                "bid": self._to_float(metrics.get("bid") or metrics.get("best_bid")),
+                "ask": self._to_float(metrics.get("ask") or metrics.get("best_ask")),
+            }
+        )
+        attempt = max(1, int(self._to_float(metrics.get("order_runner_attempt")) or 1))
+        market_fallback_approved = bool(metrics.get("market_fallback_approved")) or intent_id in self._order_runner_fallback_approvals
+        plan = build_exit_execution_plan(
+            order_spec=order_spec,
+            intent=intent,
+            quote=quote,
+            runtime_adapter="live",
+            attempt=attempt,
+            market_fallback_approved=market_fallback_approved,
+        )
+        action_plan = plan.actions[0] if plan.actions else None
+        if plan.status in {"rejected", "review_required"} or action_plan is None:
+            if plan.status == "review_required":
+                self._record_order_runner_audit_plan(
+                    plan=plan,
+                    action_plan=action_plan,
+                    symbol=submission.symbol,
+                    shadow=False,
+                    review_required=True,
+                    status="review_required",
+                )
+            self._append_exit_log(
+                symbol=submission.symbol,
+                event=f"order_runner.exit.{plan.status}",
+                level="WARN",
+                details={
+                    "reason": plan.reason,
+                    "plan_id": plan.plan_id,
+                    "intent_id": plan.intent_id,
+                    "order_spec_id": plan.order_spec_id,
+                    "actions": [item.model_dump(by_alias=True) for item in plan.actions],
+                    "trace": plan.trace,
+                },
+            )
+            return False
+        if action_plan.type != "SUBMIT_ORDER" or action_plan.order_type is None:
+            return False
+        if bool(getattr(self.settings, "order_runner_exit_protection_shadow_mode", True)):
+            self._record_order_runner_audit_plan(
+                plan=plan,
+                action_plan=action_plan,
+                symbol=submission.symbol,
+                shadow=True,
+                review_required=False,
+                status="shadow_planned",
+            )
+            self._append_exit_log(
+                symbol=submission.symbol,
+                event="order_runner.exit.shadow_planned",
+                details={
+                    "plan_id": plan.plan_id,
+                    "intent_id": intent.intent_id,
+                    "order_spec_id": plan.order_spec_id,
+                    "order_type": action_plan.order_type,
+                    "limit_price": action_plan.limit_price,
+                    "attempt": plan.attempt,
+                    "target_stop_price": plan.target_stop_price,
+                    "pre_exit_price": plan.pre_exit_price,
+                    "trigger_price": plan.trigger_price,
+                    "deployment_id": self._order_runner_deployment_id(metrics),
+                    "trace": plan.trace,
+                },
+            )
+            return False
+        submission.order_type = OrderType(action_plan.order_type)
+        submission.limit_price = action_plan.limit_price
+        submission.stop_price = None
+        submission.tif = action_plan.time_in_force or submission.tif
+        submission.exec_plan_id = plan.plan_id
+        submission.order_spec_id = plan.order_spec_id
+        submission.intent_id = intent.intent_id
+        submission.intent_type = "risk_ee_exit"
+        submission.pricing_policy = "order_runner_exit_protection"
+        submission.pricing_trace_json = plan.model_dump(by_alias=True)
+        metadata = self._submission_metadata(submission)
+        metadata.update(
+            {
+                "order_runner": True,
+                "exec_plan_id": plan.plan_id,
+                "order_spec_id": plan.order_spec_id,
+                "target_stop_price": plan.target_stop_price,
+                "pre_exit_price": plan.pre_exit_price,
+                "trigger_price": plan.trigger_price,
+                "attempt": plan.attempt,
+                "order_type": action_plan.order_type,
+                "limit_price": action_plan.limit_price,
+                "fallback_used": bool(action_plan.metadata.get("fallback_used")),
+                "runner_trace": plan.trace,
+            }
+        )
+        key = self._order_runner_exit_key(
+            symbol=submission.symbol,
+            account=submission.account,
+            metrics_owner_id=self._to_text(metrics.get("origin_metrics_owner_id"))
+            or self._to_text(metrics.get("metrics_owner_id"))
+            or submission.strategy,
+        )
+        existing_state = self._order_runner_exit_states.get(key)
+        if plan.attempt > 1 and existing_state is not None:
+            if existing_state.order_id is not None:
+                metadata["cancel_previous_order_id"] = existing_state.order_id
+            if existing_state.client_order_id:
+                metadata["cancel_previous_client_order_id"] = existing_state.client_order_id
+            metadata["previous_exec_plan_id"] = existing_state.plan_id
+            metadata["previous_attempt"] = existing_state.attempt
+        self._set_submission_metadata(submission, metadata)
+        now = datetime.now(timezone.utc)
+        self._order_runner_exit_states[key] = _OrderRunnerExitState(
+            plan_id=plan.plan_id,
+            intent_id=intent.intent_id,
+            symbol=submission.symbol,
+            account=submission.account,
+            side=submission.side,
+            quantity=float(submission.quantity),
+            attempt=plan.attempt,
+            order_id=None,
+            client_order_id=submission.client_order_id,
+            limit_price=submission.limit_price,
+            submitted_at=now,
+            updated_at=now,
+        )
+        self._record_order_runner_audit_plan(
+            plan=plan,
+            action_plan=action_plan,
+            symbol=submission.symbol,
+            shadow=False,
+            review_required=False,
+            status="planned",
+        )
+        self._append_exit_log(
+            symbol=submission.symbol,
+            event="order_runner.exit.planned",
+            details={
+                "plan_id": plan.plan_id,
+                "intent_id": intent.intent_id,
+                "order_spec_id": plan.order_spec_id,
+                "order_type": action_plan.order_type,
+                "limit_price": action_plan.limit_price,
+                "attempt": plan.attempt,
+                "target_stop_price": plan.target_stop_price,
+                "pre_exit_price": plan.pre_exit_price,
+                "trigger_price": plan.trigger_price,
+            },
+        )
+        return True
+
+    def approve_order_runner_market_fallback(
+        self,
+        *,
+        intent_id: str,
+        approved_by: str | None = None,
+        reason: str | None = None,
+        symbol: str | None = None,
+        order_spec_id: str | None = None,
+    ) -> dict[str, Any]:
+        normalized_intent = str(intent_id or "").strip()
+        if not normalized_intent:
+            raise ValueError("intent_id is required")
+        now = datetime.now(timezone.utc)
+        record = {
+            "intentId": normalized_intent,
+            "approvedBy": str(approved_by or "manual").strip() or "manual",
+            "reason": str(reason or "").strip() or None,
+            "symbol": self._normalize_symbol(symbol),
+            "orderSpecId": str(order_spec_id or "").strip() or None,
+            "approvedAt": now.isoformat(),
+        }
+        self._order_runner_fallback_approvals[normalized_intent] = record
+        self._append_exit_log(
+            symbol=symbol,
+            event="order_runner.exit.market_fallback_approved",
+            details=record,
+        )
+        return record
+
+    def list_order_runner_market_fallback_approvals(self) -> list[dict[str, Any]]:
+        return sorted(
+            (dict(item) for item in self._order_runner_fallback_approvals.values()),
+            key=lambda item: str(item.get("approvedAt") or ""),
+            reverse=True,
+        )
+
+    def _record_order_runner_audit_plan(
+        self,
+        *,
+        plan: Any,
+        action_plan: Any | None,
+        symbol: str,
+        shadow: bool,
+        review_required: bool,
+        status: str,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        existing = self._order_runner_execution_audit.get(plan.plan_id)
+        audit = existing or _OrderRunnerExecutionAudit(
+            plan_id=plan.plan_id,
+            intent_id=getattr(plan, "intent_id", None),
+            order_spec_id=getattr(plan, "order_spec_id", None),
+            symbol=self._normalize_symbol(symbol) or symbol,
+            target_stop_price=self._to_float(getattr(plan, "target_stop_price", None)),
+            planned_limit_price=None,
+            pre_exit_price=self._to_float(getattr(plan, "pre_exit_price", None)),
+            trigger_price=self._to_float(getattr(plan, "trigger_price", None)),
+            attempt=int(getattr(plan, "attempt", 1) or 1),
+            status=status,
+            fallback_used=False,
+            shadow=shadow,
+            review_required=review_required,
+            tick_size=self._to_float(getattr(plan, "tick_size", None)),
+            created_at=now,
+            updated_at=now,
+        )
+        audit.status = status
+        audit.shadow = shadow
+        audit.review_required = review_required
+        audit.updated_at = now
+        if action_plan is not None:
+            audit.planned_limit_price = self._to_float(getattr(action_plan, "limit_price", None))
+            metadata = getattr(action_plan, "metadata", None)
+            if isinstance(metadata, Mapping):
+                audit.fallback_used = bool(metadata.get("fallback_used"))
+        self._order_runner_execution_audit[plan.plan_id] = audit
+
+    def record_order_runner_fill(self, payload: Mapping[str, Any]) -> bool:
+        metadata = payload.get("metadata")
+        if isinstance(metadata, str):
+            try:
+                parsed = json.loads(metadata)
+            except (TypeError, ValueError):
+                parsed = {}
+            metadata = parsed if isinstance(parsed, Mapping) else {}
+        if not isinstance(metadata, Mapping):
+            metadata = {}
+        pricing_trace = (
+            payload.get("pricing_trace_json")
+            or payload.get("pricingTrace")
+            or payload.get("pricingTraceJson")
+            or metadata.get("pricing_trace_json")
+            or metadata.get("pricingTrace")
+            or metadata.get("runner_trace")
+        )
+        if isinstance(pricing_trace, str):
+            try:
+                parsed_trace = json.loads(pricing_trace)
+            except (TypeError, ValueError):
+                parsed_trace = {}
+            pricing_trace = parsed_trace if isinstance(parsed_trace, Mapping) else {}
+        if not isinstance(pricing_trace, Mapping):
+            pricing_trace = {}
+        plan_id = self._to_text(
+            payload.get("exec_plan_id")
+            or payload.get("execPlanId")
+            or metadata.get("exec_plan_id")
+            or metadata.get("execPlanId")
+            or pricing_trace.get("planId")
+        )
+        if not plan_id:
+            return False
+        if not (
+            metadata.get("order_runner")
+            or payload.get("pricing_policy") == "order_runner_exit_protection"
+            or pricing_trace
+        ):
+            return False
+        now = datetime.now(timezone.utc)
+        target = self._to_float(
+            metadata.get("target_stop_price")
+            or metadata.get("targetStopPrice")
+            or pricing_trace.get("targetStopPrice")
+        )
+        tick_size = self._to_float(pricing_trace.get("tickSize"))
+        fill_price = self._to_float(
+            payload.get("fill_price")
+            or payload.get("fillPrice")
+            or payload.get("avg_fill_price")
+            or payload.get("avgFillPrice")
+            or payload.get("price")
+        )
+        filled_quantity = self._to_float(
+            payload.get("filled_quantity")
+            or payload.get("filledQuantity")
+            or payload.get("quantity")
+            or payload.get("filled")
+        )
+        audit = self._order_runner_execution_audit.get(plan_id)
+        if audit is None:
+            audit = _OrderRunnerExecutionAudit(
+                plan_id=plan_id,
+                intent_id=self._to_text(pricing_trace.get("intentId") or payload.get("intent_id") or payload.get("intentId")),
+                order_spec_id=self._to_text(
+                    payload.get("order_spec_id")
+                    or payload.get("orderSpecId")
+                    or metadata.get("order_spec_id")
+                    or metadata.get("orderSpecId")
+                    or pricing_trace.get("orderSpecId")
+                ),
+                symbol=self._normalize_symbol(str(payload.get("symbol") or metadata.get("symbol") or pricing_trace.get("symbol") or "")) or "",
+                target_stop_price=target,
+                planned_limit_price=self._to_float(metadata.get("limit_price") or metadata.get("limitPrice")),
+                pre_exit_price=self._to_float(metadata.get("pre_exit_price") or metadata.get("preExitPrice") or pricing_trace.get("preExitPrice")),
+                trigger_price=self._to_float(metadata.get("trigger_price") or metadata.get("triggerPrice") or pricing_trace.get("triggerPrice")),
+                attempt=int(self._to_float(metadata.get("attempt") or pricing_trace.get("attempt")) or 1),
+                status="planned",
+                fallback_used=bool(metadata.get("fallback_used") or metadata.get("fallbackUsed")),
+                tick_size=tick_size,
+                created_at=now,
+                updated_at=now,
+            )
+        audit.status = "filled"
+        audit.filled_price = fill_price
+        audit.filled_quantity = filled_quantity
+        audit.order_id = int(self._to_float(payload.get("order_id") or payload.get("orderId") or payload.get("id")) or audit.order_id or 0) or audit.order_id
+        audit.client_order_id = self._to_text(payload.get("client_order_id") or payload.get("clientOrderId") or audit.client_order_id)
+        audit.tick_size = tick_size or audit.tick_size
+        if audit.target_stop_price is None:
+            audit.target_stop_price = target
+        if audit.target_stop_price is not None and fill_price is not None and audit.tick_size and audit.tick_size > 0:
+            audit.realized_slippage_ticks = round(abs(fill_price - audit.target_stop_price) / audit.tick_size, 6)
+        audit.updated_at = now
+        self._order_runner_execution_audit[plan_id] = audit
+        self._append_exit_log(
+            symbol=audit.symbol,
+            event="order_runner.exit.filled",
+            details=audit.as_dict(),
+        )
+        return True
+
+    def _order_runner_exit_protection_enabled(
+        self,
+        *,
+        symbol: str,
+        metrics: Mapping[str, object],
+    ) -> bool:
+        if not bool(getattr(self.settings, "order_runner_exit_protection_enabled", False)):
+            return False
+        symbol_allowlist = tuple(
+            str(item).strip().upper()
+            for item in getattr(self.settings, "order_runner_exit_protection_symbol_allowlist", tuple())
+            if str(item).strip()
+        )
+        if symbol_allowlist and str(symbol or "").strip().upper() not in symbol_allowlist:
+            return False
+        deployment_allowlist = tuple(
+            str(item).strip()
+            for item in getattr(self.settings, "order_runner_exit_protection_deployment_allowlist", tuple())
+            if str(item).strip()
+        )
+        deployment_id = self._order_runner_deployment_id(metrics)
+        if deployment_allowlist and (deployment_id is None or deployment_id not in deployment_allowlist):
+            return False
+        return True
+
+    def _order_runner_deployment_id(self, metrics: Mapping[str, object]) -> str | None:
+        return self._to_text(
+            metrics.get("deployment_id")
+            or metrics.get("deploymentId")
+            or metrics.get("spec_deployment_id")
+            or metrics.get("specDeploymentId")
+            or metrics.get("origin_deployment_id")
+            or metrics.get("originDeploymentId")
+        )
+
+    @staticmethod
+    def _order_runner_exit_key(
+        *,
+        symbol: str,
+        account: str | None,
+        metrics_owner_id: str | None,
+    ) -> str:
+        return ":".join(
+            (
+                str(account or "-").strip().upper() or "-",
+                str(symbol or "").strip().upper(),
+                str(metrics_owner_id or "-").strip(),
+            )
+        )
+
+    @staticmethod
+    def _submission_metadata(submission: "OrderSubmissionRequest") -> dict[str, Any]:
+        raw_payload = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        metadata = raw_payload.get("metadata") if isinstance(raw_payload, Mapping) else None
+        return dict(metadata) if isinstance(metadata, Mapping) else {}
+
+    @staticmethod
+    def _set_submission_metadata(
+        submission: "OrderSubmissionRequest",
+        metadata: Mapping[str, Any],
+    ) -> None:
+        raw_payload = dict(submission.raw_payload) if isinstance(submission.raw_payload, Mapping) else {}
+        raw_payload["metadata"] = dict(metadata)
+        submission.raw_payload = raw_payload
 
     @staticmethod
     def _risk_exit_route_kwargs(
@@ -7289,6 +7903,16 @@ class RiskService:
                                 },
                             )
                         continue
+                if not await self._cancel_previous_order_runner_exit_order(client, pending):
+                    if pending.action.action in {
+                        RiskActionType.CLOSE_POSITION,
+                        RiskActionType.REDUCE_POSITION,
+                    }:
+                        await self._release_exit_cooldown(
+                            symbol=pending.submission.symbol,
+                            account=cooldown_account or pending.submission.account,
+                        )
+                    continue
                 try:
                     response = await client.submit_order(pending.submission)
                 except OrdersClientUnavailable:
@@ -7424,6 +8048,11 @@ class RiskService:
                             "status": order_status,
                         },
                     )
+                    self._record_order_runner_submission_ack(
+                        pending=pending,
+                        order_id=order_id,
+                        order_status=order_status,
+                    )
                     LOGGER.info(
                         "Submitted risk order | rule_id=%s action=%s symbol=%s quantity=%s",
                         pending.event.rule_id,
@@ -7431,6 +8060,107 @@ class RiskService:
                         pending.submission.symbol,
                         pending.submission.quantity,
                     )
+
+    async def _cancel_previous_order_runner_exit_order(
+        self,
+        client: OrdersClient,
+        pending: "_PendingOrder",
+    ) -> bool:
+        metadata = self._submission_metadata(pending.submission)
+        if not metadata.get("order_runner"):
+            return True
+        previous_order_id = self._to_int(metadata.get("cancel_previous_order_id"))
+        previous_client_order_id = self._to_text(metadata.get("cancel_previous_client_order_id"))
+        if previous_order_id is None and not previous_client_order_id:
+            return True
+        try:
+            await client.cancel_order(
+                id=previous_order_id,
+                client_order_id=previous_client_order_id,
+                reason="order_runner_replace",
+            )
+        except OrdersClientError:
+            self._append_exit_log(
+                symbol=pending.submission.symbol,
+                event="order_runner.exit.replace_cancel_failed",
+                level="WARN",
+                details={
+                    "previous_order_id": previous_order_id,
+                    "previous_client_order_id": previous_client_order_id,
+                    "exec_plan_id": pending.submission.exec_plan_id,
+                },
+            )
+            LOGGER.warning(
+                "Failed to cancel previous order-runner exit order before replacement | symbol=%s order_id=%s client_order_id=%s",
+                pending.submission.symbol,
+                previous_order_id,
+                previous_client_order_id,
+                exc_info=True,
+            )
+            return False
+        self._append_exit_log(
+            symbol=pending.submission.symbol,
+            event="order_runner.exit.previous_cancelled",
+            details={
+                "previous_order_id": previous_order_id,
+                "previous_client_order_id": previous_client_order_id,
+                "exec_plan_id": pending.submission.exec_plan_id,
+            },
+        )
+        return True
+
+    def _record_order_runner_submission_ack(
+        self,
+        *,
+        pending: "_PendingOrder",
+        order_id: Any,
+        order_status: Any,
+    ) -> None:
+        submission = pending.submission
+        if not submission.exec_plan_id:
+            return
+        metadata = self._submission_metadata(submission)
+        if not metadata.get("order_runner"):
+            return
+        metrics_owner_id = (
+            self._to_text(metadata.get("metrics_owner_id"))
+            or self._to_text(metadata.get("strategy_id"))
+            or str(submission.metrics_owner_id or "").strip()
+            or submission.strategy
+        )
+        key = self._order_runner_exit_key(
+            symbol=submission.symbol,
+            account=submission.account,
+            metrics_owner_id=metrics_owner_id,
+        )
+        state = self._order_runner_exit_states.get(key)
+        if state is None or state.plan_id != submission.exec_plan_id:
+            return
+        parsed_order_id = self._to_int(order_id)
+        now = datetime.now(timezone.utc)
+        self._order_runner_exit_states[key] = replace(
+            state,
+            order_id=parsed_order_id,
+            client_order_id=submission.client_order_id,
+            updated_at=now,
+        )
+        audit = self._order_runner_execution_audit.get(submission.exec_plan_id)
+        if audit is not None:
+            audit.status = "submitted"
+            audit.order_id = parsed_order_id
+            audit.client_order_id = submission.client_order_id
+            audit.updated_at = now
+        self._append_exit_log(
+            symbol=submission.symbol,
+            event="order_runner.exit.submitted",
+            details={
+                "plan_id": submission.exec_plan_id,
+                "order_id": parsed_order_id,
+                "status": self._to_text(order_status),
+                "attempt": state.attempt,
+                "limit_price": state.limit_price,
+            },
+        )
 
 
 @dataclass(slots=True)

@@ -382,6 +382,10 @@ class ExitSymbolSummary(BaseModel):
     settings: Mapping[str, Any]
     runtime: Mapping[str, Any]
     stats: Mapping[str, int]
+    order_runner_exit_protection: Mapping[str, Any] = Field(
+        default_factory=dict,
+        alias="orderRunnerExitProtection",
+    )
 
 
 class ExitEngineSummaryResponse(BaseModel):

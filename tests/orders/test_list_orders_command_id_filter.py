@@ -36,6 +36,30 @@ def test_list_orders_accepts_command_id_filter(monkeypatch) -> None:
     assert "command_id" not in response.json()["items"][0]
 
 
+def test_list_orders_accepts_order_runner_tracking_filters(monkeypatch) -> None:
+    app = FastAPI()
+    app.include_router(orders_routes.router)
+
+    repository = _CaptureRepository()
+    monkeypatch.setattr(orders_routes, "_get_repository", lambda _request: repository)
+
+    client = TestClient(app)
+    response = client.get(
+        "/orders",
+        params={
+            "exec_plan_id": "exec-plan-1",
+            "position_group_id": 23,
+            "order_spec_id": "order.mnq.exit.v1",
+        },
+    )
+
+    assert response.status_code == 200
+    assert repository.last_query is not None
+    assert repository.last_query.exec_plan_id == "exec-plan-1"
+    assert repository.last_query.position_group_id == 23
+    assert repository.last_query.order_spec_id == "order.mnq.exit.v1"
+
+
 def test_list_orders_omits_raw_payload(monkeypatch) -> None:
     app = FastAPI()
     app.include_router(orders_routes.router)

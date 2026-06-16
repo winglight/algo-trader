@@ -218,10 +218,52 @@ def build_default_order_spec() -> dict[str, Any]:
         "enabled": True,
         "mode": "paper_or_research_only",
         "defaults": {
-            "orderType": "market",
+            "orderType": "limit",
             "timeInForce": "DAY",
             "allowLiveOrders": False,
             "requiresHumanReview": True,
+        },
+        "capabilities": {
+            "allowedOrderTypes": ["MKT", "LMT"],
+            "brokerSupportsStopOrders": False,
+            "brokerSupportsTakeProfitOrders": False,
+        },
+        "riskGuards": {"maxSlippageTicks": 1, "rejectIfStaleQuoteSeconds": 10},
+        "exitProtection": {
+            "enabled": True,
+            "scope": "strategy_symbol_position",
+            "tickSize": 0.25,
+            "trigger": {
+                "mode": "pre_cross",
+                "priceSource": "bid_ask",
+                "preExitTicks": 4,
+                "staleQuoteRejectMs": 1000,
+            },
+            "execution": {
+                "primaryOrderType": "LMT",
+                "limitPolicy": "marketable_limit",
+                "maxInitialSlippageTicks": 8,
+                "retry": {
+                    "enabled": True,
+                    "timeoutMs": 400,
+                    "maxAttempts": 3,
+                    "widenTicksPerAttempt": 4,
+                    "cancelBeforeReplace": True,
+                },
+                "marketFallback": {
+                    "enabled": False,
+                    "requiresHumanReview": True,
+                    "afterAttempts": 3,
+                    "afterElapsedMs": 1500,
+                },
+            },
+            "failurePolicy": {
+                "freezeNewEntriesUntilFlat": True,
+                "emitAuditEvent": True,
+                "blockOnMissingQuote": True,
+                "blockOnUnsupportedOrderType": True,
+            },
+            "telemetry": {"emitExecutionTrace": True, "emitAttemptEvents": True},
         },
     }
 
