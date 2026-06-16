@@ -833,6 +833,13 @@ class StrategyStudioService:
             event_emitter=self._record_workflow_event,
         )
 
+    def update_market_data_client(
+        self,
+        market_data_client: MarketDataServiceClient | None,
+    ) -> None:
+        self._market_data_client = market_data_client
+        setattr(self._workflow_engine, "_market_data_client", market_data_client)
+
     def list_workspaces(self) -> StrategyStudioWorkspaceListResponse:
         return self._workspace_store.list_workspaces()
 

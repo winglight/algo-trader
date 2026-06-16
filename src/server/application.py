@@ -107,6 +107,12 @@ from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.license_state import LocalLicenseManager
+from src.common.service_clients import (
+    DiscoveredServiceClientBootstrap,
+    DiscoveredServiceClientSpec,
+    stop_discovered_service_clients,
+)
+from src.shared.service_config import ServiceConfigResolver
 from .backfill_worker import MarketDataBackfillWorker
 from .resources import AppResources
 from .docs_ui import configure_docs_ui, configure_redoc_docs
@@ -709,6 +715,33 @@ def _merge_settings_with_discovery(
     )
 
 
+async def _persist_forwarded_notification(app: FastAPI, topic: str, payload: Any) -> None:
+    if topic != "notifications" or not isinstance(payload, Mapping):
+        return
+    manager = getattr(app.state, "notifications", None)
+    if manager is None:
+        return
+    message = str(payload.get("message") or "").strip()
+    title = payload.get("title")
+    if not message:
+        message = str(title or payload.get("id") or "Notification").strip()
+    if not message:
+        return
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    try:
+        await manager.push(
+            message,
+            level=str(payload.get("level") or "info"),
+            category=str(payload.get("category") or "general"),
+            title=str(title).strip() if title not in (None, "") else None,
+            metadata=dict(metadata),
+        )
+    except Exception:
+        LOGGER.warning("Failed to persist forwarded notification", exc_info=True)
+
+
 def create_app(
     settings: AppSettings | None = None,
     resources: AppResources | None = None,
@@ -1146,12 +1179,13 @@ def create_app(
             app.state.strategy_market_data_snapshot = None
             app.state.redis_forwarder_status = redis_forward_status
 
-            def _cache_strategy_market_data(topic: str, payload: Any) -> None:
+            async def _handle_forwarded_event(topic: str, payload: Any) -> None:
                 if not isinstance(topic, str):
                     return
                 parsed = parse_market_topic(topic)
                 if parsed is not None and parsed.base == "strategy.market_data":
                     app.state.strategy_market_data_snapshot = copy.deepcopy(payload)
+                await _persist_forwarded_notification(app, topic, payload)
 
             redis_forward_task = asyncio.create_task(
                 forward_redis_events(
@@ -1162,7 +1196,7 @@ def create_app(
                     channel_prefix=settings.websocket_channel_prefix,
                     channel_mappings=channel_mappings or None,
                     event_store=resources.ai_model_ops_event_store,
-                    event_hook=_cache_strategy_market_data,
+                    event_hook=_handle_forwarded_event,
                     status=redis_forward_status,
                 )
             )
@@ -1323,6 +1357,7 @@ def create_app(
 
         resources.service_discovery_snapshot = discovery_snapshot
         app.state.service_discovery_snapshot = discovery_snapshot
+        await _start_service_client_bootstrap()
         _ensure_runtime_dependencies()
 
         async def _warm_strategy_spec_proxy_cache() -> None:
@@ -1502,6 +1537,10 @@ def create_app(
                 dispose = getattr(database_engine, "dispose", None)
                 if callable(dispose):
                     await dispose()
+            await stop_discovered_service_clients(
+                getattr(app.state, "service_client_bootstrap_task", None),
+                getattr(app.state, "service_client_bootstrap", None),
+            )
             current_account_client = getattr(app.state, "account_client", None)
             if current_account_client is not None:
                 await current_account_client.aclose()
@@ -1690,9 +1729,6 @@ def create_app(
                 normalized = normalize_service_url(resolved) or resolved
                 if isinstance(normalized, str) and normalized.strip():
                     return normalized.strip().rstrip("/")
-        fallback = settings.orders_service_url
-        if isinstance(fallback, str) and fallback.strip():
-            return fallback.strip().rstrip("/")
         return None
 
     async def _refresh_orders_client(
@@ -1700,40 +1736,22 @@ def create_app(
         resolved_url: str | None,
         current_client: OrderServiceClient | None,
     ) -> bool:
-        nonlocal settings
         if not resolved_url:
             return False
 
-        target_url = resolved_url.rstrip("/")
-        current_url = (
-            current_client._base_url
-            if isinstance(current_client, OrderServiceClient)
-            else None
-        )
-        if current_url == target_url and current_url:
-            return True
-
-        async def _close_client(client: OrderServiceClient) -> None:
-            with suppress(Exception):
-                await client.aclose()
-
-        if current_client is not None:
-            await _close_client(current_client)
-
-        new_client = OrderServiceClient(
-            target_url,
-            timeout=settings.orders_request_timeout,
-        )
-        resources.orders_client = new_client
-        app.state.orders_client = new_client
+        if current_client is None:
+            current_client = OrderServiceClient(
+                "",
+                timeout=settings.orders_request_timeout,
+            )
+        current_client.set_base_url_resolver(_resolve_orders_registry_url)
+        resources.orders_client = current_client
+        app.state.orders_client = current_client
         app.state.orders_client_timeout = getattr(
-            new_client,
+            current_client,
             "_timeout",
             settings.orders_request_timeout,
         )
-        if settings.orders_service_url != target_url:
-            settings = replace(settings, orders_service_url=target_url)
-            app.state.settings = settings
         return True
 
     async def _refresh_service_status_cache() -> bool:
@@ -2199,6 +2217,188 @@ def create_app(
     backfill_handlers_registered = False
     backfill_warning_emitted = False
 
+    def _base_url_resolver(
+        resolver: ServiceConfigResolver,
+    ) -> Callable[[], Awaitable[str | None]]:
+        async def _resolve() -> str | None:
+            config = await resolver.resolve()
+            return config.base_url
+
+        return _resolve
+
+    async def _bind_discovered_server_clients(
+        discovery: ServiceDiscovery | None,
+        clients: Mapping[str, Any],
+        resolvers: Mapping[str, ServiceConfigResolver],
+    ) -> None:
+        if discovery is not None:
+            resources.service_discovery = discovery
+            app.state.service_discovery = discovery
+        for state_attr, client in clients.items():
+            setattr(resources, state_attr, client)
+            setattr(app.state, state_attr, client)
+
+        market_client = clients.get("market_data_client")
+        if market_client is not None:
+            subscription_coordinator = resources.market_subscription_coordinator
+            if subscription_coordinator is None:
+                subscription_coordinator = MarketSubscriptionCoordinator(market_client)
+                resources.market_subscription_coordinator = subscription_coordinator
+                app.state.market_subscription_coordinator = subscription_coordinator
+                hub.add_disconnect_listener(subscription_coordinator.release_client)
+            stream_manager = resources.market_stream_manager
+            redis_forwarding_available = resources.redis_manager is not None
+            poll_enabled = settings.enable_market_data_polling
+            should_start_polling = bool(poll_enabled) or not redis_forwarding_available
+            if (
+                should_start_polling
+                and stream_manager is None
+                and subscription_coordinator is not None
+            ):
+                stream_manager = MarketSubscriptionStreamManager(
+                    hub,
+                    subscription_coordinator,
+                    market_client,
+                    poll_interval=settings.market_data_poll_interval,
+                    min_poll_interval=settings.market_data_poll_interval_min,
+                    max_poll_interval=settings.market_data_poll_interval_max,
+                    throttle_backoff=settings.market_data_poll_backoff,
+                    throttle_recovery=settings.market_data_poll_recovery,
+                )
+                resources.market_stream_manager = stream_manager
+                app.state.market_stream_manager = stream_manager
+                hub.add_disconnect_listener(stream_manager.release_client)
+
+        strategy_client = clients.get("strategy_client")
+        if strategy_client is not None and hasattr(strategy_client, "set_unavailable_handler"):
+            strategy_client.set_unavailable_handler(
+                getattr(app.state, "strategy_client_unavailable_handler", None)
+            )
+
+        for state_attr, resolver in resolvers.items():
+            setattr(app.state, f"{state_attr}_resolver", resolver)
+
+    def _build_server_client_specs() -> list[DiscoveredServiceClientSpec]:
+        def _account_client(resolver: ServiceConfigResolver) -> AccountServiceClient:
+            return AccountServiceClient(
+                "",
+                timeout=settings.account_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+            )
+
+        def _orders_client(resolver: ServiceConfigResolver) -> OrderServiceClient:
+            client = OrderServiceClient(
+                "",
+                timeout=settings.orders_request_timeout,
+            )
+            client.set_base_url_resolver(_base_url_resolver(resolver))
+            return client
+
+        def _market_data_client(
+            resolver: ServiceConfigResolver,
+        ) -> MarketDataServiceClient:
+            return MarketDataServiceClient(
+                "",
+                timeout=settings.market_data_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+            )
+
+        def _risk_client(resolver: ServiceConfigResolver) -> RiskServiceClient:
+            return RiskServiceClient(
+                "",
+                timeout=settings.risk_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+            )
+
+        def _simulation_client(
+            resolver: ServiceConfigResolver,
+        ) -> SimulationServiceClient:
+            return SimulationServiceClient(
+                "",
+                timeout=settings.simulation_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+            )
+
+        def _strategy_client(resolver: ServiceConfigResolver) -> StrategyServiceClient:
+            return StrategyServiceClient(
+                "",
+                timeout=settings.strategy_request_timeout,
+                long_request_timeout=settings.strategy_long_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+                unavailable_handler=getattr(
+                    app.state, "strategy_client_unavailable_handler", None
+                ),
+            )
+
+        def _ai_model_ops_client(
+            resolver: ServiceConfigResolver,
+        ) -> ModelOpsServiceClient:
+            return ModelOpsServiceClient(
+                "",
+                timeout=settings.ai_model_ops_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+            )
+
+        def _news_service_client(
+            resolver: ServiceConfigResolver,
+        ) -> NewsServiceClient:
+            return NewsServiceClient(
+                "",
+                timeout=settings.news_service_request_timeout,
+                base_url_resolver=_base_url_resolver(resolver),
+            )
+
+        specs = [
+            DiscoveredServiceClientSpec("account", "account_client", _account_client),
+            DiscoveredServiceClientSpec("orders", "orders_client", _orders_client),
+            DiscoveredServiceClientSpec(
+                "market-data", "market_data_client", _market_data_client
+            ),
+            DiscoveredServiceClientSpec("risk", "risk_client", _risk_client),
+            DiscoveredServiceClientSpec("strategy", "strategy_client", _strategy_client),
+            DiscoveredServiceClientSpec(
+                "ai-model-ops", "ai_model_ops_client", _ai_model_ops_client
+            ),
+            DiscoveredServiceClientSpec(
+                "news-service", "news_service_client", _news_service_client
+            ),
+        ]
+        license_manager = getattr(app.state, "license_manager", LocalLicenseManager.default())
+        licensed_services = {
+            str(item).strip()
+            for item in license_manager.snapshot().get("allowed_services") or []
+        }
+        if "simulation" in licensed_services:
+            specs.append(
+                DiscoveredServiceClientSpec(
+                    "simulation", "simulation_client", _simulation_client
+                )
+            )
+        return specs
+
+    async def _start_service_client_bootstrap() -> None:
+        bootstrap = DiscoveredServiceClientBootstrap(
+            redis_manager=resources.redis_manager,
+            app_state=app.state,
+            registry_key=settings.service_discovery_registry_key,
+            enabled=settings.service_discovery_enabled,
+            discovery=resources.service_discovery,
+            specs=_build_server_client_specs(),
+            retry_interval=5.0,
+            on_update=_bind_discovered_server_clients,
+            logger=LOGGER,
+        )
+        app.state.service_client_bootstrap = bootstrap
+        ready = await bootstrap.ensure_once()
+        if not ready:
+            LOGGER.warning(
+                "Service client discovery bootstrap is waiting for Redis/discovery recovery"
+            )
+        app.state.service_client_bootstrap_task = asyncio.create_task(
+            bootstrap.run_forever(),
+            name="server-service-client-bootstrap",
+        )
+
     async def _start_backfill_worker() -> None:
         worker = getattr(app.state, "backfill_worker", None)
         if worker is not None:
@@ -2229,15 +2429,27 @@ def create_app(
                 loop.create_task(_close())
 
         account_client = resources.account_client
-        if account_client is None and settings.account_service_url:
+        account_resolver_available = (
+            resources.service_discovery is not None and settings.service_discovery_enabled
+        )
+
+        async def _resolve_account_base_url() -> str | None:
+            return await _resolve_discovered_service_url("account")
+
+        if account_client is None and account_resolver_available:
             account_client_cls = getattr(
                 account_routes, "AccountServiceClient", AccountServiceClient
             )
             account_client = account_client_cls(
-                settings.account_service_url,
+                "",
                 timeout=settings.account_request_timeout,
+                base_url_resolver=_resolve_account_base_url,
             )
             resources.account_client = account_client
+        elif account_client is not None and account_resolver_available:
+            setter = getattr(account_client, "set_base_url_resolver", None)
+            if callable(setter):
+                setter(_resolve_account_base_url)
         app.state.account_client = account_client
         if account_client is not None:
             app.state.account_client_url = account_client.base_url
@@ -2254,104 +2466,9 @@ def create_app(
             discovery = resources.service_discovery
             if discovery is None or not settings.service_discovery_enabled:
                 return None
-
-            def _env_float(key: str, default: float) -> float:
-                raw = os.environ.get(key)
-                if raw is None:
-                    return default
-                try:
-                    value = float(raw)
-                except (TypeError, ValueError):
-                    return default
-                if value <= 0:
-                    return default
-                return value
-
-            def _env_int(key: str, default: int) -> int:
-                raw = os.environ.get(key)
-                if raw is None:
-                    return default
-                try:
-                    return int(raw)
-                except (TypeError, ValueError):
-                    return default
-
-            attempts = _env_int("SERVICE_DISCOVERY_LOOKUP_ATTEMPTS", 3)
-            initial_delay = _env_float("SERVICE_DISCOVERY_LOOKUP_INITIAL_DELAY", 0.2)
-            max_delay = _env_float("SERVICE_DISCOVERY_LOOKUP_MAX_DELAY", 2.0)
-            multiplier = _env_float("SERVICE_DISCOVERY_LOOKUP_MULTIPLIER", 2.0)
-            multiplier = multiplier if multiplier >= 1.0 else 1.0
-
-            attempt = 0
-            delay = initial_delay
-            while True:
-                attempt += 1
-                try:
-                    instance = await discovery.get_service(name)
-                except Exception:
-                    instance = None
-                if instance is not None:
-                    resolved = build_service_url(instance)
-                    normalized_resolved = normalize_service_url(resolved) or resolved
-                    fallback_map = {
-                        "account": settings.account_service_url,
-                        "orders": settings.orders_service_url,
-                        "market-data": settings.market_data_service_url,
-                        "risk": settings.risk_service_url,
-                        "simulation": settings.simulation_service_url,
-                        "strategy": settings.strategy_service_url,
-                        "ai-model-ops": settings.ai_model_ops_service_url,
-                        "news-service": settings.news_service_url,
-                        "audit": settings.audit_service_url,
-                    }
-                    fallback = fallback_map.get(name)
-                    normalized_fallback = normalize_service_url(fallback) or fallback
-
-                    def _is_localhost_url(value: str | None) -> bool:
-                        if not value:
-                            return False
-                        text = value.strip().lower()
-                        return (
-                            text.startswith("http://127.0.0.1")
-                            or text.startswith("https://127.0.0.1")
-                            or text.startswith("http://localhost")
-                            or text.startswith("https://localhost")
-                        )
-
-                    def _is_container_internal_host(value: str | None) -> bool:
-                        if not value:
-                            return False
-                        try:
-                            host = (urlparse(value).hostname or "").strip().lower()
-                        except Exception:
-                            return False
-                        if not host:
-                            return False
-                        if host in {"localhost", "127.0.0.1"}:
-                            return False
-                        if host in {"simulation-service", "algo-trader-sim"}:
-                            return True
-                        if "." not in host and ":" not in host:
-                            return True
-                        return False
-
-                    if _is_localhost_url(normalized_resolved):
-                        if not _is_localhost_url(normalized_fallback):
-                            return normalized_fallback
-                        if name == "simulation":
-                            return "http://simulation-service:8111"
-                    if (
-                        name == "simulation"
-                        and not os.path.exists("/.dockerenv")
-                        and _is_container_internal_host(normalized_resolved)
-                        and _is_localhost_url(normalized_fallback)
-                    ):
-                        return normalized_fallback
-                    return normalized_resolved
-                if attempts > 0 and attempt >= attempts:
-                    return None
-                await asyncio.sleep(delay)
-                delay = min(delay * multiplier, max_delay)
+            resolver = ServiceConfigResolver(name, discovery=discovery)
+            config = await resolver.resolve()
+            return config.base_url
 
         async def _resolve_orders_base_url() -> str | None:
             return await _resolve_discovered_service_url("orders")
@@ -2360,9 +2477,9 @@ def create_app(
         orders_resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
 
         if orders_client is None:
-            if settings.orders_service_url or orders_resolver_available:
+            if orders_resolver_available:
                 orders_client = OrderServiceClient(
-                    settings.orders_service_url or "",
+                    "",
                     timeout=settings.orders_request_timeout,
                 )
                 if orders_resolver_available:
@@ -2383,21 +2500,15 @@ def create_app(
             app.state.orders_client_timeout = None
 
         market_data_client = resources.market_data_client
-        configured_market_url = settings.market_data_service_url
-        normalized_market_url = (
-            MarketDataServiceClient._normalize_base_url(configured_market_url)
-            if configured_market_url
-            else None
-        )
 
         async def _resolve_market_base_url() -> str | None:
             return await _resolve_discovered_service_url("market-data")
 
         resolver_available = resources.service_discovery is not None and settings.service_discovery_enabled
 
-        if market_data_client is None and (normalized_market_url or resolver_available):
+        if market_data_client is None and resolver_available:
             market_data_client = MarketDataServiceClient(
-                normalized_market_url or "",
+                "",
                 timeout=settings.market_data_request_timeout,
                 base_url_resolver=_resolve_market_base_url if resolver_available else None,
             )
@@ -2405,9 +2516,6 @@ def create_app(
         elif market_data_client is not None:
             if resolver_available:
                 market_data_client.set_base_url_resolver(_resolve_market_base_url)
-            target_url = normalized_market_url or market_data_client.base_url or ""
-            if normalized_market_url is not None and market_data_client.base_url != target_url:
-                market_data_client.set_base_url(target_url or None)
         app.state.market_data_client = market_data_client
 
         subscription_coordinator = resources.market_subscription_coordinator
@@ -2478,10 +2586,7 @@ def create_app(
             and (market_data_client is None or not market_data_client.base_url)
             and not backfill_warning_emitted
         ):
-            LOGGER.warning(
-                "Backfill queue '%s' configured but MARKET_DATA_SERVICE_URL is missing; backfill worker not started",
-                settings.backfill_queue_name,
-            )
+            LOGGER.warning("Backfill queue '%s' configured but market-data discovery is unavailable; backfill worker not started", settings.backfill_queue_name)
             backfill_warning_emitted = True
         app.state.backfill_worker = backfill_worker
 
@@ -2493,14 +2598,10 @@ def create_app(
         async def _resolve_risk_base_url() -> str | None:
             return await _resolve_discovered_service_url("risk")
 
-        configured_risk_url = (
-            settings.risk_service_url.rstrip("/") if settings.risk_service_url else ""
-        )
-
         if risk_client is None:
-            if configured_risk_url or risk_resolver_available:
+            if risk_resolver_available:
                 risk_client = RiskServiceClient(
-                    configured_risk_url,
+                    "",
                     timeout=settings.risk_request_timeout,
                     base_url_resolver=_resolve_risk_base_url
                     if risk_resolver_available
@@ -2510,22 +2611,8 @@ def create_app(
         elif risk_client is not None:
             if risk_resolver_available and hasattr(risk_client, "set_base_url_resolver"):
                 risk_client.set_base_url_resolver(_resolve_risk_base_url)
-            target_url = configured_risk_url or None
-            current_url = getattr(risk_client, "_base_url", None)
-            if target_url and current_url and target_url != current_url:
-                _close_async_client(risk_client)
-                risk_client = RiskServiceClient(
-                    target_url,
-                    timeout=settings.risk_request_timeout,
-                    base_url_resolver=_resolve_risk_base_url
-                    if risk_resolver_available
-                    else None,
-                )
-                resources.risk_client = risk_client
         if risk_client is None:
-            LOGGER.warning(
-                "Risk client not initialized because neither RISK_SERVICE_URL nor discovery resolver is available"
-            )
+            LOGGER.warning("Risk client not initialized because discovery resolver is unavailable")
         app.state.risk_client = risk_client
 
         license_manager = getattr(app.state, "license_manager", LocalLicenseManager.default())
@@ -2541,25 +2628,11 @@ def create_app(
         async def _resolve_simulation_base_url() -> str | None:
             return await _resolve_discovered_service_url("simulation")
 
-        configured_simulation_url = (
-            settings.simulation_service_url.rstrip("/")
-            if settings.simulation_service_url
-            else ""
-        )
-        normalized_simulation_url = configured_simulation_url.lower()
-        if normalized_simulation_url.startswith("http://127.0.0.1") or normalized_simulation_url.startswith(
-            "http://localhost"
-        ) or normalized_simulation_url.startswith("https://127.0.0.1") or normalized_simulation_url.startswith(
-            "https://localhost"
-        ):
-            if os.path.exists("/.dockerenv"):
-                configured_simulation_url = "http://simulation-service:8111"
-
         simulation_enabled = "simulation" in licensed_services
         if simulation_client is None:
-            if simulation_enabled and (configured_simulation_url or simulation_resolver_available):
+            if simulation_enabled and simulation_resolver_available:
                 simulation_client = SimulationServiceClient(
-                    configured_simulation_url,
+                    "",
                     timeout=settings.simulation_request_timeout,
                     base_url_resolver=_resolve_simulation_base_url
                     if simulation_resolver_available
@@ -2575,18 +2648,6 @@ def create_app(
                 _close_async_client(simulation_client)
                 simulation_client = None
                 resources.simulation_client = None
-            target_url = configured_simulation_url or None
-            current_url = getattr(simulation_client, "_base_url", None)
-            if simulation_enabled and target_url and current_url and target_url != current_url:
-                _close_async_client(simulation_client)
-                simulation_client = SimulationServiceClient(
-                    target_url,
-                    timeout=settings.simulation_request_timeout,
-                    base_url_resolver=_resolve_simulation_base_url
-                    if simulation_resolver_available
-                    else None,
-                )
-                resources.simulation_client = simulation_client
         app.state.simulation_client = simulation_client
         if simulation_client is not None:
             app.state.simulation_client_url = simulation_client.base_url
@@ -2598,12 +2659,11 @@ def create_app(
             app.state.simulation_client_timeout = None
 
         strategy_client = resources.strategy_client
-        configured_strategy_url = settings.strategy_service_url
-        normalized_strategy_url = configured_strategy_url.rstrip("/") if configured_strategy_url else ""
+        normalized_strategy_url = ""
         try:
             LOGGER.info(
                 "strategy.client.init.begin configured_url=%s discovery_enabled=%s resources_client_type=%s has_request=%s current_url=%s",
-                configured_strategy_url,
+                "",
                 settings.service_discovery_enabled,
                 type(strategy_client).__name__ if strategy_client is not None else None,
                 bool(hasattr(strategy_client, "_request")) if strategy_client is not None else False,
@@ -2613,50 +2673,6 @@ def create_app(
             pass
         async def _resolve_strategy_base_url() -> str | None:
             return await _resolve_discovered_service_url("strategy")
-        if not normalized_strategy_url:
-            snap = getattr(app.state, "service_discovery_snapshot", None)
-            url_candidate: str | None = None
-            if isinstance(snap, Mapping):
-                resolved = snap.get("resolved") if isinstance(snap, Mapping) else None
-                entry = resolved.get("strategy") if isinstance(resolved, Mapping) else None
-                raw_url = entry.get("url") if isinstance(entry, Mapping) else None
-                if isinstance(raw_url, str) and raw_url.strip():
-                    url_candidate = raw_url.strip().rstrip("/")
-            try:
-                LOGGER.debug(
-                    "strategy.client.init.discovery_candidate snapshot_exists=%s candidate=%s",
-                    isinstance(snap, Mapping),
-                    url_candidate,
-                )
-            except Exception:
-                pass
-            if not url_candidate:
-                docs = getattr(settings, "service_docs", tuple())
-                if isinstance(docs, Iterable):
-                    for doc in docs:
-                        name = getattr(doc, "name", None)
-                        openapi_url = getattr(doc, "openapi_url", None)
-                        if name == "strategy" and isinstance(openapi_url, str) and openapi_url.strip():
-                            text = openapi_url.strip()
-                            url_candidate = (
-                                text[: -len("/openapi.json")].rstrip("/")
-                                if text.lower().endswith("/openapi.json")
-                                else text.rstrip("/")
-                            )
-                            break
-            try:
-                LOGGER.debug("strategy.client.init.docs_candidate candidate=%s", url_candidate)
-            except Exception:
-                pass
-            if not url_candidate:
-                env_url = os.environ.get("STRATEGY_SERVICE_URL")
-                if isinstance(env_url, str) and env_url.strip():
-                    url_candidate = env_url.strip().rstrip("/")
-            try:
-                LOGGER.debug("strategy.client.init.env_candidate candidate=%s", url_candidate)
-            except Exception:
-                pass
-            normalized_strategy_url = url_candidate or ""
         try:
             LOGGER.info("strategy.client.init.normalized_url url=%s", normalized_strategy_url)
         except Exception:
@@ -2813,29 +2829,6 @@ def create_app(
             app.state.strategy_client_long_timeout = None
 
         ai_model_ops_client = resources.ai_model_ops_client
-        configured_ai_url = settings.ai_model_ops_service_url
-        normalized_ai_url = configured_ai_url.rstrip("/") if configured_ai_url else ""
-        if not normalized_ai_url:
-            if ai_model_ops_client is not None:
-                _close_async_client(ai_model_ops_client)
-            ai_model_ops_client = None
-            resources.ai_model_ops_client = None
-        else:
-            current_ai_url = (
-                ai_model_ops_client.base_url
-                if ai_model_ops_client is not None
-                else None
-            )
-            if ai_model_ops_client is None or current_ai_url != normalized_ai_url:
-                if ai_model_ops_client is not None:
-                    _close_async_client(ai_model_ops_client)
-                ai_model_ops_client = ModelOpsServiceClient(
-                    normalized_ai_url,
-                    timeout=settings.ai_model_ops_request_timeout,
-                )
-                resources.ai_model_ops_client = ai_model_ops_client
-            else:
-                resources.ai_model_ops_client = ai_model_ops_client
         app.state.ai_model_ops_client = ai_model_ops_client
         if ai_model_ops_client is not None:
             app.state.ai_model_ops_client_url = ai_model_ops_client.base_url
@@ -2849,29 +2842,6 @@ def create_app(
             app.state.ai_model_ops_client_timeout = None
 
         news_service_client = resources.news_service_client
-        configured_news_url = settings.news_service_url
-        normalized_news_url = configured_news_url.rstrip("/") if configured_news_url else ""
-        if not normalized_news_url:
-            if news_service_client is not None:
-                _close_async_client(news_service_client)
-            news_service_client = None
-            resources.news_service_client = None
-        else:
-            current_news_url = (
-                news_service_client.base_url
-                if news_service_client is not None
-                else None
-            )
-            if news_service_client is None or current_news_url != normalized_news_url:
-                if news_service_client is not None:
-                    _close_async_client(news_service_client)
-                news_service_client = NewsServiceClient(
-                    normalized_news_url,
-                    timeout=settings.news_service_request_timeout,
-                )
-                resources.news_service_client = news_service_client
-            else:
-                resources.news_service_client = news_service_client
         app.state.news_service_client = news_service_client
         if news_service_client is not None:
             app.state.news_service_client_url = news_service_client.base_url

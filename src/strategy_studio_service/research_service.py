@@ -56,7 +56,7 @@ _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
     "reddit": ["https://www.reddit.com/r/algotrading/.rss"],
     "tradingview": ["https://www.tradingview.com/scripts/?script_type=indicators"],
 }
-_YOUTUBE_CAPTION_COMMANDS = ("you-dl", "yt-dlp")
+_YOUTUBE_CAPTION_COMMANDS = ("yt-dlp",)
 _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
 LOGGER = logging.getLogger(__name__)
 
@@ -82,6 +82,8 @@ class StudioResearchService:
         self._workspace_id = workspace_id
         self._crawl_tasks: set[asyncio.Task[None]] = set()
         self._crawl_run_locks: dict[str, asyncio.Lock] = {}
+        self._evaluation_tasks: set[asyncio.Task[None]] = set()
+        self._subtitle_tasks: set[asyncio.Task[None]] = set()
 
     async def get_settings(self) -> tuple[StudioResearchSettings, str | None]:
         return await self._repository.load_settings(
@@ -748,8 +750,11 @@ class StudioResearchService:
         *,
         user_id: str = "guest",
     ) -> tuple[dict[str, Any], StudioResearchSourceSummary]:
-        if await self._repository.get_source(source_id) is None:
+        source = await self._repository.get_source(source_id)
+        if source is None:
             raise KeyError(source_id)
+        if payload.action_type == "manual_input":
+            source = await self._apply_manual_input(source, payload)
         metadata = dict(payload.metadata)
         if payload.duplicate_of_source_id:
             metadata["duplicateOfSourceId"] = payload.duplicate_of_source_id
@@ -766,6 +771,145 @@ class StudioResearchService:
         )
         return action, await self.get_source(source_id)
 
+    async def _apply_manual_input(
+        self,
+        source: dict[str, Any],
+        payload: StudioResearchActionRequest,
+    ) -> dict[str, Any]:
+        source_id = str(source["sourceId"])
+        manual_text = str(payload.metadata.get("manualInputText") or payload.note or "").strip()
+        pinescript = str(payload.metadata.get("pinescript") or payload.metadata.get("manualPinescript") or "").strip()
+        manual_evaluation = self._normalize_manual_evaluation(payload.metadata.get("manualEvaluation"))
+        source_json = dict(source.get("source") or {})
+        provided_media = payload.metadata.get("manualInputMediaUrls")
+        media_candidates = provided_media if isinstance(provided_media, list) else []
+        if not manual_text and not media_candidates and manual_evaluation is None and not pinescript:
+            raise ValueError("Manual input text, media, AI evaluation, or Pinescript is required")
+        updated = source
+        if manual_text:
+            updated = await self._save_manual_input_text(source, manual_text, media_candidates)
+        elif media_candidates:
+            media_urls = self._merge_media_urls(source_json.get("mediaUrls"), media_candidates)
+            source_json.update(
+                {
+                    "manualInputSavedAt": datetime.now(UTC).isoformat(),
+                    "mediaUrls": media_urls,
+                }
+            )
+            updated = await self._repository.update_source_payload(source_id, source=source_json) or source
+        if pinescript:
+            refreshed_source = updated or source
+            source_json = dict(refreshed_source.get("source") or {})
+            source_json.update(
+                {
+                    "pinescript": pinescript,
+                    "pinescriptSavedAt": datetime.now(UTC).isoformat(),
+                }
+            )
+            updated = await self._repository.update_source_payload(source_id, source=source_json) or refreshed_source
+        if manual_evaluation is not None:
+            await self._repository.save_evaluation(
+                evaluation_id=f"eval_{uuid4().hex[:16]}",
+                source_id=source_id,
+                evaluation=manual_evaluation,
+                llm_log_id=None,
+            )
+            refreshed = await self._repository.get_source(source_id)
+            if refreshed is not None:
+                updated = refreshed
+        return updated
+
+    async def _save_manual_input_text(
+        self,
+        source: dict[str, Any],
+        manual_text: str,
+        media_candidates: list[Any],
+    ) -> dict[str, Any]:
+        source_id = str(source["sourceId"])
+        source_json = dict(source.get("source") or {})
+        previous_description = str(source_json.get("description") or "")
+        media_urls = self._merge_media_urls(
+            source_json.get("mediaUrls"),
+            self._extract_manual_input_media_urls(manual_text, media_candidates),
+        )
+        source_json.pop("manualInputText", None)
+        source_json.update(
+            {
+                "description": manual_text,
+                "contentFormat": "markdown",
+                "markdown": True,
+                "manualInputSavedAt": datetime.now(UTC).isoformat(),
+                "manualInputPreviousDescription": previous_description,
+                "mediaUrls": media_urls,
+            }
+        )
+        raw_content_hash = hashlib.sha256(
+            "\n".join(["manual_input", source_id, manual_text]).encode("utf-8")
+        ).hexdigest()
+        updated = await self._repository.update_source_payload(
+            source_id,
+            raw_content_hash=raw_content_hash,
+            source=source_json,
+        )
+        return updated or source
+
+    async def enqueue_source_evaluation(self, source_id: str) -> StudioResearchSourceSummary:
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        await self._repository.update_source_status(source_id, "evaluation_pending")
+        refreshed = await self._repository.get_source(source_id) or source
+        summary = await self._source_summary(refreshed)
+        await self._publish_research_event(
+            "research.evaluation.queued",
+            {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
+        )
+        self._schedule_source_evaluation(source_id)
+        return summary
+
+    def _schedule_source_evaluation(self, source_id: str) -> None:
+        task = asyncio.create_task(self._evaluate_source_task(source_id))
+        self._evaluation_tasks.add(task)
+        task.add_done_callback(self._evaluation_tasks.discard)
+
+    async def _evaluate_source_task(self, source_id: str) -> None:
+        try:
+            await self._repository.update_source_status(source_id, "evaluation_running")
+            source = await self._repository.get_source(source_id)
+            if source is not None:
+                summary = await self._source_summary(source)
+                await self._publish_research_event(
+                    "research.evaluation.started",
+                    {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
+                )
+            evaluation = await self.evaluate_source(source_id)
+            refreshed = await self._repository.get_source(source_id)
+            payload: dict[str, Any] = {
+                "sourceId": source_id,
+                "status": "completed",
+                "evaluation": evaluation,
+            }
+            if refreshed is not None:
+                summary = await self._source_summary(refreshed)
+                payload["source"] = summary.model_dump(by_alias=True)
+            await self._publish_research_event("research.evaluation.completed", payload)
+        except KeyError:
+            await self._publish_research_event(
+                "research.evaluation.failed",
+                {"sourceId": source_id, "status": "failed", "error": "Source not found"},
+            )
+        except Exception as exc:
+            try:
+                await self._repository.update_source_status(source_id, "llm_request_failed")
+                refreshed = await self._repository.get_source(source_id)
+            except Exception:
+                refreshed = None
+            payload = {"sourceId": source_id, "status": "failed", "error": str(exc)}
+            if refreshed is not None:
+                summary = await self._source_summary(refreshed)
+                payload["source"] = summary.model_dump(by_alias=True)
+            await self._publish_research_event("research.evaluation.failed", payload)
+
     async def evaluate_source(self, source_id: str) -> dict[str, Any]:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -781,7 +925,7 @@ class StudioResearchService:
             module="strategy_research_evaluation",
             template_id=settings.llm.evaluation_template_id,
             variables={
-                "source": source,
+                **self._evaluation_prompt_variables(source),
                 "thresholds": settings.thresholds.model_dump(by_alias=True),
             },
             request_id=source_id,
@@ -802,6 +946,282 @@ class StudioResearchService:
             llm_log_id=result.log_id,
         )
 
+    def _evaluation_prompt_variables(self, source: dict[str, Any]) -> dict[str, Any]:
+        idea = self._evaluation_idea_payload(source)
+        description = str(idea.get("description") or "").strip()
+        if not description:
+            description = str(idea.get("title") or idea.get("url") or "No description provided.").strip()
+        source_json = dict(source.get("source") or {})
+        pinescript = str(source_json.get("pinescript") or "").strip()
+        files = [
+            {
+                "name": "idea.json",
+                "mime_type": "application/json",
+                "content": json.dumps(idea, ensure_ascii=False, indent=2),
+            }
+        ]
+        attachment_names = ["idea.json"]
+        if pinescript:
+            files.append(
+                {
+                    "name": "pinescript.pine",
+                    "mime_type": "text/plain",
+                    "content": pinescript,
+                }
+            )
+            attachment_names.append("pinescript.pine")
+        return {
+            "ideaDescription": description,
+            "attachment_context_hint": (
+                f"{attachment_names[0]} contains the selected idea context for this evaluation."
+                if len(attachment_names) == 1
+                else f"{', '.join(attachment_names)} contain the selected idea context for this evaluation."
+            ),
+            "files": files,
+        }
+
+    def _evaluation_idea_payload(self, source: dict[str, Any]) -> dict[str, Any]:
+        source_json = dict(source.get("source") or {})
+        description = str(source_json.get("description") or source_json.get("manualInputText") or "").strip()
+        if self._is_url_only_tradingview_source(source):
+            description = self._url_only_tradingview_evaluation_prompt(source)
+        media_urls = source_json.get("mediaUrls")
+        idea = {
+            "sourceId": source.get("sourceId"),
+            "sourceType": source.get("sourceType"),
+            "title": source.get("title"),
+            "url": source.get("url") or source_json.get("contentUrl"),
+            "author": source.get("author"),
+            "description": description,
+            "symbolsMentioned": source.get("symbolsMentioned") or [],
+            "timeframesMentioned": source.get("timeframesMentioned") or [],
+            "rightsStatus": source.get("rightsStatus"),
+            "mediaUrls": media_urls if isinstance(media_urls, list) else [],
+            "githubReadmeMarkdown": source_json.get("githubReadmeMarkdown"),
+            "subtitleText": source_json.get("subtitleText"),
+        }
+        return {key: value for key, value in idea.items() if value not in (None, "", [])}
+
+    def _evaluation_source_payload(self, source: dict[str, Any]) -> dict[str, Any]:
+        if not self._is_url_only_tradingview_source(source):
+            return self._evaluation_idea_payload(source)
+        url = str(source.get("url") or (source.get("source") or {}).get("contentUrl") or "").strip()
+        source_payload = dict(source)
+        source_json = dict(source_payload.get("source") or {})
+        evaluation_prompt = self._url_only_tradingview_evaluation_prompt(source)
+        source_json["description"] = evaluation_prompt
+        source_json["evaluationPrompt"] = evaluation_prompt
+        source_json["urlOnlyTradingViewEvaluation"] = True
+        source_payload["source"] = source_json
+        return self._evaluation_idea_payload(source_payload)
+
+    @staticmethod
+    def _url_only_tradingview_evaluation_prompt(source: dict[str, Any]) -> str:
+        url = str(source.get("url") or (source.get("source") or {}).get("contentUrl") or "").strip()
+        return f"你分析一下这个指标是否有效并评估价值：{url}"
+
+    @staticmethod
+    def _is_url_only_tradingview_source(source: dict[str, Any]) -> bool:
+        if str(source.get("sourceType") or "").strip().lower() != "tradingview":
+            return False
+        source_json = dict(source.get("source") or {})
+        url = str(source.get("url") or source_json.get("contentUrl") or "").strip()
+        if not url:
+            return False
+        title = str(source.get("title") or "").strip()
+        description = str(source_json.get("manualInputText") or source_json.get("description") or "").strip()
+        if not description:
+            return True
+        normalized_description = re.sub(r"\s+", " ", description).strip().lower()
+        normalized_title = re.sub(r"\s+", " ", title).strip().lower()
+        normalized_url = url.strip().lower()
+        if normalized_description in {normalized_title, normalized_url}:
+            return True
+        return len(normalized_description) < 24 and normalized_description in normalized_title
+
+    @staticmethod
+    def _normalize_manual_evaluation(value: Any) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        if not isinstance(value, dict):
+            raise ValueError("Manual AI evaluation must be a JSON object")
+        evaluation = dict(value)
+        if not evaluation:
+            raise ValueError("Manual AI evaluation cannot be empty")
+        recommended_action = str(evaluation.get("recommendedAction") or "").strip()
+        if not recommended_action:
+            raise ValueError("Manual AI evaluation requires recommendedAction")
+        evaluation["recommendedAction"] = recommended_action
+        number_fields = {
+            "overallScore",
+            "researchValueScore",
+            "clarityScore",
+            "implementabilityScore",
+            "riskScore",
+            "overfittingRiskScore",
+            "sourceReliabilityScore",
+            "studioCompatibilityScore",
+        }
+        for field in number_fields:
+            if field not in evaluation or evaluation[field] in (None, ""):
+                continue
+            try:
+                evaluation[field] = float(evaluation[field])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Manual AI evaluation field {field} must be numeric") from exc
+        list_fields = {"keyLogic", "missingInformation", "riskWarnings"}
+        for field in list_fields:
+            if field not in evaluation or evaluation[field] is None:
+                continue
+            if not isinstance(evaluation[field], list) or not all(
+                isinstance(item, str) for item in evaluation[field]
+            ):
+                raise ValueError(f"Manual AI evaluation field {field} must be a string array")
+        text_fields = {"strategySummary", "reasoningSummary"}
+        for field in text_fields:
+            if field in evaluation and evaluation[field] is not None and not isinstance(evaluation[field], str):
+                raise ValueError(f"Manual AI evaluation field {field} must be a string")
+        evaluation["manualInputEvaluation"] = True
+        return evaluation
+
+    @staticmethod
+    def _extract_manual_input_media_urls(text: str, media_candidates: list[Any]) -> list[str]:
+        urls: list[str] = []
+        for value in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", text):
+            urls.append(value.strip())
+        for value in re.findall(r"<(?:img|video|audio|source)[^>]+(?:src|poster)=[\"']([^\"']+)[\"']", text, flags=re.IGNORECASE):
+            urls.append(value.strip())
+        for value in re.findall(r"https?://[^\s\"'<>]+", text):
+            parsed = urlparse(value)
+            if re.search(r"\.(?:avif|gif|jpe?g|png|svg|webp|m4v|mov|mp4|ogg|ogv|webm|aac|flac|m4a|mp3|oga|wav)(?:$|[?#])", parsed.path, flags=re.IGNORECASE):
+                urls.append(value)
+        for value in re.findall(r"data:image/[A-Za-z0-9.+-]+;base64,[A-Za-z0-9+/=]+", text):
+            urls.append(value)
+        for value in media_candidates:
+            if isinstance(value, str):
+                urls.append(value)
+        return StudioResearchService._merge_media_urls([], urls)
+
+    @staticmethod
+    def _merge_media_urls(existing: Any, incoming: list[str]) -> list[str]:
+        merged: list[str] = []
+        seen: set[str] = set()
+        for collection in (existing if isinstance(existing, list) else [], incoming):
+            if isinstance(collection, str):
+                values = [collection]
+            elif isinstance(collection, list):
+                values = collection
+            else:
+                values = []
+            for value in values:
+                if not isinstance(value, str):
+                    continue
+                clean = html.unescape(value.strip())
+                if not clean:
+                    continue
+                if not (
+                    clean.startswith("http://")
+                    or clean.startswith("https://")
+                    or clean.startswith("data:image/")
+                ):
+                    continue
+                if clean in seen:
+                    continue
+                seen.add(clean)
+                merged.append(clean)
+        return merged[:24]
+
+    async def enqueue_subtitle_generation(self, source_id: str) -> StudioResearchSourceSummary:
+        source = await self._repository.get_source(source_id)
+        if source is None:
+            raise KeyError(source_id)
+        if source.get("sourceType") != "youtube":
+            raise ValueError("Subtitles can only be generated for YouTube ideas")
+        source_json = dict(source.get("source") or {})
+        url = html.unescape(str(source.get("url") or source_json.get("contentUrl") or "").strip())
+        if not url:
+            raise ValueError("YouTube source URL is required")
+        source_json.update(
+            {
+                "subtitleStatus": "queued",
+                "subtitleError": None,
+                "subtitleQueuedAt": datetime.now(UTC).isoformat(),
+            }
+        )
+        updated = await self._repository.update_source_payload(source_id, source=source_json) or source
+        summary = await self._source_summary(updated)
+        await self._publish_research_event(
+            "research.subtitles.queued",
+            {"sourceId": source_id, "status": "queued", "source": summary.model_dump(by_alias=True)},
+        )
+        self._schedule_subtitle_generation(source_id)
+        return summary
+
+    def _schedule_subtitle_generation(self, source_id: str) -> None:
+        task = asyncio.create_task(self._generate_subtitles_task(source_id))
+        self._subtitle_tasks.add(task)
+        task.add_done_callback(self._subtitle_tasks.discard)
+
+    async def _generate_subtitles_task(self, source_id: str) -> None:
+        try:
+            source = await self._repository.get_source(source_id)
+            if source is None:
+                raise KeyError(source_id)
+            source_json = dict(source.get("source") or {})
+            source_json.update(
+                {
+                    "subtitleStatus": "running",
+                    "subtitleStartedAt": datetime.now(UTC).isoformat(),
+                    "subtitleError": None,
+                }
+            )
+            updated = await self._repository.update_source_payload(source_id, source=source_json) or source
+            summary = await self._source_summary(updated)
+            await self._publish_research_event(
+                "research.subtitles.started",
+                {"sourceId": source_id, "status": "running", "source": summary.model_dump(by_alias=True)},
+            )
+            result = await self.generate_subtitles(source_id)
+            source_summary = result["source"]
+            await self._publish_research_event(
+                "research.subtitles.completed",
+                {
+                    "sourceId": source_id,
+                    "status": "completed",
+                    "source": source_summary.model_dump(by_alias=True),
+                    "subtitleLanguage": result.get("subtitleLanguage"),
+                    "subtitleFormat": result.get("subtitleFormat"),
+                    "subtitleSource": result.get("subtitleSource"),
+                },
+            )
+        except KeyError:
+            await self._publish_research_event(
+                "research.subtitles.failed",
+                {"sourceId": source_id, "status": "failed", "error": "Source not found"},
+            )
+        except Exception as exc:
+            try:
+                source = await self._repository.get_source(source_id)
+                if source is not None:
+                    source_json = dict(source.get("source") or {})
+                    source_json.update(
+                        {
+                            "subtitleStatus": "failed",
+                            "subtitleError": str(exc),
+                            "subtitleFailedAt": datetime.now(UTC).isoformat(),
+                        }
+                    )
+                    updated = await self._repository.update_source_payload(source_id, source=source_json) or source
+                    summary = await self._source_summary(updated)
+                else:
+                    summary = None
+            except Exception:
+                summary = None
+            payload: dict[str, Any] = {"sourceId": source_id, "status": "failed", "error": str(exc)}
+            if summary is not None:
+                payload["source"] = summary.model_dump(by_alias=True)
+            await self._publish_research_event("research.subtitles.failed", payload)
+
     async def generate_subtitles(self, source_id: str) -> dict[str, Any]:
         source = await self._repository.get_source(source_id)
         if source is None:
@@ -814,7 +1234,7 @@ class StudioResearchService:
             raise ValueError("YouTube source URL is required")
         command = next((item for item in _YOUTUBE_CAPTION_COMMANDS if shutil.which(item)), None)
         if command is None:
-            raise RuntimeError("you-dl or yt-dlp is not installed in the Strategy Studio service container")
+            raise RuntimeError("yt-dlp is not installed in the Strategy Studio service container")
         subtitle = self._download_youtube_subtitle(command, url)
         if not subtitle or not subtitle.get("text"):
             raise RuntimeError("No native YouTube subtitles were found for this video")
@@ -825,6 +1245,8 @@ class StudioResearchService:
                 "subtitleLanguage": subtitle["language"],
                 "subtitleFormat": subtitle["format"],
                 "subtitleSource": command,
+                "subtitleStatus": "completed",
+                "subtitleError": None,
                 "subtitleGeneratedAt": datetime.now(UTC).isoformat(),
             }
         )
@@ -1538,12 +1960,16 @@ class StudioResearchService:
             output = str(Path(tmp_dir) / "subtitle")
             args = [
                 command,
+                "--cookies-from-browser",
+                "chrome",
+                "--ignore-no-formats-error",
                 "--skip-download",
                 "--write-subs",
+                "--write-auto-subs",
                 "--sub-langs",
-                "all,-live_chat",
+                "en.*,zh.*,zh-Hans,zh-Hant",
                 "--sub-format",
-                "vtt/srt/best",
+                "srt/vtt/best",
                 "--output",
                 output,
                 url,
@@ -1568,23 +1994,42 @@ class StudioResearchService:
 
     @staticmethod
     def _clean_subtitle_text(text: str) -> str:
-        lines: list[str] = []
+        fragments: list[str] = []
         for raw_line in text.splitlines():
             line = raw_line.strip()
-            if not line or line.upper() == "WEBVTT" or "-->" in line or line.isdigit():
+            if not line:
                 continue
+            upper = line.upper()
+            if (
+                upper == "WEBVTT"
+                or upper.startswith(("NOTE", "STYLE", "REGION"))
+                or "-->" in line
+                or line.isdigit()
+                or re.match(r"^\d{1,2}:\d{2}:\d{2}[,.]\d{3}$", line)
+            ):
+                continue
+            line = re.sub(r"^\s*-\s*", "", line)
             line = re.sub(r"<[^>]+>", "", line)
             line = re.sub(r"\{[^}]+\}", "", line)
+            line = re.sub(r"\[[^\]]+\]", "", line)
             line = html.unescape(line).strip()
             if line:
-                lines.append(line)
+                fragments.append(line)
         deduped: list[str] = []
         previous = ""
-        for line in lines:
-            if line != previous:
-                deduped.append(line)
-            previous = line
-        return "\n".join(deduped)[:20000]
+        for fragment in fragments:
+            normalized = re.sub(r"\s+", " ", fragment).strip()
+            if normalized and normalized != previous:
+                deduped.append(normalized)
+            previous = normalized
+        joined = " ".join(deduped)
+        joined = re.sub(r"\s+", " ", joined).strip()
+        joined = re.sub(r"\s+([,.;:!?，。；：！？])", r"\1", joined)
+        joined = re.sub(r"([([{（【])\s+", r"\1", joined)
+        joined = re.sub(r"\s+([)\]}）】])", r"\1", joined)
+        joined = re.sub(r"([。！？!?])\s+", r"\1\n", joined)
+        joined = re.sub(r"(\.)(\s+)(?=[A-Z0-9])", ".\n", joined)
+        return joined[:20000]
 
     @staticmethod
     def _is_candidate_link(source_type: str, href: str, title: str) -> bool:

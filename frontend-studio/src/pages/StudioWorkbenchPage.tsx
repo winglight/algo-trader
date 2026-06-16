@@ -2529,9 +2529,17 @@ function ArtifactCandlesChart({
   );
 }
 
-function StudioWorkbenchPage() {
+interface StudioWorkbenchPageProps {
+  initialView?: StudioView;
+}
+
+function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageProps) {
   const dispatch = useAppDispatch();
   const activeView = useAppSelector((state) => state.studioShell.activeView);
+
+  useEffect(() => {
+    dispatch(setActiveView(initialView));
+  }, [dispatch, initialView]);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

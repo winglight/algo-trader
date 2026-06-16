@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import {
   applyResearchSourceAction,
   crawlResearchSource,
@@ -51,7 +51,17 @@ const scoreValue = (evaluation: Record<string, unknown> | null | undefined, key:
   return typeof value === 'number' ? value.toFixed(0) : 'n/a';
 };
 
-const jsonText = (value: unknown): string => JSON.stringify(value ?? {}, null, 2);
+const evaluationText = (evaluation: Record<string, unknown> | null | undefined, key: string): string => {
+  const value = evaluation?.[key];
+  return typeof value === 'string' && value.trim() ? value.trim() : 'n/a';
+};
+const evaluationList = (evaluation: Record<string, unknown> | null | undefined, key: string): string[] => {
+  const value = evaluation?.[key];
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.map((item) => String(item).trim()).filter(Boolean);
+};
 const researchSourceOptions = ['github', 'youtube', 'reddit', 'tradingview'];
 const researchPageSize = 10;
 const statusLabels: Record<string, string> = {
@@ -92,6 +102,63 @@ const isHttpUrl = (value: string): boolean => {
 const scoreNumber = (evaluation: Record<string, unknown> | null | undefined, key: string): string | null => {
   const value = evaluation?.[key];
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(0) : null;
+};
+const manualEvaluationNumberFields = [
+  'overallScore',
+  'researchValueScore',
+  'clarityScore',
+  'implementabilityScore',
+  'riskScore',
+  'overfittingRiskScore',
+  'sourceReliabilityScore',
+  'studioCompatibilityScore'
+];
+const manualEvaluationArrayFields = ['keyLogic', 'missingInformation', 'riskWarnings'];
+const parseManualEvaluationInput = (value: string): Record<string, unknown> => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error('AI evaluation must be valid JSON.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('AI evaluation must be a JSON object.');
+  }
+  const evaluation = { ...(parsed as Record<string, unknown>) };
+  const recommendedAction = typeof evaluation.recommendedAction === 'string'
+    ? evaluation.recommendedAction.trim()
+    : '';
+  if (!recommendedAction) {
+    throw new Error('AI evaluation requires recommendedAction.');
+  }
+  evaluation.recommendedAction = recommendedAction;
+  for (const field of manualEvaluationNumberFields) {
+    const raw = evaluation[field];
+    if (raw === undefined || raw === null || raw === '') {
+      continue;
+    }
+    const numeric = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isFinite(numeric)) {
+      throw new Error(`AI evaluation field ${field} must be numeric.`);
+    }
+    evaluation[field] = numeric;
+  }
+  for (const field of manualEvaluationArrayFields) {
+    const raw = evaluation[field];
+    if (raw === undefined || raw === null) {
+      continue;
+    }
+    if (!Array.isArray(raw) || raw.some((item) => typeof item !== 'string')) {
+      throw new Error(`AI evaluation field ${field} must be a string array.`);
+    }
+  }
+  for (const field of ['strategySummary', 'reasoningSummary']) {
+    const raw = evaluation[field];
+    if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+      throw new Error(`AI evaluation field ${field} must be a string.`);
+    }
+  }
+  return evaluation;
 };
 const statusBadgeText = (status: string): string => {
   const normalized = status.trim().toLowerCase();
@@ -138,6 +205,9 @@ const videoFormats = new Set(['m4v', 'mov', 'mp4', 'ogg', 'ogv', 'webm']);
 const audioFormats = new Set(['aac', 'flac', 'm4a', 'mp3', 'oga', 'wav']);
 const mediaDescriptor = (rawUrl: string, label?: string): MediaDescriptor | null => {
   const decoded = decodeHtmlEntities(rawUrl.trim());
+  if (decoded.startsWith('data:image/')) {
+    return { kind: 'image', url: decoded, label: label?.trim() || 'Pasted image' };
+  }
   if (!isHttpUrl(decoded)) {
     return null;
   }
@@ -290,7 +360,11 @@ function StudioResearchInboxPage() {
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [generatingSubtitlesId, setGeneratingSubtitlesId] = useState<string | null>(null);
   const [crawlingSourceId, setCrawlingSourceId] = useState<string | null>(null);
+  const [evaluatingSourceId, setEvaluatingSourceId] = useState<string | null>(null);
   const [manualModalOpen, setManualModalOpen] = useState(false);
+  const [manualInputTarget, setManualInputTarget] = useState<StudioResearchSource | null>(null);
+  const [pinescriptModalOpen, setPinescriptModalOpen] = useState(false);
+  const [jsonModalOpen, setJsonModalOpen] = useState(false);
   const [noteModalOpen, setNoteModalOpen] = useState(false);
   const [duplicateModalOpen, setDuplicateModalOpen] = useState(false);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
@@ -303,12 +377,20 @@ function StudioResearchInboxPage() {
   const [sidebarTab, setSidebarTab] = useState<'ideas' | 'runs'>('ideas');
   const activeCollectRunIdRef = useRef<string | null>(null);
   const manualModalDismiss = useTopModalDismiss(manualModalOpen, () => setManualModalOpen(false));
+  const sourceManualInputModalDismiss = useTopModalDismiss(Boolean(manualInputTarget), () => setManualInputTarget(null));
+  const pinescriptModalDismiss = useTopModalDismiss(pinescriptModalOpen, () => setPinescriptModalOpen(false));
+  const jsonModalDismiss = useTopModalDismiss(jsonModalOpen, () => setJsonModalOpen(false));
   const noteModalDismiss = useTopModalDismiss(noteModalOpen, () => setNoteModalOpen(false));
   const duplicateModalDismiss = useTopModalDismiss(duplicateModalOpen, () => setDuplicateModalOpen(false));
   const presetModalDismiss = useTopModalDismiss(presetModalOpen, () => setPresetModalOpen(false));
   const deleteConfirmModalDismiss = useTopModalDismiss(Boolean(deleteTarget), () => setDeleteTarget(null));
   const collectModalDismiss = useTopModalDismiss(collectModalOpen, () => setCollectModalOpen(false));
   const [manualInput, setManualInput] = useState('');
+  const [sourceManualInput, setSourceManualInput] = useState('');
+  const [sourceManualEvaluationInput, setSourceManualEvaluationInput] = useState('');
+  const [sourceManualPinescriptInput, setSourceManualPinescriptInput] = useState('');
+  const [sourceManualInputImages, setSourceManualInputImages] = useState<string[]>([]);
+  const [savingManualInputSourceId, setSavingManualInputSourceId] = useState<string | null>(null);
   const [filters, setFilters] = useState({
     status: '',
     sourceType: '',
@@ -354,6 +436,10 @@ function StudioResearchInboxPage() {
     () => selectedDescriptionMarkdown ? markdownBlocks(selectedDescriptionMarkdown) : [],
     [selectedDescriptionMarkdown]
   );
+  const selectedPinescript = useMemo(() => {
+    const raw = selected?.source?.pinescript;
+    return typeof raw === 'string' ? raw.trim() : '';
+  }, [selected]);
   const manualInputIsUrlBatch = useMemo(() => {
     const lines = manualInput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     return lines.length > 0 && lines.every(isHttpUrl);
@@ -400,35 +486,53 @@ function StudioResearchInboxPage() {
     setFilters((current) => ({ ...current, query: searchText.trim() }));
   };
 
-  const refresh = useCallback(async () => {
+  const loadSettingsAndRuns = useCallback(async () => {
+    const [settingsPayload, collectRunsPayload] = await Promise.all([
+      fetchResearchSettings(),
+      fetchResearchCollectRuns({ pageSize: 5 })
+    ]);
+    setSettings(settingsPayload.settings);
+    setCollectRuns(collectRunsPayload.items);
+    setActiveCollectRun((current) => {
+      if (!current) {
+        return current;
+      }
+      const next = collectRunsPayload.items.find((run) => run.runId === current.runId) ?? current;
+      activeCollectRunIdRef.current = next.runId;
+      return next;
+    });
+  }, []);
+
+  const loadCollectRuns = useCallback(async () => {
+    const collectRunsPayload = await fetchResearchCollectRuns({ pageSize: 5 });
+    setCollectRuns(collectRunsPayload.items);
+    setActiveCollectRun((current) => {
+      if (!current) {
+        return current;
+      }
+      const next = collectRunsPayload.items.find((run) => run.runId === current.runId) ?? current;
+      activeCollectRunIdRef.current = next.runId;
+      return next;
+    });
+    return collectRunsPayload.items;
+  }, []);
+
+  const refreshInitial = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [settingsPayload, collectRunsPayload] = await Promise.all([
-        fetchResearchSettings(),
-        fetchResearchCollectRuns({ pageSize: 5 })
-      ]);
-      setSettings(settingsPayload.settings);
-      setCollectRuns(collectRunsPayload.items);
-      setActiveCollectRun((current) => {
-        if (!current) {
-          return current;
-        }
-        const next = collectRunsPayload.items.find((run) => run.runId === current.runId) ?? current;
-        activeCollectRunIdRef.current = next.runId;
-        return next;
-      });
+      await loadSettingsAndRuns();
       await loadSources(1, false);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to load research inbox.');
     } finally {
       setLoading(false);
     }
-  }, [loadSources]);
+  }, [loadSettingsAndRuns, loadSources]);
 
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void refreshInitial();
+  }, [refreshInitial]);
 
   useEffect(() => {
     const topic = 'strategy_studio.research';
@@ -460,6 +564,10 @@ function StudioResearchInboxPage() {
           const payload = researchEventPayload(envelope);
           const run = payload.run;
           const source = payload.source;
+          const eventType = typeof payload.eventType === 'string' ? payload.eventType : '';
+          const eventSourceId = typeof payload.sourceId === 'string'
+            ? payload.sourceId
+            : isResearchSource(source) ? source.sourceId : null;
           if (isResearchCollectRun(run)) {
             setCollectRuns((current) => mergeCollectRun(current, run));
             setActiveCollectRun((current) => {
@@ -472,6 +580,55 @@ function StudioResearchInboxPage() {
           }
           if (isResearchSource(source)) {
             setSources((current) => mergeSource(current, source));
+          }
+          if (eventType === 'research.evaluation.queued' || eventType === 'research.evaluation.started') {
+            if (eventSourceId) {
+              setEvaluatingSourceId(eventSourceId);
+            }
+            if (eventType === 'research.evaluation.started') {
+              setFeedback('Evaluation started.');
+            }
+          }
+          if (eventType === 'research.evaluation.completed') {
+            if (eventSourceId) {
+              setEvaluatingSourceId((current) => current === eventSourceId ? null : current);
+            }
+            setFeedback('Evaluation completed.');
+          }
+          if (eventType === 'research.evaluation.failed') {
+            if (eventSourceId) {
+              setEvaluatingSourceId((current) => current === eventSourceId ? null : current);
+            }
+            const message = typeof payload.error === 'string' && payload.error.trim()
+              ? payload.error.trim()
+              : 'Evaluation failed.';
+            setError(message);
+          }
+          if (eventType === 'research.subtitles.queued' || eventType === 'research.subtitles.started') {
+            if (eventSourceId) {
+              setGeneratingSubtitlesId(eventSourceId);
+            }
+            if (eventType === 'research.subtitles.started') {
+              setFeedback('Subtitle download started.');
+            }
+          }
+          if (eventType === 'research.subtitles.completed') {
+            if (eventSourceId) {
+              setGeneratingSubtitlesId((current) => current === eventSourceId ? null : current);
+            }
+            const language = typeof payload.subtitleLanguage === 'string' && payload.subtitleLanguage.trim()
+              ? payload.subtitleLanguage.trim()
+              : '';
+            setFeedback(`Subtitles saved${language ? ` (${language})` : ''}.`);
+          }
+          if (eventType === 'research.subtitles.failed') {
+            if (eventSourceId) {
+              setGeneratingSubtitlesId((current) => current === eventSourceId ? null : current);
+            }
+            const message = typeof payload.error === 'string' && payload.error.trim()
+              ? payload.error.trim()
+              : 'Failed to generate subtitles.';
+            setError(message);
           }
         } else if (envelope.type === 'error') {
           const message = typeof envelope.message === 'string' ? envelope.message : '';
@@ -547,7 +704,7 @@ function StudioResearchInboxPage() {
           ? `${response.sources.length} crawl ${response.sources.length === 1 ? 'job' : 'jobs'} queued.`
           : 'Idea saved.'
       );
-      await refresh();
+      await loadSources(1, false);
       setSelectedId(response.sources[0]?.sourceId ?? null);
       const runId = response.sources.map((source) => sourceString(source.source, 'crawlRunId')).find(Boolean);
       if (manualInputIsUrlBatch && runId) {
@@ -586,7 +743,7 @@ function StudioResearchInboxPage() {
       });
       selectCollectRun(result.run);
       setFeedback(`Collect run ${result.run.status}.`);
-      await refresh();
+      await loadSources(1, false);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to run research collection.');
       setActiveCollectRun((current) => current ? {
@@ -602,21 +759,119 @@ function StudioResearchInboxPage() {
   const runEvaluation = async (sourceId: string) => {
     setError(null);
     setFeedback(null);
-    const result = await evaluateResearchSource(sourceId);
-    if (!result.ok) {
-      setError(result.error || 'Evaluation failed.');
-      await refresh();
+    setEvaluatingSourceId(sourceId);
+    try {
+      const result = await evaluateResearchSource(sourceId);
+      if (!result.ok) {
+        setEvaluatingSourceId((current) => current === sourceId ? null : current);
+        setError(result.error || 'Evaluation failed.');
+        return;
+      }
+      if (result.source) {
+        setSources((current) => mergeSource(current, result.source as StudioResearchSource));
+      }
+      setFeedback(result.status === 'queued' ? 'Evaluation queued.' : 'Evaluation started.');
+    } catch (nextError) {
+      setEvaluatingSourceId((current) => current === sourceId ? null : current);
+      setError(nextError instanceof Error ? nextError.message : 'Failed to queue evaluation.');
+    }
+  };
+
+  const openManualInputForSource = (source: StudioResearchSource) => {
+    const currentText =
+      typeof source.source.description === 'string'
+        ? source.source.description
+        : typeof source.source.manualInputText === 'string'
+          ? source.source.manualInputText
+          : '';
+    setSourceManualInput(currentText);
+    setSourceManualEvaluationInput('');
+    setSourceManualPinescriptInput(
+      typeof source.source.pinescript === 'string' ? source.source.pinescript : ''
+    );
+    setSourceManualInputImages([]);
+    setManualInputTarget(source);
+  };
+
+  const readPastedImage = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const value = typeof reader.result === 'string' ? reader.result : '';
+        value ? resolve(value) : reject(new Error('Failed to read pasted image.'));
+      };
+      reader.onerror = () => reject(new Error('Failed to read pasted image.'));
+      reader.readAsDataURL(file);
+    });
+
+  const handleSourceManualInputPaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith('image/'));
+    if (!files.length) {
       return;
     }
-    setFeedback('Evaluation completed.');
-    await refresh();
+    try {
+      const images = await Promise.all(files.map((file) => readPastedImage(file)));
+      setSourceManualInputImages((current) => [...current, ...images]);
+      setFeedback(`${files.length} pasted ${files.length === 1 ? 'image' : 'images'} attached.`);
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to attach pasted image.');
+    }
+  };
+
+  const saveSourceManualInput = async () => {
+    if (!manualInputTarget) {
+      return;
+    }
+    const text = sourceManualInput.trim();
+    const evaluationText = sourceManualEvaluationInput.trim();
+    const pinescript = sourceManualPinescriptInput.trim();
+    let manualEvaluation: Record<string, unknown> | undefined;
+    if (evaluationText) {
+      try {
+        manualEvaluation = parseManualEvaluationInput(evaluationText);
+      } catch (nextError) {
+        setError(nextError instanceof Error ? nextError.message : 'AI evaluation is invalid.');
+        return;
+      }
+    }
+    if (!text && !sourceManualInputImages.length && !manualEvaluation && !pinescript) {
+      setError('Manual input text, media, AI evaluation, or Pinescript is required.');
+      return;
+    }
+    setError(null);
+    setFeedback(null);
+    setSavingManualInputSourceId(manualInputTarget.sourceId);
+    try {
+      const result = await applyResearchSourceAction(manualInputTarget.sourceId, {
+        actionType: 'manual_input',
+        note: 'Manual input saved',
+        metadata: {
+          ...(text ? { manualInputText: text } : {}),
+          ...(sourceManualInputImages.length ? { manualInputMediaUrls: sourceManualInputImages } : {}),
+          ...(pinescript ? { pinescript } : {}),
+          ...(manualEvaluation ? { manualEvaluation } : {})
+        }
+      });
+      setSources((current) => mergeSource(current, result.source));
+      setSelectedId(result.source.sourceId);
+      setManualInputTarget(null);
+      setSourceManualInput('');
+      setSourceManualEvaluationInput('');
+      setSourceManualPinescriptInput('');
+      setSourceManualInputImages([]);
+      setFeedback('Manual input saved.');
+    } catch (nextError) {
+      setError(nextError instanceof Error ? nextError.message : 'Failed to save manual input.');
+    } finally {
+      setSavingManualInputSourceId(null);
+    }
   };
 
   const applyAction = async (sourceId: string, actionType: 'reject' | 'watch' | 'unwatch' | 'review') => {
     setError(null);
-    await applyResearchSourceAction(sourceId, { actionType });
+    const result = await applyResearchSourceAction(sourceId, { actionType });
+    setSources((current) => mergeSource(current, result.source));
     setFeedback(`Marked ${actionType}.`);
-    await refresh();
   };
 
   const confirmDeleteSource = async () => {
@@ -630,7 +885,7 @@ function StudioResearchInboxPage() {
       await deleteResearchSource(targetId);
       setDeleteTarget(null);
       setFeedback('Idea deleted.');
-      await refresh();
+      await loadSources(1, false);
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to delete idea.');
     } finally {
@@ -655,11 +910,11 @@ function StudioResearchInboxPage() {
       return;
     }
     setError(null);
-    await applyResearchSourceAction(sourceId, { actionType: 'add_note', note: noteText.trim() });
+    const result = await applyResearchSourceAction(sourceId, { actionType: 'add_note', note: noteText.trim() });
+    setSources((current) => mergeSource(current, result.source));
     setNoteText('');
     setNoteModalOpen(false);
     setFeedback('Note saved.');
-    await refresh();
   };
 
   const markDuplicate = async (sourceId: string) => {
@@ -668,14 +923,14 @@ function StudioResearchInboxPage() {
       return;
     }
     setError(null);
-    await applyResearchSourceAction(sourceId, {
+    const result = await applyResearchSourceAction(sourceId, {
       actionType: 'mark_duplicate',
       duplicateOfSourceId: duplicateOfSourceId.trim()
     });
+    setSources((current) => mergeSource(current, result.source));
     setDuplicateOfSourceId('');
     setDuplicateModalOpen(false);
     setFeedback('Duplicate link saved.');
-    await refresh();
   };
 
   const generatePreset = async (source: StudioResearchSource) => {
@@ -691,7 +946,7 @@ function StudioResearchInboxPage() {
       setPresetDraft({ presetId: '', name: '' });
       setPresetModalOpen(false);
       setFeedback(`Preset generated: ${result.preset.presetId}`);
-      await refresh();
+      setSources((current) => mergeSource(current, result.source));
       dispatch(setActiveView('workspace'));
     } catch (nextError) {
       setError(nextError instanceof Error ? nextError.message : 'Failed to generate preset.');
@@ -705,17 +960,16 @@ function StudioResearchInboxPage() {
     try {
       const result = await generateResearchSubtitles(source.sourceId);
       if (!result.ok) {
+        setGeneratingSubtitlesId((current) => current === source.sourceId ? null : current);
         setError(result.error || 'Failed to generate subtitles.');
         return;
       }
       setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
       setSelectedId(result.source.sourceId);
-      setFeedback(`Subtitles saved${result.subtitleLanguage ? ` (${result.subtitleLanguage})` : ''}.`);
-      await refresh();
+      setFeedback(result.status === 'queued' ? 'Subtitle download queued.' : 'Subtitle download started.');
     } catch (nextError) {
+      setGeneratingSubtitlesId((current) => current === source.sourceId ? null : current);
       setError(nextError instanceof Error ? nextError.message : 'Failed to generate subtitles.');
-    } finally {
-      setGeneratingSubtitlesId(null);
     }
   };
 
@@ -728,13 +982,11 @@ function StudioResearchInboxPage() {
       setSources((current) => current.map((item) => item.sourceId === result.source.sourceId ? result.source : item));
       setSelectedId(result.source.sourceId);
       setFeedback('Crawl queued.');
-      await refresh();
       const runId = sourceString(result.source.source, 'crawlRunId');
       if (runId) {
         activeCollectRunIdRef.current = runId;
-        const runs = await fetchResearchCollectRuns({ pageSize: 5 });
-        setCollectRuns(runs.items);
-        selectCollectRun(runs.items.find((run) => run.runId === runId) ?? null);
+        const runs = await loadCollectRuns();
+        selectCollectRun(runs.find((run) => run.runId === runId) ?? null);
         setSidebarTab('runs');
         setCollectModalOpen(true);
       }
@@ -1007,6 +1259,12 @@ function StudioResearchInboxPage() {
                 <div className={styles.metaGrid}>
                   <span>Source ID</span>
                   <strong>{selected.sourceId}</strong>
+                  <span>URL</span>
+                  <strong>
+                    {selected.url ? (
+                      <a href={selected.url} target="_blank" rel="noreferrer">{selected.url}</a>
+                    ) : 'n/a'}
+                  </strong>
                   <span>Status</span>
                   <strong>{selected.processingStatus}</strong>
                   <span>Imported</span>
@@ -1022,6 +1280,48 @@ function StudioResearchInboxPage() {
                   <div><span>Clarity</span><strong>{scoreValue(selected.latestEvaluation, 'clarityScore')}</strong></div>
                   <div><span>Risk</span><strong>{scoreValue(selected.latestEvaluation, 'riskScore')}</strong></div>
                 </div>
+                {selected.latestEvaluation ? (
+                  <div className={styles.evaluationPanel}>
+                    <div>
+                      <span>Strategy summary</span>
+                      <p>{evaluationText(selected.latestEvaluation, 'strategySummary')}</p>
+                    </div>
+                    <div>
+                      <span>Reasoning</span>
+                      <p>{evaluationText(selected.latestEvaluation, 'reasoningSummary')}</p>
+                    </div>
+                    <div>
+                      <span>Key logic</span>
+                      {evaluationList(selected.latestEvaluation, 'keyLogic').length ? (
+                        <ul>
+                          {evaluationList(selected.latestEvaluation, 'keyLogic').map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : (
+                        <p>n/a</p>
+                      )}
+                    </div>
+                    <div>
+                      <span>Missing information</span>
+                      {evaluationList(selected.latestEvaluation, 'missingInformation').length ? (
+                        <ul>
+                          {evaluationList(selected.latestEvaluation, 'missingInformation').map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : (
+                        <p>n/a</p>
+                      )}
+                    </div>
+                    <div>
+                      <span>Risk warnings</span>
+                      {evaluationList(selected.latestEvaluation, 'riskWarnings').length ? (
+                        <ul>
+                          {evaluationList(selected.latestEvaluation, 'riskWarnings').map((item) => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : (
+                        <p>n/a</p>
+                      )}
+                    </div>
+                  </div>
+                ) : null}
                 <div className={styles.tags}>
                   {selected.symbolsMentioned.map((item) => <span key={item}>{item}</span>)}
                   {selected.timeframesMentioned.map((item) => <span key={item}>{item}</span>)}
@@ -1034,7 +1334,18 @@ function StudioResearchInboxPage() {
                   >
                     {crawlingSourceId === selected.sourceId ? 'Crawling...' : 'Crawl'}
                   </button>
-                  <button type="button" onClick={() => void runEvaluation(selected.sourceId)}>Evaluate</button>
+                  <button type="button" onClick={() => openManualInputForSource(selected)}>Manual Input</button>
+                  {selectedPinescript ? (
+                    <button type="button" onClick={() => setPinescriptModalOpen(true)}>Pinescript</button>
+                  ) : null}
+                  <button type="button" onClick={() => setJsonModalOpen(true)}>JSON</button>
+                  <button
+                    type="button"
+                    onClick={() => void runEvaluation(selected.sourceId)}
+                    disabled={evaluatingSourceId === selected.sourceId}
+                  >
+                    {evaluatingSourceId === selected.sourceId ? 'Evaluating...' : 'Evaluate'}
+                  </button>
                   {selected.processingStatus === 'user_watch' ? (
                     <button type="button" onClick={() => void applyAction(selected.sourceId, 'unwatch')}>Unwatch</button>
                   ) : (
@@ -1067,7 +1378,6 @@ function StudioResearchInboxPage() {
                     )}
                   </div>
                 ) : null}
-                <pre>{jsonText({ evaluation: selected.latestEvaluation, action: selected.latestAction, source: selected.source })}</pre>
               </>
             ) : (
               <div className={styles.empty}>No strategy ideas yet.</div>
@@ -1093,6 +1403,93 @@ function StudioResearchInboxPage() {
               <button type="submit" className={styles.primary}>{manualInputIsUrlBatch ? 'Save Ideas' : 'Save idea'}</button>
             </div>
           </form>
+        </div>
+      ) : null}
+      {manualInputTarget ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={sourceManualInputModalDismiss.handleBackdropClick}>
+          <form className={styles.modal} onSubmit={(event) => { event.preventDefault(); void saveSourceManualInput(); }}>
+            <div className={styles.modalHeader}>
+              <h3>Manual Input</h3>
+              <button type="button" aria-label="Close" onClick={() => setManualInputTarget(null)}>×</button>
+            </div>
+            <div className={styles.modalHint}>
+              Save text or AI evaluation to this idea. Paste images directly into the text box to attach them as media.
+            </div>
+            <textarea
+              className={styles.manualInput}
+              placeholder="Paste or type the full indicator/strategy text here"
+              value={sourceManualInput}
+              onChange={(event) => setSourceManualInput(event.target.value)}
+              onPaste={(event) => {
+                void handleSourceManualInputPaste(event);
+              }}
+            />
+            <textarea
+              className={styles.manualEvaluationInput}
+              placeholder={'AI evaluation JSON, for example: {"recommendedAction":"watch","overallScore":70,"strategySummary":"..."}'}
+              value={sourceManualEvaluationInput}
+              onChange={(event) => setSourceManualEvaluationInput(event.target.value)}
+            />
+            <textarea
+              className={styles.pinescriptInput}
+              placeholder="Paste Pinescript here"
+              value={sourceManualPinescriptInput}
+              onChange={(event) => setSourceManualPinescriptInput(event.target.value)}
+            />
+            {sourceManualInputImages.length ? (
+              <div className={styles.pastedImageGrid}>
+                {sourceManualInputImages.map((image, index) => (
+                  <div key={`${image.slice(0, 48)}-${index}`} className={styles.pastedImageItem}>
+                    <img src={image} alt={`Pasted ${index + 1}`} />
+                    <button
+                      type="button"
+                      onClick={() => setSourceManualInputImages((current) => current.filter((_, itemIndex) => itemIndex !== index))}
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setManualInputTarget(null)}>Cancel</button>
+              <button
+                type="submit"
+                className={styles.primary}
+                disabled={savingManualInputSourceId === manualInputTarget.sourceId}
+              >
+                {savingManualInputSourceId === manualInputTarget.sourceId ? 'Saving...' : 'Save'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
+      {selected && pinescriptModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={pinescriptModalDismiss.handleBackdropClick}>
+          <div className={styles.modal}>
+            <div className={styles.modalHeader}>
+              <h3>Pinescript</h3>
+              <button type="button" aria-label="Close" onClick={() => setPinescriptModalOpen(false)}>×</button>
+            </div>
+            <pre className={styles.pinescriptCode}>{selectedPinescript || 'No Pinescript saved.'}</pre>
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setPinescriptModalOpen(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {selected && jsonModalOpen ? (
+        <div className={styles.modalBackdrop} role="presentation" onClick={jsonModalDismiss.handleBackdropClick}>
+          <div className={styles.modal}>
+            <div className={styles.modalHeader}>
+              <h3>Idea JSON</h3>
+              <button type="button" aria-label="Close" onClick={() => setJsonModalOpen(false)}>×</button>
+            </div>
+            <pre className={styles.jsonCode}>{JSON.stringify(selected, null, 2)}</pre>
+            <div className={styles.modalActions}>
+              <button type="button" onClick={() => setJsonModalOpen(false)}>Close</button>
+            </div>
+          </div>
         </div>
       ) : null}
       {selected && noteModalOpen ? (

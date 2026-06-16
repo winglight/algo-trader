@@ -1279,6 +1279,8 @@ async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
     assert "rejected by IB" in notification["message"]
     risk_alert = next(payload for channel, payload in publisher.messages if channel == "risk.alert")
     assert risk_alert["rule_id"] == "orders.ib.rejected"
+    assert risk_alert["created_at"] == risk_alert["timestamp"]
+    assert risk_alert["created_at"] == notification["created_at"]
     assert risk_alert["metrics"]["intentId"] == "intent-3021"
 
 

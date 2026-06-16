@@ -1255,6 +1255,79 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             updated_at=now,
         ),
         LlmPromptTemplate(
+            id="strategy-spec-runtime-period-daily-report-default",
+            module="strategy_spec_runtime_period_daily_report",
+            group="strategy-spec",
+            name="Strategy Spec Runtime Daily Period Report",
+            description="Explain one cross-strategy SPEC Runtime daily period report and return structured JSON.",
+            template=(
+                "You are a senior quant strategy reviewer. Return strict JSON only.\n"
+                "Explain this local SPEC Runtime paper daily cross-strategy period report. The user will make the final action manually.\n"
+                "Period type: {{periodType}}\n"
+                "Period JSON: {{period}}\n"
+                "Overall performance JSON: {{overall}}\n"
+                "Ranked strategy performance JSON: {{strategies}}\n"
+                "Previous-period comparison JSON: {{comparison}}\n"
+                "Deterministic local analysis JSON: {{localAnalysis}}\n"
+                "Output schema id: {{outputSchema}}\n"
+                "Required JSON shape: {"
+                "\"summary\":\"\","
+                "\"strengths\":[\"\"],"
+                "\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],"
+                "\"strategyComments\":[{\"deploymentId\":0,\"comment\":\"\",\"recommendation\":\"keep|pause|optimize|retire|observe\"}],"
+                "\"actionPlan\":[\"\"],"
+                "\"finalRecommendation\":\"keep|pause|optimize|retire|observe\","
+                "\"confidenceScore\":0"
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"strengths\":[\"\"],\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],\"strategyComments\":[{\"deploymentId\":0,\"comment\":\"\","
+                "\"recommendation\":\"observe\"}],\"actionPlan\":[\"\"],"
+                "\"finalRecommendation\":\"observe\",\"confidenceScore\":0}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
+            id="strategy-spec-runtime-periodic-summary-report-default",
+            module="strategy_spec_runtime_period_periodic_report",
+            group="strategy-spec",
+            name="Strategy Spec Runtime Weekly Monthly Period Report",
+            description="Explain one cross-strategy SPEC Runtime weekly or monthly period report and return structured JSON.",
+            template=(
+                "You are a senior quant strategy reviewer. Return strict JSON only.\n"
+                "Explain this local SPEC Runtime paper weekly or monthly cross-strategy period report. The user will make the final action manually.\n"
+                "Period type: {{periodType}}\n"
+                "Period JSON: {{period}}\n"
+                "Overall performance JSON: {{overall}}\n"
+                "Ranked strategy performance JSON: {{strategies}}\n"
+                "Previous-period comparison JSON: {{comparison}}\n"
+                "Deterministic local analysis JSON: {{localAnalysis}}\n"
+                "Output schema id: {{outputSchema}}\n"
+                "Required JSON shape: {"
+                "\"summary\":\"\","
+                "\"periodicPattern\":\"\","
+                "\"strengths\":[\"\"],"
+                "\"weaknesses\":[\"\"],"
+                "\"riskWarnings\":[\"\"],"
+                "\"strategyComments\":[{\"deploymentId\":0,\"comment\":\"\",\"recommendation\":\"keep|pause|optimize|retire|observe\"}],"
+                "\"actionPlan\":[\"\"],"
+                "\"finalRecommendation\":\"keep|pause|optimize|retire|observe\","
+                "\"confidenceScore\":0"
+                "}"
+            ),
+            output_schema_hint=(
+                "{\"summary\":\"\",\"periodicPattern\":\"\",\"strengths\":[\"\"],"
+                "\"weaknesses\":[\"\"],\"riskWarnings\":[\"\"],"
+                "\"strategyComments\":[{\"deploymentId\":0,\"comment\":\"\",\"recommendation\":\"observe\"}],"
+                "\"actionPlan\":[\"\"],\"finalRecommendation\":\"observe\",\"confidenceScore\":0}"
+            ),
+            enabled=True,
+            updated_at=now,
+        ),
+        LlmPromptTemplate(
             id="strategy-spec-runtime-drift-analysis-default",
             module="strategy_spec_runtime_drift_analysis",
             group="strategy-spec",
@@ -1493,16 +1566,39 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
             description="Evaluate a manually entered or collected strategy idea for Research Inbox triage.",
             template=(
                 "你是 Strategy Studio 的策略研究评估助手。请严格输出 JSON，不要输出额外文字。\n"
-                "Strategy source: {{source}}\n"
-                "Recommendation thresholds: {{thresholds}}\n"
-                "请评估该策略 idea 是否值得进入 Preset / Workflow / Backtest 流程。\n"
-                "输出 JSON 结构必须包含："
-                "{\"overallScore\":0,\"researchValueScore\":0,\"clarityScore\":0,"
-                "\"implementabilityScore\":0,\"riskScore\":0,\"overfittingRiskScore\":0,"
-                "\"sourceReliabilityScore\":0,\"studioCompatibilityScore\":0,"
-                "\"recommendedAction\":\"watch\",\"strategySummary\":\"\","
-                "\"keyLogic\":[\"\"],\"missingInformation\":[\"\"],"
-                "\"riskWarnings\":[\"\"],\"reasoningSummary\":\"\"}"
+                "\n"
+                "评估目标:\n"
+                "{{ideaDescription}}\n"
+                "\n"
+                "附件:\n"
+                "{{attachment_context_hint}}\n"
+                "\n"
+                "推荐阈值:\n"
+                "{{thresholds}}\n"
+                "\n"
+                "要求:\n"
+                "1. 评估该策略 idea 是否值得进入 Preset / Workflow / Backtest 流程。\n"
+                "2. 重点判断逻辑清晰度、可实现性、过拟合风险、来源可信度和 Studio 兼容性。\n"
+                "3. 如果正文信息不足，请基于附件中的 idea.json 补充判断，但不要编造缺失细节。\n"
+                "4. recommendedAction 只能使用 reject、watch 或 review。\n"
+                "\n"
+                "输出 JSON 结构必须包含:\n"
+                "{\n"
+                "  \"overallScore\": 0,\n"
+                "  \"researchValueScore\": 0,\n"
+                "  \"clarityScore\": 0,\n"
+                "  \"implementabilityScore\": 0,\n"
+                "  \"riskScore\": 0,\n"
+                "  \"overfittingRiskScore\": 0,\n"
+                "  \"sourceReliabilityScore\": 0,\n"
+                "  \"studioCompatibilityScore\": 0,\n"
+                "  \"recommendedAction\": \"watch\",\n"
+                "  \"strategySummary\": \"\",\n"
+                "  \"keyLogic\": [\"\"],\n"
+                "  \"missingInformation\": [\"\"],\n"
+                "  \"riskWarnings\": [\"\"],\n"
+                "  \"reasoningSummary\": \"\"\n"
+                "}"
             ),
             output_schema_hint="Strategy research evaluation JSON",
             enabled=True,

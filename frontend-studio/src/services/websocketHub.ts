@@ -3,10 +3,12 @@ import { resolveWsUrl } from './config';
 type EventHandler = (event: Event) => void;
 type MessageHandler = (data: string) => void;
 type CloseHandler = (event: CloseEvent) => void;
+type TokenProvider = () => string | null;
 
 interface SubscribeOptions {
   name: string;
   path?: string;
+  tokenProvider?: TokenProvider;
   onOpen?: EventHandler;
   onMessage?: MessageHandler;
   onError?: EventHandler;
@@ -22,6 +24,93 @@ export interface WebSocketSubscription {
 interface ManagedSubscriber extends Omit<SubscribeOptions, 'name' | 'path'> {
   id: number;
 }
+
+const readEnvironment = (): Record<string, string | undefined> => {
+  const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env;
+  if (metaEnv) {
+    return metaEnv;
+  }
+  return (globalThis as { __VITE_ENV__?: Record<string, string | undefined> }).__VITE_ENV__ ?? {};
+};
+
+const resolveEnvValue = (keys: string[]): string | null => {
+  const env = readEnvironment();
+  for (const key of keys) {
+    const value = env[key];
+    if (typeof value === 'string' && value.trim()) {
+      return value.trim();
+    }
+  }
+  return null;
+};
+
+const readCookie = (name: string): string | null => {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const encodedName = `${encodeURIComponent(name)}=`;
+  const match = document.cookie
+    .split(';')
+    .map((item) => item.trim())
+    .find((item) => item.startsWith(encodedName));
+  if (!match) {
+    return null;
+  }
+  const rawValue = match.slice(encodedName.length);
+  try {
+    return decodeURIComponent(rawValue);
+  } catch {
+    return rawValue;
+  }
+};
+
+const resolveStoredToken = (): string | null => {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+
+  const searchParams = new URLSearchParams(window.location.search);
+  const urlToken =
+    searchParams.get('token') ??
+    searchParams.get('access_token') ??
+    searchParams.get('ati_access_token');
+  if (urlToken?.trim()) {
+    return urlToken.trim();
+  }
+
+  const storageKeys = ['access_token', 'auth.token', 'ati_access_token'];
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    for (const key of storageKeys) {
+      const value = storage.getItem(key);
+      if (value?.trim()) {
+        return value.trim();
+      }
+    }
+  }
+
+  const cookieToken = readCookie('access_token') ?? readCookie('ati_access_token');
+  if (cookieToken?.trim()) {
+    return cookieToken.trim();
+  }
+
+  return resolveEnvValue(['VITE_PUBLIC_ACCESS_TOKEN', 'VITE_ACCESS_TOKEN', 'PUBLIC_ACCESS_TOKEN']);
+};
+
+const resolveSocketUrl = (path: string, token: string | null): string => {
+  const baseUrl = resolveWsUrl(path);
+  if (!token) {
+    return baseUrl;
+  }
+  try {
+    const origin = typeof window !== 'undefined' && window.location ? window.location.href : 'ws://localhost/';
+    const url = new URL(baseUrl, origin);
+    url.searchParams.set('token', token);
+    return url.toString();
+  } catch {
+    const separator = baseUrl.includes('?') ? '&' : '?';
+    return `${baseUrl}${separator}token=${encodeURIComponent(token)}`;
+  }
+};
 
 class ManagedWebSocket {
   private readonly path: string;
@@ -67,12 +156,22 @@ class ManagedWebSocket {
     if (!this.shouldReconnect || this.socket) {
       return;
     }
-    const socket = new WebSocket(resolveWsUrl(this.path));
+    const socket = new WebSocket(resolveSocketUrl(this.path, this.resolveToken()));
     this.socket = socket;
     socket.addEventListener('open', this.handleOpen);
     socket.addEventListener('message', this.handleMessage);
     socket.addEventListener('error', this.handleError);
     socket.addEventListener('close', this.handleClose);
+  }
+
+  private resolveToken(): string | null {
+    for (const subscriber of this.subscribers.values()) {
+      const token = subscriber.tokenProvider?.();
+      if (token?.trim()) {
+        return token.trim();
+      }
+    }
+    return resolveStoredToken();
   }
 
   private handleOpen = (event: Event) => {
@@ -174,6 +273,7 @@ class WebSocketHub {
     }
 
     const subscription = connection.subscribe({
+      tokenProvider: options.tokenProvider,
       onOpen: options.onOpen,
       onMessage: options.onMessage,
       onError: options.onError,

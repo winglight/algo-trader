@@ -30,6 +30,8 @@ from .runtime_evaluation_schemas import (
 from .service import StrategySpecService
 
 REPORT_TIMEZONE = "America/New_York"
+RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE = "strategy_spec_runtime_period_daily_report"
+RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE = "strategy_spec_runtime_period_periodic_report"
 _REPORT_TZ = ZoneInfo(REPORT_TIMEZONE)
 _WEEKDAY_BY_NAME = {
     "MON": 0,
@@ -1061,7 +1063,11 @@ class StrategySpecRuntimeEvaluationService:
     ) -> dict[str, Any]:
         if self._llm_service is None:
             return {"status": "llm_not_configured", "llmLogId": None, "summary": None, "strengths": [], "weaknesses": [], "riskWarnings": [], "strategyComments": [], "actionPlan": [], "finalRecommendation": local_analysis.get("recommendation") or "observe", "confidenceScore": None, "error": "LLM service is not configured"}
-        module = "strategy_spec_runtime_daily_report" if period_type == "daily" else "strategy_spec_runtime_periodic_report"
+        module = (
+            RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE
+            if period_type == "daily"
+            else RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE
+        )
         result = await self._llm_service.run(
             module=module,
             template_id=None,

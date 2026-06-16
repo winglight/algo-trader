@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from src.server.application import _persist_forwarded_notification
 from src.server.websocket import forward_redis_events
 from src.redis_client.pubsub import PubSubChannel
 from src.data_layer.redis_manager import _RedisEventBus
@@ -70,8 +71,16 @@ class _ListenManager:
 
 
 class _NotificationPubSub:
-    def __init__(self, payload: str) -> None:
+    def __init__(
+        self,
+        payload: str,
+        *,
+        channel: bytes = b"notifications",
+        pattern: bytes = b"notifications",
+    ) -> None:
         self.payload = payload
+        self.channel = channel
+        self.pattern = pattern
         self.patterns: tuple[str, ...] = tuple()
 
     async def psubscribe(self, *channels: str) -> None:
@@ -89,8 +98,8 @@ class _NotificationPubSub:
     async def listen(self):
         yield {
             "type": "pmessage",
-            "pattern": b"notifications",
-            "channel": b"notifications",
+            "pattern": self.pattern,
+            "channel": self.channel,
             "data": self.payload.encode("utf-8"),
         }
 
@@ -118,13 +127,31 @@ class _NotificationListenManager:
 
 
 class _ForwardingHub:
-    def __init__(self, stop_event: asyncio.Event) -> None:
+    def __init__(
+        self,
+        stop_event: asyncio.Event,
+        *,
+        subscribed_topics: set[str] | None = None,
+    ) -> None:
         self.events: list[tuple[str, object]] = []
         self._stop_event = stop_event
+        self._subscribed_topics = subscribed_topics or set()
 
     async def broadcast(self, topic: str, payload: object) -> None:
         self.events.append((topic, payload))
         self._stop_event.set()
+
+    def has_subscribers(self, topic: str) -> bool:
+        return topic in self._subscribed_topics
+
+
+class _NotificationManager:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def push(self, message: str, **kwargs: object) -> object:
+        self.calls.append({"message": message, **kwargs})
+        return {"id": "n-1", "message": message, **kwargs}
 
 
 @pytest.mark.asyncio
@@ -182,6 +209,88 @@ async def test_forward_redis_events_broadcasts_notifications_channel() -> None:
         (
             "notifications",
             {"id": "sys:redis-forward", "title": "Redis notification"},
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_forwarded_notifications_are_persisted() -> None:
+    class _State:
+        pass
+
+    class _App:
+        state = _State()
+
+    manager = _NotificationManager()
+    _App.state.notifications = manager
+
+    await _persist_forwarded_notification(
+        _App(),  # type: ignore[arg-type]
+        "notifications",
+        {
+            "title": "Order blocked",
+            "message": "Spec order blocked before submission",
+            "level": "error",
+            "category": "orders",
+            "metadata": {"intentId": "intent-1"},
+        },
+    )
+
+    assert manager.calls == [
+        {
+            "message": "Spec order blocked before submission",
+            "level": "error",
+            "category": "orders",
+            "title": "Order blocked",
+            "metadata": {"intentId": "intent-1"},
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_forward_redis_events_routes_symbol_bar_channel_to_base_subscriber() -> None:
+    payload = (
+        '{"symbol":"MNQ","timeframe":"bar_5m","bar":'
+        '{"timestamp":"2026-06-16T05:50:00+00:00","open":30809.75,'
+        '"high":30823.5,"low":30809.25,"close":30820.25,"volume":596}}'
+    )
+    pubsub = _NotificationPubSub(
+        payload,
+        channel=b"market.bar-MNQ-5m",
+        pattern=b"market.bar-*",
+    )
+    manager = _NotificationListenManager(pubsub)
+    stop_event = asyncio.Event()
+    hub = _ForwardingHub(stop_event, subscribed_topics={"market.bar"})
+
+    await asyncio.wait_for(
+        forward_redis_events(
+            manager,  # type: ignore[arg-type]
+            hub,  # type: ignore[arg-type]
+            ("market.bar-*",),
+            stop_event=stop_event,
+            channel_mappings={"market.bar": "market.bar"},
+            heartbeat_interval=60.0,
+        ),
+        timeout=1.0,
+    )
+
+    assert pubsub.patterns == ("market.bar-*",)
+    assert hub.events == [
+        (
+            "market.bar",
+            {
+                "symbol": "MNQ",
+                "timeframe": "bar_5m",
+                "bar": {
+                    "timestamp": "2026-06-16T05:50:00+00:00",
+                    "open": 30809.75,
+                    "high": 30823.5,
+                    "low": 30809.25,
+                    "close": 30820.25,
+                    "volume": 596.0,
+                },
+            },
         )
     ]
 

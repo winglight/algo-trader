@@ -185,6 +185,8 @@ async def apply_research_source_action(
         action, source = await _service(request).apply_action(source_id, payload)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return StudioResearchActionResponse(action=action, source=source)
 
 
@@ -194,12 +196,12 @@ async def apply_research_source_action(
 )
 async def evaluate_research_source(source_id: str, request: Request) -> StudioResearchEvaluationResponse:
     try:
-        evaluation = await _service(request).evaluate_source(source_id)
+        source = await _service(request).enqueue_source_evaluation(source_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
-    except RuntimeError as exc:
+    except ValueError as exc:
         return StudioResearchEvaluationResponse(ok=False, sourceId=source_id, error=str(exc))
-    return StudioResearchEvaluationResponse(ok=True, sourceId=source_id, evaluation=evaluation)
+    return StudioResearchEvaluationResponse(ok=True, sourceId=source_id, status="queued", source=source)
 
 
 @router.post(
@@ -208,15 +210,12 @@ async def evaluate_research_source(source_id: str, request: Request) -> StudioRe
 )
 async def generate_research_source_subtitles(source_id: str, request: Request) -> StudioResearchGenerateSubtitlesResponse:
     try:
-        result = await _service(request).generate_subtitles(source_id)
+        source = await _service(request).enqueue_subtitle_generation(source_id)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Source not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        source = await _service(request).get_source(source_id)
-        return StudioResearchGenerateSubtitlesResponse(ok=False, source=source, error=str(exc))
-    return StudioResearchGenerateSubtitlesResponse(ok=True, **result)
+    return StudioResearchGenerateSubtitlesResponse(ok=True, status="queued", source=source)
 
 
 @router.post(

@@ -116,6 +116,38 @@
   resize: vertical;
 }
 
+.manualEvaluationInput {
+  min-height: 160px;
+  resize: vertical;
+}
+
+.pinescriptInput {
+  min-height: 220px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+.pinescriptCode,
+.jsonCode {
+  max-height: min(520px, 62vh);
+  overflow: auto;
+  border: 1px solid #dbe4ef;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 12px;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.jsonCode {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
 .modalHeader,
 .modalActions {
   display: flex;
@@ -447,6 +479,15 @@
   overflow-wrap: anywhere;
 }
 
+.metaGrid a {
+  color: #2563eb;
+  text-decoration: none;
+}
+
+.metaGrid a:hover {
+  text-decoration: underline;
+}
+
 .scoreGrid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -465,6 +506,42 @@
   display: block;
   margin-top: 4px;
   font-size: 20px;
+}
+
+.evaluationPanel {
+  display: grid;
+  gap: 12px;
+  border: 1px solid #dbe4ef;
+  border-radius: 8px;
+  padding: 12px;
+  margin: 10px 0;
+  background: #f8fafc;
+}
+
+.evaluationPanel div {
+  display: grid;
+  gap: 6px;
+}
+
+.evaluationPanel span {
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.evaluationPanel p {
+  margin: 0;
+  color: #0f172a;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.evaluationPanel ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #0f172a;
+  line-height: 1.5;
 }
 
 .tags,
@@ -726,6 +803,11 @@
   margin: 0;
 }
 
+.modalHint {
+  color: #64748b;
+  font-size: 13px;
+}
+
 .modal input,
 .modal textarea {
   width: 100%;
@@ -757,6 +839,40 @@
   border-color: #0f172a;
   background: #0f172a;
   color: #fff;
+}
+
+.modalActions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.pastedImageGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 10px;
+}
+
+.pastedImageItem {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pastedImageItem img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+}
+
+.pastedImageItem button {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  padding: 6px 8px;
+  cursor: pointer;
 }
 
 .modalActions .danger {

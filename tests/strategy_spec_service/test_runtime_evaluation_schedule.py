@@ -16,6 +16,8 @@ from src.strategy_spec_service.runtime_evaluation_scheduler import (
 )
 from src.strategy_spec_service.runtime_evaluation_service import (
     REPORT_TIMEZONE,
+    RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE,
+    RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE,
     StrategySpecRuntimeEvaluationService,
 )
 
@@ -65,6 +67,24 @@ class _Repo:
 class _SpecService:
     async def list_deployments(self) -> Any:
         return SimpleNamespace(items=[SimpleNamespace(status="running", deployment_id=101)])
+
+
+class _CapturingLlm:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    async def run(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return SimpleNamespace(
+            ok=True,
+            log_id="llm-log-period",
+            json_payload={
+                "summary": "Daily review",
+                "finalRecommendation": "observe",
+                "confidenceScore": 0.5,
+            },
+            error=None,
+        )
 
 
 class _TestService(StrategySpecRuntimeEvaluationService):
@@ -219,6 +239,43 @@ def test_llm_performance_payload_moves_recent_orders_to_attachment() -> None:
     assert files[0]["name"] == "orders.json"
     assert files[0]["mime_type"] == "application/json"
     assert "orderId" in files[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_period_report_llm_uses_cross_strategy_period_template_module() -> None:
+    llm = _CapturingLlm()
+    service = StrategySpecRuntimeEvaluationService(_Repo(), spec_service=_SpecService(), llm_service=llm)  # type: ignore[arg-type]
+
+    result = await service._evaluate_period_report_with_llm(  # noqa: SLF001
+        period_type="daily",
+        period={"label": "2026-06-15"},
+        overall={"netPnl": 12.5, "tradeCount": 3},
+        strategies=[{"deploymentId": 101, "netPnl": 12.5}],
+        comparison={"previousNetPnl": 8.0},
+        local_analysis={"recommendation": "observe"},
+    )
+
+    assert result["status"] == "evaluated"
+    assert llm.calls[0]["module"] == RUNTIME_PERIOD_DAILY_REPORT_LLM_MODULE
+    assert llm.calls[0]["variables"]["overall"]["netPnl"] == 12.5
+    assert "performance" not in llm.calls[0]["variables"]
+
+
+@pytest.mark.asyncio
+async def test_periodic_period_report_llm_uses_dedicated_periodic_module() -> None:
+    llm = _CapturingLlm()
+    service = StrategySpecRuntimeEvaluationService(_Repo(), spec_service=_SpecService(), llm_service=llm)  # type: ignore[arg-type]
+
+    await service._evaluate_period_report_with_llm(  # noqa: SLF001
+        period_type="weekly",
+        period={"label": "2026-W24"},
+        overall={"netPnl": 12.5, "tradeCount": 3},
+        strategies=[{"deploymentId": 101, "netPnl": 12.5}],
+        comparison={"previousNetPnl": 8.0},
+        local_analysis={"recommendation": "observe"},
+    )
+
+    assert llm.calls[0]["module"] == RUNTIME_PERIOD_PERIODIC_REPORT_LLM_MODULE
 
 
 def test_manual_llm_payload_marks_manual_source() -> None:

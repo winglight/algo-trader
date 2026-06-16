@@ -389,8 +389,6 @@ def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str,
         orders_dependency["channel_prefix"] = settings.orders_channel_prefix
     if orders_channels:
         orders_dependency["channels"] = orders_channels
-    if settings.orders_service_base_url:
-        orders_dependency["rest_base_url"] = settings.orders_service_base_url
     if orders_dependency:
         dependencies["orders"] = orders_dependency
 
@@ -408,8 +406,6 @@ def _build_registration_metadata(settings: StrategyServiceSettings) -> dict[str,
         market_dependency["channel_prefix"] = settings.market_data_channel_prefix
     if market_data_channels:
         market_dependency["channels"] = market_data_channels
-    if settings.market_data_rest_base_url:
-        market_dependency["rest_base_url"] = settings.market_data_rest_base_url
     if market_dependency:
         dependencies["market_data"] = market_dependency
 
@@ -907,15 +903,12 @@ def create_app(
                             candidate_url = await endpoint.refresh(force=True)
                         except Exception:  # pragma: no cover - defensive resolution
                             candidate_url = None
-            if not candidate_url:
-                candidate_url = fallback
             return candidate_url
 
         orders_config_resolver = ServiceConfigResolver(
             settings.orders_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=settings.orders_service_base_url,
             explicit_channel_prefix=settings.orders_channel_prefix,
             explicit_channels=orders_channels,
         )
@@ -928,7 +921,6 @@ def create_app(
                 "api_url",
                 "url",
             ),
-            explicit_base_url=settings.market_data_rest_base_url,
             explicit_channel_prefix=settings.market_data_channel_prefix,
             explicit_channels=market_data_channels,
         )
@@ -1048,7 +1040,6 @@ def create_app(
             settings.account_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=settings.account_service_base_url,
             explicit_channel_prefix=settings.account_channel_prefix,
             explicit_channels=account_channels,
         )
@@ -1057,7 +1048,6 @@ def create_app(
             settings.risk_service_name,
             discovery=discovery_for_resolvers,
             metadata_keys=("risk_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=settings.risk_service_base_url,
         )
 
         app.state.orders_config_resolver = orders_config_resolver
@@ -1100,8 +1090,7 @@ def create_app(
         else:
             effective_settings = replace(
                 settings,
-                orders_service_base_url=orders_config.base_url
-                or settings.orders_service_base_url,
+                orders_service_base_url=orders_config.base_url,
                 orders_channel_prefix=(
                     orders_config.redis.channel_prefix
                     if orders_config.redis.channel_prefix is not None
@@ -1117,9 +1106,7 @@ def create_app(
                     if orders_config.redis.channels.get("fills") is not None
                     else settings.orders_fill_channel
                 ),
-                market_data_rest_base_url=(
-                    market_data_config.base_url or settings.market_data_rest_base_url
-                ),
+                market_data_rest_base_url=market_data_config.base_url,
                 market_data_channel_prefix=(
                     market_data_config.redis.channel_prefix
                     if market_data_config.redis.channel_prefix is not None
@@ -1150,9 +1137,7 @@ def create_app(
                     if account_config.redis.channels.get("positions") is not None
                     else settings.account_positions_channel
                 ),
-                account_service_base_url=(
-                    account_config.base_url or settings.account_service_base_url
-                ),
+                account_service_base_url=account_config.base_url,
             )
 
             settings = effective_settings

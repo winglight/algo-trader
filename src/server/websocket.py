@@ -1141,12 +1141,24 @@ def _filter_unsubscribed_market_targets(
     targets: Iterable[str],
 ) -> tuple[str, ...]:
     filtered: list[str] = []
+    seen: set[str] = set()
     for target in targets:
         parsed = parse_market_topic(target)
         if parsed is not None and parsed.base in MARKET_SYMBOL_TOPICS:
-            if not hub.has_subscribers(target):
-                continue
-        filtered.append(target)
+            if hub.has_subscribers(target) and target not in seen:
+                filtered.append(target)
+                seen.add(target)
+            if (
+                parsed.symbol is not None
+                and hub.has_subscribers(parsed.base)
+                and parsed.base not in seen
+            ):
+                filtered.append(parsed.base)
+                seen.add(parsed.base)
+            continue
+        if target not in seen:
+            filtered.append(target)
+            seen.add(target)
     return tuple(filtered)
 
 if TYPE_CHECKING:  # pragma: no cover - used only for type checking

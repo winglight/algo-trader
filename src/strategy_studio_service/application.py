@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -17,10 +18,10 @@ from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_logging import install_audit_log_handler
 from src.common.audit_middleware import install_audit_http_middleware
-from src.common.discovery import (
-    RedisServiceDiscovery,
-    ServiceDiscoveryError,
-    build_service_url,
+from src.common.service_clients import (
+    DiscoveredServiceClientBootstrap,
+    DiscoveredServiceClientSpec,
+    stop_discovered_service_clients,
 )
 from src.common.env_shared import parse_env_file
 from src.common.service_config import (
@@ -53,6 +54,7 @@ from src.redis_client.service_registry import (
 )
 from src.redis_client.settings import RedisSettings
 from src.server.middleware import RequestIdMiddleware
+from src.shared.service_config import ServiceConfigResolver
 from src.sim_service.repository import SimulationRepository
 from src.sim_service.service import SimulationService
 
@@ -284,9 +286,10 @@ def create_app(
         llm_log_store: LlmLogStore | None = None
         market_data_client: MarketDataServiceClient | None = None
         registrar: ServiceRegistrar | None = None
-        service_discovery: RedisServiceDiscovery | None = None
         simulation_runner: StudioSimulationRunner | None = None
         monte_carlo_runner: StudioMonteCarloRunner | None = None
+        client_bootstrap: DiscoveredServiceClientBootstrap | None = None
+        client_bootstrap_task: asyncio.Task[None] | None = None
         try:
             database_engine = _require_database_engine(env_map)
             workspace_repository = StrategyStudioWorkspaceRepository(
@@ -392,12 +395,6 @@ def create_app(
                         redis_manager = RedisClientManager(_redis_settings_from_url(redis_url))
                         await redis_manager.init_pool()
                         publisher = PubSubChannel(redis_manager)
-                        if settings.service_discovery_enabled:
-                            service_discovery = RedisServiceDiscovery(
-                                redis_manager,
-                                registry_key=settings.service_discovery_registry_key,
-                            )
-                            app.state.service_discovery = service_discovery
                         if settings.service_registry_enabled and not worker_mode:
                             registrar = ServiceRegistrar(
                                 redis_manager,
@@ -420,32 +417,53 @@ def create_app(
                     except Exception:
                         LOGGER.exception("Failed to initialize Strategy Studio Redis publisher")
 
-            async def _resolve_market_data_base_url() -> str | None:
-                if service_discovery is None:
-                    return None
-                try:
-                    instance = await service_discovery.get_service("market-data")
-                except ServiceDiscoveryError:
-                    LOGGER.warning(
-                        "Failed to resolve market-data service via discovery",
-                        exc_info=True,
-                    )
-                    return None
-                return build_service_url(instance)
+            def _market_data_client_factory(
+                resolver: ServiceConfigResolver,
+            ) -> MarketDataServiceClient:
+                endpoint = resolver.endpoint
+                return MarketDataServiceClient(
+                    "",
+                    timeout=settings.market_data_request_timeout,
+                    base_url_resolver=endpoint.resolve if endpoint is not None else None,
+                )
 
-            resolver_available = (
-                settings.service_discovery_enabled and service_discovery is not None
+            async def _bind_discovered_clients(
+                discovery: object | None,
+                clients: Mapping[str, object],
+                _resolvers: Mapping[str, ServiceConfigResolver],
+            ) -> None:
+                nonlocal market_data_client
+                candidate = clients.get("market_data_client")
+                if isinstance(candidate, MarketDataServiceClient):
+                    market_data_client = candidate
+                    app.state.market_data_client = candidate
+                    service_obj = getattr(app.state, "strategy_studio_service", None)
+                    if isinstance(service_obj, StrategyStudioService):
+                        service_obj.update_market_data_client(candidate)
+                app.state.service_discovery = discovery
+
+            client_bootstrap = DiscoveredServiceClientBootstrap(
+                redis_manager=redis_manager,
+                app_state=app.state,
+                registry_key=settings.service_discovery_registry_key,
+                enabled=settings.service_discovery_enabled,
+                specs=(
+                    DiscoveredServiceClientSpec(
+                        service_name="market-data",
+                        state_attr="market_data_client",
+                        factory=_market_data_client_factory,
+                        metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+                    ),
+                ),
+                on_update=_bind_discovered_clients,
+                logger=LOGGER,
             )
-
-            if resolver_available:
-                try:
-                    market_data_client = MarketDataServiceClient(
-                        "",
-                        timeout=settings.market_data_request_timeout,
-                        base_url_resolver=_resolve_market_data_base_url,
-                    )
-                except Exception:
-                    LOGGER.exception("Failed to initialize Strategy Studio market data client")
+            await client_bootstrap.ensure_once()
+            if redis_manager is not None:
+                client_bootstrap_task = asyncio.create_task(
+                    client_bootstrap.run_forever(),
+                    name="strategy-studio-discovery-clients",
+                )
 
             service = StrategyStudioService(
                 workspace_store=workspace_store,
@@ -576,8 +594,7 @@ def create_app(
                 await simulation_runner.aclose()
             if registrar is not None:
                 await registrar.stop()
-            if market_data_client is not None:
-                await market_data_client.aclose()
+            await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
             if redis_manager is not None:
                 await redis_manager.close()
             if audit_reporter is not None:

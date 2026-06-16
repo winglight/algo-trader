@@ -81,6 +81,11 @@
   - 就绪探测与请求重试均需支持 base URL 动态刷新，以兼容服务发现与容器重建后的地址漂移。
   - 客户端应提供统一的公开 `is_ready()` 探测接口，供上层调用方在“调用前判定”场景下复用；当前 `AccountServiceClient`、`OrderServiceClient`、`RiskServiceClient`、`MarketDataServiceClient`、`SimulationServiceClient` 已按该约定对齐。
   - 对 5xx / 网络异常应按“可重试故障”处理并记录结构化日志；对 4xx 等确定性错误应快速失败并透传语义化错误。
+- 服务间客户端初始化必须统一复用 `src/common/service_clients.py`：
+  - 各服务启动时只能声明所需依赖的逻辑服务名（如 `orders`、`risk`、`market-data`、`account`、`simulation`）和 client factory，不得在业务服务内手写 Redis service discovery、`get_service()` resolver 或容器主机名兜底。
+  - 依赖服务地址必须来自 Redis `services:registry` 自动注册/发现；业务服务不得通过 env 下游 URL 兜底生成交易链路客户端。显式 URL 仅允许用于非交易链路、本地诊断或人工明确批准的迁移兼容场景，并必须在代码注释和测试中标明。
+  - Redis 初始化失败时不得把 `RedisClientManager` 丢弃；公共 bootstrapper 必须在后台持续 `ensure_connected()`，Redis 恢复后创建/恢复 discovery 对象，再把 resolver 与 client 绑定到应用状态和业务服务实例。
+  - 新增后端服务或新增服务间调用时，必须通过 `DiscoveredServiceClientSpec` 声明依赖，并在测试中覆盖 Redis 初始不可用、后台恢复后 client 被绑定的场景。
 
 ## 5. 微服务职责与交互
 - **主程序**：统一对前端暴露 API、聚合下游服务数据、承担 WebSocket 推送、配置管理与文档汇总。
@@ -145,7 +150,7 @@
 - 期货交易对象必须至少携带可唯一定位合约的 `contractId/conId`、`localSymbol` 或 `lastTradeDate/lastTradeDateOrContractMonth` 之一；如可用，应同时携带 `secType=FUT`、`exchange`、`currency` 与标准化 root `symbol`。
 - 期权交易对象必须携带 `contractId/conId` 或 `localSymbol`；如果没有 broker local symbol，则必须显式携带 `lastTradeDate/expiry`、`strike`、`right`、`underlyingSymbol`、`secType=OPT`、`exchange`、`currency`。不得用当前系统内默认到期日、默认 strike 或默认 right 补全。
 - Strategy Spec runtime 可以在 workflow 执行前把 market-data 订阅已经确定的合约身份作为 `contractIdentity` 注入策略运行上下文；`decision.signal_rule_engine` 等 signal 生成节点必须把该身份写入产出的 `signals[]` / `latestSignal`。这属于策略生成信号时明确交易对象，不属于 Risk/Orders 下游补齐。
-- 如果 signal 缺少衍生品合约身份，Strategy 服务必须拒绝提交订单并记录可审计的 `order.submit_skipped`，不得继续进入风控或订单服务。
+- 如果 signal 缺少衍生品合约身份，Strategy 服务必须拒绝提交订单并记录可审计的 `order.submit_skipped`，不得继续进入风控或订单服务；该类由策略生成不完整交易对象导致的下单前阻断也必须通过 `notifications` 与 `risk.alert` 推送可见告警。
 - 如果 signal 已通过 Strategy/Risk 风控并生成 OrderIntent，但 Orders 服务在提交、校验或执行入口返回业务拒绝、拦截或调用失败，Strategy 服务必须记录 `order.submit_failed`，并通过 `notifications` 与 `risk.alert` 推送可见告警；告警 payload 必须包含 `deploymentId`、`strategyId/strategyName`、`symbol`、`side`、`quantity`、`intentId`、`decisionTraceId` 与拒绝原因。
 - 如果订单已经提交到 IB，随后 IB order status / error callback 将订单置为 `Rejected`，或置为带明确 `rejection_reason` 的 `Inactive`，Orders 服务必须在发布 `orders.status` 的同时推送 `notifications` 与 `risk.alert` 告警；告警 payload 必须包含订单 ID、IB order ID、策略归因、`intentId/decisionTraceId`、交易对象字段与 IB 拒绝原因。无拒绝原因的临时 `Inactive` 不得触发告警。
 - 新增或修改 Spec 策略、signal node、Risk/Orders 链路时，必须在测试中覆盖：

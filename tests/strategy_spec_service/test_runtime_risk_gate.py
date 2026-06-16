@@ -1332,7 +1332,7 @@ async def test_runtime_order_is_blocked_when_daily_trade_limit_reached() -> None
     service._evaluate_daily_trade_limit = _daily_limit_reached  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
-        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        execution_profile=SimpleNamespace(symbol=None, timeframe="5m"),
     )
     service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
     service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
@@ -1399,7 +1399,7 @@ async def test_runtime_order_is_skipped_when_workflow_risk_effective_quantity_is
     StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
-        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        execution_profile=SimpleNamespace(symbol=None, timeframe="5m"),
     )
     service._resolve_signal_node_id = lambda *_args, **_kwargs: "star_filtered_signal"  # type: ignore[method-assign]
     service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
@@ -1789,6 +1789,8 @@ async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None
     assert "passed risk but Orders rejected" in notification["message"]
     risk_alert = next(payload for channel, payload in publisher.messages if channel == "risk.alert")
     assert risk_alert["rule_id"] == "strategy_spec.orders.rejected_after_risk"
+    assert risk_alert["created_at"] == risk_alert["timestamp"]
+    assert risk_alert["created_at"] == notification["created_at"]
     assert risk_alert["metrics"]["intentId"] == notification["metadata"]["intentId"]
 
 
@@ -1855,6 +1857,7 @@ async def test_runtime_does_not_backfill_future_contract_identity_after_signal()
     repository = _FakeRepository()
     risk_client = _FakeRiskClient(True)
     orders_client = _FakeOrdersClient()
+    event_publisher = _FakeEventPublisher()
     market_data_client = _LatestPriceContractClient(
         {
             "subscription_id": "MNQ",
@@ -1863,8 +1866,6 @@ async def test_runtime_does_not_backfill_future_contract_identity_after_signal()
             "sec_type": "FUT",
             "exchange": "CME",
             "currency": "USD",
-            "local_symbol": "MNQU6",
-            "contract_id": 793356225,
         }
     )
     service = StrategySpecService(
@@ -1872,6 +1873,7 @@ async def test_runtime_does_not_backfill_future_contract_identity_after_signal()
         orders_client=orders_client,
         risk_client=risk_client,
         market_data_client=market_data_client,
+        event_publisher=event_publisher,
     )
 
     async def _workflow_run(*_args, **_kwargs):
@@ -1923,6 +1925,23 @@ async def test_runtime_does_not_backfill_future_contract_identity_after_signal()
         and item["payload"].get("reason") == "FUT Strategy Spec order requires explicit contract identity"
     ]
     assert skipped
+    channels = [channel for channel, _payload in event_publisher.messages]
+    assert "notifications" in channels
+    assert "risk.alert" in channels
+    notification = next(
+        payload for channel, payload in event_publisher.messages if channel == "notifications"
+    )
+    assert notification["metadata"]["event"] == "strategy_spec.order_pre_submission_blocked"
+    assert (
+        notification["metadata"]["reason"]
+        == "FUT Strategy Spec order requires explicit contract identity"
+    )
+    risk_alert = next(
+        payload for channel, payload in event_publisher.messages if channel == "risk.alert"
+    )
+    assert risk_alert["rule_id"] == "strategy_spec.orders.blocked_before_submission"
+    assert risk_alert["created_at"] == risk_alert["timestamp"]
+    assert risk_alert["created_at"] == notification["created_at"]
 
 
 @pytest.mark.asyncio
@@ -1935,12 +1954,19 @@ async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() 
             "subscription_id": "MNQ",
             "symbol": "MNQ",
             "price": 30832.5,
-            "sec_type": "FUT",
-            "exchange": "CME",
-            "currency": "USD",
-            "local_symbol": "MNQU6",
-            "contract_id": 793356225,
-            "lastTradeDateOrContractMonth": "202609",
+            "metadata": {
+                "latest_price": {
+                    "metadata": {
+                        "symbol": "MNQ",
+                        "sec_type": "FUT",
+                        "exchange": "CME",
+                        "currency": "USD",
+                        "local_symbol": "MNQU6",
+                        "contract_id": 793356225,
+                        "lastTradeDateOrContractMonth": "202609",
+                    }
+                }
+            },
         }
     )
     service = StrategySpecService(
@@ -1971,7 +1997,7 @@ async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() 
     StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
     service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
         workflow_id="wf-1",
-        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+        execution_profile=SimpleNamespace(symbol=None, timeframe="5m"),
     )
     service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
     service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]

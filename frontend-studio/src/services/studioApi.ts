@@ -1804,7 +1804,14 @@ export function fetchResearchCollectRuns(params: { page?: number; pageSize?: num
 }
 
 export function evaluateResearchSource(sourceId: string) {
-  return requestJson<{ ok: boolean; sourceId: string; evaluation?: Record<string, unknown> | null; error?: string | null }>(
+  return requestJson<{
+    ok: boolean;
+    sourceId: string;
+    status?: string | null;
+    source?: StudioResearchSource | null;
+    evaluation?: Record<string, unknown> | null;
+    error?: string | null;
+  }>(
     `/strategy-studio/research/sources/${encodeURIComponent(sourceId)}/evaluate`,
     { method: 'POST' }
   );
@@ -1813,7 +1820,7 @@ export function evaluateResearchSource(sourceId: string) {
 export function applyResearchSourceAction(
   sourceId: string,
   payload: {
-    actionType: 'reject' | 'watch' | 'unwatch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note';
+    actionType: 'reject' | 'watch' | 'unwatch' | 'review' | 'mark_duplicate' | 'link_strategy' | 'add_note' | 'manual_input';
     note?: string | null;
     duplicateOfSourceId?: string | null;
     linkedPresetId?: string | null;
@@ -1841,6 +1848,7 @@ export function generateResearchPreset(
 export function generateResearchSubtitles(sourceId: string) {
   return requestJson<{
     ok: boolean;
+    status?: string | null;
     source: StudioResearchSource;
     subtitleLanguage?: string | null;
     subtitleFormat?: string | null;

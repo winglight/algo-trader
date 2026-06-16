@@ -173,7 +173,16 @@ class StudioResearchSourceBatchResponse(BaseModel):
 class StudioResearchActionRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    action_type: Literal["reject", "watch", "unwatch", "review", "mark_duplicate", "link_strategy", "add_note"] = Field(alias="actionType")
+    action_type: Literal[
+        "reject",
+        "watch",
+        "unwatch",
+        "review",
+        "mark_duplicate",
+        "link_strategy",
+        "add_note",
+        "manual_input",
+    ] = Field(alias="actionType")
     note: str | None = None
     duplicate_of_source_id: str | None = Field(default=None, alias="duplicateOfSourceId")
     linked_strategy_id: str | None = Field(default=None, alias="linkedStrategyId")
@@ -194,6 +203,8 @@ class StudioResearchEvaluationResponse(BaseModel):
 
     ok: bool
     source_id: str = Field(alias="sourceId")
+    status: str | None = None
+    source: StudioResearchSourceSummary | None = None
     evaluation: dict[str, Any] | None = None
     error: str | None = None
     llm_log_id: str | None = Field(default=None, alias="llmLogId")
@@ -203,6 +214,7 @@ class StudioResearchGenerateSubtitlesResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     ok: bool
+    status: str | None = None
     source: StudioResearchSourceSummary
     subtitle_language: str | None = Field(default=None, alias="subtitleLanguage")
     subtitle_format: str | None = Field(default=None, alias="subtitleFormat")
