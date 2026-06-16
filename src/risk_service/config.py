@@ -62,6 +62,7 @@ class RiskServiceSettings:
     orders_service_name: str = "orders"
     sim_service_name: str = "simulation"
     market_data_service_name: str = "market-data"
+    account_service_name: str = "account"
     market_data_channel_prefix: str | None = ""
     market_data_dom_channel: str | None = "market.dom"
     market_data_ticker_channel: str | None = "market.ticker"
@@ -80,6 +81,8 @@ class RiskServiceSettings:
     orders_fill_channel: str | None = "orders.fill"
     orders_rest_base_url: str | None = None
     orders_rest_timeout: float = 10.0
+    account_rest_base_url: str | None = None
+    account_rest_timeout: float = 5.0
     sim_rest_base_url: str | None = "http://127.0.0.1:8111"
     sim_rest_timeout: float = 5.0
     sim_service_enabled: bool = False
@@ -218,6 +221,9 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_ORDERS_SERVICE_NAME": defaults.orders_service_name,
         "RISK_SIM_SERVICE_NAME": defaults.sim_service_name,
         "RISK_MARKET_DATA_SERVICE_NAME": defaults.market_data_service_name,
+        "RISK_ACCOUNT_SERVICE_NAME": defaults.account_service_name,
+        "RISK_ACCOUNT_BASE_URL": defaults.account_rest_base_url,
+        "RISK_ACCOUNT_TIMEOUT": defaults.account_rest_timeout,
         "RISK_SIM_BASE_URL": defaults.sim_rest_base_url,
         "RISK_SIM_TIMEOUT": defaults.sim_rest_timeout,
         "SIM_SERVICE_ENABLED": defaults.sim_service_enabled,
@@ -516,6 +522,19 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
     market_data_service_name = env_map.get(
         "RISK_MARKET_DATA_SERVICE_NAME", defaults.market_data_service_name
     )
+    account_service_name = env_map.get(
+        "RISK_ACCOUNT_SERVICE_NAME", defaults.account_service_name
+    )
+    account_rest_base_url = (
+        env_map.get("RISK_ACCOUNT_BASE_URL")
+        or env_map.get("RISK_ACCOUNT_REST_BASE_URL")
+        or env_map.get("ACCOUNT_SERVICE_URL")
+        or defaults.account_rest_base_url
+    )
+    account_rest_timeout = _coerce_optional_float(
+        env_map.get("RISK_ACCOUNT_TIMEOUT"),
+        default=defaults.account_rest_timeout,
+    ) or defaults.account_rest_timeout
 
     orders_poll_interval_raw = env_map.get("RISK_ORDERS_POLL_INTERVAL")
     orders_poll_interval = _coerce_optional_float(
@@ -711,6 +730,9 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         orders_service_name=orders_service_name,
         sim_service_name=sim_service_name,
         market_data_service_name=market_data_service_name,
+        account_service_name=account_service_name,
+        account_rest_base_url=account_rest_base_url,
+        account_rest_timeout=account_rest_timeout,
     )
 
 

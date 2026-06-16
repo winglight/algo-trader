@@ -386,6 +386,8 @@ class RiskDataMonitor:
             quantity=position.quantity,
             avg_cost=position.avg_cost,
             account=position.account,
+            local_symbol=position.local_symbol,
+            contract_id=position.contract_id,
             market_price=market_price,
             unrealized_pnl=unrealized,
             atr_value=atr_value,

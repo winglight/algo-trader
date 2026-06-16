@@ -31,9 +31,12 @@ class _DummyOrdersClient:
     def __init__(self) -> None:
         self.submissions: list[OrderSubmissionRequest] = []
         self.orders_payload: dict[str, object] = {"items": []}
+        self.submit_response: dict[str, object] | None = None
 
     async def submit_order(self, submission: OrderSubmissionRequest):
         self.submissions.append(submission)
+        if self.submit_response is not None:
+            return self.submit_response
         return {"id": len(self.submissions), "status": "Submitted"}
 
     async def list_orders(self, _params):
@@ -157,6 +160,8 @@ async def test_reduce_position_recomputes_side_from_live_position() -> None:
                     "sec_type": "FUT",
                     "exchange": "CME",
                     "currency": "USD",
+                    "local_symbol": "M2KM6",
+                    "contract_id": 123456,
                 }
             ]
         }
@@ -176,6 +181,8 @@ async def test_reduce_position_recomputes_side_from_live_position() -> None:
     assert submission.side is OrderSide.BUY
     assert submission.quantity == 14.0
     assert submission.account == "DU123"
+    assert submission.local_symbol == "M2KM6"
+    assert submission.contract_fingerprint == "conid:123456"
 
 
 @pytest.mark.asyncio
@@ -192,6 +199,8 @@ async def test_reduce_position_skips_duplicate_when_position_is_unchanged() -> N
                     "sec_type": "FUT",
                     "exchange": "CME",
                     "currency": "USD",
+                    "local_symbol": "M2KM6",
+                    "contract_id": 987654,
                 }
             ]
         }
@@ -264,6 +273,8 @@ async def test_close_position_recomputes_side_from_live_position() -> None:
                     "sec_type": "FUT",
                     "exchange": "CME",
                     "currency": "USD",
+                    "local_symbol": "M2KM6",
+                    "contract_id": 987654,
                 }
             ]
         }
@@ -283,6 +294,8 @@ async def test_close_position_recomputes_side_from_live_position() -> None:
     assert submission.side is OrderSide.BUY
     assert submission.quantity == 2.0
     assert submission.account == "DU123"
+    assert submission.local_symbol == "M2KM6"
+    assert submission.contract_fingerprint == "conid:987654"
 
 
 @pytest.mark.asyncio
@@ -530,7 +543,7 @@ async def test_close_position_skips_duplicate_when_guard_account_differs_from_po
 
 
 @pytest.mark.asyncio
-async def test_close_position_keeps_blocking_after_short_guard_window_until_position_changes() -> None:
+async def test_close_position_releases_guard_after_short_window_when_no_active_exit_order() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(
         {
@@ -567,11 +580,13 @@ async def test_close_position_keeps_blocking_after_short_guard_window_until_posi
 
     await service._process_order_queue(orders)
 
-    assert orders.submissions == []
+    assert len(orders.submissions) == 1
+    assert orders.submissions[0].side is OrderSide.BUY
+    assert orders.submissions[0].quantity == 10.0
 
 
 @pytest.mark.asyncio
-async def test_close_position_only_submits_incremental_delta_beyond_inflight_close() -> None:
+async def test_close_position_retries_full_current_exposure_when_guard_has_no_active_order() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(
         {
@@ -611,7 +626,7 @@ async def test_close_position_only_submits_incremental_delta_beyond_inflight_clo
     assert len(orders.submissions) == 1
     submission = orders.submissions[0]
     assert submission.side is OrderSide.SELL
-    assert submission.quantity == 1.0
+    assert submission.quantity == 3.0
 
 
 @pytest.mark.asyncio
@@ -653,6 +668,44 @@ async def test_close_position_blocks_incremental_order_during_guard_cooldown() -
     await service._process_order_queue(orders)
 
     assert orders.submissions == []
+
+
+@pytest.mark.asyncio
+async def test_close_position_does_not_store_guard_for_unfilled_terminal_response() -> None:
+    state_store = RiskStateStore(position_epsilon=1e-6)
+    await state_store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "M2K",
+                    "position": 3,
+                    "avg_cost": 2600,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                    "currency": "USD",
+                }
+            ]
+        }
+    )
+    orders = _DummyOrdersClient()
+    orders.submit_response = {
+        "id": 101,
+        "status": OrderStatus.INACTIVE.value,
+        "filled_quantity": 0.0,
+        "remaining_quantity": 3.0,
+    }
+    service = RiskService(
+        RiskServiceSettings(),
+        state_store=state_store,
+        orders_client=orders,
+    )
+    service._order_queue.append(_close_pending_order(side=OrderSide.SELL, quantity=3.0))
+
+    await service._process_order_queue(orders)
+
+    assert len(orders.submissions) == 1
+    assert service._close_order_guards == {}
 
 
 @pytest.mark.asyncio

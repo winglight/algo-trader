@@ -1067,6 +1067,8 @@ class MarketDataSubscriptionConfig(BaseModel):
 
 
 class MarketDataPriceResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     subscription_id: str = Field(...)
     symbol: str = Field(...)
     price: float | None = Field(None)

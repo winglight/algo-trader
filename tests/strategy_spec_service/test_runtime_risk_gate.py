@@ -32,7 +32,10 @@ from src.strategy_studio_service.schemas import (
     StrategyStudioWorkflowNodeRun,
     StrategyStudioWorkflowRunState,
 )
-from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine
+from src.strategy_studio_service.workflow_engine import (
+    StrategyStudioWorkflowEngine,
+    WorkflowExecutionContext,
+)
 
 
 class _FakeRepository:
@@ -125,6 +128,26 @@ class _FakeOrdersClient:
             unrealized_pnl=None,
         )
         return SimpleNamespace(order=order)
+
+
+class _RejectingOrdersClient:
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        self.intents = []
+
+    async def submit_order_intent(self, payload):
+        self.intents.append(payload)
+        from src.server.orders import OrderServiceError
+
+        raise OrderServiceError(self.reason)
+
+
+class _FakeEventPublisher:
+    def __init__(self) -> None:
+        self.messages: list[tuple[str, dict]] = []
+
+    async def publish(self, channel: str, payload: dict) -> None:
+        self.messages.append((channel, payload))
 
 
 class _DeploymentListRepository(_FakeRepository):
@@ -935,6 +958,16 @@ class _SubscriptionSnapshotClient:
         ]
 
 
+class _LatestPriceContractClient:
+    def __init__(self, payload: dict) -> None:
+        self.payload = payload
+        self.symbols: list[str] = []
+
+    async def fetch_latest_price(self, symbol: str, **_kwargs):
+        self.symbols.append(symbol)
+        return SimpleNamespace(model_dump=lambda mode="python": self.payload)
+
+
 class _RecoveringSubscriptionClient:
     def __init__(self) -> None:
         self.include_historical: bool | None = None
@@ -1618,6 +1651,357 @@ async def test_runtime_order_intent_carries_strategy_name_for_display() -> None:
     assert len(orders_client.intents) == 1
     metadata = orders_client.intents[0]["metadata"]
     assert metadata["strategyName"] == "Stock Swing Trend Breakout Research v2"
+
+
+@pytest.mark.asyncio
+async def test_runtime_order_propagates_future_contract_identity() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _FakeOrdersClient()
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "signals": [
+                    {
+                        "action": "sell",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-16T01:00:00Z",
+                        "localSymbol": "MNQU6",
+                        "contractId": 793356225,
+                        "secType": "FUT",
+                        "exchange": "CME",
+                        "currency": "USD",
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert len(risk_client.requests) == 1
+    assert risk_client.requests[0].local_symbol == "MNQU6"
+    assert risk_client.requests[0].contract_id == 793356225
+    assert len(orders_client.intents) == 1
+    intent = orders_client.intents[0]
+    assert intent["localSymbol"] == "MNQU6"
+    assert intent["contractId"] == 793356225
+    assert intent["metadata"]["secType"] == "FUT"
+    assert intent["metadata"]["localSymbol"] == "MNQU6"
+    assert intent["metadata"]["contractId"] == 793356225
+
+
+@pytest.mark.asyncio
+async def test_runtime_order_rejection_after_risk_pass_publishes_alert() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _RejectingOrdersClient("FUT order must provide local_symbol or last_trade_date")
+    publisher = _FakeEventPublisher()
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+        event_publisher=publisher,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "signals": [
+                    {
+                        "action": "buy",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-16T04:20:00Z",
+                        "localSymbol": "MNQU6",
+                        "contractId": 793356225,
+                        "secType": "FUT",
+                        "exchange": "CME",
+                        "currency": "USD",
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert len(risk_client.requests) == 1
+    assert len(orders_client.intents) == 1
+    assert any(event["event_name"] == "order.submit_failed" for event in repository.events)
+    notification = next(payload for channel, payload in publisher.messages if channel == "notifications")
+    assert notification["level"] == "error"
+    assert notification["category"] == "orders"
+    assert notification["metadata"]["event"] == "strategy_spec.order_submission_rejected"
+    assert notification["metadata"]["symbol"] == "MNQ"
+    assert notification["metadata"]["decisionTraceId"].startswith("spec-corr-8-signal_node-")
+    assert "passed risk but Orders rejected" in notification["message"]
+    risk_alert = next(payload for channel, payload in publisher.messages if channel == "risk.alert")
+    assert risk_alert["rule_id"] == "strategy_spec.orders.rejected_after_risk"
+    assert risk_alert["metrics"]["intentId"] == notification["metadata"]["intentId"]
+
+
+@pytest.mark.asyncio
+async def test_signal_rule_engine_emits_runtime_contract_identity() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-1",
+        name="TrendTracker test",
+        executionProfile={"mode": "live", "symbol": "MNQ", "timeframe": "5m"},
+    )
+    context = WorkflowExecutionContext(
+        workflow=workflow,
+        inputs={},
+        variables={
+            "symbol": "MNQ",
+            "contractIdentity": {
+                "symbol": "MNQ",
+                "secType": "FUT",
+                "exchange": "CME",
+                "currency": "USD",
+                "localSymbol": "MNQU6",
+                "contractId": 793356225,
+                "lastTradeDate": "202609",
+            },
+        },
+    )
+    node = StrategyStudioWorkflowNode(
+        nodeId="signal",
+        type="decision.signal_rule_engine",
+        title="Signal",
+        config={"strategyType": "generic_signal_rule_engine"},
+    )
+
+    result = await engine._execute_signal_rule_engine(  # noqa: SLF001
+        node,
+        {
+            "features": {
+                "data": {
+                    "latest": {
+                        "symbol": "MNQ",
+                        "close": 30832.5,
+                        "hma": 30800.0,
+                        "rsi": 55.0,
+                        "timestamp": "2026-06-16T03:55:00Z",
+                    }
+                }
+            }
+        },
+        context,
+    )
+
+    signal = result["data"]
+    assert signal["action"] == "BUY"
+    assert signal["secType"] == "FUT"
+    assert signal["localSymbol"] == "MNQU6"
+    assert signal["contractId"] == 793356225
+    assert signal["lastTradeDate"] == "202609"
+    assert result["meta"]["contractIdentity"]["localSymbol"] == "MNQU6"
+
+
+@pytest.mark.asyncio
+async def test_runtime_does_not_backfill_future_contract_identity_after_signal() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _FakeOrdersClient()
+    market_data_client = _LatestPriceContractClient(
+        {
+            "subscription_id": "MNQ",
+            "symbol": "MNQ",
+            "price": 30832.5,
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "currency": "USD",
+            "local_symbol": "MNQU6",
+            "contract_id": 793356225,
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+        market_data_client=market_data_client,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "signals": [
+                    {
+                        "action": "buy",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-16T03:55:00Z",
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert market_data_client.symbols == ["MNQ"]
+    assert risk_client.requests == []
+    assert orders_client.intents == []
+    skipped = [
+        item
+        for item in repository.events
+        if item["event_name"] == "order.submit_skipped"
+        and item["payload"].get("reason") == "FUT Strategy Spec order requires explicit contract identity"
+    ]
+    assert skipped
+
+
+@pytest.mark.asyncio
+async def test_runtime_strategy_signal_uses_prepared_future_contract_identity() -> None:
+    repository = _FakeRepository()
+    risk_client = _FakeRiskClient(True)
+    orders_client = _FakeOrdersClient()
+    market_data_client = _LatestPriceContractClient(
+        {
+            "subscription_id": "MNQ",
+            "symbol": "MNQ",
+            "price": 30832.5,
+            "sec_type": "FUT",
+            "exchange": "CME",
+            "currency": "USD",
+            "local_symbol": "MNQU6",
+            "contract_id": 793356225,
+            "lastTradeDateOrContractMonth": "202609",
+        }
+    )
+    service = StrategySpecService(
+        repository=repository,
+        orders_client=orders_client,
+        risk_client=risk_client,
+        market_data_client=market_data_client,
+    )
+
+    async def _workflow_run(*_args, **_kwargs):
+        contract_identity = dict(_kwargs["variables"]["contractIdentity"])
+        return SimpleNamespace(
+            status="completed",
+            error=None,
+            output={
+                "signals": [
+                    {
+                        "action": "buy",
+                        "symbol": "MNQ",
+                        "timestamp": "2026-06-16T03:55:00Z",
+                        **contract_identity,
+                    }
+                ]
+            },
+        )
+
+    original_run = StrategyStudioWorkflowEngine.run
+    StrategyStudioWorkflowEngine.run = _workflow_run  # type: ignore[method-assign]
+    service._build_workflow_definition = lambda *_args, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+        workflow_id="wf-1",
+        execution_profile=SimpleNamespace(symbol="MNQ", timeframe="5m"),
+    )
+    service._resolve_signal_node_id = lambda *_args, **_kwargs: "signal_node"  # type: ignore[method-assign]
+    service._resolve_runtime_quantity = lambda *_args, **_kwargs: 1.0  # type: ignore[method-assign]
+    service._normalize_order_type = lambda *_args, **_kwargs: "market"  # type: ignore[method-assign]
+    try:
+        deployment = {
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+            "package_key": "pkg-key",
+            "package_name": "TrendTracker 2.1 Pro",
+            "runtime_override": {},
+            "symbol_override": "MNQ",
+        }
+
+        await service._emit_runtime_signal_flow(deployment=deployment, bundle=_bundle_stub())
+    finally:
+        StrategyStudioWorkflowEngine.run = original_run  # type: ignore[method-assign]
+
+    assert market_data_client.symbols == ["MNQ"]
+    assert len(risk_client.requests) == 1
+    assert risk_client.requests[0].local_symbol == "MNQU6"
+    assert risk_client.requests[0].contract_id == 793356225
+    assert len(orders_client.intents) == 1
+    intent = orders_client.intents[0]
+    assert intent["localSymbol"] == "MNQU6"
+    assert intent["contractId"] == 793356225
+    assert intent["lastTradeDate"] == "202609"
+    assert intent["metadata"]["localSymbol"] == "MNQU6"
+    assert intent["metadata"]["contractId"] == 793356225
 
 
 @pytest.mark.asyncio

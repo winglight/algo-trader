@@ -104,6 +104,9 @@ class OrderIntent(RuntimeEnvelope):
     source: Literal["strategy", "risk", "manual", "studio"]
     limit_price: float | None = Field(default=None, alias="limitPrice")
     stop_price: float | None = Field(default=None, alias="stopPrice")
+    local_symbol: str | None = Field(default=None, alias="localSymbol")
+    contract_id: int | None = Field(default=None, alias="contractId")
+    last_trade_date: str | None = Field(default=None, alias="lastTradeDate")
     reduce_only: bool = Field(default=False, alias="reduceOnly")
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Any, Mapping
 from uuid import uuid4
 
 from src.common.simulation_model import estimate_asset_execution
@@ -34,6 +35,7 @@ class SimulationService:
         if repository is None:
             raise RuntimeError("SimulationService requires a database-backed repository")
         self._repository = repository
+        self._calibration_profile_cache: dict[tuple[str, str, str, str, int, int], dict[str, Any]] = {}
 
     async def estimate(self, payload: SimEstimateRequest) -> SimEstimateResponse:
         return await self._estimate_with_priority(payload, priority=0)
@@ -60,9 +62,11 @@ class SimulationService:
         payoff_spec = dict(payload.payoff_spec)
         if "calibrationProfile" not in payoff_spec and "calibration_profile" not in payoff_spec:
             min_samples = int(payoff_spec.get("calibrationMinSamples") or payoff_spec.get("calibration_min_samples") or 20)
-            payoff_spec["calibrationProfile"] = await self._repository.build_execution_calibration_profile(
+            payoff_spec["calibrationProfile"] = await self._calibration_profile(
+                correlation_id=payload.correlation_id,
                 trade_candidate=payload.trade_candidate,
                 min_samples=max(1, min_samples),
+                limit=500,
             )
         estimate = estimate_asset_execution(
             trade_candidate=payload.trade_candidate,
@@ -86,6 +90,33 @@ class SimulationService:
             priority=priority,
         )
         return result
+
+    async def _calibration_profile(
+        self,
+        *,
+        correlation_id: str,
+        trade_candidate: Mapping[str, Any],
+        min_samples: int,
+        limit: int,
+    ) -> dict[str, Any]:
+        key = (
+            str(correlation_id or "").strip(),
+            str(trade_candidate.get("symbol") or "").strip().upper(),
+            str(trade_candidate.get("strategy_id") or trade_candidate.get("strategy") or "").strip(),
+            str(trade_candidate.get("order_type") or "").strip().upper(),
+            min_samples,
+            limit,
+        )
+        cached = self._calibration_profile_cache.get(key)
+        if cached is not None:
+            return dict(cached)
+        profile = await self._repository.build_execution_calibration_profile(
+            trade_candidate=trade_candidate,
+            min_samples=min_samples,
+            limit=limit,
+        )
+        self._calibration_profile_cache[key] = dict(profile)
+        return dict(profile)
 
     async def get_run(self, sim_run_id: str) -> SimRunStatusResponse | None:
         return await self._repository.get_run(sim_run_id)

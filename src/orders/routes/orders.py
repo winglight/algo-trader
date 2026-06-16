@@ -19,6 +19,7 @@ from src.common.orders import OrderSide
 from src.orders.models import OrderQuery, OrderSource, OrderStatus, OrderType, OrderRecord, PositionEffect
 from src.orders.repository import OrderRepository
 from src.orders.service import (
+    BrokerExitCleanupResult,
     BulkCancelResult,
     OrderExecutionError,
     OrderExecutionService,
@@ -108,6 +109,15 @@ class OrderSubmissionPayload(BaseModel):
 
 
 class CancelAllPayload(BaseModel):
+    reason: str | None = None
+
+
+class CancelMatchingExitOrdersPayload(BaseModel):
+    symbol: str
+    account: str | None = None
+    side: OrderSide | None = None
+    contract_id: int | None = None
+    local_symbol: str | None = None
     reason: str | None = None
 
 
@@ -2202,6 +2212,35 @@ async def cancel_all_orders(
         "failed": [
             {"order_id": order_id, "reason": reason}
             for order_id, reason in result.failed
+        ],
+    }
+
+
+@router.post(
+    "/orders/cancel_matching_exit_orders",
+    summary="Cancel broker-side exit orders matching a close request",
+)
+async def cancel_matching_exit_orders(
+    request: Request,
+    payload: CancelMatchingExitOrdersPayload,
+) -> dict[str, Any]:
+    service = _get_service(request)
+    try:
+        result: BrokerExitCleanupResult = await service.cancel_matching_broker_exit_orders(
+            symbol=payload.symbol,
+            account=payload.account,
+            side=payload.side,
+            contract_id=payload.contract_id,
+            local_symbol=payload.local_symbol,
+            reason=payload.reason,
+        )
+    except OrderExecutionError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {
+        "cancelled": result.cancelled,
+        "failed": [
+            {"ib_order_id": ib_order_id, "reason": reason}
+            for ib_order_id, reason in result.failed
         ],
     }
 

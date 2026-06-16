@@ -8,8 +8,13 @@ import pytest
 
 import src.strategy_studio_service.simulation_runner as simulation_runner_module
 from src.sim_service.schemas import SimEstimateRequest, SimEstimateResponse
-from src.strategy_studio_service.simulation_runner import _BarSubscription, _ReplayData, StudioSimulationRunner
-from src.strategy_studio_service.simulation_schemas import StudioSimulationReportResponse, StudioSimulationRunCreateRequest, StudioSimulationRunSummary
+from src.strategy_studio_service.simulation_runner import _BarSubscription, _ExperimentResult, _ReplayData, StudioSimulationRunner
+from src.strategy_studio_service.simulation_schemas import (
+    StudioSimulationReportResponse,
+    StudioSimulationRunCreateRequest,
+    StudioSimulationRunSummary,
+    StudioSimulationStageResult,
+)
 
 
 class _CapturingAssetSimulationService:
@@ -130,14 +135,18 @@ def _reverse_signal_ee(policy: str = "close_immediately"):
 
 
 class _StreamRepository:
-    def __init__(self, run: StudioSimulationRunSummary) -> None:
+    def __init__(self, run: StudioSimulationRunSummary, stages: list[StudioSimulationStageResult] | None = None) -> None:
         self.run = run
+        self.stages = stages or []
 
     async def get_run(self, run_id: str) -> StudioSimulationRunSummary | None:
         return self.run if run_id == self.run.run_id else None
 
     async def get_logs(self, run_id: str) -> list[object]:
         return []
+
+    async def get_stages(self, run_id: str) -> list[StudioSimulationStageResult]:
+        return self.stages if run_id == self.run.run_id else []
 
 
 class _DeleteRepository:
@@ -351,7 +360,63 @@ def test_signal_metrics_reports_average_per_250_trading_days() -> None:
     assert metrics["avgSignalsPerDay"] == 1.0
 
 
-def test_backtest_baseline_target_uses_trades_per_year_divided_by_250(tmp_path, monkeypatch) -> None:
+def test_inline_monte_carlo_input_uses_runtime_detail_events() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    request = _request()
+    report = StudioSimulationReportResponse(
+        runId="ssim_inline_mc",
+        workflow={"workflowId": "wf-test", "workflowVersion": 1, "name": "Strategy"},
+        window={},
+        template={},
+        verdict="ready",
+        confidenceScore=0.83,
+        signalDiagnostics={},
+        riskDiagnostics={},
+        exitDiagnostics={},
+        orderDiagnostics={},
+        generatedAt=datetime(2026, 6, 16, tzinfo=timezone.utc),
+    )
+    baseline = _ExperimentResult(
+        experiment_id="baseline",
+        label="baseline",
+        kind="baseline",
+        workflow=SimpleNamespace(),
+        signals=[{"timestamp": "2026-01-01T00:00:00Z", "symbol": "MNQ", "action": "BUY"}],
+        signal_metrics={},
+        risk_events=[{"timestamp": "2026-01-01T00:00:00Z", "symbol": "MNQ", "side": "BUY", "decision": "allow"}],
+        risk_metrics={},
+        exit_events=[],
+        exit_metrics={},
+        order_events=[
+            {
+                "timestamp": "2026-01-01T00:00:00Z",
+                "symbol": "MNQ",
+                "side": "BUY",
+                "status": "simulated",
+                "assetSimulation": {"summary": {"expected_slippage": 1.0, "fill_prob_30s": 0.95, "p_loss": 0.1}},
+            }
+        ],
+        order_metrics={},
+        trade_events=[],
+        trade_metrics={"commission": 2.4},
+        warnings=[],
+    )
+
+    input_set = runner._monte_carlo_input_from_runtime_details(
+        run_id="ssim_inline_mc",
+        request=request,
+        report=report,
+        baseline=baseline,
+    )
+
+    assert input_set.metadata["source"] == "simulation_runtime_details"
+    assert len(input_set.order_events) == 1
+    assert input_set.order_events[0]["payload"]["status"] == "simulated"
+    assert input_set.order_events[0]["payload"]["commission"] == 2.4
+    assert input_set.risk_events[0]["eventTime"] == "2026-01-01T00:00:00Z"
+
+
+def test_backtest_order_reference_uses_trades_per_year_divided_by_250(tmp_path, monkeypatch) -> None:
     base = tmp_path / "data" / "strategy-studio" / "backtests" / "sbt_1"
     base.mkdir(parents=True)
     (base / "report_summary.json").write_text(
@@ -379,7 +444,7 @@ def test_backtest_baseline_target_uses_trades_per_year_divided_by_250(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_backtest_baseline_target_uses_latest_matching_backtest_runner() -> None:
+async def test_backtest_order_reference_uses_latest_matching_backtest_runner() -> None:
     class _BacktestRunner:
         def list_runs(self, workflow_id: str | None = None) -> list[SimpleNamespace]:
             assert workflow_id == "wf-test"
@@ -414,14 +479,15 @@ async def test_backtest_baseline_target_uses_latest_matching_backtest_runner() -
 
     await runner._prime_backtest_signal_target(request, workflow)
 
-    assert runner._target_signals_per_day(request, workflow) == (
+    assert runner._target_signals_per_day(request, workflow) == (None, "not_configured")
+    assert runner._backtest_baseline_trades_per_day(request, workflow) == (
         5.2356,
         "latest_matching_backtest.sbt_latest.tradesPerYear=1308.8946",
     )
 
 
 @pytest.mark.asyncio
-async def test_backtest_baseline_target_falls_back_to_latest_workflow_backtest_when_version_changed() -> None:
+async def test_backtest_order_reference_falls_back_to_latest_workflow_backtest_when_version_changed() -> None:
     class _BacktestRunner:
         def list_runs(self, workflow_id: str | None = None) -> list[SimpleNamespace]:
             assert workflow_id == "wf-test"
@@ -456,14 +522,15 @@ async def test_backtest_baseline_target_falls_back_to_latest_workflow_backtest_w
 
     await runner._prime_backtest_signal_target(request, workflow)
 
-    assert runner._target_signals_per_day(request, workflow) == (
+    assert runner._target_signals_per_day(request, workflow) == (None, "not_configured")
+    assert runner._backtest_baseline_trades_per_day(request, workflow) == (
         5.2856,
         "latest_matching_backtest.sbt_previous_version.tradesPerYear=1321.389;workflowVersion=25",
     )
 
 
 @pytest.mark.asyncio
-async def test_backtest_baseline_target_marks_risk_disabled_backtest_informational() -> None:
+async def test_backtest_order_reference_marks_risk_disabled_backtest_informational() -> None:
     class _BacktestRunner:
         def list_runs(self, workflow_id: str | None = None) -> list[SimpleNamespace]:
             assert workflow_id == "wf-test"
@@ -498,11 +565,30 @@ async def test_backtest_baseline_target_marks_risk_disabled_backtest_information
 
     await runner._prime_backtest_signal_target(request, workflow)
     metrics = runner._signal_metrics([_signal_with(action="BUY"), _signal_with(action="SELL")], request, workflow)
+    baseline = _ExperimentResult(
+        experiment_id="baseline",
+        label="baseline",
+        kind="baseline",
+        workflow=workflow,
+        signals=[],
+        signal_metrics=metrics,
+        risk_events=[],
+        risk_metrics={},
+        exit_events=[],
+        exit_metrics={},
+        order_events=[],
+        order_metrics={"orderEvents": 2, "avgOrdersPerDay": 1.0, "annualizedOrders": 250.0},
+        trade_events=[],
+        trade_metrics={"closedTrades": 0, "tradesPerYear": 0.0},
+        warnings=[],
+    )
+    activity = runner._activity_diagnostics(request, workflow, baseline, [])
 
-    assert metrics["targetSignalsPerDay"] == 5.0
-    assert metrics["targetSignalsComparable"] is False
-    assert "riskPolicy=incompatible" in metrics["targetSignalsSource"]
+    assert metrics["targetSignalsPerDay"] is None
     assert metrics["excessSignalRatio"] is None
+    assert activity["orderActivity"]["referenceOrdersPerDay"] == 5.0
+    assert activity["orderActivity"]["referenceComparable"] is False
+    assert "riskPolicy=incompatible" in activity["orderActivity"]["referenceOrdersSource"]
 
 
 @pytest.mark.asyncio
@@ -534,6 +620,43 @@ async def test_simulation_stream_wait_returns_none_when_no_backend_update() -> N
     )
 
     assert payload is None
+
+
+@pytest.mark.asyncio
+async def test_simulation_stream_payload_includes_stage_updates() -> None:
+    run_updated_at = datetime(2026, 4, 13, tzinfo=timezone.utc)
+    stage_updated_at = run_updated_at + timedelta(seconds=10)
+    run = StudioSimulationRunSummary(
+        runId="ssim_stream",
+        workflowId="wf-test",
+        workflowVersion=1,
+        strategyName="Strategy",
+        templateId="all_templates",
+        symbols=["MNQ"],
+        timeframe="5m",
+        timeframes=["5m"],
+        status="running",
+        progress=0.2,
+        createdAt=run_updated_at,
+        updatedAt=run_updated_at,
+    )
+    stage = StudioSimulationStageResult(
+        stageId="experiment_baseline",
+        status="running",
+        progress=0.5,
+        summary={"experimentIndex": 3, "experimentTotal": 4},
+        diagnostics={"phase": "asset_execution_simulation"},
+        updatedAt=stage_updated_at,
+    )
+    runner = _runner(_CapturingAssetSimulationService())
+    runner._repository = _StreamRepository(run, [stage])
+    runner._stream_versions = {}
+
+    payload = await runner.progress_payload("ssim_stream")
+
+    assert payload["stages"][0]["stageId"] == "experiment_baseline"
+    assert payload["stages"][0]["summary"]["experimentIndex"] == 3
+    assert int(payload["streamVersion"]) == int(stage_updated_at.timestamp() * 1000)
 
 
 @pytest.mark.asyncio
@@ -1059,18 +1182,26 @@ async def test_suggested_sweep_stops_after_two_rounds_when_patch_is_available() 
         signalDiagnostics={
             "metrics": {"avgSignalsPerDay": 7.531, "targetSignalsPerDay": 2.8577},
             "candidateComparisons": [
-                {
-                    "experimentId": "suggested_primary_hma_len_89",
-                    "avgSignalsPerDay": 5.6739,
-                    "comparable": True,
-                }
+                    {
+                        "experimentId": "suggested_primary_hma_len_89",
+                        "avgSignalsPerDay": 5.6739,
+                        "avgOrdersPerDay": 5.2,
+                        "comparable": True,
+                    }
             ],
-        },
-        riskDiagnostics={},
-        exitDiagnostics={},
-        orderDiagnostics={},
-        generatedAt=datetime(2026, 6, 14, tzinfo=timezone.utc),
-    )
+            },
+            riskDiagnostics={},
+            exitDiagnostics={},
+            orderDiagnostics={"avgOrdersPerDay": 6.0},
+            activityDiagnostics={
+                "orderActivity": {
+                    "avgOrdersPerDay": 6.0,
+                    "referenceOrdersPerDay": 5.0,
+                    "referenceOrdersSource": "latest_matching_backtest.sbt_test.tradesPerYear=1250.0",
+                }
+            },
+            generatedAt=datetime(2026, 6, 14, tzinfo=timezone.utc),
+        )
     runner = object.__new__(StudioSimulationRunner)
     runner._repository = _SuggestedSweepRepository(
         {"ssim_root": root_request, "ssim_first": first_request, "ssim_current": current_request},
@@ -1139,7 +1270,7 @@ async def test_recommendation_patch_does_not_default_missing_target_to_four() ->
     assert patch.applicable is False
     assert patch.operations == []
     assert patch.patch == {}
-    assert "backtest-derived signal-frequency reference" in patch.reason
+    assert "order-frequency reference" in patch.reason
     assert "4.0" not in f"{patch.summary} {patch.reason}"
     assert runner._has_improving_applicable_candidate(request, workflow, report) is False
 

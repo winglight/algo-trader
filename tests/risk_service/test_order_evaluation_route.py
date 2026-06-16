@@ -16,7 +16,7 @@ class _RiskServiceStub:
         self.resolve_calls: list[str] = []
         self.evaluate_calls = 0
 
-    async def resolve_current_position(self, symbol: str) -> float | None:
+    async def resolve_current_position(self, symbol: str, **_kwargs) -> float | None:
         self.resolve_calls.append(symbol)
         return 0.0
 
@@ -31,7 +31,7 @@ class _RiskServiceV2Stub:
         self.preview_calls = 0
         self.preview_events = tuple(preview_events)
 
-    async def resolve_current_position(self, _symbol: str) -> float | None:
+    async def resolve_current_position(self, _symbol: str, **_kwargs) -> float | None:
         return 0.0
 
     async def evaluate_order(self, _context):

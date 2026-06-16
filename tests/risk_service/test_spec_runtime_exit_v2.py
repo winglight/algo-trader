@@ -391,16 +391,6 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
         side="short",
         state_store=state_store,
     )
-    initial_tp = evaluate_exit_v2(
-        record=record,
-        symbol="MNQ",
-        quantity=-1,
-        avg_cost=100,
-        market_price=80,
-        atr=10,
-        side="short",
-        state_store=state_store,
-    )
     stop_move = evaluate_exit_v2(
         record=record,
         symbol="MNQ",
@@ -411,7 +401,17 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
         side="short",
         state_store=state_store,
     )
-    evaluate_exit_v2(
+    initial_tp = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=-1,
+        avg_cost=100,
+        market_price=80,
+        atr=10,
+        side="short",
+        state_store=state_store,
+    )
+    lower_stop_move = evaluate_exit_v2(
         record=record,
         symbol="MNQ",
         quantity=-1,
@@ -432,15 +432,95 @@ def test_exit_v2_trailing_atr_accepts_atr_multiple_param_alias() -> None:
         state_store=state_store,
     )
 
-    assert initial_tp["action"]["type"] == "PLACE_TAKE_PROFIT"
-    assert initial_tp["source"]["ruleId"] == "take_profit.rr"
-    assert initial_tp["action"]["targetPrice"] == 70
     assert stop_move["action"]["type"] == "MOVE_STOP"
     assert stop_move["source"]["ruleId"] == "trailing_stop.atr"
     assert stop_move["action"]["targetPrice"] == 92.5
+    assert initial_tp["action"]["type"] == "PLACE_TAKE_PROFIT"
+    assert initial_tp["source"]["ruleId"] == "take_profit.rr"
+    assert initial_tp["action"]["targetPrice"] == 70
+    assert lower_stop_move["action"]["type"] == "MOVE_STOP"
+    assert lower_stop_move["source"]["ruleId"] == "trailing_stop.atr"
+    assert lower_stop_move["action"]["targetPrice"] == 82.5
     assert take_profit_move["action"]["type"] == "MOVE_TAKE_PROFIT"
     assert take_profit_move["source"]["ruleId"] == "trailing_stop.atr"
     assert take_profit_move["action"]["targetPrice"] == 57.5
+
+
+def test_exit_v2_state_store_is_scoped_by_contract_identity() -> None:
+    record = _record(
+        {
+            "schemaVersion": "ee.v2",
+            "eeSpecId": "ee.trailing.contracts",
+            "enabled": True,
+            "strategyEESpec": {
+                "scope": "strategy_position",
+                "layers": {
+                    "risk": [
+                        {
+                            "ruleId": "hard_stop.atr_multiple",
+                            "layer": "risk",
+                            "type": "hardStop",
+                            "enabled": True,
+                            "params": {"atrMultiplier": 1.25},
+                        }
+                    ],
+                    "profit": [
+                        {
+                            "ruleId": "trailing_stop.atr",
+                            "layer": "profit",
+                            "type": "trailingStop",
+                            "enabled": True,
+                            "params": {"activateAtRR": 0.5, "atrMultiplier": 0.5},
+                        }
+                    ],
+                },
+            },
+            "fallbackPolicy": {},
+        }
+    )
+    state_store = SpecEEStateStore()
+
+    current_contract = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=3,
+        avg_cost=30603.7475,
+        market_price=30785.75,
+        atr=28.392857142857142,
+        side="long",
+        state_store=state_store,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
+    old_contract = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=1,
+        avg_cost=30333.06,
+        market_price=30360.0,
+        atr=28.392857142857142,
+        side="long",
+        state_store=state_store,
+        local_symbol="MNQM6",
+        contract_id=770561201,
+    )
+    current_contract_again = evaluate_exit_v2(
+        record=record,
+        symbol="MNQ",
+        quantity=3,
+        avg_cost=30603.7475,
+        market_price=30785.75,
+        atr=28.392857142857142,
+        side="long",
+        state_store=state_store,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
+
+    assert current_contract["source"]["ruleId"] == "trailing_stop.atr"
+    assert current_contract["action"]["targetPrice"] == 30771.5
+    assert old_contract["action"]["targetPrice"] != 30771.5
+    assert current_contract_again["action"]["type"] == "NO_ACTION"
 
 
 def test_exit_v2_profit_giveback_explains_threshold_and_params() -> None:

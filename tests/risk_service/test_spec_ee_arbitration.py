@@ -601,12 +601,12 @@ async def test_spec_take_profit_limit_replacements_are_throttled() -> None:
         decision_trace_id="dt-tp",
     )
 
-    assert len(orders.submissions) == 1
-    assert orders.submissions[0].order_type is OrderType.LIMIT
-    assert orders.submissions[0].limit_price == 70.0
+    assert orders.submissions == []
     assert orders.cancellations == []
 
     key = service._take_profit_target_key(record=record, context=context)
+    assert service._take_profit_targets[key].target_price == 70.0
+    assert service._take_profit_targets[key].order_id is None
     service._take_profit_targets[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=31)
 
     await service._handle_spec_take_profit_decision(
@@ -616,15 +616,10 @@ async def test_spec_take_profit_limit_replacements_are_throttled() -> None:
         decision_trace_id="dt-tp",
     )
 
-    assert len(orders.cancellations) == 1
-    assert orders.cancellations[0]["reason"] == "spec_ee_move_take_profit"
-    assert len(orders.submissions) == 2
-    assert orders.submissions[1].order_type is OrderType.LIMIT
-    assert orders.submissions[1].limit_price == 57.5
-    assert orders.submissions[1].strategy == "spec-deployment:8"
-    assert orders.submissions[1].metrics_owner_id == "spec-deployment:8"
-    assert orders.submissions[1].raw_payload["metadata"]["close_position"] is True
-    assert orders.submissions[1].raw_payload["metadata"]["reduce_only"] is True
+    assert orders.cancellations == []
+    assert orders.submissions == []
+    assert service._take_profit_targets[key].target_price == 57.5
+    assert service._take_profit_targets[key].order_id is None
 
 
 @pytest.mark.asyncio
@@ -1545,10 +1540,10 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
             atr_value=10.0,
         )
     )
-    assert len(orders.submissions) == 1
-    assert orders.submissions[0].order_type.value == "STP"
-    assert orders.submissions[0].stop_price == 85
+    assert orders.submissions == []
     key = next(iter(service._protective_stops))
+    assert service._protective_stops[key].stop_price == 85
+    assert service._protective_stops[key].order_id is None
 
     await service.evaluate_position(
         PositionRiskContext(
@@ -1562,9 +1557,9 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
     )
 
     assert orders.modifications == []
-    assert len(orders.submissions) == 2
-    assert orders.submissions[1].order_type is OrderType.LIMIT
-    assert orders.submissions[1].limit_price == 130
+    assert orders.submissions == []
+    assert service._take_profit_targets == {}
+    assert service._protective_stops[key].stop_price == 85
     service._protective_stops[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=20)
 
     await service.evaluate_position(
@@ -1578,8 +1573,77 @@ async def test_spec_move_stop_replaces_tracked_protective_stop(monkeypatch) -> N
         )
     )
 
-    assert len(orders.submissions) == 2
-    assert orders.modifications
-    assert orders.modifications[0]["id"] == 1
-    assert orders.modifications[0]["stop_price"] == 107.5
+    assert orders.submissions == []
+    assert orders.modifications == []
+    assert service._protective_stops[key].stop_price == 107.5
     assert orders.cancellations == []
+
+
+@pytest.mark.asyncio
+async def test_spec_virtual_stop_breach_exits_after_trailing_move(monkeypatch) -> None:
+    orders = _OrdersClient(
+        [
+            {
+                "symbol": "MNQ",
+                "side": "BUY",
+                "filled_quantity": 1,
+                "account": "DU123",
+                "strategy": "strategy-trail",
+                "deployment_id": 10,
+                "executed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ]
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 100,
+                    "account": "DU123",
+                    "sec_type": "FUT",
+                    "exchange": "CME",
+                }
+            ]
+        }
+    )
+    service = RiskService(
+        RiskServiceSettings(),
+        orders_client=orders,
+        state_store=store,
+        spec_runtime_registry=_trailing_registry(),
+        spec_ee_state_store=SpecEEStateStore(),
+    )
+    monkeypatch.setattr(service, "_is_submission_market_open", lambda _submission: (True, None))
+
+    await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=120.0,
+            atr_value=10.0,
+        )
+    )
+    key = next(iter(service._protective_stops))
+    service._protective_stops[key].updated_at = datetime.now(timezone.utc) - timedelta(seconds=20)
+
+    events = await service.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQ",
+            account="DU123",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=107.0,
+            atr_value=10.0,
+        )
+    )
+
+    assert events
+    assert orders.submissions
+    assert orders.submissions[-1].side.value == "SELL"
+    assert orders.submissions[-1].position_effect == "CLOSE"
+    assert "stop_crossed" in (orders.submissions[-1].notes or "")

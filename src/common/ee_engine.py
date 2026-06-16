@@ -265,6 +265,9 @@ def evaluate_ee(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapsh
     _update_context_metrics(context, market)
     rules = spec.strategy_ee_spec.layers
     candidates: list[EEDecision] = []
+    existing_stop_exit = _existing_stop_exit_candidate(spec, context, market)
+    if existing_stop_exit is not None:
+        candidates.append(existing_stop_exit)
     for rule in rules.state:
         _apply_state_rule(context, rule, market)
         candidate = _evaluate_state_rule(spec, context, market, rule)
@@ -281,7 +284,8 @@ def evaluate_ee(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapsh
     if not candidates:
         context.state = "ACTIVE" if context.state == "NEW" else context.state
         return _decision(spec, context, "NO_ACTION", "none", None, 0, "no_rule_triggered")
-    selected = sorted(candidates, key=lambda item: item.source.priority, reverse=True)[0]
+    selected = _select_ee_candidate(context, candidates)
+    selected = _coerce_marketable_stop_action(spec, context, market, selected)
     _post_update_context(context, selected)
     return selected
 
@@ -300,6 +304,76 @@ def _update_context_metrics(context: EEContext, market: EEMarketSnapshot) -> Non
     context.state_metrics.mae_points = max(context.state_metrics.mae_points, adverse)
     if context.risk.initial_risk_points:
         context.risk.current_rr = favorable / context.risk.initial_risk_points
+
+
+def _stop_crossed(context: EEContext, market: EEMarketSnapshot, stop_price: float) -> bool:
+    return (
+        market.price <= stop_price
+        if context.position.side == "long"
+        else market.price >= stop_price
+    )
+
+
+def _existing_stop_exit_candidate(
+    spec: ExitEngineSpec,
+    context: EEContext,
+    market: EEMarketSnapshot,
+) -> EEDecision | None:
+    stop_price = context.risk.current_stop_price
+    if stop_price is None:
+        return None
+    if not _stop_crossed(context, market, float(stop_price)):
+        return None
+    return _decision(
+        spec,
+        context,
+        "EXIT_POSITION",
+        "risk",
+        None,
+        95,
+        "current_stop_crossed",
+        target_price=float(stop_price),
+        extra_explanation={
+            "stopThresholdPrice": float(stop_price),
+            "breachPoints": abs(market.price - float(stop_price)),
+            "sourceStop": "currentStopPrice",
+        },
+    )
+
+
+def _coerce_marketable_stop_action(
+    spec: ExitEngineSpec,
+    context: EEContext,
+    market: EEMarketSnapshot,
+    decision: EEDecision,
+) -> EEDecision:
+    if decision.action.type not in {"PLACE_STOP", "MOVE_STOP"}:
+        return decision
+    target_price = decision.action.target_price
+    if target_price is None:
+        return decision
+    if not _stop_crossed(context, market, float(target_price)):
+        return decision
+    explanation = dict(decision.explanation)
+    explanation.update(
+        {
+            "stopThresholdPrice": float(target_price),
+            "breachPoints": abs(market.price - float(target_price)),
+            "sourceStopAction": decision.action.type,
+        }
+    )
+    return _decision(
+        spec,
+        context,
+        "EXIT_POSITION",
+        decision.source.layer,
+        decision.source.rule_id,
+        max(decision.source.priority, 95),
+        "stop_crossed",
+        target_price=float(target_price),
+        order_type=decision.action.order_type,
+        extra_explanation=explanation,
+    )
 
 
 def _apply_state_rule(context: EEContext, rule: EERuleSpec, market: EEMarketSnapshot) -> None:
@@ -576,6 +650,8 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
                 context.risk.initial_risk_points * rr,
             )
             if _has_enabled_trailing_atr(spec):
+                if _take_profit_already_crossed(context, market, target_price):
+                    return None
                 return _move_take_profit_if_tighter(
                     spec,
                     context,
@@ -751,6 +827,33 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
     return None
 
 
+def _select_ee_candidate(context: EEContext, candidates: list[EEDecision]) -> EEDecision:
+    terminal_candidates = [
+        candidate
+        for candidate in candidates
+        if candidate.action.type in {"EXIT_POSITION", "PARTIAL_EXIT", "FREEZE_EE"}
+    ]
+    if terminal_candidates:
+        return sorted(terminal_candidates, key=lambda item: item.source.priority, reverse=True)[0]
+    stop_candidates = [
+        candidate
+        for candidate in candidates
+        if candidate.action.type in {"PLACE_STOP", "MOVE_STOP"}
+        and candidate.action.target_price is not None
+    ]
+    if stop_candidates:
+        if context.position.side == "long":
+            return max(
+                stop_candidates,
+                key=lambda item: (float(item.action.target_price), item.source.priority),
+            )
+        return min(
+            stop_candidates,
+            key=lambda item: (float(item.action.target_price), -item.source.priority),
+        )
+    return sorted(candidates, key=lambda item: item.source.priority, reverse=True)[0]
+
+
 def _move_stop_if_tighter(spec: ExitEngineSpec, context: EEContext, rule: EERuleSpec, stop: float, layer: Literal["risk", "profit"], priority: int) -> EEDecision | None:
     raw_stop = stop
     stop = _normalize_stop_price(context, raw_stop)
@@ -865,6 +968,10 @@ def _price_at_profit_points(context: EEContext, profit_points: float) -> float:
     )
 
 
+def _take_profit_already_crossed(context: EEContext, market: EEMarketSnapshot, take_profit: float) -> bool:
+    return market.price >= take_profit if context.position.side == "long" else market.price <= take_profit
+
+
 def _first_positive_float_param(params: dict[str, Any], *keys: str) -> float:
     for key in keys:
         value = params.get(key)
@@ -884,6 +991,10 @@ def _seed_initial_risk(context: EEContext, stop: float, risk_points: float) -> N
         context.risk.initial_stop_price = stop
     if context.risk.initial_risk_points is None:
         context.risk.initial_risk_points = abs(risk_points)
+    if context.risk.initial_risk_points:
+        context.risk.current_rr = (
+            context.risk.unrealized_pnl_points / context.risk.initial_risk_points
+        )
 
 
 def _decision(

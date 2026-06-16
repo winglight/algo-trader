@@ -113,6 +113,8 @@ _RUNTIME_HEARTBEAT_BUCKET_SECONDS = 30
 _DEFAULT_ENTRY_COOLDOWN_SECONDS = 120.0
 _RUNTIME_LOG_GROUP_FETCH_LIMIT = 50
 _RUNTIME_UPDATE_CHANNEL = "strategy_spec.runtime"
+_NOTIFICATIONS_CHANNEL = "notifications"
+_RISK_ALERT_CHANNEL = "risk.alert"
 _MARKET_DATA_HISTORY_CACHE_TIMEOUT_SECONDS = 2.0
 _WORKFLOW_NODE_HISTORY_CACHE_TIMEOUT_SECONDS = 8.0
 _MARKET_DATA_SUBSCRIPTION_SNAPSHOT_TIMEOUT_SECONDS = 3.0
@@ -1024,6 +1026,94 @@ class StrategySpecService:
             LOGGER.exception(
                 "Failed to publish strategy spec runtime update for deployment %s",
                 deployment_id,
+            )
+
+    async def _publish_order_submission_alert(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        symbol: str,
+        side: str,
+        quantity: float,
+        intent_id: str,
+        correlation_id: str,
+        reason: str,
+        error_type: str,
+        order_payload: Mapping[str, Any] | None = None,
+    ) -> None:
+        if self._event_publisher is None:
+            return
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        strategy_name = str(
+            deployment.get("package_name")
+            or deployment.get("name")
+            or deployment.get("package_key")
+            or "Strategy Spec"
+        ).strip()
+        title = "Order submission rejected after risk approval"
+        message = (
+            f"{strategy_name} {symbol} {side.upper()} passed risk but Orders rejected "
+            f"the submission: {reason}"
+        )
+        metadata: dict[str, Any] = {
+            "event": "strategy_spec.order_submission_rejected",
+            "deploymentId": deployment_id,
+            "packageId": int(deployment.get("package_id") or 0),
+            "versionId": int(deployment.get("version_id") or 0),
+            "strategyId": str(deployment.get("package_key") or ""),
+            "strategyName": strategy_name,
+            "symbol": symbol,
+            "side": side.lower(),
+            "quantity": quantity,
+            "intentId": intent_id,
+            "decisionTraceId": correlation_id,
+            "correlationId": correlation_id,
+            "reason": reason,
+            "errorType": error_type,
+        }
+        if isinstance(order_payload, Mapping):
+            contract_identity = order_payload.get("metadata")
+            if isinstance(contract_identity, Mapping):
+                for key in (
+                    "secType",
+                    "sec_type",
+                    "localSymbol",
+                    "local_symbol",
+                    "contractId",
+                    "contract_id",
+                    "lastTradeDate",
+                    "last_trade_date",
+                ):
+                    value = contract_identity.get(key)
+                    if value not in (None, ""):
+                        metadata[key] = value
+        notification_payload = {
+            "id": f"strategy-spec-order-rejected:{intent_id}",
+            "title": title,
+            "message": message,
+            "level": "error",
+            "category": "orders",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "read": False,
+            "metadata": metadata,
+        }
+        alert_payload = {
+            "id": f"strategy-spec-order-rejected:{intent_id}",
+            "rule_id": "strategy_spec.orders.rejected_after_risk",
+            "symbol": symbol,
+            "level": "critical",
+            "message": message,
+            "timestamp": notification_payload["created_at"],
+            "metrics": metadata,
+        }
+        try:
+            await self._event_publisher.publish(_NOTIFICATIONS_CHANNEL, notification_payload)
+            await self._event_publisher.publish(_RISK_ALERT_CHANNEL, alert_payload)
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish Strategy Spec order submission alert for deployment %s intent %s",
+                deployment_id,
+                intent_id,
             )
 
     async def _run_deployment_loop(self, deployment_id: int) -> None:
@@ -2884,8 +2974,10 @@ class StrategySpecService:
         *,
         symbol: str,
         signal_node_id: str,
+        contract_identity: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        group_key = f"spec:{deployment['deployment_id']}:{symbol}"
+        identity_token = self._contract_identity_token(contract_identity) or symbol
+        group_key = f"spec:{deployment['deployment_id']}:{identity_token}"
         existing = await self.repository.get_position_group_by_key(group_key)
         if existing is not None:
             return existing
@@ -2895,8 +2987,217 @@ class StrategySpecService:
             version_id=int(deployment["version_id"]),
             deployment_id=int(deployment["deployment_id"]),
             symbol=symbol,
-            metadata={"signalNodeId": signal_node_id, "source": "strategy_spec_runtime"},
+            metadata={
+                "signalNodeId": signal_node_id,
+                "source": "strategy_spec_runtime",
+                **dict(contract_identity or {}),
+            },
         )
+
+    @staticmethod
+    def _contract_identity_token(identity: Mapping[str, Any] | None) -> str | None:
+        if not isinstance(identity, Mapping):
+            return None
+        contract_id = identity.get("contract_id") or identity.get("contractId")
+        if contract_id is not None:
+            try:
+                return f"conid:{int(contract_id)}"
+            except (TypeError, ValueError):
+                pass
+        local_symbol = str(
+            identity.get("local_symbol") or identity.get("localSymbol") or ""
+        ).strip().upper()
+        if local_symbol:
+            return f"local:{local_symbol}"
+        last_trade_date = str(
+            identity.get("last_trade_date") or identity.get("lastTradeDate") or ""
+        ).strip()
+        if last_trade_date:
+            symbol = str(identity.get("symbol") or "").strip().upper()
+            return f"expiry:{symbol}:{last_trade_date}"
+        return None
+
+    @staticmethod
+    def _is_index_future_symbol(symbol: str | None) -> bool:
+        token = str(symbol or "").strip().upper()
+        roots = ("MES", "MNQ", "ES", "NQ", "YM", "MYM", "RTY", "M2K")
+        return any(token == root or token.startswith(root) for root in roots)
+
+    def _resolve_runtime_contract_identity(
+        self,
+        *,
+        symbol: str,
+        signal: Mapping[str, Any],
+        trigger: Mapping[str, Any] | None,
+        workflow_summary: Mapping[str, Any] | None,
+        workflow_trace: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
+        sources: list[Mapping[str, Any]] = []
+
+        def add_source(value: Any) -> None:
+            if isinstance(value, Mapping):
+                sources.append(value)
+                metadata = value.get("metadata")
+                if isinstance(metadata, Mapping):
+                    sources.append(metadata)
+                payload = value.get("payload")
+                if isinstance(payload, Mapping):
+                    sources.append(payload)
+
+        add_source(signal)
+        add_source(trigger)
+        add_source(workflow_summary)
+        add_source(workflow_trace)
+        local_symbol: str | None = None
+        last_trade_date: str | None = None
+        sec_type: str | None = None
+        exchange: str | None = None
+        currency: str | None = None
+        contract_id: int | None = None
+        for source in sources:
+            if local_symbol is None:
+                local_symbol = self._string_or_none(
+                    source.get("local_symbol")
+                    or source.get("localSymbol")
+                    or source.get("ib_local_symbol")
+                    or source.get("ibLocalSymbol")
+                )
+            if contract_id is None:
+                contract_id = self._coerce_int(
+                    source.get("contract_id")
+                    or source.get("contractId")
+                    or source.get("con_id")
+                    or source.get("conId")
+                    or source.get("ib_contract_id")
+                    or source.get("ibContractId")
+                )
+            if last_trade_date is None:
+                last_trade_date = self._string_or_none(
+                    source.get("last_trade_date")
+                    or source.get("lastTradeDate")
+                    or source.get("lastTradeDateOrContractMonth")
+                    or source.get("expiry")
+                    or source.get("expiration")
+                )
+            if sec_type is None:
+                sec_type = self._string_or_none(source.get("sec_type") or source.get("secType"))
+            if exchange is None:
+                exchange = self._string_or_none(source.get("exchange"))
+            if currency is None:
+                currency = self._string_or_none(source.get("currency"))
+        if sec_type is not None:
+            sec_type = sec_type.strip().upper()
+        if sec_type is None and self._is_index_future_symbol(symbol):
+            sec_type = "FUT"
+        if sec_type == "FUT":
+            exchange = exchange or "CME"
+            currency = currency or "USD"
+        return {
+            "symbol": symbol,
+            "sec_type": sec_type,
+            "secType": sec_type,
+            "exchange": exchange,
+            "currency": currency,
+            "local_symbol": local_symbol,
+            "localSymbol": local_symbol,
+            "contract_id": contract_id,
+            "contractId": contract_id,
+            "last_trade_date": last_trade_date,
+            "lastTradeDate": last_trade_date,
+        }
+
+    async def _resolve_strategy_runtime_contract_identity(
+        self,
+        *,
+        symbol: str,
+    ) -> dict[str, Any]:
+        identity: dict[str, Any] = {
+            "symbol": symbol,
+            "sec_type": "FUT" if self._is_index_future_symbol(symbol) else None,
+            "secType": "FUT" if self._is_index_future_symbol(symbol) else None,
+            "exchange": "CME" if self._is_index_future_symbol(symbol) else None,
+            "currency": "USD" if self._is_index_future_symbol(symbol) else None,
+            "local_symbol": None,
+            "localSymbol": None,
+            "contract_id": None,
+            "contractId": None,
+            "last_trade_date": None,
+            "lastTradeDate": None,
+        }
+        if self._market_data_client is None or not self._is_index_future_symbol(symbol):
+            return identity
+        try:
+            latest_price = await self._market_data_client.fetch_latest_price(symbol)
+        except Exception as exc:
+            LOGGER.warning(
+                "Unable to prepare Strategy Spec runtime contract identity for %s: %s",
+                symbol,
+                exc,
+            )
+            return identity
+        if hasattr(latest_price, "model_dump"):
+            payload = latest_price.model_dump(mode="python")
+        elif isinstance(latest_price, Mapping):
+            payload = dict(latest_price)
+        else:
+            payload = {}
+        metadata = payload.get("metadata")
+        sources: list[Mapping[str, Any]] = [payload]
+        if isinstance(metadata, Mapping):
+            sources.append(metadata)
+            latest_metadata = metadata.get("latest_price")
+            if isinstance(latest_metadata, Mapping):
+                source_metadata = latest_metadata.get("metadata")
+                if isinstance(source_metadata, Mapping):
+                    sources.append(source_metadata)
+        for source in sources:
+            if identity.get("local_symbol") is None and identity.get("localSymbol") is None:
+                local_symbol = self._string_or_none(
+                    source.get("local_symbol")
+                    or source.get("localSymbol")
+                    or source.get("ib_local_symbol")
+                    or source.get("ibLocalSymbol")
+                )
+                if local_symbol is not None:
+                    identity["local_symbol"] = local_symbol
+                    identity["localSymbol"] = local_symbol
+            if identity.get("contract_id") is None and identity.get("contractId") is None:
+                contract_id = self._coerce_int(
+                    source.get("contract_id")
+                    or source.get("contractId")
+                    or source.get("con_id")
+                    or source.get("conId")
+                    or source.get("ib_contract_id")
+                    or source.get("ibContractId")
+                )
+                if contract_id is not None:
+                    identity["contract_id"] = contract_id
+                    identity["contractId"] = contract_id
+            if identity.get("last_trade_date") is None and identity.get("lastTradeDate") is None:
+                last_trade_date = self._string_or_none(
+                    source.get("last_trade_date")
+                    or source.get("lastTradeDate")
+                    or source.get("lastTradeDateOrContractMonth")
+                    or source.get("expiry")
+                    or source.get("expiration")
+                )
+                if last_trade_date is not None:
+                    identity["last_trade_date"] = last_trade_date
+                    identity["lastTradeDate"] = last_trade_date
+            if identity.get("exchange") is None:
+                exchange = self._string_or_none(source.get("exchange"))
+                if exchange is not None:
+                    identity["exchange"] = exchange
+            if identity.get("currency") is None:
+                currency = self._string_or_none(source.get("currency"))
+                if currency is not None:
+                    identity["currency"] = currency
+            if identity.get("sec_type") is None and identity.get("secType") is None:
+                sec_type = self._string_or_none(source.get("sec_type") or source.get("secType"))
+                if sec_type is not None:
+                    identity["sec_type"] = sec_type.strip().upper()
+                    identity["secType"] = sec_type.strip().upper()
+        return identity
 
     @staticmethod
     def _resolve_daily_trade_limit_rule(effective_spec: Any) -> dict[str, Any] | None:
@@ -3037,6 +3338,14 @@ class StrategySpecService:
         trigger_timestamp = str(trigger.get("timestamp") or "").strip() if trigger is not None else ""
         if trigger_timestamp:
             variables["eventTimestamp"] = trigger_timestamp
+        runtime_symbol = str(variables.get("symbol") or "").strip().upper()
+        if runtime_symbol:
+            runtime_contract_identity = await self._resolve_strategy_runtime_contract_identity(
+                symbol=runtime_symbol
+            )
+            if self._contract_identity_token(runtime_contract_identity) is not None:
+                variables["contractIdentity"] = runtime_contract_identity
+                variables["contract"] = runtime_contract_identity
         workflow_inputs = await self._build_workflow_runtime_inputs(
             workflow=workflow,
             deployment=deployment,
@@ -3140,6 +3449,13 @@ class StrategySpecService:
             ).strip().upper()
             if not side or not symbol:
                 continue
+            contract_identity = self._resolve_runtime_contract_identity(
+                symbol=symbol,
+                signal=signal,
+                trigger=trigger,
+                workflow_summary=workflow_summary,
+                workflow_trace=workflow_trace,
+            )
             quantity = self._resolve_runtime_quantity(deployment, signal)
             order_type = self._normalize_order_type(
                 dict(deployment.get("runtime_override") or {}).get("orderType")
@@ -3161,7 +3477,9 @@ class StrategySpecService:
                 deployment,
                 symbol=symbol,
                 signal_node_id=signal_node_id,
+                contract_identity=contract_identity,
             )
+            sec_type = str(contract_identity.get("sec_type") or "").strip().upper()
             cooldown_block = (
                 self._resolve_entry_cooldown_block(
                     deployment,
@@ -3219,6 +3537,7 @@ class StrategySpecService:
                         "timestamp": signal.get("timestamp"),
                         "reason": signal.get("reason"),
                         "price": signal.get("entryPrice") or signal.get("price"),
+                        "contract": self._contract_identity_token(contract_identity),
                     },
                     sort_keys=True,
                     ensure_ascii=False,
@@ -3242,14 +3561,17 @@ class StrategySpecService:
                 timeframe=workflow.execution_profile.timeframe,
                 ts=str(signal.get("timestamp") or datetime.now(timezone.utc).isoformat()),
                 reason=str(signal.get("reason") or "strategy_spec_workflow_signal"),
-                features={"deploymentId": int(deployment["deployment_id"])},
+                features={
+                    "deploymentId": int(deployment["deployment_id"]),
+                    "contractIdentity": contract_identity,
+                },
                 trace={
                     "strategyId": str(deployment["package_key"]),
                     "correlationId": correlation_id,
                     "runId": run_id,
                     "nodeId": signal_node_id,
                 },
-                metadata={"packageId": int(deployment["package_id"])},
+                metadata={"packageId": int(deployment["package_id"]), **contract_identity},
             ).model_dump(by_alias=True, mode="json")
             signal_payload["summary"] = workflow_summary
             if workflow_trace is not None:
@@ -3288,6 +3610,7 @@ class StrategySpecService:
                 "side": side.lower(),
                 "quantity": quantity,
                 "ruleId": risk_rule_id,
+                "contractIdentity": contract_identity,
             }
             if quantity <= 0:
                 await self.repository.record_event(
@@ -3441,6 +3764,28 @@ class StrategySpecService:
                     },
                 )
                 continue
+            if sec_type == "FUT" and self._contract_identity_token(contract_identity) is None:
+                reason = "FUT Strategy Spec order requires explicit contract identity"
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="order",
+                    event_type="order",
+                    event_name="order.submit_skipped",
+                    trace_type="order_intent",
+                    trace_id=f"contract:{deployment['deployment_id']}:{symbol}:{signal_stamp}",
+                    node_id=signal_node_id,
+                    position_group_id=int(position_group["position_group_id"]),
+                    severity="error",
+                    payload={
+                        "reason": reason,
+                        "symbol": symbol,
+                        "contractIdentity": contract_identity,
+                    },
+                )
+                continue
             if self._risk_client is None:
                 risk_payload.update(
                     {
@@ -3514,6 +3859,8 @@ class StrategySpecService:
                         entryPrice=limit_price,
                         stopPrice=self._resolve_signal_price(signal, "stopPrice", "stopLoss"),
                         atr=risk_workflow_atr,
+                        localSymbol=self._string_or_none(contract_identity.get("local_symbol")),
+                        contractId=self._coerce_int(contract_identity.get("contract_id")),
                         workflowId=workflow_id,
                         strategyId=str(deployment["package_key"]),
                         specHash=spec_hash,
@@ -3615,6 +3962,9 @@ class StrategySpecService:
                 source="studio",
                 limitPrice=limit_price if order_type in {"limit", "stop_limit"} else None,
                 stopPrice=stop_price if order_type in {"stop", "stop_limit"} else None,
+                localSymbol=self._string_or_none(contract_identity.get("local_symbol")),
+                contractId=self._coerce_int(contract_identity.get("contract_id")),
+                lastTradeDate=self._string_or_none(contract_identity.get("last_trade_date")),
                 trace={
                     "strategyId": str(deployment["package_key"]),
                     "correlationId": correlation_id,
@@ -3647,6 +3997,7 @@ class StrategySpecService:
                     "pricingPolicy": "DIRECT_MARKET",
                     "metricsOwnerId": f"spec-deployment:{deployment['deployment_id']}",
                     "strategyName": package_display_name,
+                    **contract_identity,
                 },
             ).model_dump(by_alias=True, mode="json")
             await self.repository.record_event(
@@ -3666,6 +4017,7 @@ class StrategySpecService:
                 payload=intent_payload,
             )
             if self._orders_client is None:
+                reason = "orders client is not configured"
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -3680,12 +4032,24 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="warning",
-                    payload={"reason": "orders client is not configured"},
+                    payload={"reason": reason},
+                )
+                await self._publish_order_submission_alert(
+                    deployment=deployment,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    intent_id=intent_id,
+                    correlation_id=correlation_id,
+                    reason=reason,
+                    error_type="orders_client_not_configured",
+                    order_payload=intent_payload,
                 )
                 continue
             try:
                 command = await self._orders_client.submit_order_intent(intent_payload)
             except OrderServiceError as exc:
+                reason = str(exc)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -3700,10 +4064,22 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload={"reason": str(exc)},
+                    payload={"reason": reason},
+                )
+                await self._publish_order_submission_alert(
+                    deployment=deployment,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    intent_id=intent_id,
+                    correlation_id=correlation_id,
+                    reason=reason,
+                    error_type=exc.__class__.__name__,
+                    order_payload=intent_payload,
                 )
                 continue
             except Exception as exc:
+                reason = str(exc)
                 await self.repository.record_event(
                     package_id=int(deployment["package_id"]),
                     version_id=int(deployment["version_id"]),
@@ -3718,7 +4094,18 @@ class StrategySpecService:
                     position_group_id=int(position_group["position_group_id"]),
                     correlation_id=correlation_id,
                     severity="error",
-                    payload={"reason": str(exc)},
+                    payload={"reason": reason},
+                )
+                await self._publish_order_submission_alert(
+                    deployment=deployment,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    intent_id=intent_id,
+                    correlation_id=correlation_id,
+                    reason=reason,
+                    error_type=exc.__class__.__name__,
+                    order_payload=intent_payload,
                 )
                 continue
             order = command.order

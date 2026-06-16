@@ -9,6 +9,7 @@ import pytest
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunner
 from src.strategy_studio_service.monte_carlo_inputs import build_backtest_monte_carlo_input
+from src.strategy_studio_service.monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
 from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription
 from src.strategy_studio_service.backtest_schemas import (
@@ -1139,6 +1140,40 @@ async def test_monte_carlo_rerun_reuses_original_request_payload() -> None:
     assert captured["request"].source_type == "backtest"
     assert captured["request"].source_run_id == "sbt_completed"
     assert captured["request"].seed == 42
+
+
+@pytest.mark.asyncio
+async def test_monte_carlo_create_rejects_completed_simulation_source() -> None:
+    mc_runner = object.__new__(StudioMonteCarloRunner)
+
+    with pytest.raises(ValueError, match="must run inline"):
+        await StudioMonteCarloRunner.create_analysis(
+            mc_runner,
+            StudioMonteCarloAnalysisCreateRequest(
+                sourceType="studio_simulation",
+                sourceRunId="ssim_completed",
+                iterationCount=1000,
+            ),
+        )
+
+
+@pytest.mark.asyncio
+async def test_monte_carlo_rerun_rejects_simulation_source() -> None:
+    class _Repository:
+        async def get_request_payload(self, analysis_id: str) -> dict[str, object] | None:
+            assert analysis_id == "mc_sim"
+            return {
+                "sourceType": "studio_simulation",
+                "sourceRunId": "ssim_completed",
+                "seed": 42,
+                "iterationCount": 1000,
+            }
+
+    mc_runner = object.__new__(StudioMonteCarloRunner)
+    mc_runner._repository = _Repository()
+
+    with pytest.raises(ValueError, match="cannot be rerun"):
+        await StudioMonteCarloRunner.rerun(mc_runner, "mc_sim")
 
 
 def test_risk_adjusted_metrics_from_daily_returns() -> None:

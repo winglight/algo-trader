@@ -283,6 +283,8 @@ class OrderEvaluationRequest(BaseModel):
     entry_price: float | None = Field(default=None, alias="entryPrice")
     stop_price: float | None = Field(default=None, alias="stopPrice")
     atr: float | None = None
+    local_symbol: str | None = Field(default=None, alias="localSymbol")
+    contract_id: int | None = Field(default=None, alias="contractId")
     workflow_id: str | None = Field(default=None, alias="workflowId")
     strategy_id: str | None = Field(default=None, alias="strategyId")
     spec_hash: str | None = Field(default=None, alias="specHash")

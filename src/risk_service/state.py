@@ -578,8 +578,23 @@ class RiskStateStore:
             lookback=lookback,
         )
 
-    async def get_position(self, symbol: str) -> PositionState | None:
+    async def get_position(
+        self,
+        symbol: str,
+        *,
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
+    ) -> PositionState | None:
         async with self._lock:
+            if contract_id is not None:
+                direct = self._positions.get(f"conid:{int(contract_id)}")
+                if direct is not None:
+                    return direct
+            normalized_local = _normalize_local_symbol(local_symbol)
+            if normalized_local:
+                direct = self._positions.get(f"local:{normalized_local}")
+                if direct is not None:
+                    return direct
             direct = self._positions.get(symbol)
             if direct is not None:
                 return direct

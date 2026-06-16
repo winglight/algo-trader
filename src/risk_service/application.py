@@ -40,6 +40,11 @@ from src.redis_client.service_registry import (
 from src.common.discovery import RedisServiceDiscovery
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
+from src.server.account import (
+    AccountServiceClient,
+    AccountServiceResponseError,
+    AccountServiceUnavailable,
+)
 from src.risk.config import load_risk_settings
 from src.risk.engine import RiskEngine
 from src.risk.repository import RiskRuleRepository
@@ -288,6 +293,51 @@ async def _seed_rule_subscriptions(service: RiskService) -> bool:
         service.record_subscription_failure()
         LOGGER.exception("Failed to refresh risk rule market data subscriptions on startup")
         return False
+
+
+async def _hydrate_positions_from_account(
+    *,
+    account_client: AccountServiceClient,
+    state_store: RiskStateStore,
+    risk_service: RiskService,
+    refresh: bool = True,
+) -> int:
+    try:
+        snapshot = await account_client.fetch_positions(refresh=refresh)
+    except (AccountServiceUnavailable, AccountServiceResponseError) as exc:
+        LOGGER.warning(
+            "Unable to hydrate risk positions from account service: %s",
+            exc,
+            extra={
+                "event": "risk.positions.bootstrap_failed",
+                "reason": "account_unavailable",
+            },
+        )
+        return 0
+    except Exception:
+        LOGGER.exception(
+            "Failed to hydrate risk positions from account service",
+            extra={
+                "event": "risk.positions.bootstrap_failed",
+                "reason": "unexpected_error",
+            },
+        )
+        return 0
+
+    payload = snapshot.model_dump(mode="python")
+    await state_store.update_account_prices(payload)
+    positions = await state_store.update_positions(payload)
+    if positions:
+        risk_service.request_market_data_refresh_for_positions(positions)
+        LOGGER.info(
+            "Hydrated risk positions from account service | positions=%s",
+            len(positions),
+            extra={
+                "event": "risk.positions.bootstrap_succeeded",
+                "position_count": len(positions),
+            },
+        )
+    return len(positions)
 
 
 def create_app(
@@ -541,7 +591,10 @@ def create_app(
             explicit_channels=market_data_channels,
         )
         account_config_resolver = ServiceConfigResolver(
-            None,
+            settings.account_service_name,
+            discovery=discovery_for_resolvers,
+            metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+            explicit_base_url=settings.account_rest_base_url,
             explicit_channel_prefix=settings.account_channel_prefix,
             explicit_channels=account_channels,
         )
@@ -556,6 +609,7 @@ def create_app(
         account_config = await account_config_resolver.resolve()
 
         orders_base_url = orders_config.base_url or settings.orders_rest_base_url
+        account_base_url = account_config.base_url or settings.account_rest_base_url
         orders_channel_prefix = orders_config.redis.channel_prefix
         if orders_channel_prefix is None:
             orders_channel_prefix = settings.orders_channel_prefix
@@ -613,6 +667,7 @@ def create_app(
         effective_settings = replace(
             settings,
             orders_rest_base_url=orders_base_url,
+            account_rest_base_url=account_base_url,
             orders_channel_prefix=orders_channel_prefix,
             orders_status_channel=orders_status_channel,
             orders_fill_channel=orders_fill_channel,
@@ -711,6 +766,19 @@ def create_app(
             app.state.market_data_endpoint = market_data_endpoint
         app.state.market_data_config_resolver = market_data_config_resolver
         app.state.account_service_config_resolver = account_config_resolver
+        account_endpoint = account_config_resolver.endpoint
+        account_client: AccountServiceClient | None = None
+        if account_base_url:
+            account_client = AccountServiceClient(
+                account_base_url,
+                timeout=settings.account_rest_timeout,
+                base_url_resolver=(
+                    account_endpoint.resolve if account_endpoint is not None else None
+                ),
+            )
+            app.state.account_client = account_client
+        if account_endpoint is not None:
+            app.state.account_service_endpoint = account_endpoint
 
         async def _ensure_market_data_helper() -> bool:
             nonlocal market_data_helper, helper_created
@@ -853,6 +921,21 @@ def create_app(
                     )
 
         await risk_service.startup()
+        if account_client is not None:
+            await _hydrate_positions_from_account(
+                account_client=account_client,
+                state_store=state_store,
+                risk_service=risk_service,
+                refresh=True,
+            )
+        else:
+            LOGGER.warning(
+                "Account service endpoint is unavailable; risk positions will hydrate from Redis pushes only",
+                extra={
+                    "event": "risk.positions.bootstrap_skipped",
+                    "reason": "account_endpoint_missing",
+                },
+            )
 
         if resources.redis_manager is not None and pubsub_channel is not None:
             orders_http_client: OrderServiceClient | None = None
@@ -1007,6 +1090,8 @@ def create_app(
                 await orders_client.aclose()
             if simulation_client_created and simulation_client is not None:
                 await simulation_client.aclose()
+            if account_client is not None:
+                await account_client.aclose()
             if database_engine is not None:
                 await database_engine.dispose()
             if audit_reporter is not None:

@@ -1427,10 +1427,37 @@ class RiskService:
                 and entry_price is not None
             ):
                 atr_stop_distance = atr_value * multiplier
+                candidate_stop = (
+                    market_price - atr_stop_distance
+                    if position_qty > 0
+                    else market_price + atr_stop_distance
+                )
+                state_snapshot = self.engine.preview_atr_trailing_state(
+                    summary_rule,
+                    PositionRiskContext(
+                        symbol=str(getattr(position, "symbol", None) or rule.symbol),
+                        quantity=position_qty,
+                        avg_cost=float(entry_price),
+                        market_price=float(market_price),
+                        atr_value=float(atr_value),
+                        account=getattr(position, "account", None),
+                        local_symbol=getattr(position, "local_symbol", None),
+                        contract_id=getattr(position, "contract_id", None),
+                    ),
+                )
+                existing_stop = self._to_float(state_snapshot.get("trailing_stop_price"))
                 if position_qty > 0:
-                    stop_price = market_price - atr_stop_distance
+                    stop_price = (
+                        candidate_stop
+                        if existing_stop is None
+                        else max(existing_stop, candidate_stop)
+                    )
                 else:
-                    stop_price = market_price + atr_stop_distance
+                    stop_price = (
+                        candidate_stop
+                        if existing_stop is None
+                        else min(existing_stop, candidate_stop)
+                    )
                 if take_distance is not None and take_distance > 0:
                     take_distance_value = atr_value * take_distance
                     if position_qty > 0:
@@ -2380,6 +2407,8 @@ class RiskService:
                         quantity=position.quantity,
                         avg_cost=position.avg_cost,
                         account=position.account,
+                        local_symbol=position.local_symbol,
+                        contract_id=position.contract_id,
                         market_price=market_price,
                         unrealized_pnl=unrealized,
                         atr_value=atr_value,
@@ -2508,13 +2537,72 @@ class RiskService:
             active_atr_value = (
                 (await store.get_atr(key, atr_timeframe)) if store is not None and uses_atr else None
             )
-            resolved_stop_loss, resolved_take_profit = self._resolve_summary_exit_prices(
-                rule=rule,
-                exit_config=effective_exit_config or exit_config,
-                position=position,
-                price=price,
-                atr_value=active_atr_value,
-            )
+            spec_runtime_stop_loss: float | None = None
+            spec_runtime_take_profit: float | None = None
+            if position is not None and self._spec_ee_state_store is not None:
+                spec_context = PositionRiskContext(
+                    symbol=position.symbol,
+                    quantity=position.quantity,
+                    avg_cost=position.avg_cost,
+                    market_price=price.best_price() if price is not None else None,
+                    atr_value=active_atr_value,
+                    account=position.account,
+                    local_symbol=position.local_symbol,
+                    contract_id=position.contract_id,
+                )
+                spec_record = self._resolve_spec_exit_record_for_position(spec_context)
+                if spec_record is not None:
+                    side = "long" if position.quantity > 0 else "short"
+                    ee_context = self._spec_ee_state_store.get_or_create(
+                        record=spec_record,
+                        symbol=position.symbol,
+                        quantity=position.quantity,
+                        avg_cost=position.avg_cost,
+                        side=side,
+                        local_symbol=position.local_symbol,
+                        contract_id=position.contract_id,
+                    )
+                    spec_runtime_stop_loss = self._to_float(
+                        ee_context.risk.current_stop_price
+                    )
+                    spec_runtime_take_profit = self._to_float(
+                        ee_context.risk.current_take_profit_price
+                    )
+            if position is not None:
+                expected_side = OrderSide.SELL if position.quantity > 0 else OrderSide.BUY
+                normalized_position_symbol = self._normalize_symbol(position.symbol)
+                normalized_position_account = self._normalize_account(position.account)
+                matching_stops = [
+                    state
+                    for state in self._protective_stops.values()
+                    if self._normalize_symbol(state.symbol) == normalized_position_symbol
+                    and self._normalize_account(state.account) == normalized_position_account
+                    and state.side is expected_side
+                ]
+                if matching_stops:
+                    latest_stop = max(matching_stops, key=lambda item: item.updated_at)
+                    spec_runtime_stop_loss = float(latest_stop.stop_price)
+                matching_targets = [
+                    state
+                    for state in self._take_profit_targets.values()
+                    if self._normalize_symbol(state.symbol) == normalized_position_symbol
+                    and self._normalize_account(state.account) == normalized_position_account
+                    and state.side is expected_side
+                ]
+                if matching_targets:
+                    latest_target = max(matching_targets, key=lambda item: item.updated_at)
+                    spec_runtime_take_profit = float(latest_target.target_price)
+            if spec_runtime_stop_loss is not None or spec_runtime_take_profit is not None:
+                resolved_stop_loss = spec_runtime_stop_loss
+                resolved_take_profit = spec_runtime_take_profit
+            else:
+                resolved_stop_loss, resolved_take_profit = self._resolve_summary_exit_prices(
+                    rule=rule,
+                    exit_config=effective_exit_config or exit_config,
+                    position=position,
+                    price=price,
+                    atr_value=active_atr_value,
+                )
             rule_list: list[dict[str, Any]] = []
             for candidate in symbol_rules:
                 candidate_config: dict[str, Any] = {}
@@ -2668,6 +2756,8 @@ class RiskService:
                             (position.quantity - aggregate_target) if position is not None else None
                         ),
                         "avg_cost": position.avg_cost if position is not None else None,
+                        "local_symbol": position.local_symbol if position is not None else None,
+                        "contract_id": position.contract_id if position is not None else None,
                         "market_price": price.best_price() if price is not None else None,
                         "atr_value": active_atr_value,
                         "atr_timeframe": atr_timeframe if uses_atr else None,
@@ -2890,10 +2980,105 @@ class RiskService:
             return "close_guard_active"
         return "close_guard_waiting_position_sync"
 
+    def _is_unfilled_terminal_exit_order(self, order: Mapping[str, Any]) -> bool:
+        status = str(order.get("status") or "").strip()
+        if status not in {
+            OrderStatus.CANCELLED.value,
+            OrderStatus.API_CANCELLED.value,
+            OrderStatus.INACTIVE.value,
+            OrderStatus.REJECTED.value,
+        }:
+            return False
+        filled_quantity = self._to_float(
+            order.get("filled_quantity")
+            or order.get("filledQuantity")
+            or order.get("filled")
+        )
+        return filled_quantity is None or filled_quantity <= self._exit_position_epsilon
+
     def _reduce_guard_block_reason(self, age_seconds: float) -> str:
         if age_seconds <= self._exit_order_guard_seconds:
             return "reduce_guard_active"
         return "reduce_guard_waiting_position_sync"
+
+    @staticmethod
+    def _apply_position_contract_to_submission(
+        submission: "OrderSubmissionRequest",
+        position: PositionState | None,
+    ) -> None:
+        if position is None:
+            return
+        if position.local_symbol:
+            submission.local_symbol = position.local_symbol
+        if position.contract_id is None:
+            return
+        submission.contract_fingerprint = f"conid:{int(position.contract_id)}"
+        raw_payload = (
+            dict(submission.raw_payload)
+            if isinstance(submission.raw_payload, Mapping)
+            else {}
+        )
+        raw_payload.setdefault("contract_id", int(position.contract_id))
+        submission.raw_payload = raw_payload
+
+    async def _cancel_conflicting_broker_exit_orders(
+        self,
+        *,
+        symbol: str,
+        account: str | None,
+        side: OrderSide,
+        position: PositionState | None,
+        rule_id: str | None,
+    ) -> None:
+        client = self._orders_client
+        if client is None:
+            return
+        cancel_matching = getattr(client, "cancel_matching_exit_orders", None)
+        if not callable(cancel_matching):
+            return
+        contract_id = position.contract_id if position is not None else None
+        local_symbol = position.local_symbol if position is not None else None
+        try:
+            result = await cancel_matching(
+                symbol=symbol,
+                account=account,
+                side=side.value,
+                contract_id=int(contract_id) if contract_id is not None else None,
+                local_symbol=local_symbol,
+                reason="Cancelled before risk hard close",
+            )
+        except Exception:
+            LOGGER.warning(
+                "Failed to cancel conflicting broker exit orders before hard close",
+                extra={
+                    "event": "risk.close.exit_cleanup_failed",
+                    "symbol": symbol,
+                    "account": account,
+                    "side": side.value,
+                    "contract_id": contract_id,
+                    "local_symbol": local_symbol,
+                    "rule_id": rule_id,
+                },
+                exc_info=True,
+            )
+            return
+        cancelled = result.get("cancelled") if isinstance(result, Mapping) else None
+        failed = result.get("failed") if isinstance(result, Mapping) else None
+        if cancelled or failed:
+            LOGGER.warning(
+                "Cancelled conflicting broker exit orders before hard close",
+                extra={
+                    "event": "risk.close.exit_cleanup",
+                    "symbol": symbol,
+                    "account": account,
+                    "side": side.value,
+                    "contract_id": contract_id,
+                    "local_symbol": local_symbol,
+                    "rule_id": rule_id,
+                    "cancelled": cancelled,
+                    "failed": failed,
+                },
+            )
 
     def _resolve_reduce_target_abs(
         self,
@@ -3106,6 +3291,7 @@ class RiskService:
             pending.submission.currency = position.currency
         if position.sec_type:
             pending.submission.sec_type = position.sec_type
+        self._apply_position_contract_to_submission(pending.submission, position)
         self._apply_risk_exit_route(
             pending.submission,
             sec_type=position.sec_type,
@@ -3391,60 +3577,29 @@ class RiskService:
                         },
                     )
                     return False, reason, resolved_account
-                effective_remaining = max(abs(current_position) - inflight_quantity, 0.0)
-                if effective_remaining <= epsilon:
-                    reason = self._close_guard_block_reason(guard_age_seconds)
-                    stats = self._stats_for_symbol(symbol)
-                    stats.blocked_orders += 1
-                    stats.intercepted_orders += 1
-                    self._append_exit_log(
-                        symbol=symbol,
-                        event="exit.order.blocked",
-                        level="WARN",
-                        details={
-                            "rule_id": pending.event.rule_id,
-                            "reason": reason,
-                            "current_position": current_position,
-                            "expected_side": expected_side.value,
-                            "guard_age_seconds": guard_age_seconds,
-                            "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
-                            "inflight_quantity": inflight_quantity,
-                        },
-                    )
-                    LOGGER.warning(
-                        "Skipping duplicate risk close for %s; in-flight close quantity already covers current exposure",
-                        symbol,
-                        extra={
-                            "event": "risk.close.blocked",
-                            "rule_id": pending.event.rule_id,
-                            "symbol": symbol,
-                            "reason": reason,
-                            "current_position": current_position,
-                            "expected_side": expected_side.value,
-                            "guard_age_seconds": guard_age_seconds,
-                            "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
-                            "inflight_quantity": inflight_quantity,
-                        },
-                    )
-                    return False, reason, resolved_account
-                close_quantity = effective_remaining
             self._close_order_guards.pop(guard_key, None)
             await self._delete_close_order_guard_from_redis(guard_key)
-            if guard_age_seconds > self._exit_order_guard_stale_seconds:
-                LOGGER.error(
-                    "Releasing stale close guard for %s after %ss; allowing a retry",
-                    symbol,
-                    round(guard_age_seconds, 3),
-                    extra={
-                        "event": "risk.close.guard_released",
-                        "rule_id": pending.event.rule_id,
-                        "symbol": symbol,
-                        "current_position": current_position,
-                        "expected_side": expected_side.value,
-                        "guard_age_seconds": guard_age_seconds,
-                        "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
-                    },
-                )
+            reason = (
+                "no_active_exit_order"
+                if guard_age_seconds <= self._exit_order_guard_stale_seconds
+                else "close_guard_stale"
+            )
+            LOGGER.error(
+                "Releasing close guard for %s after %ss (%s); allowing a retry",
+                symbol,
+                round(guard_age_seconds, 3),
+                reason,
+                extra={
+                    "event": "risk.close.guard_released",
+                    "rule_id": pending.event.rule_id,
+                    "symbol": symbol,
+                    "current_position": current_position,
+                    "expected_side": expected_side.value,
+                    "guard_age_seconds": guard_age_seconds,
+                    "guard_stale_after_seconds": self._exit_order_guard_stale_seconds,
+                    "reason": reason,
+                },
+            )
         elif guard is not None:
             self._close_order_guards.pop(guard_key, None)
             await self._delete_close_order_guard_from_redis(guard_key)
@@ -3456,10 +3611,18 @@ class RiskService:
             pending.submission.currency = position.currency
         if position.sec_type:
             pending.submission.sec_type = position.sec_type
+        self._apply_position_contract_to_submission(pending.submission, position)
         self._apply_risk_exit_route(
             pending.submission,
             sec_type=position.sec_type,
             exchange=position.exchange,
+        )
+        await self._cancel_conflicting_broker_exit_orders(
+            symbol=symbol,
+            account=resolved_account,
+            side=expected_side,
+            position=position,
+            rule_id=pending.event.rule_id,
         )
         pending.action = RiskAction(
             action=pending.action.action,
@@ -4376,11 +4539,21 @@ class RiskService:
         async with self._lock:
             return tuple(self.engine.evaluate_order(context).events)
 
-    async def resolve_current_position(self, symbol: str) -> float | None:
+    async def resolve_current_position(
+        self,
+        symbol: str,
+        *,
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
+    ) -> float | None:
         store = self._state_store
         if store is None:
             return None
-        position = await store.get_position(symbol)
+        position = await store.get_position(
+            symbol,
+            local_symbol=local_symbol,
+            contract_id=contract_id,
+        )
         if position is None:
             return None
         return position.quantity
@@ -5192,6 +5365,8 @@ class RiskService:
                 state_store=self._spec_ee_state_store,
                 holding_bars=holding_bars,
                 holding_seconds=holding_seconds,
+                local_symbol=context.local_symbol,
+                contract_id=context.contract_id,
             )
         except Exception:
             LOGGER.exception(
@@ -5327,6 +5502,12 @@ class RiskService:
     ) -> str:
         return f"{self._protective_stop_key(record=record, context=context)}:tp"
 
+    @staticmethod
+    def _is_futures_position(position_state: PositionState | None) -> bool:
+        if position_state is None:
+            return False
+        return (position_state.sec_type or "").strip().upper() == "FUT"
+
     async def _handle_spec_stop_decision(
         self,
         *,
@@ -5346,9 +5527,6 @@ class RiskService:
             return
         if abs(context.quantity) <= self._exit_position_epsilon:
             return
-        client = self._orders_client
-        if client is None:
-            return
         if self._spec_runtime_owner_id(record) is None:
             LOGGER.error(
                 "Skipping Strategy spec EE protective stop because deployment identity is missing | symbol=%s strategy_id=%s",
@@ -5361,6 +5539,51 @@ class RiskService:
         now = datetime.now(timezone.utc)
         min_delta = 0.25
         min_interval_seconds = 15.0
+        position_state = await self._state_store.get_position(context.symbol)
+        if self._is_futures_position(position_state):
+            if existing is not None:
+                if abs(float(target_price) - existing.stop_price) < min_delta:
+                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                    return
+                if (now - existing.updated_at).total_seconds() < min_interval_seconds:
+                    LOGGER.debug(
+                        "Skipping virtual futures protective stop move due to throttle | key=%s current=%s target=%s",
+                        key,
+                        existing.stop_price,
+                        target_price,
+                    )
+                    self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
+                    return
+                submitted_at = existing.submitted_at
+            else:
+                submitted_at = now
+            order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+            self._protective_stops[key] = _ProtectiveStopState(
+                symbol=context.symbol,
+                account=context.account,
+                side=order_side,
+                quantity=abs(float(context.quantity)),
+                stop_price=float(target_price),
+                client_order_id=None,
+                order_id=None,
+                submitted_at=submitted_at,
+                updated_at=now,
+            )
+            self._sync_spec_ee_stop_state(record=record, context=context, stop_price=float(target_price))
+            self._append_exit_log(
+                symbol=context.symbol,
+                event="exit.stop.tracked",
+                details={
+                    "action": action_type,
+                    "stop_price": target_price,
+                    "execution_mode": "virtual_market_trigger",
+                    "sec_type": position_state.sec_type,
+                },
+            )
+            return
+        client = self._orders_client
+        if client is None:
+            return
         if existing is not None:
             if abs(float(target_price) - existing.stop_price) < min_delta:
                 self._sync_spec_ee_stop_state(record=record, context=context, stop_price=existing.stop_price)
@@ -5422,7 +5645,6 @@ class RiskService:
                 },
             )
             return
-        position_state = await self._state_store.get_position(context.symbol)
         submission = self._build_spec_stop_submission(
             record=record,
             context=context,
@@ -5487,9 +5709,6 @@ class RiskService:
             return
         if abs(context.quantity) <= self._exit_position_epsilon:
             return
-        client = self._orders_client
-        if client is None:
-            return
         if self._spec_runtime_owner_id(record) is None:
             LOGGER.error(
                 "Skipping Strategy spec EE take-profit target because deployment identity is missing | symbol=%s strategy_id=%s",
@@ -5503,6 +5722,51 @@ class RiskService:
         min_delta = self._spec_take_profit_order_min_delta
         min_interval_seconds = self._spec_take_profit_order_min_interval_seconds
         existing_cancelled = False
+        position_state = await self._state_store.get_position(context.symbol)
+        if self._is_futures_position(position_state):
+            if existing is not None:
+                if abs(float(target_price) - existing.target_price) < min_delta:
+                    self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
+                    return
+                if (now - existing.updated_at).total_seconds() < min_interval_seconds:
+                    LOGGER.debug(
+                        "Skipping virtual futures take-profit target move due to throttle | key=%s current=%s target=%s",
+                        key,
+                        existing.target_price,
+                        target_price,
+                    )
+                    self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
+                    return
+                submitted_at = existing.submitted_at
+            else:
+                submitted_at = now
+            order_side = OrderSide.SELL if context.quantity > 0 else OrderSide.BUY
+            self._take_profit_targets[key] = _TakeProfitTargetState(
+                symbol=context.symbol,
+                account=context.account,
+                side=order_side,
+                quantity=abs(float(context.quantity)),
+                target_price=float(target_price),
+                client_order_id=None,
+                order_id=None,
+                submitted_at=submitted_at,
+                updated_at=now,
+            )
+            self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=float(target_price))
+            self._append_exit_log(
+                symbol=context.symbol,
+                event="exit.take_profit.tracked",
+                details={
+                    "action": action_type,
+                    "target_price": target_price,
+                    "execution_mode": "virtual_market_trigger",
+                    "sec_type": position_state.sec_type,
+                },
+            )
+            return
+        client = self._orders_client
+        if client is None:
+            return
         if existing is not None:
             if abs(float(target_price) - existing.target_price) < min_delta:
                 self._sync_spec_ee_take_profit_state(record=record, context=context, target_price=existing.target_price)
@@ -5534,7 +5798,6 @@ class RiskService:
                 return
             existing_cancelled = True
             self._take_profit_targets.pop(key, None)
-        position_state = await self._state_store.get_position(context.symbol)
         submission = self._build_spec_take_profit_submission(
             record=record,
             context=context,
@@ -5586,6 +5849,8 @@ class RiskService:
         client: OrdersClient,
         state: _ProtectiveStopState,
     ) -> None:
+        if state.order_id is None and not state.client_order_id:
+            return
         cancel_order = getattr(client, "cancel_order", None)
         if not callable(cancel_order):
             return
@@ -5611,9 +5876,6 @@ class RiskService:
         context: PositionRiskContext,
         reason: str,
     ) -> None:
-        client = self._orders_client
-        if client is None:
-            return
         key = self._protective_stop_key(record=record, context=context)
         state = self._protective_stops.pop(key, None)
         if state is None:
@@ -5624,6 +5886,11 @@ class RiskService:
             state.order_id,
             reason,
         )
+        if state.order_id is None and not state.client_order_id:
+            return
+        client = self._orders_client
+        if client is None:
+            return
         await self._cancel_protective_stop(client, state)
 
     async def _cancel_tracked_take_profit_target(
@@ -5633,9 +5900,6 @@ class RiskService:
         context: PositionRiskContext,
         reason: str,
     ) -> None:
-        client = self._orders_client
-        if client is None:
-            return
         key = self._take_profit_target_key(record=record, context=context)
         state = self._take_profit_targets.pop(key, None)
         if state is None:
@@ -5646,6 +5910,11 @@ class RiskService:
             state.order_id,
             reason,
         )
+        if state.order_id is None and not state.client_order_id:
+            return
+        client = self._orders_client
+        if client is None:
+            return
         cancel_order = getattr(client, "cancel_order", None)
         if not callable(cancel_order):
             return
@@ -5745,6 +6014,7 @@ class RiskService:
             **extra_kwargs,
         )
         if position_state is not None:
+            self._apply_position_contract_to_submission(submission, position_state)
             self._apply_risk_exit_route(
                 submission,
                 sec_type=position_state.sec_type,
@@ -5834,6 +6104,7 @@ class RiskService:
             **extra_kwargs,
         )
         if position_state is not None:
+            self._apply_position_contract_to_submission(submission, position_state)
             self._apply_risk_exit_route(
                 submission,
                 sec_type=position_state.sec_type,
@@ -6390,6 +6661,8 @@ class RiskService:
             quantity=context.quantity,
             avg_cost=context.avg_cost,
             side=side,
+            local_symbol=context.local_symbol,
+            contract_id=context.contract_id,
         )
         ee_context.risk.current_stop_price = float(stop_price)
 
@@ -6409,6 +6682,8 @@ class RiskService:
             quantity=context.quantity,
             avg_cost=context.avg_cost,
             side=side,
+            local_symbol=context.local_symbol,
+            contract_id=context.contract_id,
         )
         ee_context.risk.current_take_profit_price = float(target_price)
 
@@ -7085,7 +7360,24 @@ class RiskService:
                     self._order_queue.appendleft(pending)
                     break
                 else:
-                    if pending.action.action is RiskActionType.CLOSE_POSITION and pending.close_guard is not None:
+                    response_is_unfilled_terminal = (
+                        isinstance(response, Mapping)
+                        and self._is_unfilled_terminal_exit_order(response)
+                    )
+                    if (
+                        response_is_unfilled_terminal
+                        and pending.action.action
+                        in {RiskActionType.CLOSE_POSITION, RiskActionType.REDUCE_POSITION}
+                    ):
+                        await self._release_exit_cooldown(
+                            symbol=pending.submission.symbol,
+                            account=cooldown_account or pending.submission.account,
+                        )
+                    if (
+                        pending.action.action is RiskActionType.CLOSE_POSITION
+                        and pending.close_guard is not None
+                        and not response_is_unfilled_terminal
+                    ):
                         close_guard_key = self._close_order_guard_key(
                             pending.submission.symbol,
                             pending.close_guard.account,
@@ -7095,7 +7387,11 @@ class RiskService:
                             close_guard_key,
                             pending.close_guard,
                         )
-                    if pending.action.action is RiskActionType.REDUCE_POSITION and pending.reduce_guard is not None:
+                    if (
+                        pending.action.action is RiskActionType.REDUCE_POSITION
+                        and pending.reduce_guard is not None
+                        and not response_is_unfilled_terminal
+                    ):
                         self._reduce_order_guards[
                             self._reduce_order_guard_key(
                                 pending.submission.symbol,

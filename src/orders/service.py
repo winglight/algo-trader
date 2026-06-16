@@ -54,6 +54,8 @@ from .repository import OrderRepository
 from src.common.trade_update import TradeUpdate
 
 LOGGER = logging.getLogger(__name__)
+_NOTIFICATIONS_CHANNEL = "notifications"
+_RISK_ALERT_CHANNEL = "risk.alert"
 
 _INDEX_FUTURE_SYMBOLS: frozenset[str] = frozenset(
     {
@@ -156,6 +158,7 @@ __all__ = [
     "OrderSubmission",
     "TradeUpdate",
     "BulkCancelResult",
+    "BrokerExitCleanupResult",
     "OrderExecutionService",
 ]
 
@@ -251,6 +254,14 @@ class BulkCancelResult:
 
     cancelled: int
     failed: list[tuple[int, str]]
+
+
+@dataclass(slots=True, frozen=True)
+class BrokerExitCleanupResult:
+    """Outcome from cancelling matching broker-side exit orders."""
+
+    cancelled: int
+    failed: list[tuple[str, str]]
 
 
 @dataclass(slots=True)
@@ -1702,9 +1713,24 @@ class OrderExecutionService:
             position_qty = self._safe_float(metadata.get("position"))
         if position_qty is None:
             try:
+                local_symbol = self._metadata_text(
+                    metadata, "local_symbol", "localSymbol"
+                ) or intent.local_symbol
+                contract_id = self._safe_int(
+                    self._metadata_text(
+                        metadata,
+                        "contract_id",
+                        "contractId",
+                        "ib_contract_id",
+                        "ibContractId",
+                    )
+                    or intent.contract_id
+                )
                 position = await self._load_open_position(
                     symbol=intent.symbol,
                     account=metadata_account,
+                    contract_id=contract_id,
+                    local_symbol=local_symbol,
                 )
             except OrderExecutionError:
                 position = None
@@ -1738,6 +1764,42 @@ class OrderExecutionService:
             "position_group_id",
             "positionGroupId",
         )
+        local_symbol = (
+            self._metadata_text(metadata, "local_symbol", "localSymbol")
+            or intent.local_symbol
+        )
+        contract_id = self._safe_int(
+            self._metadata_text(
+                metadata,
+                "contract_id",
+                "contractId",
+                "ib_contract_id",
+                "ibContractId",
+            )
+            or intent.contract_id
+        )
+        last_trade_date = (
+            self._metadata_text(metadata, "last_trade_date", "lastTradeDate")
+            or intent.last_trade_date
+        )
+        normalized_intent_sec_type = str(metadata_sec_type or "").strip().upper()
+        if normalized_intent_sec_type != "FUT" and _matches_index_future(intent.symbol):
+            normalized_intent_sec_type = "FUT"
+        if (
+            normalized_intent_sec_type == "FUT"
+            and not local_symbol
+            and not last_trade_date
+            and contract_id is None
+        ):
+            raise OrderExecutionError(
+                "FUT order intent must provide local_symbol, last_trade_date, or contract_id"
+            )
+        raw_metadata.setdefault("contract_id", contract_id)
+        raw_metadata.setdefault("contractId", contract_id)
+        raw_metadata.setdefault("local_symbol", local_symbol)
+        raw_metadata.setdefault("localSymbol", local_symbol)
+        raw_metadata.setdefault("last_trade_date", last_trade_date)
+        raw_metadata.setdefault("lastTradeDate", last_trade_date)
         submission = OrderSubmission(
             symbol=intent.symbol,
             side=OrderSide.BUY if intent.side == "buy" else OrderSide.SELL,
@@ -1753,6 +1815,11 @@ class OrderExecutionService:
             exchange=metadata_exchange,
             currency=metadata_currency,
             sec_type=metadata_sec_type,
+            last_trade_date=last_trade_date,
+            local_symbol=local_symbol,
+            contract_fingerprint=(
+                f"conid:{contract_id}" if contract_id is not None else None
+            ),
             command_id=intent.intent_id,
             client_order_id=self._metadata_text(
                 metadata, "client_order_id", "clientOrderId"
@@ -1776,6 +1843,9 @@ class OrderExecutionService:
                 "decision_trace_id": intent.trace.decision_trace_id,
                 "sim_run_id": metadata_sim_run_id,
                 "exec_plan_id": metadata_exec_plan_id,
+                "contract_id": contract_id,
+                "local_symbol": local_symbol,
+                "last_trade_date": last_trade_date,
                 "position_effect": metadata_position_effect,
                 "positionEffect": metadata_position_effect,
                 "ib_open_close": metadata_ib_open_close,
@@ -2105,6 +2175,14 @@ class OrderExecutionService:
         submission.exchange = exchange
 
         if normalized_sec_type == "FUT":
+            if (
+                not submission.local_symbol
+                and not submission.last_trade_date
+                and self._contract_id_from_submission(submission) is None
+            ):
+                raise OrderExecutionError(
+                    "FUT order intent must provide local_symbol, last_trade_date, or contract_id"
+                )
             sec_type = "FUT"
             currency = (
                 (submission.currency or self._settings.default_future_currency)
@@ -2511,6 +2589,111 @@ class OrderExecutionService:
             else:
                 cancelled += 1
         return BulkCancelResult(cancelled=cancelled, failed=failures)
+
+    async def cancel_matching_broker_exit_orders(
+        self,
+        *,
+        symbol: str,
+        account: str | None = None,
+        side: OrderSide | None = None,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
+        reason: str | None = None,
+    ) -> BrokerExitCleanupResult:
+        """Cancel live broker-side exit orders that can conflict with a hard close."""
+
+        normalized_symbol = str(symbol or "").strip().upper()
+        if not normalized_symbol:
+            raise OrderExecutionError("symbol is required")
+        normalized_account = str(account or "").strip().upper()
+        normalized_local = str(local_symbol or "").strip().upper()
+        expected_side = side.value if isinstance(side, OrderSide) else str(side or "").strip().upper()
+        expected_contract_id = self._safe_int(contract_id)
+
+        client = await self._ensure_ib_client()
+        poll_open = getattr(client, "request_open_orders", None)
+        if not callable(poll_open):
+            raise OrderExecutionError("broker open-order polling is unavailable")
+        try:
+            updates = await poll_open()
+        except Exception as exc:
+            raise OrderExecutionError("failed to poll broker open orders") from exc
+
+        cancelled = 0
+        failures: list[tuple[str, str]] = []
+        cancel_reason = reason or "Cancelled before risk hard close"
+        for update in updates or []:
+            message = update.message if isinstance(update.message, Mapping) else {}
+            order_payload = message.get("order")
+            order_payload = order_payload if isinstance(order_payload, Mapping) else {}
+            contract_payload = message.get("contract")
+            contract_payload = contract_payload if isinstance(contract_payload, Mapping) else {}
+
+            order_side = str(order_payload.get("action") or "").strip().upper()
+            if expected_side and order_side and order_side != expected_side:
+                continue
+            order_account = str(order_payload.get("account") or "").strip().upper()
+            if normalized_account and order_account and order_account != normalized_account:
+                continue
+
+            contract_symbol = str(contract_payload.get("symbol") or "").strip().upper()
+            contract_local = str(contract_payload.get("localSymbol") or "").strip().upper()
+            contract_trading_class = str(contract_payload.get("tradingClass") or "").strip().upper()
+            broker_contract_id = self._safe_int(contract_payload.get("conId"))
+            if expected_contract_id is not None and broker_contract_id != expected_contract_id:
+                continue
+            if normalized_local and contract_local and contract_local != normalized_local:
+                continue
+            if expected_contract_id is None and not normalized_local:
+                symbol_matches = normalized_symbol in {
+                    contract_symbol,
+                    contract_trading_class,
+                    "".join(ch for ch in contract_local if ch.isalpha()),
+                }
+                if not symbol_matches:
+                    continue
+
+            open_close = str(order_payload.get("openClose") or "").strip().upper()
+            order_ref = str(order_payload.get("orderRef") or "").strip()
+            is_exit_order = open_close == "C" or order_ref.startswith(("risk-", "risk:"))
+            if not is_exit_order:
+                continue
+
+            ib_identifier = update.ib_order_id or order_payload.get("orderId")
+            if ib_identifier in (None, ""):
+                continue
+            identifier_text = str(ib_identifier)
+            try:
+                await client.cancel_order(int(identifier_text))
+            except Exception as exc:
+                failures.append((identifier_text, str(exc) or exc.__class__.__name__))
+                continue
+            cancelled += 1
+            try:
+                await self.handle_trade_update(
+                    TradeUpdate(
+                        ib_order_id=ib_identifier,
+                        status=OrderStatus.CANCELLED.value,
+                        filled=update.filled,
+                        remaining=update.remaining,
+                        event_time=datetime.now(timezone.utc),
+                        rejection_reason=cancel_reason,
+                        message={
+                            "source": "risk.exit_cleanup",
+                            "order": dict(order_payload),
+                            "contract": dict(contract_payload),
+                        },
+                        client_order_id=update.client_order_id,
+                    )
+                )
+            except Exception:
+                LOGGER.warning(
+                    "Cancelled broker exit order but failed to persist cleanup update",
+                    extra={"ib_order_id": identifier_text},
+                    exc_info=True,
+                )
+
+        return BrokerExitCleanupResult(cancelled=cancelled, failed=failures)
 
     async def start_manual_sync_with_broker(
         self,
@@ -3014,7 +3197,67 @@ class OrderExecutionService:
             ),
         )
 
-        return await self._apply_trade_update(order, update)
+        previous_status = order.status
+        updated = await self._apply_trade_update(order, update)
+        await self._maybe_cancel_sibling_exit_orders_after_fill(
+            previous=order,
+            updated=updated,
+            previous_status=previous_status,
+        )
+        return updated
+
+    async def _maybe_cancel_sibling_exit_orders_after_fill(
+        self,
+        *,
+        previous: OrderRecord,
+        updated: OrderRecord | None,
+        previous_status: OrderStatus | None,
+    ) -> None:
+        if updated is None:
+            return
+        if previous_status is OrderStatus.FILLED or updated.status is not OrderStatus.FILLED:
+            return
+        if not self._order_is_exit_submission(updated):
+            return
+        symbol = str(updated.symbol or "").strip().upper()
+        if not symbol:
+            return
+        side_value = getattr(updated.side, "value", updated.side) or updated.action
+        try:
+            side = OrderSide(str(side_value).strip().upper())
+        except ValueError:
+            side = None
+        contract_id = self._contract_id_from_fingerprint(updated.contract_fingerprint)
+        reason = f"Cancelled sibling exit after order {updated.id} filled"
+        try:
+            await self.cancel_matching_broker_exit_orders(
+                symbol=symbol,
+                account=updated.account,
+                side=side,
+                contract_id=contract_id,
+                local_symbol=updated.local_symbol,
+                reason=reason,
+            )
+        except Exception:
+            LOGGER.warning(
+                "Failed to cancel sibling exit orders after fill",
+                extra={
+                    "orders.id": updated.id,
+                    "symbol": symbol,
+                    "local_symbol": updated.local_symbol,
+                    "contract_fingerprint": updated.contract_fingerprint,
+                },
+                exc_info=True,
+            )
+
+    def _contract_id_from_fingerprint(self, fingerprint: str | None) -> int | None:
+        text = str(fingerprint or "").strip()
+        if not text:
+            return None
+        lower = text.lower()
+        if lower.startswith("conid:"):
+            text = text.split(":", 1)[1]
+        return self._safe_int(text)
 
     async def _create_pending_record(
         self,
@@ -8990,6 +9233,123 @@ class OrderExecutionService:
         await self._publisher.publish(
             self._channel(self._settings.redis_status_channel), payload
         )
+        await self._publish_broker_rejection_alert(
+            record=record,
+            event_time=event_time,
+            status_changed=status_changed,
+            update=update,
+        )
+
+    async def _publish_broker_rejection_alert(
+        self,
+        *,
+        record: OrderRecord,
+        event_time: datetime,
+        status_changed: bool,
+        update: TradeUpdate | None,
+    ) -> None:
+        if not self._publisher or not status_changed:
+            return
+        status = record.status
+        reason = str(record.rejection_reason or "").strip()
+        if status is OrderStatus.REJECTED:
+            reason = reason or "Broker rejected order"
+        elif status is OrderStatus.INACTIVE and reason:
+            pass
+        else:
+            return
+        source = self._trade_update_source(update) or "broker"
+        if source.startswith("auto_") and status is OrderStatus.INACTIVE:
+            return
+        strategy_name = str(
+            record.strategy_name
+            or record.strategy
+            or record.metrics_owner_id
+            or "Order"
+        ).strip()
+        side = record.side.value if record.side else (record.action or "")
+        message = (
+            f"{strategy_name} {record.symbol} {str(side).upper()} order was rejected by IB: "
+            f"{reason}"
+        )
+        metadata = self._broker_rejection_metadata(record, reason=reason, source=source)
+        notification_payload = {
+            "id": f"orders-broker-rejected:{record.id or record.command_id or record.ib_order_id}",
+            "title": "IB order rejected",
+            "message": message,
+            "level": "error",
+            "category": "orders",
+            "created_at": event_time.isoformat(),
+            "read": False,
+            "metadata": metadata,
+        }
+        alert_payload = {
+            "id": notification_payload["id"],
+            "rule_id": "orders.ib.rejected",
+            "symbol": record.symbol,
+            "level": "critical",
+            "message": message,
+            "timestamp": event_time.isoformat(),
+            "metrics": metadata,
+        }
+        try:
+            await self._publisher.publish(self._channel(_NOTIFICATIONS_CHANNEL), notification_payload)
+            await self._publisher.publish(self._channel(_RISK_ALERT_CHANNEL), alert_payload)
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish IB rejection alert for order_id=%s ib_order_id=%s",
+                record.id,
+                record.ib_order_id,
+            )
+
+    def _broker_rejection_metadata(
+        self,
+        record: OrderRecord,
+        *,
+        reason: str,
+        source: str,
+    ) -> dict[str, Any]:
+        metadata: dict[str, Any] = {
+            "event": "orders.ib_rejected",
+            "orderId": record.id,
+            "commandId": record.command_id,
+            "clientOrderId": record.client_order_id,
+            "ibOrderId": record.ib_order_id,
+            "ibPermId": record.ib_perm_id,
+            "symbol": record.symbol,
+            "side": record.side.value if record.side else record.action,
+            "quantity": record.quantity,
+            "status": record.status.value if record.status else None,
+            "reason": reason,
+            "source": source,
+            "strategy": record.strategy,
+            "strategyName": record.strategy_name,
+            "metricsOwnerId": record.metrics_owner_id,
+            "deploymentId": record.deployment_id,
+            "decisionTraceId": record.decision_trace_id,
+            "intentId": record.command_id,
+            "secType": record.sec_type,
+            "exchange": record.exchange,
+            "localSymbol": record.local_symbol,
+            "lastTradeDate": record.last_trade_date,
+            "contractFingerprint": record.contract_fingerprint,
+        }
+        raw_payload = record.raw_payload
+        if isinstance(raw_payload, Mapping):
+            metadata_payload = raw_payload.get("metadata")
+            trace_payload = raw_payload.get("trace")
+            if isinstance(trace_payload, Mapping):
+                metadata["decisionTraceId"] = (
+                    metadata.get("decisionTraceId")
+                    or trace_payload.get("decisionTraceId")
+                    or trace_payload.get("correlationId")
+                )
+            if isinstance(metadata_payload, Mapping):
+                metadata["deploymentId"] = metadata.get("deploymentId") or metadata_payload.get("deploymentId")
+                metadata["strategyName"] = metadata.get("strategyName") or metadata_payload.get("strategyName")
+                metadata["strategyId"] = metadata_payload.get("strategyId")
+                metadata["signalNodeId"] = metadata_payload.get("signalNodeId")
+        return {key: value for key, value in metadata.items() if value not in (None, "")}
 
     async def _maybe_publish_fill(
         self,

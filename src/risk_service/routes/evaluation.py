@@ -340,7 +340,11 @@ async def evaluate_order(payload: OrderEvaluationPayload, request: Request) -> O
     service = _get_service(request)
     fallback_position = None
     if payload.current_position is None:
-        fallback_position = await service.resolve_current_position(payload.symbol)
+        fallback_position = await service.resolve_current_position(
+            payload.symbol,
+            local_symbol=payload.local_symbol,
+            contract_id=payload.contract_id,
+        )
     global_halt_decision = await _build_global_halt_decision(payload, request)
     if global_halt_decision is not None:
         return OrderEvaluationResponse.from_decision(global_halt_decision)
