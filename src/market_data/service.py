@@ -162,7 +162,11 @@ def _normalise_owner_id(owner_id: str | None) -> str:
 
 def _restart_reason_family(reason: str | None) -> str | None:
     token = _normalise_string(reason)
-    if token in {"stream_restart_exhausted", "ib_healthcheck_failure"}:
+    if token in {
+        "stream_restart_exhausted",
+        "ib_healthcheck_failure",
+        "ib_competing_live_session",
+    }:
         return "ib_market_data_recovery"
     return None
 
@@ -7149,21 +7153,12 @@ class MarketDataService:
             )
             return
 
-        threshold = max(
-            2,
-            int(getattr(self.settings, "ib_healthcheck_failure_threshold", 3) or 3),
-        )
         min_active_seconds = max(
             15.0,
             float(
                 getattr(self.settings, "ib_healthcheck_interval_seconds", 60.0) or 60.0
             ),
         )
-        if (
-            int(snapshot["error_count"]) < threshold
-            and float(snapshot["active_seconds"]) < min_active_seconds
-        ):
-            return
 
         cooldown_seconds = max(30.0, min_active_seconds)
         async with self._ib_competing_session_reconnect_lock:
@@ -7185,15 +7180,25 @@ class MarketDataService:
                 "last_error": snapshot.get("last_error"),
             },
         )
+        details = {
+            "symbol": snapshot.get("symbol"),
+            "stream": snapshot.get("stream"),
+            "error_count": snapshot.get("error_count"),
+            "active_seconds": round(float(snapshot.get("active_seconds", 0.0)), 3),
+            "last_error": snapshot.get("last_error"),
+        }
+        recent_service_restart = await self._has_recent_service_restart_attempt()
+        if not recent_service_restart:
+            restart_requested = await self._request_service_restart(
+                reason="ib_competing_live_session",
+                details=details,
+            )
+            if restart_requested:
+                return
+
         await self._restart_ib_gateway(
-            reason="ib_competing_live_session",
-            details={
-                "symbol": snapshot.get("symbol"),
-                "stream": snapshot.get("stream"),
-                "error_count": snapshot.get("error_count"),
-                "active_seconds": round(float(snapshot.get("active_seconds", 0.0)), 3),
-                "last_error": snapshot.get("last_error"),
-            },
+            reason="ib_market_data_recovery",
+            details=details,
             reconnect_client=True,
         )
 
