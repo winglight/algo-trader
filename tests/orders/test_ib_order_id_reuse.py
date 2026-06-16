@@ -311,6 +311,42 @@ def test_reuse_reason_allows_old_same_symbol_terminal_owner_when_client_ref_conf
     assert reason == "terminal_order_id_recycled_active_target_client_ref"
 
 
+@pytest.mark.asyncio
+async def test_can_reassign_recycled_same_symbol_terminal_owner_to_new_active_order() -> None:
+    service = OrderExecutionService(
+        repository=_DummyRepository(),  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    now = datetime.now(timezone.utc)
+    existing = _order(
+        id=7632,
+        symbol="MNQ",
+        side=OrderSide.SELL,
+        ib_order_id="5975",
+        ib_perm_id="907765361",
+        status=OrderStatus.FILLED,
+        order_timestamp=now - timedelta(days=4),
+        executed_at=now - timedelta(days=4),
+        filled_quantity=1.0,
+        remaining_quantity=0.0,
+    )
+    target = _order(
+        id=7756,
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        status=OrderStatus.SUBMITTED,
+        order_timestamp=now,
+    )
+
+    allowed = await service._can_reassign_ib_order_id(  # noqa: SLF001
+        existing=existing,
+        target=target,
+        identifier="5975",
+    )
+
+    assert allowed is True
+
+
 def test_reuse_reason_allows_old_empty_inactive_same_symbol_owner_for_active_target() -> None:
     service = _service()
     now = datetime.now(timezone.utc)

@@ -1377,6 +1377,76 @@ async def test_competing_live_session_clear_is_scoped_to_matching_subscription_s
 
 
 @pytest.mark.asyncio
+async def test_competing_live_session_requests_market_data_service_restart_first(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    service._ib_client = SimpleNamespace()
+
+    request_restart = AsyncMock(return_value=True)
+    restart_ib = AsyncMock()
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+    monkeypatch.setattr(service, "_live_market_data_paused", lambda **_: (False, 0.0))
+
+    await service._record_competing_live_session(
+        subscription_id="MNQ",
+        symbol="MNQ",
+        stream="ticker_snapshot",
+        error_text="Error 10197: competing live session",
+    )
+
+    request_restart.assert_awaited_once()
+    assert request_restart.await_args.kwargs["reason"] == "ib_competing_live_session"
+    assert request_restart.await_args.kwargs["details"]["symbol"] == "MNQ"
+    restart_ib.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_competing_live_session_escalates_to_ib_restart_after_service_restart(
+    monkeypatch,
+    tmp_path,
+) -> None:
+    service = MarketDataService(
+        MarketDataServiceSettings(
+            service_self_restart_enabled=True,
+            service_self_restart_url="http://backend:8000/services/market-data/restart",
+            ib_restart_url="http://service-watchdog:8110/watchdog/actions/ib-gateway/restart",
+        )
+    )
+    service._recovery_state_path = tmp_path / "recovery.json"
+    service._ib_client = SimpleNamespace()
+    await service._record_service_restart_attempt(reason="ib_competing_live_session")
+
+    request_restart = AsyncMock(return_value=True)
+    restart_ib = AsyncMock()
+    monkeypatch.setattr(service, "_request_service_restart", request_restart)
+    monkeypatch.setattr(service, "_restart_ib_gateway", restart_ib)
+    monkeypatch.setattr(service, "_live_market_data_paused", lambda **_: (False, 0.0))
+
+    await service._record_competing_live_session(
+        subscription_id="MNQ",
+        symbol="MNQ",
+        stream="ticker_snapshot",
+        error_text="Error 10197: competing live session",
+    )
+
+    request_restart.assert_not_awaited()
+    restart_ib.assert_awaited_once()
+    assert restart_ib.await_args.kwargs["reason"] == "ib_market_data_recovery"
+    assert restart_ib.await_args.kwargs["details"]["symbol"] == "MNQ"
+    assert restart_ib.await_args.kwargs["reconnect_client"] is True
+
+
+@pytest.mark.asyncio
 async def test_request_service_restart_uses_backend_restart_url_and_persists_attempt(
     monkeypatch,
     tmp_path,

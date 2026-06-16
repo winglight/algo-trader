@@ -641,6 +641,29 @@ class OrderExecutionService:
         if existing_account and target_account and existing_account != target_account:
             return False
 
+        existing_time = self._ensure_aware_datetime(
+            existing.executed_at or existing.order_timestamp or existing.created_at
+        )
+        target_time = self._ensure_aware_datetime(
+            target.executed_at or target.order_timestamp or target.created_at
+        )
+        if (
+            self._is_terminal_order_status(existing.status)
+            and target.status
+            in {
+                OrderStatus.SUBMITTED,
+                OrderStatus.PENDING_SUBMIT,
+                OrderStatus.PRESUBMITTED,
+                OrderStatus.UNKNOWN,
+                OrderStatus.FILLED,
+            }
+            and self._normalise_identifier(target.ib_perm_id) is None
+            and existing_time is not None
+            and target_time is not None
+            and (target_time - existing_time).total_seconds() >= 1800
+        ):
+            return True
+
         if (
             existing.side is not None
             and target.side is not None
