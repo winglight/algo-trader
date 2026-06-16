@@ -17,6 +17,11 @@ from src.app_logging.setup import setup_logging
 from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.market_data.api import MarketDataServiceClient
+from src.common.service_clients import (
+    DiscoveredServiceClientBootstrap,
+    DiscoveredServiceClientSpec,
+    stop_discovered_service_clients,
+)
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRestConfig,
@@ -44,11 +49,11 @@ from src.redis_client.service_registry import (
     ServiceRegistrationConfig,
 )
 from src.redis_client.settings import RedisSettings
-from src.server.discovery import ServiceDiscoveryError, RedisServiceDiscovery, build_service_url
 from src.server.orders import OrderServiceClient
 from src.server.risk import RiskServiceClient
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
+from src.shared.service_config import ServiceConfigResolver
 from src.common.env_shared import parse_env_file
 
 from .api import router
@@ -302,12 +307,12 @@ def create_app(
                     LOGGER.exception(
                         "Redis dependency is unavailable for Strategy Spec service"
                     )
-                    redis_manager = None
+                    app.state.redis_manager = redis_manager
                 except Exception:
                     LOGGER.exception(
                         "Failed to initialise Strategy Spec Redis client"
                     )
-                    redis_manager = None
+                    app.state.redis_manager = redis_manager
         if redis_manager is not None and settings.service_registry_enabled:
             registrar = ServiceRegistrar(
                 redis_manager,
@@ -330,78 +335,113 @@ def create_app(
                 LOGGER.exception("Failed to start Strategy Spec service registrar")
                 registrar = None
 
-        service_discovery: RedisServiceDiscovery | None = None
-        if redis_manager is not None and settings.service_discovery_enabled:
-            service_discovery = RedisServiceDiscovery(
-                redis_manager,
-                registry_key=settings.service_discovery_registry_key,
-            )
-            app.state.service_discovery = service_discovery
-
         orders_client: OrderServiceClient | None = None
-        orders_base_url = (settings.orders_service_url or "").strip() or None
-        if orders_base_url:
-            orders_client = OrderServiceClient(
-                orders_base_url,
-                timeout=settings.orders_request_timeout,
-            )
-        elif service_discovery is not None:
-            orders_client = OrderServiceClient(
-                "http://orders-service:8101",
-                timeout=settings.orders_request_timeout,
-            )
-
-            async def _resolve_orders_base_url() -> str | None:
-                instance = await service_discovery.get_service("orders")
-                resolved = build_service_url(instance)
-                return (resolved or "").strip().rstrip("/") or None
-
-            orders_client.set_base_url_resolver(_resolve_orders_base_url)
-        app.state.orders_client = orders_client
-
         risk_client: RiskServiceClient | None = None
-        risk_base_url = (settings.risk_service_url or "").strip() or None
-        if risk_base_url:
-            risk_client = RiskServiceClient(
-                risk_base_url,
-                timeout=settings.risk_request_timeout,
-            )
-        elif service_discovery is not None:
-            risk_client = RiskServiceClient(
-                "http://risk-service:8103",
-                timeout=settings.risk_request_timeout,
-            )
-
-            async def _resolve_risk_base_url() -> str | None:
-                instance = await service_discovery.get_service("risk")
-                resolved = build_service_url(instance)
-                return (resolved or "").strip().rstrip("/") or None
-
-            risk_client.set_base_url_resolver(_resolve_risk_base_url)
-        app.state.risk_client = risk_client
-
         market_data_client: MarketDataServiceClient | None = None
-        if service_discovery is not None:
-            async def _resolve_market_data_base_url() -> str | None:
-                try:
-                    instance = await service_discovery.get_service("market-data")
-                except ServiceDiscoveryError:
-                    LOGGER.warning(
-                        "Failed to resolve market-data service via discovery",
-                        exc_info=True,
-                    )
-                    return None
-                return build_service_url(instance)
 
-            try:
-                market_data_client = MarketDataServiceClient(
-                    "",
-                    timeout=10.0,
-                    base_url_resolver=_resolve_market_data_base_url,
-                )
-            except Exception:
-                LOGGER.exception("Failed to initialize Strategy Spec market data client")
-        app.state.market_data_client = market_data_client
+        def _orders_client_factory(resolver: ServiceConfigResolver) -> OrderServiceClient:
+            client = OrderServiceClient("", timeout=settings.orders_request_timeout)
+            endpoint = resolver.endpoint
+            if endpoint is not None:
+                client.set_base_url_resolver(endpoint.resolve)
+            return client
+
+        def _risk_client_factory(resolver: ServiceConfigResolver) -> RiskServiceClient:
+            endpoint = resolver.endpoint
+            return RiskServiceClient(
+                "",
+                timeout=settings.risk_request_timeout,
+                base_url_resolver=endpoint.resolve if endpoint is not None else None,
+            )
+
+        def _market_data_client_factory(
+            resolver: ServiceConfigResolver,
+        ) -> MarketDataServiceClient:
+            endpoint = resolver.endpoint
+            return MarketDataServiceClient(
+                "",
+                timeout=10.0,
+                base_url_resolver=endpoint.resolve if endpoint is not None else None,
+            )
+
+        discovery_clients_ready: asyncio.Event | None = (
+            asyncio.Event() if redis_manager is not None else None
+        )
+
+        async def _bind_discovered_clients(
+            discovery: object | None,
+            clients: Mapping[str, object],
+            _resolvers: Mapping[str, ServiceConfigResolver],
+        ) -> None:
+            nonlocal redis_publisher, orders_client, risk_client, market_data_client
+            orders_candidate = clients.get("orders_client")
+            risk_candidate = clients.get("risk_client")
+            market_candidate = clients.get("market_data_client")
+            if isinstance(orders_candidate, OrderServiceClient):
+                orders_client = orders_candidate
+                app.state.orders_client = orders_candidate
+            if isinstance(risk_candidate, RiskServiceClient):
+                risk_client = risk_candidate
+                app.state.risk_client = risk_candidate
+            if isinstance(market_candidate, MarketDataServiceClient):
+                market_data_client = market_candidate
+                app.state.market_data_client = market_candidate
+            if redis_manager is not None and redis_publisher is None:
+                redis_publisher = PubSubChannel(redis_manager)
+                app.state.redis_publisher = redis_publisher
+            app.state.service_discovery = discovery
+            app.state.strategy_spec_service.update_runtime_clients(
+                orders_client=orders_client,
+                risk_client=risk_client,
+                market_data_client=market_data_client,
+                event_publisher=redis_publisher,
+            )
+            if discovery_clients_ready is not None and not discovery_clients_ready.is_set():
+                discovery_clients_ready.set()
+            if market_data_client is not None:
+                try:
+                    await app.state.strategy_spec_service.synchronize_running_market_data_subscriptions()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to synchronize Strategy Spec market-data subscriptions"
+                    )
+
+        client_bootstrap = DiscoveredServiceClientBootstrap(
+            redis_manager=redis_manager,
+            app_state=app.state,
+            registry_key=settings.service_discovery_registry_key,
+            enabled=settings.service_discovery_enabled,
+            retry_interval=max(
+                _DEFAULT_MARKET_DATA_RETRY_INTERVAL_SECONDS,
+                float(settings.runtime_heartbeat_interval_seconds),
+            ),
+            specs=(
+                DiscoveredServiceClientSpec(
+                    service_name="orders",
+                    state_attr="orders_client",
+                    factory=_orders_client_factory,
+                ),
+                DiscoveredServiceClientSpec(
+                    service_name="risk",
+                    state_attr="risk_client",
+                    factory=_risk_client_factory,
+                ),
+                DiscoveredServiceClientSpec(
+                    service_name="market-data",
+                    state_attr="market_data_client",
+                    factory=_market_data_client_factory,
+                    metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+                ),
+            ),
+            on_update=_bind_discovered_clients,
+            logger=LOGGER,
+        )
+        app.state.service_discovery = None
+        app.state.orders_client = None
+        app.state.risk_client = None
+        app.state.market_data_client = None
 
         app.state.strategy_spec_service = StrategySpecService(
             repository=repository,
@@ -417,6 +457,22 @@ def create_app(
             bundle_signature_secret=settings.bundle_signature_secret,
             require_bundle_signature=settings.require_bundle_signature,
         )
+        await client_bootstrap.ensure_once()
+        app.state.strategy_spec_discovery_client_bootstrap = client_bootstrap
+        if redis_manager is not None and discovery_clients_ready is not None:
+            app.state.strategy_spec_discovery_clients_task = asyncio.create_task(
+                client_bootstrap.run_forever(),
+                name="strategy-spec-discovery-clients",
+            )
+            if client_bootstrap.discovery is not None:
+                discovery_clients_ready.set()
+            try:
+                await asyncio.wait_for(discovery_clients_ready.wait(), timeout=5.0)
+            except asyncio.TimeoutError:
+                LOGGER.warning(
+                    "Strategy Spec service discovery clients were not ready before deployment resume"
+                )
+
         if runtime_evaluation_repository is not None:
             app.state.strategy_spec_runtime_evaluation_service = StrategySpecRuntimeEvaluationService(
                 runtime_evaluation_repository,
@@ -535,6 +591,18 @@ def create_app(
                 await risk_sync_task
             except asyncio.CancelledError:
                 pass
+        discovery_clients_task = getattr(app.state, "strategy_spec_discovery_clients_task", None)
+        discovery_bootstrap = getattr(
+            app.state,
+            "strategy_spec_discovery_client_bootstrap",
+            None,
+        )
+        await stop_discovered_service_clients(
+            discovery_clients_task if isinstance(discovery_clients_task, asyncio.Task) else None,
+            discovery_bootstrap
+            if isinstance(discovery_bootstrap, DiscoveredServiceClientBootstrap)
+            else None,
+        )
         if registrar is not None:
             try:
                 await registrar.stop()
@@ -545,12 +613,6 @@ def create_app(
         service = getattr(app.state, "strategy_spec_service", None)
         if isinstance(service, StrategySpecService):
             await service.shutdown()
-        if orders_client is not None:
-            await orders_client.aclose()
-        if risk_client is not None:
-            await risk_client.aclose()
-        if market_data_client is not None:
-            await market_data_client.aclose()
         if redis_manager is not None:
             await redis_manager.close()
         if database_engine is not None:

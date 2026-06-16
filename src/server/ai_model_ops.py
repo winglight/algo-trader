@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, AsyncIterator, Mapping, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 
 import httpx
 from urllib.parse import urlencode
@@ -762,15 +762,22 @@ class ModelOpsServiceClient:
         *,
         timeout: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        base_url_resolver: Callable[[], Awaitable[str | None]] | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        self._base_url_resolver = base_url_resolver
 
     @property
     def base_url(self) -> str:
         return self._base_url
+
+    def set_base_url_resolver(
+        self, resolver: Callable[[], Awaitable[str | None]] | None
+    ) -> None:
+        self._base_url_resolver = resolver
 
     async def aclose(self) -> None:
         if self._client is not None:
@@ -1052,6 +1059,14 @@ class ModelOpsServiceClient:
         return iterator()
 
     async def _ensure_client(self) -> httpx.AsyncClient:
+        if self._base_url_resolver is not None:
+            resolved = await self._base_url_resolver()
+            normalized = resolved.rstrip("/") if resolved else ""
+            if normalized and normalized != self._base_url:
+                self._base_url = normalized
+                if self._client is not None:
+                    await self._client.aclose()
+                    self._client = None
         if self._client is None:
             self._client = httpx.AsyncClient(
                 base_url=self._base_url,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlparse
 from typing import Callable, Mapping
 
@@ -23,8 +23,12 @@ from src.common.service_config import (
     build_service_metadata,
     resolve_service_base_url,
 )
+from src.common.service_clients import (
+    DiscoveredServiceClientBootstrap,
+    DiscoveredServiceClientSpec,
+    stop_discovered_service_clients,
+)
 from src.shared import ServiceConfigResolver
-from src.common.discovery import RedisServiceDiscovery, ServiceDiscoveryError
 from src.common.ib_gateway import IBGatewaySettings
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.ib.client import IBAsyncClient
@@ -310,13 +314,14 @@ def create_app(
     )
 
     market_data_helper = resources.market_data_helper
-    helper_created = False
     market_data_config_resolver: ServiceConfigResolver | None = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal market_data_helper, helper_created, market_data_config_resolver
+        nonlocal market_data_helper, market_data_config_resolver
         logger = None
+        client_bootstrap: DiscoveredServiceClientBootstrap | None = None
+        client_bootstrap_task: asyncio.Task[None] | None = None
         if resources.logging_config is not None:
             logger = setup_logging(resources.logging_config)
             app.state.logger = logger
@@ -413,28 +418,6 @@ def create_app(
 
         app.state.account_service = account_service
 
-        discovery = None
-        if (
-            settings.service_discovery_enabled
-            and resources.redis_manager is not None
-        ):
-            try:
-                discovery = RedisServiceDiscovery(
-                    resources.redis_manager,
-                    registry_key=(
-                        settings.service_discovery_registry_key
-                        or settings.service_registry_key
-                    ),
-                )
-            except ServiceDiscoveryError:
-                LOGGER.exception(
-                    "Account service failed to initialize service discovery"
-                )
-            except Exception:  # pragma: no cover - defensive logging
-                LOGGER.exception(
-                    "Unexpected error initializing service discovery for account service"
-                )
-
         market_data_channels = {
             key: value
             for key, value in {
@@ -444,78 +427,113 @@ def create_app(
             if value
         }
 
-        market_data_config_resolver = ServiceConfigResolver(
-            settings.market_data_service_name,
-            discovery=discovery,
-            metadata_keys=(
-                "market_data_base_url",
-                "rest_base_url",
-                "api_url",
-                "url",
-            ),
-            explicit_base_url=settings.market_data_rest_base_url,
-            explicit_channel_prefix=settings.market_data_channel_prefix,
-            explicit_channels=market_data_channels,
-        )
-
-        try:
-            market_data_config = await market_data_config_resolver.resolve(force=True)
-        except Exception:  # pragma: no cover - defensive logging
-            LOGGER.exception(
-                "Failed to resolve market data configuration; falling back to defaults"
-            )
-            market_data_config = market_data_config_resolver.current
-
-        resolved_base_url = (
-            market_data_config.base_url or settings.market_data_rest_base_url
-        )
-        resolved_channel_prefix = (
-            market_data_config.redis.channel_prefix
-            if market_data_config.redis.channel_prefix is not None
-            else settings.market_data_channel_prefix
-        )
-        resolved_latest_price_channel = (
-            market_data_config.redis.channels.get("latest_price")
-            or settings.market_data_latest_price_channel
-            or "market.price.latest"
-        )
-
-        channel_prefix_value = (resolved_channel_prefix or "").strip()
-        latest_price_channel_base = resolved_latest_price_channel
-        if channel_prefix_value and resolved_latest_price_channel.startswith(channel_prefix_value):
-            remainder = resolved_latest_price_channel[len(channel_prefix_value) :]
-            latest_price_channel_base = remainder or resolved_latest_price_channel
-
-        endpoint = market_data_config_resolver.endpoint
-
-        if (
-            market_data_helper is None
-            and resolved_base_url
-            and settings.market_data_owner_id
-        ):
-            market_data_helper = MarketDataSubscriptionBootstrapper(
-                resolved_base_url,
+        def _market_data_helper_factory(
+            resolver: ServiceConfigResolver,
+        ) -> MarketDataSubscriptionBootstrapper:
+            endpoint = resolver.endpoint
+            return MarketDataSubscriptionBootstrapper(
+                "",
                 timeout=settings.market_data_rest_timeout,
                 base_url_resolver=endpoint.resolve if endpoint is not None else None,
             )
-            resources.market_data_helper = market_data_helper
-            helper_created = True
-        elif market_data_helper is not None and endpoint is not None:
-            with suppress(Exception):  # pragma: no cover - defensive logging
-                market_data_helper.set_base_url_resolver(endpoint.resolve)
 
-        account_service.configure_market_data_helper(
-            market_data_helper,
-            owner_id=settings.market_data_owner_id,
-            channel_prefix=channel_prefix_value or None,
-            latest_price_channel=latest_price_channel_base,
+        async def _bind_discovered_clients(
+            discovery: object | None,
+            clients: Mapping[str, object],
+            resolvers: Mapping[str, ServiceConfigResolver],
+        ) -> None:
+            nonlocal market_data_helper, market_data_config_resolver
+            resolver = resolvers.get("market_data_helper")
+            if resolver is not None:
+                market_data_config_resolver = resolver
+                app.state.market_data_config_resolver = resolver
+                if resolver.endpoint is not None:
+                    app.state.market_data_endpoint = resolver.endpoint
+                try:
+                    market_data_config = await resolver.resolve(force=True)
+                except Exception:
+                    LOGGER.exception(
+                        "Failed to resolve account market-data configuration"
+                    )
+                    market_data_config = resolver.current
+                resolved_channel_prefix = (
+                    market_data_config.redis.channel_prefix
+                    if market_data_config.redis.channel_prefix is not None
+                    else settings.market_data_channel_prefix
+                )
+                resolved_latest_price_channel = (
+                    market_data_config.redis.channels.get("latest_price")
+                    or settings.market_data_latest_price_channel
+                    or "market.price.latest"
+                )
+                channel_prefix_value = (resolved_channel_prefix or "").strip()
+                latest_price_channel_base = resolved_latest_price_channel
+                if (
+                    channel_prefix_value
+                    and resolved_latest_price_channel.startswith(channel_prefix_value)
+                ):
+                    remainder = resolved_latest_price_channel[len(channel_prefix_value) :]
+                    latest_price_channel_base = remainder or resolved_latest_price_channel
+            else:
+                channel_prefix_value = (settings.market_data_channel_prefix or "").strip()
+                latest_price_channel_base = (
+                    settings.market_data_latest_price_channel or "market.price.latest"
+                )
+            candidate = clients.get("market_data_helper")
+            if isinstance(candidate, MarketDataSubscriptionBootstrapper):
+                market_data_helper = candidate
+                resources.market_data_helper = candidate
+                app.state.market_data_helper = candidate
+            app.state.service_discovery = discovery
+            account_service.configure_market_data_helper(
+                market_data_helper,
+                owner_id=settings.market_data_owner_id,
+                channel_prefix=channel_prefix_value or None,
+                latest_price_channel=latest_price_channel_base,
+            )
+
+        client_bootstrap = DiscoveredServiceClientBootstrap(
+            redis_manager=resources.redis_manager,
+            app_state=app.state,
+            registry_key=(
+                settings.service_discovery_registry_key
+                or settings.service_registry_key
+            ),
+            enabled=settings.service_discovery_enabled,
+            specs=(
+                DiscoveredServiceClientSpec(
+                    service_name=settings.market_data_service_name,
+                    state_attr="market_data_helper",
+                    factory=_market_data_helper_factory,
+                    metadata_keys=(
+                        "market_data_base_url",
+                        "rest_base_url",
+                        "api_url",
+                        "url",
+                    ),
+                    channel_prefix=settings.market_data_channel_prefix,
+                    channels=market_data_channels,
+                ),
+            ),
+            on_update=_bind_discovered_clients,
+            logger=LOGGER,
         )
-
-        if market_data_helper is not None:
+        await client_bootstrap.ensure_once()
+        if resources.redis_manager is not None:
+            client_bootstrap_task = asyncio.create_task(
+                client_bootstrap.run_forever(),
+                name="account-discovery-clients",
+            )
+        if market_data_helper is not None and not hasattr(app.state, "market_data_helper"):
             app.state.market_data_helper = market_data_helper
-        app.state.market_data_config_resolver = market_data_config_resolver
-        if endpoint is not None:
-            app.state.market_data_endpoint = endpoint
+            account_service.configure_market_data_helper(
+                market_data_helper,
+                owner_id=settings.market_data_owner_id,
+                channel_prefix=(settings.market_data_channel_prefix or "").strip() or None,
+                latest_price_channel=(
+                    settings.market_data_latest_price_channel or "market.price.latest"
+                ),
+            )
 
         await account_service.startup()
 
@@ -534,9 +552,7 @@ def create_app(
                 except ServiceRegistrationError:
                     LOGGER.exception("Failed to unregister account service from Redis")
             await account_service.shutdown()
-            if helper_created and market_data_helper is not None:
-                with suppress(Exception):  # pragma: no cover - defensive cleanup
-                    await market_data_helper.aclose()
+            await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
             if database_engine is not None:

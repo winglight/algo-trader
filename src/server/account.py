@@ -278,7 +278,9 @@ class AccountServiceClient:
         payload = await self._request("GET", "/market/subscriptions")
         return AccountMarketSubscriptionsResponse.model_validate(payload)
 
-    async def subscribe(self, *, client_id: str) -> AccountSubscriptionStatus:
+    async def subscribe(
+        self, *, client_id: str = "server-account-client"
+    ) -> AccountSubscriptionStatus:
         """Request the downstream service to start publishing account updates."""
 
         payload = await self._request(
@@ -286,7 +288,9 @@ class AccountServiceClient:
         )
         return AccountSubscriptionStatus.model_validate(payload)
 
-    async def unsubscribe(self, *, client_id: str) -> AccountSubscriptionStatus:
+    async def unsubscribe(
+        self, *, client_id: str = "server-account-client"
+    ) -> AccountSubscriptionStatus:
         """Request the downstream service to stop publishing account updates."""
 
         payload = await self._request(

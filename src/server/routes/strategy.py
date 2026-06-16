@@ -8,7 +8,7 @@ import json
 import os
 import time
 from datetime import datetime, timezone, tzinfo
-from typing import Any, Literal, Mapping, Iterable
+from typing import Any, Literal, Mapping
 from zoneinfo import ZoneInfo
 
 import logging
@@ -40,7 +40,6 @@ from src.server.strategy import (
     merge_stop_levels_into_metrics,
     extract_stop_levels_from_runtime,
 )
-from src.server.discovery import build_service_url
 from src.server.strategy_files import discover_strategy_files
 from src.server.strategy_templates import discover_local_strategy_templates
 
@@ -951,7 +950,7 @@ async def _watchlist_fallback_request(
 def _get_strategy_client(request: Request) -> StrategyServiceClient:
     require_service_license(request, "strategy", label="strategy")
     client = getattr(request.app.state, "strategy_client", None)
-    if client is None :
+    if client is None:
         ensure = getattr(request.app.state, "ensure_runtime_dependencies", None)
         try:
             if callable(ensure):
@@ -959,110 +958,7 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 LOGGER.info("strategy.routes.client_ensure_dependencies path=%s", request.url.path)
         except Exception:
             pass
-        base_url = getattr(request.app.state, "strategy_client_url", None)
-        if base_url is None and client is not None:
-            base_url = getattr(client, "_base_url", None)
-        if not (isinstance(base_url, str) and base_url.strip()):
-            settings = getattr(request.app.state, "settings", None)
-            settings_url = None
-            if settings is not None:
-                settings_url = getattr(settings, "strategy_service_url", None)
-            if isinstance(settings_url, str) and settings_url.strip():
-                base_url = settings_url.rstrip("/")
-            else:
-                snapshot = getattr(request.app.state, "service_discovery_snapshot", None)
-                resolved = snapshot.get("resolved") if isinstance(snapshot, Mapping) else None
-                entry = resolved.get("strategy") if isinstance(resolved, Mapping) else None
-                url_value = entry.get("url") if isinstance(entry, Mapping) else None
-                if isinstance(url_value, str) and url_value.strip():
-                    base_url = url_value.rstrip("/")
-                if not (isinstance(base_url, str) and base_url.strip()) and settings is not None:
-                    docs = getattr(settings, "service_docs", None)
-                    if isinstance(docs, Iterable):
-                        for doc in docs:
-                            name = getattr(doc, "name", None)
-                            openapi_url = getattr(doc, "openapi_url", None)
-                            if name == "strategy" and isinstance(openapi_url, str) and openapi_url.strip():
-                                text = openapi_url.strip()
-                                if text.lower().endswith("/openapi.json"):
-                                    base_url = text[: -len("/openapi.json")].rstrip("/")
-                                else:
-                                    base_url = text.rstrip("/")
-                                break
-        try:
-            LOGGER.debug(
-                "strategy.routes.client_resolve path=%s settings_url=%s discovery_url=%s final_base_url=%s",
-                request.url.path,
-                getattr(getattr(request.app.state, "settings", None), "strategy_service_url", None),
-                (entry.get("url") if isinstance(entry, Mapping) else None) if 'entry' in locals() else None,
-                base_url,
-            )
-        except Exception:
-            pass
-        if not (isinstance(base_url, str) and base_url.strip()):
-            env_url = os.environ.get("STRATEGY_SERVICE_URL")
-            if isinstance(env_url, str) and env_url.strip():
-                base_url = env_url.rstrip("/")
-        try:
-            LOGGER.debug(
-                "strategy.routes.client_env path=%s env_url=%s final_base_url=%s",
-                request.url.path,
-                os.environ.get("STRATEGY_SERVICE_URL"),
-                base_url,
-            )
-        except Exception:
-            pass
-        timeout_val = getattr(request.app.state, "strategy_client_timeout", None)
-        long_timeout_val = getattr(
-            request.app.state, "strategy_client_long_timeout", None
-        )
-        async def _resolve_strategy_base_url() -> str | None:
-            discovery = getattr(request.app.state, "service_discovery", None)
-            settings = getattr(request.app.state, "settings", None)
-            if discovery is None or not bool(getattr(settings, "service_discovery_enabled", False)):
-                return None
-            try:
-                instance = await discovery.get_service("strategy")
-            except Exception:
-                return None
-            return build_service_url(instance)
-        if isinstance(base_url, str) and base_url.strip():
-            try:
-                LOGGER.info(
-                    "strategy.routes.client_build path=%s base_url=%s timeout=%s",
-                    request.url.path,
-                    base_url,
-                    timeout_val or 5.0,
-                )
-                client = StrategyServiceClient(
-                    base_url,
-                    timeout=timeout_val or 5.0,
-                    long_request_timeout=long_timeout_val or timeout_val or 5.0,
-                    base_url_resolver=_resolve_strategy_base_url,
-                    unavailable_handler=getattr(
-                        request.app.state,
-                        "strategy_client_unavailable_handler",
-                        None,
-                    ),
-                )
-                request.app.state.strategy_client = client
-                request.app.state.strategy_client_url = getattr(client, "_base_url", None)
-                if timeout_val is None:
-                    request.app.state.strategy_client_timeout = getattr(client, "_timeout", None)
-                if long_timeout_val is None:
-                    request.app.state.strategy_client_long_timeout = getattr(
-                        client, "_long_request_timeout", None
-                    )
-            except Exception as exc:
-                try:
-                    LOGGER.exception(
-                        "strategy.routes.client_init_failed path=%s base_url=%s error=%s",
-                        request.url.path,
-                        base_url,
-                        exc,
-                    )
-                except Exception:
-                    pass
+        client = getattr(request.app.state, "strategy_client", None)
         if hasattr(client, "set_unavailable_handler"):
             try:
                 client.set_unavailable_handler(
@@ -1079,10 +975,8 @@ def _get_strategy_client(request: Request) -> StrategyServiceClient:
                 snap = getattr(request.app.state, "service_discovery_snapshot", None)
                 settings = getattr(request.app.state, "settings", None)
                 LOGGER.error(
-                    "strategy.routes.client_misconfigured path=%s base_url=%s settings_url=%s discovery_enabled=%s client_type=%s",
+                    "strategy.routes.client_misconfigured path=%s discovery_enabled=%s client_type=%s",
                     request.url.path,
-                    base_url,
-                    getattr(settings, "strategy_service_url", None) if settings is not None else None,
                     bool(isinstance(snap, Mapping) and snap.get("enabled")),
                     type(client).__name__ if client is not None else None,
                 )
@@ -1887,27 +1781,12 @@ async def list_strategies(
 
 async def warm_strategy_list_cache(app: object) -> None:
     client = None
-    temporary_client = None
     for _ in range(10):
         ensure = getattr(app.state, "ensure_runtime_dependencies", None)
         if callable(ensure):
             ensure()
         client = getattr(app.state, "strategy_client", None)
         if client is not None:
-            break
-        settings = getattr(app.state, "settings", None)
-        base_url = getattr(app.state, "strategy_client_url", None)
-        if not isinstance(base_url, str) or not base_url.strip():
-            base_url = getattr(settings, "strategy_service_url", None)
-        if isinstance(base_url, str) and base_url.strip():
-            temporary_client = StrategyServiceClient(
-                base_url.rstrip("/"),
-                timeout=getattr(app.state, "strategy_client_timeout", None)
-                or getattr(settings, "strategy_request_timeout", 5.0),
-                long_request_timeout=getattr(app.state, "strategy_client_long_timeout", None)
-                or getattr(settings, "strategy_long_request_timeout", 5.0),
-            )
-            client = temporary_client
             break
         await asyncio.sleep(1.0)
     if client is None:
@@ -1926,11 +1805,7 @@ async def warm_strategy_list_cache(app: object) -> None:
             _strategy_list_payload(response),
         )
 
-    try:
-        await asyncio.gather(_warm(False), _warm(True))
-    finally:
-        if temporary_client is not None:
-            await temporary_client.aclose()
+    await asyncio.gather(_warm(False), _warm(True))
 
 
 @router.get(

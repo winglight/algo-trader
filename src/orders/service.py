@@ -9289,6 +9289,7 @@ class OrderExecutionService:
             "symbol": record.symbol,
             "level": "critical",
             "message": message,
+            "created_at": notification_payload["created_at"],
             "timestamp": event_time.isoformat(),
             "metrics": metadata,
         }

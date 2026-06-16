@@ -201,6 +201,29 @@ class StrategySpecService:
         self._package_list_cache_lock = asyncio.Lock()
         self._task_lock = asyncio.Lock()
 
+    def update_runtime_clients(
+        self,
+        *,
+        orders_client: OrderServiceClient | None = None,
+        risk_client: RiskServiceClient | None = None,
+        market_data_client: MarketDataServiceClient | None = None,
+        event_publisher: PubSubChannel | None = None,
+    ) -> None:
+        """Refresh service clients after Redis-backed discovery becomes available."""
+
+        if orders_client is not None:
+            self._orders_client = orders_client
+        if risk_client is not None:
+            self._risk_client = risk_client
+        if market_data_client is not None:
+            self._market_data_client = market_data_client
+            setattr(self._workflow_engine, "_market_data_client", market_data_client)
+        if event_publisher is not None:
+            self._event_publisher = event_publisher
+
+    async def _ensure_market_data_client(self) -> MarketDataServiceClient | None:
+        return self._market_data_client
+
     def _invalidate_package_list_cache(self) -> None:
         self._package_list_cache = None
         self._package_list_cache_expires_at = 0.0
@@ -1103,6 +1126,7 @@ class StrategySpecService:
             "symbol": symbol,
             "level": "critical",
             "message": message,
+            "created_at": notification_payload["created_at"],
             "timestamp": notification_payload["created_at"],
             "metrics": metadata,
         }
@@ -1112,6 +1136,92 @@ class StrategySpecService:
         except Exception:
             LOGGER.exception(
                 "Failed to publish Strategy Spec order submission alert for deployment %s intent %s",
+                deployment_id,
+                intent_id,
+            )
+
+    async def _publish_order_pre_submission_alert(
+        self,
+        *,
+        deployment: Mapping[str, Any],
+        symbol: str,
+        side: str,
+        quantity: float,
+        intent_id: str,
+        correlation_id: str,
+        reason: str,
+        contract_identity: Mapping[str, Any] | None = None,
+    ) -> None:
+        if self._event_publisher is None:
+            return
+        deployment_id = int(deployment.get("deployment_id") or 0)
+        strategy_name = str(
+            deployment.get("package_name")
+            or deployment.get("name")
+            or deployment.get("package_key")
+            or "Strategy Spec"
+        ).strip()
+        title = "Strategy Spec order blocked before submission"
+        message = (
+            f"{strategy_name} {symbol} {side.upper()} generated a trade signal but "
+            f"Strategy Spec blocked order submission: {reason}"
+        )
+        metadata: dict[str, Any] = {
+            "event": "strategy_spec.order_pre_submission_blocked",
+            "deploymentId": deployment_id,
+            "packageId": int(deployment.get("package_id") or 0),
+            "versionId": int(deployment.get("version_id") or 0),
+            "strategyId": str(deployment.get("package_key") or ""),
+            "strategyName": strategy_name,
+            "symbol": symbol,
+            "side": side.lower(),
+            "quantity": quantity,
+            "intentId": intent_id,
+            "decisionTraceId": correlation_id,
+            "correlationId": correlation_id,
+            "reason": reason,
+        }
+        if isinstance(contract_identity, Mapping):
+            metadata["contractIdentity"] = dict(contract_identity)
+            for key in (
+                "secType",
+                "sec_type",
+                "localSymbol",
+                "local_symbol",
+                "contractId",
+                "contract_id",
+                "lastTradeDate",
+                "last_trade_date",
+            ):
+                value = contract_identity.get(key)
+                if value not in (None, ""):
+                    metadata[key] = value
+        notification_payload = {
+            "id": f"strategy-spec-order-blocked:{intent_id}",
+            "title": title,
+            "message": message,
+            "level": "error",
+            "category": "orders",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "read": False,
+            "metadata": metadata,
+        }
+        alert_payload = {
+            "id": f"strategy-spec-order-blocked:{intent_id}",
+            "rule_id": "strategy_spec.orders.blocked_before_submission",
+            "symbol": symbol,
+            "level": "critical",
+            "message": message,
+            "created_at": notification_payload["created_at"],
+            "timestamp": notification_payload["created_at"],
+            "metrics": metadata,
+        }
+        try:
+            await self._event_publisher.publish(_NOTIFICATIONS_CHANNEL, notification_payload)
+            await self._event_publisher.publish(_RISK_ALERT_CHANNEL, alert_payload)
+        except Exception:
+            LOGGER.exception(
+                "Failed to publish Strategy Spec order pre-submission alert for deployment %s intent %s",
                 deployment_id,
                 intent_id,
             )
@@ -3124,10 +3234,13 @@ class StrategySpecService:
             "last_trade_date": None,
             "lastTradeDate": None,
         }
-        if self._market_data_client is None or not self._is_index_future_symbol(symbol):
+        if not self._is_index_future_symbol(symbol):
+            return identity
+        market_data_client = await self._ensure_market_data_client()
+        if market_data_client is None:
             return identity
         try:
-            latest_price = await self._market_data_client.fetch_latest_price(symbol)
+            latest_price = await market_data_client.fetch_latest_price(symbol)
         except Exception as exc:
             LOGGER.warning(
                 "Unable to prepare Strategy Spec runtime contract identity for %s: %s",
@@ -3150,6 +3263,24 @@ class StrategySpecService:
                 source_metadata = latest_metadata.get("metadata")
                 if isinstance(source_metadata, Mapping):
                     sources.append(source_metadata)
+        seen_source_ids = {id(source) for source in sources}
+        for source in list(sources):
+            for nested_key in ("latest_price", "metadata", "contract", "contractIdentity"):
+                nested = source.get(nested_key)
+                if isinstance(nested, Mapping) and id(nested) not in seen_source_ids:
+                    sources.append(nested)
+                    seen_source_ids.add(id(nested))
+            for nested_key in ("attachments", "subscribers", "references"):
+                nested_items = source.get(nested_key)
+                if not isinstance(nested_items, Iterable) or isinstance(
+                    nested_items, (str, bytes, Mapping)
+                ):
+                    continue
+                for item in nested_items:
+                    if not isinstance(item, Mapping) or id(item) in seen_source_ids:
+                        continue
+                    sources.append(item)
+                    seen_source_ids.add(id(item))
         for source in sources:
             if identity.get("local_symbol") is None and identity.get("localSymbol") is None:
                 local_symbol = self._string_or_none(
@@ -3326,6 +3457,11 @@ class StrategySpecService:
         variables: dict[str, Any] = {}
         if workflow.execution_profile.symbol:
             variables["symbol"] = workflow.execution_profile.symbol
+        deployment_symbol = self._string_or_none(
+            deployment.get("symbol_override") or deployment.get("symbol")
+        )
+        if not str(variables.get("symbol") or "").strip() and deployment_symbol is not None:
+            variables["symbol"] = deployment_symbol
         variables["runtimeMode"] = "realtime"
         variables["__runtimeSignalState__"] = await self._build_runtime_signal_state(
             deployment
@@ -3339,10 +3475,34 @@ class StrategySpecService:
         if trigger_timestamp:
             variables["eventTimestamp"] = trigger_timestamp
         runtime_symbol = str(variables.get("symbol") or "").strip().upper()
+        prepared_contract_identity: dict[str, Any] | None = None
         if runtime_symbol:
             runtime_contract_identity = await self._resolve_strategy_runtime_contract_identity(
                 symbol=runtime_symbol
             )
+            if self._contract_identity_token(runtime_contract_identity) is not None:
+                prepared_contract_identity = dict(runtime_contract_identity)
+            if self._is_index_future_symbol(runtime_symbol):
+                token = self._contract_identity_token(runtime_contract_identity)
+                await self.repository.record_event(
+                    package_id=int(deployment["package_id"]),
+                    version_id=int(deployment["version_id"]),
+                    deployment_id=int(deployment["deployment_id"]),
+                    run_id=run_id,
+                    event_scope="runtime",
+                    event_type="runtime",
+                    event_name="runtime.contract_identity_prepared",
+                    trace_type="runtime",
+                    trace_id=f"contract-identity:{deployment['deployment_id']}:{runtime_symbol}",
+                    severity="info" if token is not None else "warning",
+                    payload={
+                        "symbol": runtime_symbol,
+                        "hasMarketDataClient": self._market_data_client is not None,
+                        "hasEventPublisher": self._event_publisher is not None,
+                        "hasContractToken": token is not None,
+                        "contractIdentity": runtime_contract_identity,
+                    },
+                )
             if self._contract_identity_token(runtime_contract_identity) is not None:
                 variables["contractIdentity"] = runtime_contract_identity
                 variables["contract"] = runtime_contract_identity
@@ -3396,6 +3556,17 @@ class StrategySpecService:
             else None
         )
         signals = self._extract_runtime_signal_list(workflow_run.output)
+        if prepared_contract_identity is not None:
+            for signal in signals:
+                current_identity = self._resolve_runtime_contract_identity(
+                    symbol=str(signal.get("symbol") or runtime_symbol),
+                    signal=signal,
+                    trigger=trigger,
+                    workflow_summary=workflow_summary,
+                    workflow_trace=workflow_trace,
+                )
+                if self._contract_identity_token(current_identity) is None:
+                    signal.update(prepared_contract_identity)
         if not signals:
             not_generated_payload: dict[str, Any] = {
                 "deploymentId": int(deployment["deployment_id"]),
@@ -3778,12 +3949,23 @@ class StrategySpecService:
                     trace_id=f"contract:{deployment['deployment_id']}:{symbol}:{signal_stamp}",
                     node_id=signal_node_id,
                     position_group_id=int(position_group["position_group_id"]),
+                    correlation_id=correlation_id,
                     severity="error",
                     payload={
                         "reason": reason,
                         "symbol": symbol,
                         "contractIdentity": contract_identity,
                     },
+                )
+                await self._publish_order_pre_submission_alert(
+                    deployment=deployment,
+                    symbol=symbol,
+                    side=side,
+                    quantity=quantity,
+                    intent_id=intent_id,
+                    correlation_id=correlation_id,
+                    reason=reason,
+                    contract_identity=contract_identity,
                 )
                 continue
             if self._risk_client is None:
@@ -4592,11 +4774,6 @@ class StrategySpecService:
                 latest_version_id = package.get("latest_version_id")
                 if latest_version_id is not None:
                     latest_version = await self.repository.get_version(int(latest_version_id))
-                latest_bundle = (
-                    await self.repository.get_version_bundle(int(latest_version_id))
-                    if latest_version_id is not None
-                    else None
-                )
                 workflow_identity = await self._resolve_remote_workflow_identity(
                     package=package,
                     latest_version=latest_version,
@@ -4691,11 +4868,7 @@ class StrategySpecService:
                     _, remote_spec = remote_version_spec
                     remote_spec_hash = self._stable_strategy_spec_hash(remote_spec)
                 local_version_number = self._parse_workflow_version_label(local_version_label)
-                local_spec_hash = (
-                    self._stable_strategy_spec_hash(latest_bundle.normalized_spec)
-                    if latest_bundle is not None
-                    else self._string_or_none((latest_version or {}).get("spec_hash"))
-                )
+                local_spec_hash = self._string_or_none((latest_version or {}).get("spec_hash"))
                 has_update = bool(
                     remote_version_number is not None
                     and (
@@ -4922,18 +5095,8 @@ class StrategySpecService:
 
     async def list_deployments(self) -> StrategySpecDeploymentListResponse:
         rows = await self.repository.list_deployments()
-        normalized_rows: list[dict[str, Any]] = []
-        for row in rows:
-            if str(row["status"]) == "running":
-                projected = await self._ensure_runtime_projection(row, project_events=False)
-            else:
-                projected = row
-            if hasattr(projected, "model_dump"):
-                normalized_rows.append(projected.model_dump(by_alias=True))
-            else:
-                normalized_rows.append(dict(projected))
         return StrategySpecDeploymentListResponse(
-            items=[StrategySpecDeploymentListItem.model_validate(row) for row in normalized_rows]
+            items=[StrategySpecDeploymentListItem.model_validate(row) for row in rows]
         )
 
     async def get_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary | None:

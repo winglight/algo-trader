@@ -19,6 +19,11 @@ from src.common.audit import build_audit_reporter_from_env
 from src.common.audit_middleware import install_audit_http_middleware
 from src.common.market_data.bootstrap import MarketDataSubscriptionBootstrapper
 from src.common.market_data.api import MarketDataServiceUnavailable
+from src.common.service_clients import (
+    DiscoveredServiceClientBootstrap,
+    DiscoveredServiceClientSpec,
+    stop_discovered_service_clients,
+)
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -37,7 +42,6 @@ from src.redis_client.service_registry import (
     ServiceRegistrationConfig,
     ServiceRegistrationError,
 )
-from src.common.discovery import RedisServiceDiscovery
 from src.server.docs_ui import configure_redoc_docs
 from src.server.middleware import RequestIdMiddleware
 from src.server.account import (
@@ -373,14 +377,11 @@ def create_app(
         else:
             LOGGER.warning(
                 "Risk service database factory was not provided and automatic configuration failed"
-            )
+    )
 
     orders_client = resources.orders_client
-    orders_client_created = False
     simulation_client = resources.simulation_client
-    simulation_client_created = False
     market_data_helper = resources.market_data_helper
-    helper_created = False
     rule_throttles = _build_market_data_throttles(settings)
 
     if resources.engine is None:
@@ -418,13 +419,14 @@ def create_app(
         registrar: ServiceRegistrar | None = None
         monitor: RiskDataMonitor | None = resources.monitor
         pubsub_channel: PubSubChannel | None = resources.publisher
-        nonlocal settings, orders_client, orders_client_created, simulation_client, simulation_client_created, market_data_helper, helper_created
+        nonlocal settings, orders_client, simulation_client, market_data_helper
         market_data_helper = resources.market_data_helper
-        helper_created = False
         ensured_subscriptions: list[tuple[str, str | None]] = []
         background_tasks: list[asyncio.Task[None]] = []
         global_runtime: GlobalRiskRuntime | None = None
-        discovery_helper = resources.service_discovery
+        account_client: AccountServiceClient | None = None
+        client_bootstrap: DiscoveredServiceClientBootstrap | None = None
+        client_bootstrap_task: asyncio.Task[None] | None = None
         orders_config_resolver = resources.orders_config_resolver
         market_data_config_resolver = resources.market_data_config_resolver
         account_config_resolver = resources.account_config_resolver
@@ -447,7 +449,7 @@ def create_app(
                 resources.publisher = pubsub_channel
             risk_service.set_publisher(pubsub_channel)
             async def _bootstrap_redis() -> None:
-                nonlocal discovery_helper, registrar
+                nonlocal registrar
                 while True:
                     ok = await resources.redis_manager.ensure_connected()
                     if ok:
@@ -456,13 +458,6 @@ def create_app(
                         except Exception:
                             await asyncio.sleep(0.5)
                             continue
-                        if discovery_helper is None and settings.service_discovery_enabled:
-                            discovery_helper = RedisServiceDiscovery(
-                                resources.redis_manager,
-                                registry_key=settings.service_discovery_registry_key,
-                            )
-                            resources.service_discovery = discovery_helper
-                            app.state.service_discovery = discovery_helper
                         if settings.service_registry_enabled and registrar is None:
                             if hasattr(resources.redis_manager, "get_client"):
                                 registration = ServiceRegistrationConfig(
@@ -491,31 +486,6 @@ def create_app(
         else:
             risk_service.set_publisher(resources.publisher)
 
-        if discovery_helper is None and resources.service_discovery is not None:
-            discovery_helper = resources.service_discovery
-        if discovery_helper is not None:
-            app.state.service_discovery = discovery_helper
-        elif settings.service_discovery_enabled and resources.redis_manager is not None:
-            # Ensure discovery is available before building endpoint resolvers.
-            # Otherwise resolvers are constructed without discovery and stay pinned
-            # to explicit fallback URLs (for example 127.0.0.1 in docker runtime).
-            try:
-                connected = await resources.redis_manager.ensure_connected()
-            except Exception:
-                connected = False
-            if connected:
-                discovery_helper = RedisServiceDiscovery(
-                    resources.redis_manager,
-                    registry_key=settings.service_discovery_registry_key,
-                )
-                resources.service_discovery = discovery_helper
-                app.state.service_discovery = discovery_helper
-            else:
-                LOGGER.warning(
-                    "Service discovery requested but Redis is not ready during bootstrap; "
-                    "falling back to explicit service URLs"
-                )
-
         repository = resources.repository
         if repository is None:
             if resources.database_factory is None:
@@ -536,9 +506,6 @@ def create_app(
             resources.state_store = state_store
         risk_service.set_state_store(state_store)
 
-        discovery_for_resolvers = (
-            discovery_helper if settings.service_discovery_enabled else None
-        )
         orders_channels = {
             key: value
             for key, value in {
@@ -563,40 +530,183 @@ def create_app(
             if value
         }
 
-        orders_config_resolver = ServiceConfigResolver(
-            settings.orders_service_name,
-            discovery=discovery_for_resolvers,
-            metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=settings.orders_rest_base_url,
-            explicit_channel_prefix=settings.orders_channel_prefix,
-            explicit_channels=orders_channels,
-        )
-        simulation_config_resolver = ServiceConfigResolver(
-            settings.sim_service_name,
-            discovery=discovery_for_resolvers,
-            metadata_keys=("simulation_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=settings.sim_rest_base_url,
-        )
-        market_data_config_resolver = ServiceConfigResolver(
-            settings.market_data_service_name,
-            discovery=discovery_for_resolvers,
-            metadata_keys=(
-                "market_data_base_url",
-                "rest_base_url",
-                "api_url",
-                "url",
+        def _orders_client_factory(resolver: ServiceConfigResolver) -> AsyncOrdersClient:
+            endpoint = resolver.endpoint
+            return AsyncOrdersClient(
+                "",
+                timeout=settings.orders_rest_timeout,
+                base_url_resolver=endpoint.resolve if endpoint else None,
+                max_retries=3,
+                retry_backoff=0.2,
+            )
+
+        def _orders_http_client_factory(resolver: ServiceConfigResolver) -> OrderServiceClient:
+            client = OrderServiceClient("", timeout=settings.orders_rest_timeout)
+            endpoint = resolver.endpoint
+            if endpoint is not None:
+                client.set_base_url_resolver(endpoint.resolve)
+            return client
+
+        def _simulation_client_factory(resolver: ServiceConfigResolver) -> SimulationClient:
+            endpoint = resolver.endpoint
+            return SimulationClient(
+                "",
+                timeout=settings.sim_rest_timeout,
+                base_url_resolver=endpoint.resolve if endpoint else None,
+                max_retries=1,
+                retry_backoff=0.2,
+            )
+
+        def _market_data_helper_factory(
+            resolver: ServiceConfigResolver,
+        ) -> MarketDataSubscriptionBootstrapper:
+            endpoint = resolver.endpoint
+            return MarketDataSubscriptionBootstrapper(
+                "",
+                timeout=settings.market_data_rest_timeout,
+                base_url_resolver=endpoint.resolve if endpoint else None,
+            )
+
+        def _account_client_factory(resolver: ServiceConfigResolver) -> AccountServiceClient:
+            endpoint = resolver.endpoint
+            return AccountServiceClient(
+                "",
+                timeout=settings.account_rest_timeout,
+                base_url_resolver=endpoint.resolve if endpoint is not None else None,
+            )
+
+        async def _bind_discovered_clients(
+            discovery: object | None,
+            clients: Mapping[str, object],
+            resolvers: Mapping[str, ServiceConfigResolver],
+        ) -> None:
+            nonlocal orders_client, simulation_client, market_data_helper, account_client
+            orders_candidate = clients.get("orders_client")
+            if isinstance(orders_candidate, AsyncOrdersClient):
+                orders_client = orders_candidate
+                resources.orders_client = orders_candidate
+                risk_service.set_orders_client(orders_candidate)
+                app.state.orders_client = orders_candidate
+            simulation_candidate = clients.get("simulation_client")
+            if isinstance(simulation_candidate, SimulationClient):
+                simulation_client = simulation_candidate
+                resources.simulation_client = simulation_candidate
+                risk_service.set_simulation_client(simulation_candidate)
+                app.state.simulation_client = simulation_candidate
+            market_candidate = clients.get("market_data_helper")
+            if isinstance(market_candidate, MarketDataSubscriptionBootstrapper):
+                market_data_helper = market_candidate
+                resources.market_data_helper = market_candidate
+                risk_service.configure_market_data_helper(
+                    market_data_helper,
+                    owner_id=_MARKET_DATA_OWNER_ID,
+                    throttles=rule_throttles,
+                    metadata_factory=_rule_metadata_factory,
+                )
+                app.state.market_data_bootstrapper = market_candidate
+            account_candidate = clients.get("account_client")
+            if isinstance(account_candidate, AccountServiceClient):
+                account_client = account_candidate
+                app.state.account_client = account_candidate
+            orders_http_candidate = clients.get("orders_http_client")
+            if isinstance(orders_http_candidate, OrderServiceClient):
+                app.state.orders_http_client = orders_http_candidate
+                if global_runtime is not None:
+                    global_runtime.set_orders_client(orders_http_candidate)
+            resources.service_discovery = discovery  # type: ignore[assignment]
+            app.state.service_discovery = discovery
+            for attr, resolver in resolvers.items():
+                setattr(app.state, f"{attr}_resolver", resolver)
+
+        client_bootstrap = DiscoveredServiceClientBootstrap(
+            redis_manager=resources.redis_manager,
+            app_state=app.state,
+            registry_key=settings.service_discovery_registry_key,
+            enabled=settings.service_discovery_enabled,
+            discovery=resources.service_discovery,
+            specs=(
+                DiscoveredServiceClientSpec(
+                    service_name=settings.orders_service_name,
+                    state_attr="orders_client",
+                    factory=_orders_client_factory,
+                    metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+                    channel_prefix=settings.orders_channel_prefix,
+                    channels=orders_channels,
+                ),
+                DiscoveredServiceClientSpec(
+                    service_name=settings.orders_service_name,
+                    state_attr="orders_http_client",
+                    factory=_orders_http_client_factory,
+                    metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+                    channel_prefix=settings.orders_channel_prefix,
+                    channels=orders_channels,
+                ),
+                DiscoveredServiceClientSpec(
+                    service_name=settings.sim_service_name,
+                    state_attr="simulation_client",
+                    factory=_simulation_client_factory,
+                    metadata_keys=("simulation_base_url", "rest_base_url", "api_url", "url"),
+                ),
+                DiscoveredServiceClientSpec(
+                    service_name=settings.market_data_service_name,
+                    state_attr="market_data_helper",
+                    factory=_market_data_helper_factory,
+                    metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+                    channel_prefix=settings.market_data_channel_prefix,
+                    channels=market_data_channels,
+                ),
+                DiscoveredServiceClientSpec(
+                    service_name=settings.account_service_name,
+                    state_attr="account_client",
+                    factory=_account_client_factory,
+                    metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+                    channel_prefix=settings.account_channel_prefix,
+                    channels=account_channels,
+                ),
             ),
-            explicit_base_url=settings.market_data_rest_base_url,
-            explicit_channel_prefix=settings.market_data_channel_prefix,
-            explicit_channels=market_data_channels,
+            on_update=_bind_discovered_clients,
+            logger=LOGGER,
         )
-        account_config_resolver = ServiceConfigResolver(
-            settings.account_service_name,
-            discovery=discovery_for_resolvers,
-            metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
-            explicit_base_url=settings.account_rest_base_url,
-            explicit_channel_prefix=settings.account_channel_prefix,
-            explicit_channels=account_channels,
+        await client_bootstrap.ensure_once()
+        if resources.redis_manager is not None or resources.service_discovery is not None:
+            client_bootstrap_task = asyncio.create_task(
+                client_bootstrap.run_forever(),
+                name="risk-discovery-clients",
+            )
+
+        orders_config_resolver = (
+            client_bootstrap.resolvers.get("orders_client")
+            or ServiceConfigResolver(
+                settings.orders_service_name,
+                metadata_keys=("orders_base_url", "rest_base_url", "api_url", "url"),
+                explicit_channel_prefix=settings.orders_channel_prefix,
+                explicit_channels=orders_channels,
+            )
+        )
+        simulation_config_resolver = (
+            client_bootstrap.resolvers.get("simulation_client")
+            or ServiceConfigResolver(
+                settings.sim_service_name,
+                metadata_keys=("simulation_base_url", "rest_base_url", "api_url", "url"),
+            )
+        )
+        market_data_config_resolver = (
+            client_bootstrap.resolvers.get("market_data_helper")
+            or ServiceConfigResolver(
+                settings.market_data_service_name,
+                metadata_keys=("market_data_base_url", "rest_base_url", "api_url", "url"),
+                explicit_channel_prefix=settings.market_data_channel_prefix,
+                explicit_channels=market_data_channels,
+            )
+        )
+        account_config_resolver = (
+            client_bootstrap.resolvers.get("account_client")
+            or ServiceConfigResolver(
+                settings.account_service_name,
+                metadata_keys=("account_base_url", "rest_base_url", "api_url", "url"),
+                explicit_channel_prefix=settings.account_channel_prefix,
+                explicit_channels=account_channels,
+            )
         )
         resources.orders_config_resolver = orders_config_resolver
         resources.simulation_config_resolver = simulation_config_resolver
@@ -608,8 +718,8 @@ def create_app(
         market_data_config = await market_data_config_resolver.resolve(force=True)
         account_config = await account_config_resolver.resolve()
 
-        orders_base_url = orders_config.base_url or settings.orders_rest_base_url
-        account_base_url = account_config.base_url or settings.account_rest_base_url
+        orders_base_url = orders_config.base_url
+        account_base_url = account_config.base_url
         orders_channel_prefix = orders_config.redis.channel_prefix
         if orders_channel_prefix is None:
             orders_channel_prefix = settings.orders_channel_prefix
@@ -619,11 +729,9 @@ def create_app(
         orders_fill_channel = orders_config.redis.channels.get("fills")
         if orders_fill_channel is None:
             orders_fill_channel = settings.orders_fill_channel
-        sim_base_url = simulation_config.base_url or settings.sim_rest_base_url
+        sim_base_url = simulation_config.base_url
 
-        market_data_base_url = (
-            market_data_config.base_url or settings.market_data_rest_base_url
-        )
+        market_data_base_url = market_data_config.base_url
         LOGGER.info(
             "Risk market-data endpoint resolved | resolved=%s explicit=%s discovered=%s discovery_enabled=%s",
             market_data_base_url,
@@ -690,47 +798,15 @@ def create_app(
             resources.monitor = monitor
 
         orders_endpoint = orders_config_resolver.endpoint
-        if orders_client is None and orders_base_url:
-            orders_client = AsyncOrdersClient(
-                orders_base_url,
-                timeout=settings.orders_rest_timeout,
-                base_url_resolver=orders_endpoint.resolve if orders_endpoint else None,
-                max_retries=3,
-                retry_backoff=0.2,
-            )
-            resources.orders_client = orders_client
-            orders_client_created = True
-        elif orders_client is not None and orders_endpoint is not None:
+        if orders_client is not None and orders_endpoint is not None:
             orders_client.set_base_url_resolver(orders_endpoint.resolve)
 
         simulation_endpoint = simulation_config_resolver.endpoint
-        if simulation_client is None and sim_base_url:
-            simulation_client = SimulationClient(
-                sim_base_url,
-                timeout=settings.sim_rest_timeout,
-                base_url_resolver=(
-                    simulation_endpoint.resolve if simulation_endpoint else None
-                ),
-                max_retries=1,
-                retry_backoff=0.2,
-            )
-            resources.simulation_client = simulation_client
-            simulation_client_created = True
-        elif simulation_client is not None and simulation_endpoint is not None:
+        if simulation_client is not None and simulation_endpoint is not None:
             simulation_client.set_base_url_resolver(simulation_endpoint.resolve)
 
         market_data_endpoint = market_data_config_resolver.endpoint
-        if market_data_helper is None and market_data_base_url:
-            market_data_helper = MarketDataSubscriptionBootstrapper(
-                market_data_base_url,
-                timeout=settings.market_data_rest_timeout,
-                base_url_resolver=(
-                    market_data_endpoint.resolve if market_data_endpoint else None
-                ),
-            )
-            resources.market_data_helper = market_data_helper
-            helper_created = True
-        elif market_data_helper is not None and market_data_endpoint is not None:
+        if market_data_helper is not None and market_data_endpoint is not None:
             market_data_helper.set_base_url_resolver(market_data_endpoint.resolve)
 
         risk_service.configure_market_data_helper(
@@ -767,45 +843,13 @@ def create_app(
         app.state.market_data_config_resolver = market_data_config_resolver
         app.state.account_service_config_resolver = account_config_resolver
         account_endpoint = account_config_resolver.endpoint
-        account_client: AccountServiceClient | None = None
-        if account_base_url:
-            account_client = AccountServiceClient(
-                account_base_url,
-                timeout=settings.account_rest_timeout,
-                base_url_resolver=(
-                    account_endpoint.resolve if account_endpoint is not None else None
-                ),
-            )
+        if account_client is not None:
             app.state.account_client = account_client
         if account_endpoint is not None:
             app.state.account_service_endpoint = account_endpoint
 
         async def _ensure_market_data_helper() -> bool:
-            nonlocal market_data_helper, helper_created
-            if market_data_helper is not None:
-                return True
-            resolved = await market_data_config_resolver.resolve(force=True)
-            candidate_url = resolved.base_url or settings.market_data_rest_base_url
-            if not candidate_url:
-                return False
-            endpoint = market_data_config_resolver.endpoint
-            market_data_helper = MarketDataSubscriptionBootstrapper(
-                candidate_url,
-                timeout=settings.market_data_rest_timeout,
-                base_url_resolver=(endpoint.resolve if endpoint else None),
-            )
-            resources.market_data_helper = market_data_helper
-            helper_created = True
-            risk_service.configure_market_data_helper(
-                market_data_helper,
-                owner_id=_MARKET_DATA_OWNER_ID,
-                throttles=rule_throttles,
-                metadata_factory=_rule_metadata_factory,
-            )
-            app.state.market_data_bootstrapper = market_data_helper
-            if endpoint is not None:
-                app.state.market_data_endpoint = endpoint
-            return True
+            return market_data_helper is not None
 
         async def _ensure_configured_market_data_instruments() -> None:
             if not settings.market_data_rest_instruments:
@@ -938,12 +982,12 @@ def create_app(
             )
 
         if resources.redis_manager is not None and pubsub_channel is not None:
-            orders_http_client: OrderServiceClient | None = None
-            if orders_base_url:
-                orders_http_client = OrderServiceClient(
-                    orders_base_url,
-                    timeout=settings.orders_rest_timeout,
-                )
+            orders_http_candidate = getattr(app.state, "orders_http_client", None)
+            orders_http_client: OrderServiceClient | None = (
+                orders_http_candidate
+                if isinstance(orders_http_candidate, OrderServiceClient)
+                else None
+            )
             global_runtime = GlobalRiskRuntime(
                 settings,
                 resources.redis_manager,
@@ -1076,8 +1120,7 @@ def create_app(
                             symbol,
                             timeframe,
                         )
-                if helper_created:
-                    await market_data_helper.aclose()
+            await stop_discovered_service_clients(client_bootstrap_task, client_bootstrap)
             await risk_service.shutdown()
             if registrar is not None:
                 try:
@@ -1086,11 +1129,7 @@ def create_app(
                     LOGGER.exception("Failed to unregister risk service from Redis")
             if resources.redis_manager is not None:
                 await resources.redis_manager.close()
-            if orders_client_created and orders_client is not None:
-                await orders_client.aclose()
-            if simulation_client_created and simulation_client is not None:
-                await simulation_client.aclose()
-            if account_client is not None:
+            if account_client is not None and client_bootstrap is None:
                 await account_client.aclose()
             if database_engine is not None:
                 await database_engine.dispose()

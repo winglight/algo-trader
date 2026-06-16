@@ -299,6 +299,9 @@ class GlobalRiskRuntime:
         self._shutdown = asyncio.Event()
         self._latest_positions: dict[str, Mapping[str, Any]] = {}
 
+    def set_orders_client(self, orders_client: OrderServiceClient | None) -> None:
+        self._orders_client = orders_client
+
     def _next_day_boundary_utc(self) -> datetime:
         now = datetime.now(self._tz)
         next_boundary = datetime(now.year, now.month, now.day, tzinfo=self._tz) + timedelta(days=1)

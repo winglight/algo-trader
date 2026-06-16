@@ -5851,17 +5851,11 @@ class StrategyServiceResources:
         coordinator = self.subscription_coordinator
         endpoint_base_url, endpoint_resolver = self._resolve_market_data_endpoint_details()
 
-        configured_base_url: str | None = None
         timeout: Any | None = None
         if settings is not None:
-            raw_base_url = getattr(settings, "market_data_rest_base_url", None)
-            if isinstance(raw_base_url, str):
-                text = raw_base_url.strip()
-                if text:
-                    configured_base_url = text
             timeout = getattr(settings, "market_data_rest_timeout", None)
 
-        base_url = endpoint_base_url or configured_base_url
+        base_url = endpoint_base_url
         if not base_url:
             return
 
@@ -6045,17 +6039,6 @@ class StrategyServiceResources:
             self.risk_repository = StrategyRiskSettingsRepository(
                 self.repository.session_factory
             )
-        # Initialize account client
-        if (
-            self.account_client is None
-            and settings is not None
-            and hasattr(settings, 'account_service_base_url')
-            and settings.account_service_base_url
-        ):
-            self.account_client = AccountServiceClient(
-                settings.account_service_base_url,
-                timeout=getattr(settings, 'account_service_timeout', 30.0),
-            )
         # Initialize position provider once an account client is available.
         if self.account_client is not None:
             position_provider = self._create_position_provider()
@@ -6066,16 +6049,7 @@ class StrategyServiceResources:
             "snapshot_position_lookup", self.snapshot_position
         )
 
-        if (
-            self.orders_client is None
-            and settings is not None
-            and settings.orders_service_base_url
-        ):
-            self.orders_client = AsyncOrdersClient(
-                settings.orders_service_base_url,
-                timeout=settings.orders_service_timeout,
-            )
-        if self.order_executor is None:
+        if self.order_executor is None and self.orders_client is not None:
             metadata_provider = self._build_strategy_metadata
             position_provider = self.shared_dependencies.get("position_provider")
             if position_provider is not None and not callable(position_provider):
@@ -6106,13 +6080,7 @@ class StrategyServiceResources:
 
                 runtime_simulation_recorder = _record_runtime_simulation
             self.order_executor = StrategyOrderExecutor(
-                self.orders_client
-                if self.orders_client is not None
-                else AsyncOrdersClient(
-                    getattr(settings, "orders_service_base_url", "http://127.0.0.1:8101")
-                    or "http://127.0.0.1:8101",
-                    timeout=getattr(settings, "orders_service_timeout", 10.0),
-                ),
+                self.orders_client,
                 risk_manager=self.risk_manager,
                 risk_evaluator=evaluator_callable,
                 metadata_provider=metadata_provider,
