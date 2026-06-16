@@ -193,6 +193,7 @@ class StrategySpecService:
         self._bundle_signature_secret = str(bundle_signature_secret or "").strip() or "strategy-studio-dev-signing-secret"
         self._require_bundle_signature = bool(require_bundle_signature)
         self._deployment_tasks: dict[int, asyncio.Task[None]] = {}
+        self._deployment_startup_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_tasks: dict[int, asyncio.Task[None]] = {}
         self._subscription_recovery_queued_at: dict[int, datetime] = {}
         self._subscription_recovery_states: dict[int, dict[str, Any]] = {}
@@ -238,9 +239,11 @@ class StrategySpecService:
         async with self._task_lock:
             tasks = [
                 *self._deployment_tasks.values(),
+                *self._deployment_startup_tasks.values(),
                 *self._subscription_recovery_tasks.values(),
             ]
             self._deployment_tasks.clear()
+            self._deployment_startup_tasks.clear()
             self._subscription_recovery_tasks.clear()
         for task in tasks:
             task.cancel()
@@ -1008,6 +1011,26 @@ class StrategySpecService:
                 self._run_deployment_loop(deployment_id)
             )
 
+    async def _ensure_startup_bootstrap_task(self, deployment_id: int) -> None:
+        async with self._task_lock:
+            existing = self._deployment_startup_tasks.get(deployment_id)
+            if existing is not None and not existing.done():
+                return
+            self._deployment_startup_tasks[deployment_id] = asyncio.create_task(
+                self._run_deployment_startup_bootstrap(deployment_id)
+            )
+
+    async def _cancel_startup_bootstrap_task(self, deployment_id: int) -> None:
+        async with self._task_lock:
+            task = self._deployment_startup_tasks.pop(deployment_id, None)
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return
+
     async def _cancel_runtime_task(self, deployment_id: int) -> None:
         async with self._task_lock:
             task = self._deployment_tasks.pop(deployment_id, None)
@@ -1278,6 +1301,54 @@ class StrategySpecService:
                 current = self._deployment_tasks.get(deployment_id)
                 if current is asyncio.current_task():
                     self._deployment_tasks.pop(deployment_id, None)
+
+    async def _run_deployment_startup_bootstrap(self, deployment_id: int) -> None:
+        try:
+            deployment = await self.repository.get_deployment(deployment_id)
+            if deployment is None or str(deployment.get("status") or "") != "running":
+                return
+            bundle = await self._get_version_bundle_or_raise(int(deployment["version_id"]))
+            await self._register_risk_spec_runtime(deployment=deployment, bundle=bundle)
+            subscription_bindings = self._build_subscription_bindings(bundle, deployment)
+            await self._sync_history_cache_targets(deployment, bundle)
+            deployment = await self._start_market_data_subscriptions(
+                deployment=deployment,
+                subscription_bindings=subscription_bindings,
+            )
+            try:
+                await self._run_deployment_once(deployment_id)
+            except (MarketDataServiceResponseError, MarketDataServiceUnavailable, RuntimeError) as exc:
+                current = await self.repository.get_deployment(deployment_id)
+                if current is not None:
+                    await self.repository.record_event(
+                        package_id=int(current["package_id"]),
+                        version_id=int(current["version_id"]),
+                        deployment_id=deployment_id,
+                        run_id=current.get("run_id"),
+                        event_scope="runtime",
+                        event_type="runtime",
+                        event_name="runtime.start_deferred",
+                        trace_type="deployment",
+                        trace_id=f"deployment:{deployment_id}:start-deferred",
+                        severity="warning",
+                        payload={
+                            "deploymentId": deployment_id,
+                            "message": str(exc),
+                        },
+                    )
+                    await self._record_recoverable_runtime_error(current, exc)
+            current = await self.repository.get_deployment(deployment_id)
+            if current is not None and str(current.get("status") or "") == "running":
+                await self._publish_runtime_update(current, reason="deployment_started")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            LOGGER.exception("Strategy spec startup bootstrap failed for deployment %s", deployment_id)
+        finally:
+            async with self._task_lock:
+                current = self._deployment_startup_tasks.get(deployment_id)
+                if current is asyncio.current_task():
+                    self._deployment_startup_tasks.pop(deployment_id, None)
 
     @staticmethod
     def _is_recoverable_runtime_error(exc: Exception) -> bool:
@@ -5617,35 +5688,8 @@ class StrategySpecService:
             },
             occurred_at=started_at,
         )
-        bundle = await self._get_version_bundle_or_raise(int(row["version_id"]))
-        await self._register_risk_spec_runtime(deployment=row, bundle=bundle)
-        subscription_bindings = self._build_subscription_bindings(bundle, row)
-        await self._sync_history_cache_targets(row, bundle)
-        await self._start_market_data_subscriptions(
-            deployment=row,
-            subscription_bindings=subscription_bindings,
-        )
-        try:
-            await self._run_deployment_once(deployment_id)
-        except (MarketDataServiceResponseError, RuntimeError) as exc:
-            await self.repository.record_event(
-                package_id=int(row["package_id"]),
-                version_id=int(row["version_id"]),
-                deployment_id=deployment_id,
-                run_id=row.get("run_id"),
-                event_scope="runtime",
-                event_type="runtime",
-                event_name="runtime.start_deferred",
-                trace_type="deployment",
-                trace_id=f"deployment:{deployment_id}:start-deferred",
-                severity="warning",
-                payload={
-                    "deploymentId": deployment_id,
-                    "message": str(exc),
-                },
-                occurred_at=started_at,
-            )
         await self._ensure_runtime_task(deployment_id)
+        await self._ensure_startup_bootstrap_task(deployment_id)
         row = await self.repository.get_deployment(deployment_id)
         if row is None:
             raise KeyError("deployment not found")
@@ -5653,6 +5697,7 @@ class StrategySpecService:
         return StrategySpecDeploymentSummary.model_validate(row)
 
     async def stop_deployment(self, deployment_id: int) -> StrategySpecDeploymentSummary:
+        await self._cancel_startup_bootstrap_task(deployment_id)
         await self._cancel_runtime_task(deployment_id)
         row = await self.repository.update_deployment_status(deployment_id, status="stopped")
         if row is None:

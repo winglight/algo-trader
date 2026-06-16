@@ -81,6 +81,148 @@ def test_simulation_create_request_accepts_post_run_monte_carlo_stress_config() 
     assert request.post_run_analyses.monte_carlo_stress.stress["commissionMultipliers"] == [1, 2]
 
 
+def test_order_spec_exit_protection_uses_common_runner_plan_in_backtest() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+
+    plan = StudioBacktestRunner._order_runner_exit_plan(
+        runner,
+        order_spec={
+            "schemaVersion": "order.v2",
+            "orderSpecId": "spec_runner_bt",
+            "capabilities": {
+                "allowedOrderTypes": ["MKT", "LMT"],
+                "brokerSupportsStopOrders": False,
+                "brokerSupportsTakeProfitOrders": False,
+            },
+            "defaults": {"orderType": "limit", "timeInForce": "DAY"},
+            "exitProtection": {
+                "enabled": True,
+                "tickSize": 0.25,
+                "trigger": {"mode": "pre_cross", "preExitTicks": 4},
+                "execution": {
+                    "primaryOrderType": "LMT",
+                    "maxInitialSlippageTicks": 8,
+                    "retry": {"enabled": True, "timeoutMs": 750, "maxAttempts": 3, "widenTicksPerAttempt": 4},
+                    "marketFallback": {"enabled": False, "requiresHumanReview": True},
+                },
+            },
+        },
+        signal={
+            "id": "bt_signal_1",
+            "symbol": "MNQ",
+            "action": "SELL",
+            "positionSide": "LONG",
+            "targetStopPrice": 30931.5,
+            "triggerPrice": 30929.25,
+            "bid": 30914.0,
+            "ask": 30914.25,
+            "reason": "current_stop_crossed",
+        },
+        quantity=4,
+        price=30929.25,
+    )
+
+    assert plan is not None
+    assert plan["runtimeAdapter"] == "backtest"
+    assert plan["status"] == "planned"
+    assert plan["orderType"] == "LMT"
+    assert plan["limitPrice"] == 30929.5
+    assert plan["targetStopPrice"] == 30931.5
+    assert plan["trace"]["max_initial_slippage_ticks"] == 8.0
+
+
+def test_order_spec_exit_protection_backtest_retry_without_fallback_keeps_position_open() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+
+    fill_price, plan = StudioBacktestRunner._resolve_order_runner_backtest_fill(
+        runner,
+        order_spec={
+            "schemaVersion": "order.v2",
+            "orderSpecId": "spec_runner_retry",
+            "capabilities": {"allowedOrderTypes": ["MKT", "LMT"]},
+            "defaults": {"orderType": "limit", "timeInForce": "DAY"},
+            "exitProtection": {
+                "enabled": True,
+                "tickSize": 0.25,
+                "trigger": {"mode": "pre_cross", "preExitTicks": 4},
+                "execution": {
+                    "primaryOrderType": "LMT",
+                    "maxInitialSlippageTicks": 8,
+                    "retry": {"enabled": True, "timeoutMs": 100, "maxAttempts": 2, "widenTicksPerAttempt": 4},
+                    "marketFallback": {"enabled": False, "requiresHumanReview": True},
+                },
+            },
+        },
+        signal={
+            "id": "bt_signal_retry",
+            "symbol": "MNQ",
+            "action": "SELL",
+            "positionSide": "LONG",
+            "targetStopPrice": 30931.5,
+            "triggerPrice": 30929.25,
+            "bid": 30920.0,
+            "ask": 30920.25,
+        },
+        quantity=4,
+        price=30929.25,
+        bar={"high": 30928.0, "low": 30910.0, "close": 30929.25},
+    )
+
+    assert fill_price is None
+    assert plan is not None
+    assert plan["status"] == "rejected"
+    assert plan["reason"] == "retry_exhausted_without_fallback"
+    assert plan["filled"] is False
+    assert plan["attempts"] == 2
+
+
+def test_order_spec_exit_protection_backtest_market_fallback_can_fill_after_retries() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+
+    fill_price, plan = StudioBacktestRunner._resolve_order_runner_backtest_fill(
+        runner,
+        order_spec={
+            "schemaVersion": "order.v2",
+            "orderSpecId": "spec_runner_fallback",
+            "capabilities": {"allowedOrderTypes": ["MKT", "LMT"]},
+            "defaults": {"orderType": "limit", "timeInForce": "DAY"},
+            "exitProtection": {
+                "enabled": True,
+                "tickSize": 0.25,
+                "trigger": {"mode": "pre_cross", "preExitTicks": 4},
+                "execution": {
+                    "primaryOrderType": "LMT",
+                    "maxInitialSlippageTicks": 8,
+                    "retry": {"enabled": True, "timeoutMs": 100, "maxAttempts": 2, "widenTicksPerAttempt": 4},
+                    "marketFallback": {"enabled": True, "requiresHumanReview": False, "liveApproval": True},
+                },
+            },
+        },
+        signal={
+            "id": "bt_signal_fallback",
+            "symbol": "MNQ",
+            "action": "SELL",
+            "positionSide": "LONG",
+            "targetStopPrice": 30931.5,
+            "triggerPrice": 30929.25,
+            "bid": 30920.0,
+            "ask": 30920.25,
+        },
+        quantity=4,
+        price=30929.25,
+        bar={"high": 30928.0, "low": 30910.0, "close": 30929.25},
+    )
+
+    assert fill_price == 30929.25
+    assert plan is not None
+    assert plan["status"] == "planned"
+    assert plan["orderType"] == "MKT"
+    assert plan["fallbackUsed"] is True
+    assert plan["filled"] is True
+    assert plan["attempts"] == 3
+    assert plan["realizedSlippageTicks"] == 9.0
+
+
 @pytest.mark.asyncio
 async def test_backtest_completion_callback_failure_is_logged_without_raising() -> None:
     runner = object.__new__(StudioBacktestRunner)

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from typing import Mapping
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 
 from src.server.risk import (
     GlobalRiskHaltDiagnosticsResponse,
@@ -443,6 +444,47 @@ async def create_exit_intent(
     client = _get_risk_client(request)
     try:
         return await client.create_exit_intent(payload)
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.get(
+    "/exit/order-runner/fallback-approvals",
+    summary="List Order Runner market fallback approvals",
+)
+async def list_order_runner_fallback_approvals(
+    request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Mapping[str, object]:
+    client = _get_risk_client(request)
+    try:
+        return dict(await client.list_order_runner_fallback_approvals())
+    except RiskServiceUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except RiskServiceResponseError as exc:
+        raise _handle_response_error(exc) from exc
+
+
+@router.post(
+    "/exit/order-runner/fallback-approvals",
+    summary="Approve one Order Runner market fallback intent",
+)
+async def approve_order_runner_fallback(
+    request: Request,
+    payload: dict[str, object] = Body(...),
+    user: AuthenticatedUser = Depends(get_current_user),
+) -> Mapping[str, object]:
+    client = _get_risk_client(request)
+    try:
+        return dict(await client.approve_order_runner_fallback(payload))
     except RiskServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

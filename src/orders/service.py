@@ -478,7 +478,7 @@ class OrderExecutionService:
         for order in open_orders:
             if order.order_source is not OrderSource.RISK:
                 continue
-            if order.order_type is not OrderType.MARKET:
+            if not self._is_market_order_type(order.order_type):
                 continue
             if order.status not in active_statuses:
                 continue
@@ -1207,6 +1207,14 @@ class OrderExecutionService:
             return OrderType(text)
         except ValueError as exc:
             raise OrderExecutionError(f"unsupported order type: {order_type}") from exc
+
+    @staticmethod
+    def _is_market_order_type(order_type: OrderType | str | None) -> bool:
+        if isinstance(order_type, OrderType):
+            return order_type is OrderType.MARKET
+        if order_type is None:
+            return False
+        return str(order_type).strip().upper() == OrderType.MARKET.value
 
     def _normalise_order_source(
         self, source: OrderSource | str | None
@@ -3492,7 +3500,7 @@ class OrderExecutionService:
 
         expected_quantity = submission.quantity or 0.0
         if (
-            submission.order_type is OrderType.MARKET
+            self._is_market_order_type(submission.order_type)
             and filled is not None
             and expected_quantity
             and filled >= expected_quantity
@@ -7096,7 +7104,7 @@ class OrderExecutionService:
     def _maybe_schedule_market_timeout(self, order: OrderRecord) -> None:
         if order.id is None or self._market_auto_cancel_delay <= 0:
             return
-        if order.order_type is not OrderType.MARKET:
+        if not self._is_market_order_type(order.order_type):
             return
         terminal_statuses = {
             OrderStatus.FILLED,
@@ -7383,7 +7391,7 @@ class OrderExecutionService:
                 OrderStatus.CANCELLED,
                 OrderStatus.API_CANCELLED,
             }
-            and order.order_type is OrderType.MARKET
+            and self._is_market_order_type(order.order_type)
         ):
             return self._transient_market_terminal_status_grace
         return self._transient_terminal_status_grace
@@ -7428,7 +7436,7 @@ class OrderExecutionService:
         merged_updates: Mapping[str, Any],
         latest_update: TradeUpdate | None,
     ) -> bool:
-        if order.order_type is not OrderType.MARKET:
+        if not self._is_market_order_type(order.order_type):
             return False
         if (
             self._coerce_status(merged_updates.get("status"))
@@ -7743,7 +7751,7 @@ class OrderExecutionService:
             return
         now = datetime.now(timezone.utc)
         for record in open_orders:
-            if record.order_type is not OrderType.MARKET:
+            if not self._is_market_order_type(record.order_type):
                 continue
             if (record.filled_quantity or 0.0) > 0:
                 continue
@@ -8687,6 +8695,14 @@ class OrderExecutionService:
             and (aggregated_filled_value is None or aggregated_filled_value <= 0.0)
         ):
             allowed_for_inference = False
+            for key in (
+                "status",
+                "filled_quantity",
+                "remaining_quantity",
+                "avg_fill_price",
+                "fill_price",
+            ):
+                updates.pop(key, None)
 
         if allowed_for_inference:
             if "filled_quantity" in updates:

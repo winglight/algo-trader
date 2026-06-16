@@ -507,6 +507,7 @@ class OrderQuery:
     package_version_id: int | None = None
     deployment_id: int | None = None
     position_group_id: int | None = None
+    order_spec_id: str | None = None
     metrics_owner_id: str | None = None
     attributed_strategy_id: str | None = None
     order_source: OrderSource | None = None

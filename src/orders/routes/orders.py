@@ -1749,6 +1749,7 @@ async def list_orders(
     package_version_id: int | None = Query(None, description="Filter by SPEC package version id"),
     deployment_id: int | None = Query(None, description="Filter by SPEC deployment id"),
     position_group_id: int | None = Query(None, description="Filter by SPEC position group id"),
+    order_spec_id: str | None = Query(None, description="Filter by order spec id"),
     status: List[OrderStatus] = Query(default_factory=list, description="Filter by status"),
     strategy: str | None = Query(None, description="Filter by strategy identifier"),
     metrics_owner_id: str | None = Query(
@@ -1789,6 +1790,7 @@ async def list_orders(
         package_version_id=package_version_id,
         deployment_id=deployment_id,
         position_group_id=position_group_id,
+        order_spec_id=order_spec_id,
         metrics_owner_id=metrics_owner_id,
         order_source=order_source,
         rule_id=rule_id,

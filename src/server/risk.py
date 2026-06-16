@@ -519,6 +519,10 @@ class ExitSymbolSummary(BaseModel):
     settings: Mapping[str, Any] = Field(default_factory=dict)
     runtime: Mapping[str, Any] = Field(default_factory=dict)
     stats: Mapping[str, int] = Field(default_factory=dict)
+    order_runner_exit_protection: Mapping[str, Any] = Field(
+        default_factory=dict,
+        alias="orderRunnerExitProtection",
+    )
 
 
 class ExitSummaryResponse(BaseModel):
@@ -947,6 +951,18 @@ class RiskServiceClient:
             json=payload.model_dump(mode="json", exclude_none=True),
         )
         return ExitIntentRecord.model_validate(data or {})
+
+    async def list_order_runner_fallback_approvals(self) -> Mapping[str, Any]:
+        payload = await self._request("GET", "/risk/exit/order-runner/fallback-approvals")
+        return payload if isinstance(payload, Mapping) else {"items": []}
+
+    async def approve_order_runner_fallback(self, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+        response = await self._request(
+            "POST",
+            "/risk/exit/order-runner/fallback-approvals",
+            json=dict(payload),
+        )
+        return response if isinstance(response, Mapping) else {"approval": response}
 
     async def upsert_exit_settings(self, payload: ExitSettingsPayload) -> Mapping[str, Any]:
         data = await self._request(

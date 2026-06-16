@@ -59,6 +59,10 @@ class RiskDataMonitor:
             self._settings.account_channel_prefix,
             self._settings.account_positions_channel,
         )
+        orders_fill_channel = _full_channel(
+            self._settings.orders_channel_prefix,
+            self._settings.orders_fill_channel,
+        )
         bar_channel = _full_channel(
             self._settings.market_data_channel_prefix,
             self._settings.market_data_bar_channel,
@@ -66,10 +70,11 @@ class RiskDataMonitor:
         if bar_channel and not any(char in bar_channel for char in ("*", "?")) and not bar_channel.endswith("-*"):
             bar_channel = f"{bar_channel}-*"
         LOGGER.info(
-            "Starting risk data monitor subscriptions | latest_price_channel=%s bar_channel=%s positions_channel=%s",
+            "Starting risk data monitor subscriptions | latest_price_channel=%s bar_channel=%s positions_channel=%s orders_fill_channel=%s",
             latest_price_channel or "",
             bar_channel or "",
             positions_channel or "",
+            orders_fill_channel or "",
         )
         if latest_price_channel:
             self._tasks.append(
@@ -88,6 +93,13 @@ class RiskDataMonitor:
                 asyncio.create_task(
                     self._consume_positions(positions_channel),
                     name="risk-positions-subscriber",
+                )
+            )
+        if orders_fill_channel:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._consume_order_fills(orders_fill_channel),
+                    name="risk-order-fills-subscriber",
                 )
             )
 
@@ -201,6 +213,24 @@ class RiskDataMonitor:
             raise
         except Exception:  # pragma: no cover - unexpected runtime failure
             LOGGER.exception("Bar subscription task failed for channel %s", channel)
+
+    async def _consume_order_fills(self, channel: str) -> None:
+        try:
+            async for payload in await self._pubsub.listen(channel):
+                if not isinstance(payload, Mapping):
+                    LOGGER.debug("Ignoring non-mapping order fill payload on %s: %s", channel, payload)
+                    continue
+                try:
+                    recorded = self._service.record_order_runner_fill(payload)
+                except Exception:  # pragma: no cover - defensive logging
+                    LOGGER.exception("Failed to record order runner fill audit from %s: %s", channel, payload)
+                    continue
+                if recorded:
+                    await self._service.publish_exit_summary_snapshot()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - unexpected runtime failure
+            LOGGER.exception("Order fill subscription task failed for channel %s", channel)
 
     async def _evaluate_price(self, price: PriceState) -> None:
         position = await self._state.get_position(price.symbol)

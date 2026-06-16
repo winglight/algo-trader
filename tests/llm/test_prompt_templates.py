@@ -58,5 +58,21 @@ def test_strategy_research_evaluation_template_uses_multiline_description_and_at
     assert "{{" not in rendered
     assert "评估目标:\nEvaluate EMA trend filter." in rendered
     assert "附件:\nidea.json contains the selected idea." in rendered
+    assert "subtitle.txt" in rendered
+    assert "pinescript.pine" in rendered
     assert "输出 JSON 结构必须包含:\n{" in rendered
     assert '"overallScore": 0,\n' in rendered
+
+
+def test_strategy_studio_v2_generation_templates_require_order_runner_exit_protection() -> None:
+    for module in (
+        "agents_strategy_studio_v2_preset",
+        "agents_strategy_studio_v2_preset_revision",
+        "agents_strategy_studio_v2_workflow_revision",
+    ):
+        template = _template(module)
+        assert "orderSpec.schemaVersion" in template
+        assert "order.v2" in template
+        assert "exitProtection" in template
+        assert "MKT/LMT" in template
+        assert "broker stop/take-profit" in template

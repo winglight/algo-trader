@@ -851,6 +851,19 @@ class _RuntimeTriggerRepository(_FakeRepository):
         return await super().list_runtime_events(**_kwargs)
 
 
+class _StartDeploymentRepository(_RuntimeTriggerRepository):
+    async def update_deployment_status(self, deployment_id: int, *, status: str):
+        if int(self.deployment["deployment_id"]) != int(deployment_id):
+            return None
+        self.deployment["status"] = status
+        now = datetime.now(timezone.utc).isoformat()
+        if status == "running":
+            self.deployment["started_at"] = now
+        if status == "stopped":
+            self.deployment["stopped_at"] = now
+        return self.deployment
+
+
 class _ResumeRepository(_FakeRepository):
     def __init__(self, deployments: list[dict]) -> None:
         super().__init__()
@@ -2625,6 +2638,43 @@ async def test_resume_running_deployments_skips_market_data_start_when_snapshot_
 
     assert calls == ["project", "runtime"]
     assert subscription_client.include_historical is False
+
+
+@pytest.mark.asyncio
+async def test_start_deployment_returns_before_startup_bootstrap_completes() -> None:
+    repository = _StartDeploymentRepository(
+        _deployment_row(deployment_id=42, status="stopped")
+    )
+    service = StrategySpecService(repository=repository)
+    runtime_tasks: list[int] = []
+    bootstrap_started = asyncio.Event()
+    bootstrap_release = asyncio.Event()
+
+    async def _ensure_runtime_task(deployment_id: int) -> None:
+        runtime_tasks.append(deployment_id)
+
+    async def _run_deployment_startup_bootstrap(deployment_id: int) -> None:
+        bootstrap_started.set()
+        await bootstrap_release.wait()
+
+    service._ensure_runtime_task = _ensure_runtime_task  # type: ignore[method-assign]
+    service._run_deployment_startup_bootstrap = _run_deployment_startup_bootstrap  # type: ignore[method-assign]
+
+    started_at = asyncio.get_running_loop().time()
+    response = await service.start_deployment(42)
+    elapsed = asyncio.get_running_loop().time() - started_at
+
+    assert response.status == "running"
+    assert elapsed < 0.5
+    assert runtime_tasks == [42]
+    await asyncio.wait_for(bootstrap_started.wait(), timeout=1.0)
+    task = service._deployment_startup_tasks[42]
+    assert task.done() is False
+
+    bootstrap_release.set()
+    await asyncio.wait_for(task, timeout=1.0)
+    await service.shutdown()
+    assert 42 not in service._deployment_startup_tasks
 
 
 @pytest.mark.asyncio

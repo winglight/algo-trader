@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import subprocess
 from copy import deepcopy
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Mapping
 from unittest.mock import patch
 
@@ -291,11 +289,14 @@ def test_subtitle_generation_task_pushes_completed_source_snapshot() -> None:
         repository = _ResearchRepository()
         publisher = _CapturePublisher()
         service = StudioResearchService(repository, publisher=publisher)  # type: ignore[arg-type]
-        service._download_youtube_subtitle = lambda _command, _url: {  # type: ignore[method-assign]
-            "text": "Hello world.",
-            "language": "en",
-            "format": "vtt",
-        }
+        async def download_subtitle(_command: str, _url: str) -> dict[str, str]:
+            return {
+                "text": "Hello world.",
+                "language": "en",
+                "format": "vtt",
+            }
+
+        service._download_youtube_subtitle_async = download_subtitle  # type: ignore[method-assign]
 
         with patch("src.strategy_studio_service.research_service.shutil.which", return_value="/usr/local/bin/yt-dlp"):
             await service._generate_subtitles_task("src_realtime")  # type: ignore[attr-defined]
@@ -409,6 +410,26 @@ def test_evaluate_source_sends_pinescript_attachment_when_present() -> None:
     asyncio.run(scenario())
 
 
+def test_evaluate_source_sends_subtitle_attachment_when_present() -> None:
+    async def scenario() -> None:
+        repository = _ResearchRepository()
+        repository.source["source"]["description"] = "Video indicator idea."
+        repository.source["source"]["subtitleText"] = "This indicator combines trend and volume confirmation."
+        llm = _ResearchLlm()
+        service = StudioResearchService(repository, llm_service=llm)  # type: ignore[arg-type]
+
+        await service.evaluate_source("src_realtime")
+
+        files = llm.calls[0]["variables"]["files"]
+        assert [item["name"] for item in files] == ["idea.json", "subtitle.txt"]
+        assert files[1]["mime_type"] == "text/plain"
+        assert files[1]["content"] == "This indicator combines trend and volume confirmation."
+        assert "subtitle.txt" in llm.calls[0]["variables"]["attachment_context_hint"]
+        assert "subtitleText" not in files[0]["content"]
+
+    asyncio.run(scenario())
+
+
 def test_manual_input_action_can_save_ai_evaluation_without_text() -> None:
     async def scenario() -> None:
         repository = _ResearchRepository()
@@ -489,27 +510,18 @@ def test_tradingview_collect_parser_accepts_absolute_script_links() -> None:
 
 def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
     service = StudioResearchService(None)  # type: ignore[arg-type]
-    captured_args: list[str] = []
+    args = service._youtube_subtitle_args(  # type: ignore[attr-defined]
+        "yt-dlp",
+        "/tmp/subtitle",
+        "https://www.youtube.com/watch?v=abc",
+    )
 
-    def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        nonlocal captured_args
-        captured_args = args
-        output = Path(args[args.index("--output") + 1])
-        output.with_suffix(".en.vtt").write_text(
-            "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello\nworld.\n",
-            encoding="utf-8",
-        )
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-    with patch("src.strategy_studio_service.research_service.subprocess.run", side_effect=fake_run):
-        subtitle = service._download_youtube_subtitle("yt-dlp", "https://www.youtube.com/watch?v=abc")  # type: ignore[attr-defined]
-
-    assert captured_args[:3] == ["yt-dlp", "--cookies-from-browser", "chrome"]
-    assert "--ignore-no-formats-error" in captured_args
-    assert "--write-auto-subs" in captured_args
-    assert captured_args[captured_args.index("--sub-langs") + 1] == "en.*,zh.*,zh-Hans,zh-Hant"
-    assert captured_args[captured_args.index("--sub-format") + 1] == "srt/vtt/best"
-    assert subtitle == {"text": "Hello world.", "language": "en", "format": "vtt"}
+    assert args[0] == "yt-dlp"
+    assert "--cookies-from-browser" not in args
+    assert "--ignore-no-formats-error" in args
+    assert "--write-auto-subs" in args
+    assert args[args.index("--sub-langs") + 1] == "en.*,zh.*,zh-Hans,zh-Hant"
+    assert args[args.index("--sub-format") + 1] == "srt/vtt/best"
 
 
 def test_clean_subtitle_text_removes_timestamps_and_restores_sentences() -> None:
