@@ -165,6 +165,90 @@ def test_trail_atr_long_stop_does_not_loosen_on_retrace_and_take_profit_tracks_p
     assert retraced_state["trailing_take_profit_price"] == 108.0
 
 
+def test_trail_atr_long_stop_does_not_loosen_when_atr_expands() -> None:
+    engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
+    rule = RiskRule(
+        id="mnq:trail-atr-wider-vol",
+        symbol="MNQ",
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","stop_loss_mode":"atr",'
+            '"take_profit_mode":"atr","stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    engine.upsert_rule(rule)
+
+    engine.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQM26",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=110.0,
+            daily_atr=2.0,
+        )
+    )
+    initial_state = engine.snapshot_rule_state(rule.id)
+
+    engine.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQM26",
+            quantity=1.0,
+            avg_cost=100.0,
+            market_price=109.0,
+            daily_atr=8.0,
+        )
+    )
+    wider_atr_state = engine.snapshot_rule_state(rule.id)
+
+    assert initial_state["trailing_stop_price"] == 108.0
+    assert wider_atr_state["trailing_stop_price"] == 108.0
+
+
+def test_trail_atr_short_stop_does_not_loosen_when_atr_expands() -> None:
+    engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
+    rule = RiskRule(
+        id="mnq:trail-atr-short-wider-vol",
+        symbol="MNQ",
+        rule_type="strategy_exit",
+        stop_loss_offset=1.0,
+        take_profit_offset=2.0,
+        notes=(
+            'exit_config: {"exit_mode":"trail_atr","stop_loss_mode":"atr",'
+            '"take_profit_mode":"atr","stop_loss_offset":1.0,"take_profit_offset":2.0,'
+            '"trailing_enabled":true,"trailing_offset":5.0}'
+        ),
+    )
+    engine.upsert_rule(rule)
+
+    engine.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQM26",
+            quantity=-1.0,
+            avg_cost=100.0,
+            market_price=90.0,
+            daily_atr=2.0,
+        )
+    )
+    initial_state = engine.snapshot_rule_state(rule.id)
+
+    engine.evaluate_position(
+        PositionRiskContext(
+            symbol="MNQM26",
+            quantity=-1.0,
+            avg_cost=100.0,
+            market_price=91.0,
+            daily_atr=8.0,
+        )
+    )
+    wider_atr_state = engine.snapshot_rule_state(rule.id)
+
+    assert initial_state["trailing_stop_price"] == 92.0
+    assert wider_atr_state["trailing_stop_price"] == 92.0
+
+
 def test_trail_atr_resets_runtime_state_when_same_side_position_reopens_with_new_cost() -> None:
     engine = RiskEngine(settings=RiskEngineSettings(match_by_root_symbol=True, support_wildcard=True))
     rule = RiskRule(

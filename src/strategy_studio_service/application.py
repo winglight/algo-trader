@@ -532,32 +532,8 @@ def create_app(
                 simulation_repository,
                 asset_simulation_service=SimulationService(repository=asset_sim_repository),
                 backtest_runner=backtest_runner,
+                monte_carlo_repository=monte_carlo_repository,
             )
-            async def _schedule_simulation_post_run_mc(run_id: str, request: Any) -> None:
-                config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo_stress", None)
-                if config is None or not getattr(config, "enabled", False):
-                    return
-                stress = dict(getattr(config, "stress", {}) or {})
-                if not stress:
-                    stress = {
-                        "slippageTicks": [0, 1, 2, 4],
-                        "fillFailureRates": [0, 0.02, 0.05],
-                        "latencySeconds": [0, 5, 30],
-                        "commissionMultipliers": [1, 1.5, 2],
-                    }
-                await monte_carlo_runner.create_analysis(
-                    StudioMonteCarloAnalysisCreateRequest(
-                        sourceType="studio_simulation",
-                        sourceRunId=run_id,
-                        profile=getattr(config, "profile", "execution_readiness"),
-                        seed=getattr(config, "seed", 20260613),
-                        iterationCount=getattr(config, "iteration_count", 1000),
-                        methods=list(getattr(config, "methods", []) or []),
-                        constraints=dict(getattr(config, "constraints", {}) or {}),
-                        stress=stress,
-                    )
-                )
-            simulation_runner.set_completion_callback(_schedule_simulation_post_run_mc)
             app.state.strategy_studio_simulation_runner = simulation_runner
             if not worker_mode:
                 recovered_simulations = await simulation_runner.recover_interrupted_runs()

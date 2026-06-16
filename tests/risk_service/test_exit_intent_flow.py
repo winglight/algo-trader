@@ -654,7 +654,7 @@ async def test_exit_engine_summary_trail_atr_uses_trailing_state_for_prices() ->
 
 
 @pytest.mark.asyncio
-async def test_exit_engine_summary_trail_atr_long_prices_follow_market_price() -> None:
+async def test_exit_engine_summary_trail_atr_long_stop_does_not_loosen() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(
         {
@@ -699,12 +699,12 @@ async def test_exit_engine_summary_trail_atr_long_prices_follow_market_price() -
     second_runtime = second["items"][0]["runtime"]
 
     assert first_runtime["stop_loss_price"] == pytest.approx(7453.55)
-    assert second_runtime["stop_loss_price"] == pytest.approx(7451.3)
+    assert second_runtime["stop_loss_price"] == pytest.approx(7453.55)
     assert second_runtime["take_profit_price"] == pytest.approx(7471.4)
 
 
 @pytest.mark.asyncio
-async def test_exit_engine_summary_trail_atr_short_prices_follow_market_price() -> None:
+async def test_exit_engine_summary_trail_atr_short_stop_does_not_loosen() -> None:
     state_store = RiskStateStore(position_epsilon=1e-6)
     await state_store.update_positions(
         {
@@ -749,7 +749,7 @@ async def test_exit_engine_summary_trail_atr_short_prices_follow_market_price() 
     second_runtime = second["items"][0]["runtime"]
 
     assert first_runtime["stop_loss_price"] == pytest.approx(19985.0)
-    assert second_runtime["stop_loss_price"] == pytest.approx(19995.0)
+    assert second_runtime["stop_loss_price"] == pytest.approx(19985.0)
     assert second_runtime["take_profit_price"] == pytest.approx(19950.0)
 
 
@@ -803,7 +803,7 @@ async def test_exit_engine_summary_trail_atr_take_profit_retracks_with_market_pr
     summary = await service.exit_engine_summary(symbol="MES", limit=20)
     runtime = summary["items"][0]["runtime"]
 
-    assert runtime["stop_loss_price"] == pytest.approx(7451.3)
+    assert runtime["stop_loss_price"] == pytest.approx(7453.55)
     assert runtime["take_profit_price"] == pytest.approx(7471.4)
 
 

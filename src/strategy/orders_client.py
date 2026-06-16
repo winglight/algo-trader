@@ -483,6 +483,36 @@ class AsyncOrdersClient:
             return record
         return response
 
+    async def cancel_matching_exit_orders(
+        self,
+        *,
+        symbol: str,
+        account: str | None = None,
+        side: str | None = None,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
+        reason: str | None = None,
+    ) -> Mapping[str, Any]:
+        """Cancel broker-side exit orders that match a hard close request."""
+
+        payload: dict[str, Any] = {"symbol": symbol}
+        if account:
+            payload["account"] = account
+        if side:
+            payload["side"] = side
+        if contract_id is not None:
+            payload["contract_id"] = int(contract_id)
+        if local_symbol:
+            payload["local_symbol"] = local_symbol
+        if reason:
+            payload["reason"] = reason
+        response = await self._request(
+            "POST",
+            "/orders/cancel_matching_exit_orders",
+            json=payload,
+        )
+        return response
+
     async def modify_stop_order(
         self,
         *,

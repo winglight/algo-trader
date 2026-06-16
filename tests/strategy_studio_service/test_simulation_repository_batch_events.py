@@ -70,6 +70,42 @@ async def test_append_signal_events_batches_in_one_session() -> None:
     assert calls[0][1][6] == '{"sequence":1}'
 
 
+@pytest.mark.asyncio
+async def test_append_signal_events_commits_large_payloads_in_batches_with_progress() -> None:
+    calls: list[tuple[str, tuple[Any, ...]]] = []
+    sessions: list[_FakeSession] = []
+    progress: list[tuple[int, int]] = []
+
+    def session_factory() -> _FakeSession:
+        session = _FakeSession(calls)
+        sessions.append(session)
+        return session
+
+    async def record_progress(processed: int, total: int) -> None:
+        progress.append((processed, total))
+
+    repository = StudioSimulationRepository(session_factory)  # type: ignore[arg-type]
+    await repository.append_signal_events(
+        [
+            {
+                "signal_id": f"sig_{index}",
+                "run_id": "ssim_1",
+                "stage_id": "signal_replay",
+                "event_time": None,
+                "symbol": "MNQ",
+                "side": "BUY",
+                "payload": {"sequence": index},
+            }
+            for index in range(1001)
+        ],
+        progress_callback=record_progress,
+    )
+
+    assert len(sessions) == 3
+    assert len(calls) == 1001
+    assert progress == [(0, 1001), (500, 1001), (1000, 1001), (1001, 1001)]
+
+
 class _RecoverRepository(StudioSimulationRepository):
     def __init__(self) -> None:
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
@@ -94,6 +130,17 @@ class _InterruptedRepository(StudioSimulationRepository):
     async def mark_interrupted_runs(self) -> int:  # type: ignore[override]
         self.called += 1
         return self.count
+
+
+class _MarkInterruptedRepository(StudioSimulationRepository):
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, sql: str, parameters: tuple[Any, ...] = ()) -> None:  # type: ignore[override]
+        self.executed.append((sql, parameters))
+
+    async def fetch_one(self, sql: str, parameters: tuple[Any, ...] = ()) -> dict[str, Any] | None:  # type: ignore[override]
+        return {"count": 1}
 
 
 class _DeleteRepository(StudioSimulationRepository):
@@ -150,6 +197,19 @@ async def test_runner_recover_interrupted_runs_marks_failed_without_requeue() ->
     assert recovered == ["interrupted:2"]
     assert repository.called == 1
     assert runner._tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_mark_interrupted_runs_marks_incomplete_stages_failed() -> None:
+    repository = _MarkInterruptedRepository()
+
+    count = await repository.mark_interrupted_runs()
+
+    assert count == 1
+    assert "UPDATE studio_simulation_stages" in repository.executed[0][0]
+    assert repository.executed[0][1][0] == "failed"
+    assert "UPDATE studio_simulation_runs" in repository.executed[1][0]
+    assert repository.executed[1][1][0] == "failed"
 
 
 @pytest.mark.asyncio

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime
-from typing import Any, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from src.database.repository import BaseRepository
 
@@ -231,6 +231,18 @@ class StudioSimulationRepository(BaseRepository):
         timestamp = now or datetime.now(UTC)
         await self.execute(
             f"""
+            UPDATE {_STAGES}
+            SET status = ?, finished_at = ?, updated_at = ?
+            WHERE status NOT IN ('completed', 'failed', 'cancelled')
+              AND run_id IN (
+                  SELECT run_id FROM {_RUNS}
+                  WHERE status IN ('queued', 'running')
+              )
+            """,
+            ("failed", timestamp, timestamp),
+        )
+        await self.execute(
+            f"""
             UPDATE {_RUNS}
             SET status = ?, status_message = ?, error_message = ?, finished_at = ?, updated_at = ?
             WHERE status IN ('queued', 'running')
@@ -245,6 +257,35 @@ class StudioSimulationRepository(BaseRepository):
         )
         row = await self.fetch_one("SELECT ROW_COUNT() AS count")
         return int((row or {}).get("count") or 0)
+
+    async def mark_run_failed(
+        self,
+        run_id: str,
+        *,
+        status_message: str,
+        error_message: str,
+        now: datetime | None = None,
+    ) -> StudioSimulationRunSummary | None:
+        timestamp = now or datetime.now(UTC)
+        await self.execute(
+            f"""
+            UPDATE {_STAGES}
+            SET status = ?, finished_at = ?, updated_at = ?
+            WHERE run_id = ?
+              AND status NOT IN ('completed', 'failed', 'cancelled')
+            """,
+            ("failed", timestamp, timestamp, run_id),
+        )
+        await self.execute(
+            f"""
+            UPDATE {_RUNS}
+            SET status = ?, status_message = ?, error_message = ?, finished_at = ?, updated_at = ?
+            WHERE run_id = ?
+              AND status IN ('queued', 'running')
+            """,
+            ("failed", status_message, error_message, timestamp, timestamp, run_id),
+        )
+        return await self.get_run(run_id)
 
     async def recover_interrupted_runs(self, *, now: datetime | None = None) -> list[str]:
         """Reset resumable simulation runs so a fresh worker can rerun them.
@@ -466,12 +507,15 @@ class StudioSimulationRepository(BaseRepository):
     async def append_signal_events(
         self,
         events: Sequence[Mapping[str, Any]],
+        *,
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> None:
         await self._append_events(
             table=_SIGNALS,
             event_column="signal_id",
             event_id_key="signal_id",
             events=events,
+            progress_callback=progress_callback,
         )
 
     async def append_risk_event(
@@ -500,12 +544,15 @@ class StudioSimulationRepository(BaseRepository):
     async def append_risk_events(
         self,
         events: Sequence[Mapping[str, Any]],
+        *,
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> None:
         await self._append_events(
             table=_RISK_EVENTS,
             event_column="event_id",
             event_id_key="event_id",
             events=events,
+            progress_callback=progress_callback,
         )
 
     async def append_exit_event(
@@ -534,12 +581,15 @@ class StudioSimulationRepository(BaseRepository):
     async def append_exit_events(
         self,
         events: Sequence[Mapping[str, Any]],
+        *,
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> None:
         await self._append_events(
             table=_EXIT_EVENTS,
             event_column="event_id",
             event_id_key="event_id",
             events=events,
+            progress_callback=progress_callback,
         )
 
     async def append_order_event(
@@ -568,12 +618,15 @@ class StudioSimulationRepository(BaseRepository):
     async def append_order_events(
         self,
         events: Sequence[Mapping[str, Any]],
+        *,
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> None:
         await self._append_events(
             table=_ORDER_EVENTS,
             event_column="event_id",
             event_id_key="event_id",
             events=events,
+            progress_callback=progress_callback,
         )
 
     async def _append_event(
@@ -617,9 +670,12 @@ class StudioSimulationRepository(BaseRepository):
         event_column: str,
         event_id_key: str,
         events: Sequence[Mapping[str, Any]],
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> None:
         rows = [dict(event) for event in events if event.get(event_id_key)]
         if not rows:
+            if progress_callback is not None:
+                await progress_callback(0, 0)
             return
         sql = f"""
             INSERT INTO {table}
@@ -630,33 +686,42 @@ class StudioSimulationRepository(BaseRepository):
                 side = VALUES(side), payload_json = VALUES(payload_json)
             """
         now = datetime.now(UTC)
+        batch_size = 500
         delays = self._retry_policy.delays() or [0.0]
-        attempt = 0
-        while True:
-            try:
-                async with self._session_factory() as session:
-                    for row in rows:
-                        await session.execute(
-                            sql,
-                            (
-                                row[event_id_key],
-                                row.get("run_id"),
-                                row.get("stage_id"),
-                                row.get("event_time"),
-                                row.get("symbol"),
-                                row.get("side"),
-                                _json_dumps(dict(row.get("payload") or {})),
-                                now,
-                            ),
-                        )
-                    return
-            except Exception:  # noqa: BLE001
-                delay = delays[min(attempt, len(delays) - 1)]
-                attempt += 1
-                if attempt >= len(delays):
-                    raise
-                if delay:
-                    await asyncio.sleep(delay)
+        processed = 0
+        if progress_callback is not None:
+            await progress_callback(0, len(rows))
+        for start in range(0, len(rows), batch_size):
+            batch = rows[start : start + batch_size]
+            attempt = 0
+            while True:
+                try:
+                    async with self._session_factory() as session:
+                        for row in batch:
+                            await session.execute(
+                                sql,
+                                (
+                                    row[event_id_key],
+                                    row.get("run_id"),
+                                    row.get("stage_id"),
+                                    row.get("event_time"),
+                                    row.get("symbol"),
+                                    row.get("side"),
+                                    _json_dumps(dict(row.get("payload") or {})),
+                                    now,
+                                ),
+                            )
+                    processed += len(batch)
+                    if progress_callback is not None:
+                        await progress_callback(processed, len(rows))
+                    break
+                except Exception:  # noqa: BLE001
+                    delay = delays[min(attempt, len(delays) - 1)]
+                    attempt += 1
+                    if attempt >= len(delays):
+                        raise
+                    if delay:
+                        await asyncio.sleep(delay)
 
     async def get_signal_events(self, run_id: str, *, limit: int = 500) -> list[dict[str, Any]]:
         return await self._get_events(_SIGNALS, "signal_id", run_id, limit=limit)

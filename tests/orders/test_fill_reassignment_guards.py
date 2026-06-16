@@ -1223,6 +1223,66 @@ async def test_flush_defers_transient_inactive_until_grace_window() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ib_rejected_order_status_publishes_notification_alert() -> None:
+    record = OrderRecord(
+        id=3021,
+        command_id="intent-3021",
+        ib_order_id="8812",
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        strategy="spec-deployment:8",
+        strategy_name="TrendTracker 2.1 Pro",
+        metrics_owner_id="spec-deployment:8",
+        deployment_id=8,
+        decision_trace_id="spec-corr-8-signal-abc",
+        local_symbol="MNQU6",
+    )
+    repository = _FlushRepository(record)
+    publisher = _Publisher()
+    service = OrderExecutionService(
+        repository=repository,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+        publisher=publisher,  # type: ignore[arg-type]
+    )
+    service._ensure_flush_task = lambda: None  # type: ignore[method-assign]
+
+    event_time = datetime.now(timezone.utc)
+    await service._buffer_order_update(  # noqa: SLF001
+        record,
+        {
+            "status": OrderStatus.REJECTED,
+            "rejection_reason": "IB error 201: Order rejected",
+        },
+        event_time,
+        TradeUpdate(
+            ib_order_id="8812",
+            status="Rejected",
+            rejection_reason="IB error 201: Order rejected",
+            event_time=event_time,
+            message={"source": "orderStatusEvent"},
+        ),
+    )
+    await service._flush_order_updates()  # noqa: SLF001
+
+    status_events = [message for channel, message in publisher.messages if channel == "orders.status"]
+    assert len(status_events) == 1
+    notification = next(payload for channel, payload in publisher.messages if channel == "notifications")
+    assert notification["level"] == "error"
+    assert notification["category"] == "orders"
+    assert notification["metadata"]["event"] == "orders.ib_rejected"
+    assert notification["metadata"]["orderId"] == 3021
+    assert notification["metadata"]["decisionTraceId"] == "spec-corr-8-signal-abc"
+    assert "rejected by IB" in notification["message"]
+    risk_alert = next(payload for channel, payload in publisher.messages if channel == "risk.alert")
+    assert risk_alert["rule_id"] == "orders.ib.rejected"
+    assert risk_alert["metrics"]["intentId"] == "intent-3021"
+
+
+@pytest.mark.asyncio
 async def test_flush_drops_expired_empty_inactive_market_update() -> None:
     record = OrderRecord(
         id=3011,

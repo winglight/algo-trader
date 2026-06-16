@@ -74,6 +74,8 @@ class StudioMonteCarloRunner:
                 task.cancel()
 
     async def create_analysis(self, request: StudioMonteCarloAnalysisCreateRequest) -> StudioMonteCarloAnalysisSummary:
+        if request.source_type == "studio_simulation":
+            raise ValueError("Simulation Monte Carlo must run inline during the simulation while runtime details are in memory.")
         analysis_id = f"mc_{uuid4().hex[:12]}"
         now = datetime.now(UTC)
         analysis = await self._repository.create_analysis(
@@ -125,6 +127,8 @@ class StudioMonteCarloRunner:
         if payload is None:
             raise KeyError(analysis_id)
         request = StudioMonteCarloAnalysisCreateRequest.model_validate(payload)
+        if request.source_type == "studio_simulation":
+            raise ValueError("Completed simulation Monte Carlo analyses cannot be rerun; rerun the simulation with MC stress enabled.")
         return await self.create_analysis(request)
 
     async def enrich_backtest_compare(self, response: Any) -> Any:

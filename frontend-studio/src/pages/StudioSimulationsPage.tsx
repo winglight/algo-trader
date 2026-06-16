@@ -3,7 +3,6 @@ import clsx from 'clsx';
 import {
   buildSimulationStreamUrl,
   cancelSimulationRun,
-  createMonteCarloAnalysis,
   createSimulationRun,
   deleteSimulationRuns,
   fetchMonteCarloAnalyses,
@@ -46,6 +45,7 @@ interface StudioSimulationsPageProps {
 type SimulationStreamPayload = {
   run?: StudioSimulationRunSummary;
   recentLogs?: StudioSimulationLogEntry[];
+  stages?: StudioSimulationStageResult[];
 };
 
 const todayDate = () => new Date().toISOString().slice(0, 10);
@@ -291,7 +291,6 @@ export default function StudioSimulationsPage({
   const [manualEvaluationText, setManualEvaluationText] = useState(MANUAL_EVALUATION_TEMPLATE);
   const [manualEvaluationSaving, setManualEvaluationSaving] = useState(false);
   const [mcLoading, setMcLoading] = useState(false);
-  const [mcSubmitting, setMcSubmitting] = useState(false);
   const [manualEvaluationError, setManualEvaluationError] = useState<string | null>(null);
   const [applyingRecommendationPatch, setApplyingRecommendationPatch] = useState(false);
   const [suggestedSweepSubmitting, setSuggestedSweepSubmitting] = useState(false);
@@ -642,6 +641,9 @@ export default function StudioSimulationsPage({
       if (payload.recentLogs) {
         setLogs(payload.recentLogs);
       }
+      if (payload.stages) {
+        setStages(payload.stages);
+      }
     };
     source.addEventListener('progress', (event) => {
       applyPayload(JSON.parse((event as MessageEvent).data) as SimulationStreamPayload);
@@ -782,34 +784,6 @@ export default function StudioSimulationsPage({
       setError(err instanceof Error ? err.message : 'Failed to generate AI evaluation');
     } finally {
       setAiEvaluating(false);
-    }
-  };
-
-  const runMonteCarloStress = async () => {
-    if (!selectedRunId || selectedRun?.status !== 'completed') return;
-    setMcSubmitting(true);
-    setError(null);
-    try {
-      const response = await createMonteCarloAnalysis({
-        sourceType: 'studio_simulation',
-        sourceRunId: selectedRunId,
-        profile: 'execution_readiness',
-        seed: 20260613,
-        iterationCount: 1000,
-        methods: ['execution_stress', 'risk_rule_stress', 'parameter_fragility'],
-        stress: {
-          slippageTicks: [0, 1, 2, 4],
-          fillFailureRates: [0, 0.02, 0.05],
-          latencySeconds: [0, 5, 30],
-          commissionMultipliers: [1, 1.5, 2]
-        }
-      });
-      setMcAnalyses((current) => [response.analysis, ...current.filter((item) => item.analysisId !== response.analysis.analysisId)]);
-      setMcReport(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to start Monte Carlo stress analysis');
-    } finally {
-      setMcSubmitting(false);
     }
   };
 
@@ -1115,16 +1089,22 @@ export default function StudioSimulationsPage({
                 const exitDiagnostics = asRecord(report.exitDiagnostics);
                 const orderDiagnostics = asRecord(report.orderDiagnostics);
                 const tradeDiagnostics = asRecord(report.tradeDiagnostics);
+                const activityDiagnostics = asRecord(report.activityDiagnostics);
+                const signalActivity = asRecord(activityDiagnostics.signalActivity);
+                const orderActivity = asRecord(activityDiagnostics.orderActivity);
                 const tradeMetrics = asRecord(tradeDiagnostics.baseline);
                 const storedConfidenceModel = asRecord(signalDiagnostics.confidenceModel);
                 const targetPerDay = metrics.targetSignalsPerDay == null ? null : asNumber(metrics.targetSignalsPerDay);
                 const avgSignalsPerDay = asNumber(metrics.avgSignalsPerDay);
+                const referenceOrdersPerDay = orderActivity.referenceOrdersPerDay == null ? null : asNumber(orderActivity.referenceOrdersPerDay);
+                const avgOrdersPerDay = orderActivity.avgOrdersPerDay == null ? asNumber(orderDiagnostics.avgOrdersPerDay) : asNumber(orderActivity.avgOrdersPerDay);
                 const signalPressure = targetPerDay && targetPerDay > 0 ? Math.max((avgSignalsPerDay / targetPerDay) - 1, 0) : 0;
+                const orderPressure = referenceOrdersPerDay && referenceOrdersPerDay > 0 ? Math.abs(avgOrdersPerDay - referenceOrdersPerDay) / referenceOrdersPerDay : 0;
                 const directionPressure = String(metrics.directionSequencePolicy ?? '') === 'emits_on_direction_change_only'
                   ? 0
                   : asNumber(metrics.directionAlternationRate ?? metrics.trendFlipRate);
                 const slippagePressure = Math.min(asNumber(orderDiagnostics.avgExpectedSlippage) / 10, 1);
-                const fallbackPressure = signalPressure + directionPressure + slippagePressure;
+                const fallbackPressure = signalPressure + orderPressure + directionPressure + slippagePressure;
                 const confidenceModel = Object.keys(storedConfidenceModel).length ? storedConfidenceModel : {
                   meaning: 'confidence_in_verdict_not_deployment_probability',
                   formula: 'clamp(0.86 - readinessPressure * 0.16, 0.45, 0.92)',
@@ -1136,6 +1116,11 @@ export default function StudioSimulationsPage({
                       key: 'signal_frequency_pressure',
                       value: signalPressure,
                       reason: targetPerDay && targetPerDay > 0 ? `avgSignalsPerDay ${formatDecimal(avgSignalsPerDay, 4)} versus reference ${formatDecimal(targetPerDay, 4)}` : 'no pacing reference configured'
+                    },
+                    {
+                      key: 'order_frequency_pressure',
+                      value: orderPressure,
+                      reason: referenceOrdersPerDay && referenceOrdersPerDay > 0 ? `avgOrdersPerDay ${formatDecimal(avgOrdersPerDay, 4)} versus backtestOrdersPerDay ${formatDecimal(referenceOrdersPerDay, 4)}` : 'no backtest order reference configured'
                     },
                     {
                       key: 'direction_alternation_pressure',
@@ -1187,9 +1172,12 @@ export default function StudioSimulationsPage({
                           <div className={styles.metric}><span className={styles.metricLabel}>Verdict</span><div className={styles.metricValue}>{verdictLabel}</div></div>
                           <div className={styles.metric}><span className={styles.metricLabel}>Verdict confidence</span><div className={styles.metricValue}>{formatRatio(report.confidenceScore)}</div></div>
                           <div className={styles.metric}><span className={styles.metricLabel}>Signals/day</span><div className={styles.metricValue}>{formatDecimal(metrics.avgSignalsPerDay)}</div></div>
-                          <div className={styles.metric}><span className={styles.metricLabel}>Reference/day</span><div className={styles.metricValue}>{metrics.targetSignalsPerDay == null ? 'n/a' : formatDecimal(metrics.targetSignalsPerDay)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Orders/day</span><div className={styles.metricValue}>{formatDecimal(avgOrdersPerDay)}</div></div>
+                          <div className={styles.metric}><span className={styles.metricLabel}>Backtest orders/day</span><div className={styles.metricValue}>{referenceOrdersPerDay == null ? 'n/a' : formatDecimal(referenceOrdersPerDay)}</div></div>
                         </div>
-                        <p className={styles.fieldHint}>Target source: {String(metrics.targetSignalsSource ?? 'unspecified')}</p>
+                        <p className={styles.fieldHint}>
+                          Signal target source: {String(signalActivity.targetSignalsSource ?? metrics.targetSignalsSource ?? 'not_configured')}; order reference source: {String(orderActivity.referenceOrdersSource ?? 'not_configured')}
+                        </p>
                         <div className={styles.infoPanel}>
                           <div className={styles.aiEvalSectionTitle}>Confidence calculation</div>
                           <p className={styles.fieldHint}>
@@ -1327,14 +1315,6 @@ export default function StudioSimulationsPage({
                       <div>
                         <div className={styles.headerActions}>
                           <p className={styles.subtitle}>MC Stress</p>
-                          <button
-                            className={styles.secondaryButton}
-                            type="button"
-                            disabled={mcSubmitting || selectedRun.status !== 'completed'}
-                            onClick={() => void runMonteCarloStress()}
-                          >
-                            {mcSubmitting ? 'Starting...' : 'Run MC Stress'}
-                          </button>
                         </div>
                         {mcLoading ? (
                           <div className={styles.empty}>Loading MC stress report...</div>
@@ -1435,10 +1415,11 @@ export default function StudioSimulationsPage({
                               <tr>
                                 <th>Candidate</th>
                                 <th>Signals/day</th>
+                                <th>Orders/day</th>
                                 <th>Signals</th>
                                 <th>Risk allow/block</th>
                                 <th>Orders</th>
-                                <th>Signal Δ</th>
+                                <th>Order Δ</th>
                                 <th>Flip Δ</th>
                                 <th>Assessment</th>
                               </tr>
@@ -1458,10 +1439,11 @@ export default function StudioSimulationsPage({
                                   <tr key={String(candidate.experimentId ?? index)}>
                                     <td>{String(candidate.label ?? candidate.experimentId ?? '-')}</td>
                                     <td>{formatDecimal(candidate.avgSignalsPerDay, 4)}</td>
+                                    <td>{formatDecimal(candidate.avgOrdersPerDay, 4)}</td>
                                     <td>{formatDecimal(candidate.signalCount, 0)}</td>
                                     <td>{formatDecimal(candidate.riskAllowed, 0)} / {formatDecimal(candidate.riskBlocked, 0)}</td>
                                     <td>{formatDecimal(candidate.orderEvents, 0)}</td>
-                                    <td>{formatDecimal(candidate.signalCountDelta, 0)}</td>
+                                    <td>{formatDecimal(candidate.orderEventsDelta, 0)}</td>
                                     <td>{formatDecimal(candidate.trendFlipRateDelta, 4)}</td>
                                     <td>{assessment}</td>
                                   </tr>

@@ -70,6 +70,8 @@ class PositionRiskContext:
     bearish_fractal_count: int | None = None
     session_progress: float | None = None
     account: str | None = None
+    local_symbol: str | None = None
+    contract_id: int | None = None
     position_opened_at: datetime | None = None
 
 
@@ -240,7 +242,12 @@ class RiskEngine:
                 state.peak_price = price
             peak = state.peak_price or price
             entry_stop_price = context.avg_cost - threshold
-            state.trailing_stop_price = max(entry_stop_price, peak - threshold)
+            candidate_stop = max(entry_stop_price, peak - threshold)
+            state.trailing_stop_price = (
+                candidate_stop
+                if state.trailing_stop_price is None
+                else max(state.trailing_stop_price, candidate_stop)
+            )
             if take_profit_threshold is not None:
                 state.trailing_take_profit_price = price + take_profit_threshold
         elif quantity < 0:
@@ -248,7 +255,12 @@ class RiskEngine:
                 state.trough_price = price
             trough = state.trough_price or price
             entry_stop_price = context.avg_cost + threshold
-            state.trailing_stop_price = min(entry_stop_price, trough + threshold)
+            candidate_stop = min(entry_stop_price, trough + threshold)
+            state.trailing_stop_price = (
+                candidate_stop
+                if state.trailing_stop_price is None
+                else min(state.trailing_stop_price, candidate_stop)
+            )
             if take_profit_threshold is not None:
                 state.trailing_take_profit_price = price - take_profit_threshold
 
@@ -1653,7 +1665,12 @@ class RiskEngine:
                 state.peak_price = price
             peak = state.peak_price or price
             entry_stop_price = context.avg_cost - threshold
-            stop_price = max(entry_stop_price, peak - threshold)
+            candidate_stop = max(entry_stop_price, peak - threshold)
+            stop_price = (
+                candidate_stop
+                if state.trailing_stop_price is None
+                else max(state.trailing_stop_price, candidate_stop)
+            )
             state.trailing_stop_price = stop_price
             if take_profit_threshold is not None:
                 state.trailing_take_profit_price = price + take_profit_threshold
@@ -1733,7 +1750,12 @@ class RiskEngine:
                 state.trough_price = price
             trough = state.trough_price or price
             entry_stop_price = context.avg_cost + threshold
-            stop_price = min(entry_stop_price, trough + threshold)
+            candidate_stop = min(entry_stop_price, trough + threshold)
+            stop_price = (
+                candidate_stop
+                if state.trailing_stop_price is None
+                else min(state.trailing_stop_price, candidate_stop)
+            )
             state.trailing_stop_price = stop_price
             if take_profit_threshold is not None:
                 state.trailing_take_profit_price = price - take_profit_threshold

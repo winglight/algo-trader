@@ -7,6 +7,7 @@ import contextlib
 import copy
 import json
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, ee_signal_context_from_action, estimate_ee_atr_series, evaluate_ee
+from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, run_monte_carlo
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
@@ -31,6 +33,8 @@ from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
 from src.sim_service.schemas import SimEstimateRequest
 from src.sim_service.service import SimulationService
 
+from .monte_carlo_repository import StudioMonteCarloRepository
+from .monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from .simulation_repository import StudioSimulationRepository
 from .simulation_schemas import (
     StudioSimulationRecommendationPatchResponse,
@@ -84,11 +88,13 @@ _STAGE_SCOPES: dict[str, list[str]] = {
     "order_spec_replay": ["signals", "orders"],
     "asset_execution_simulation": ["orders", "asset_simulation"],
     "parameter_sweep": ["signals", "parameters", "counterfactual"],
+    "monte_carlo_stress": ["simulation", "monte_carlo", "stress"],
     "consolidated_report": ["simulation", "recommendations"],
 }
 
 _SIGNAL_ACTIONS = {"BUY", "SELL", "LONG", "SHORT"}
 _EXPERIMENT_HEARTBEAT_SECONDS = 20.0
+_ASSET_ESTIMATE_TIMEOUT_SECONDS = 10.0
 _CALENDAR_DAYS_PER_YEAR = 365.25
 _TRADING_DAYS_PER_YEAR = 250.0
 
@@ -184,7 +190,9 @@ class _ExperimentResult:
     signals: list[dict[str, Any]]
     signal_metrics: dict[str, Any]
     risk_events: list[dict[str, Any]]
+    risk_metrics: dict[str, Any]
     exit_events: list[dict[str, Any]]
+    exit_metrics: dict[str, Any]
     order_events: list[dict[str, Any]]
     order_metrics: dict[str, Any]
     trade_events: list[dict[str, Any]]
@@ -224,13 +232,16 @@ class StudioSimulationRunner:
         *,
         asset_simulation_service: SimulationService | None = None,
         backtest_runner: Any | None = None,
+        monte_carlo_repository: StudioMonteCarloRepository | None = None,
     ) -> None:
         self._studio_service = studio_service
         self._repository = repository
         self._asset_simulation_service = asset_simulation_service
         self._backtest_runner = backtest_runner
+        self._monte_carlo_repository = monte_carlo_repository
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._worker_processes: dict[str, subprocess.Popen[Any]] = {}
+        self._worker_monitor_tasks: dict[str, asyncio.Task[None]] = {}
         self._cancel_requested: set[str] = set()
         self._conditions: dict[str, asyncio.Condition] = {}
         self._stream_versions: dict[str, int] = {}
@@ -253,6 +264,9 @@ class StudioSimulationRunner:
 
     async def aclose(self) -> None:
         for task in list(self._tasks.values()):
+            if not task.done():
+                task.cancel()
+        for task in list(getattr(self, "_worker_monitor_tasks", {}).values()):
             if not task.done():
                 task.cancel()
         for run_id in list(self._worker_processes):
@@ -423,6 +437,9 @@ class StudioSimulationRunner:
         if task is not None and not task.done():
             task.cancel()
             self._restart_replay_executor()
+        monitor_task = getattr(self, "_worker_monitor_tasks", {}).pop(run_id, None)
+        if monitor_task is not None and not monitor_task.done():
+            monitor_task.cancel()
         self._terminate_worker(run_id)
         if run.status not in {"completed", "failed", "cancelled"}:
             run = await self._repository.update_run(
@@ -445,6 +462,9 @@ class StudioSimulationRunner:
             task = self._tasks.pop(run_id, None)
             if task is not None and not task.done():
                 task.cancel()
+            monitor_task = getattr(self, "_worker_monitor_tasks", {}).pop(run_id, None)
+            if monitor_task is not None and not monitor_task.done():
+                monitor_task.cancel()
             self._terminate_worker(run_id)
             self._cancel_requested.discard(run_id)
             self._conditions.pop(run_id, None)
@@ -503,23 +523,26 @@ class StudioSimulationRunner:
                 reason="No verified parameter candidate comparisons are available.",
                 summary="Run Phase 3 parameter sweep before applying workflow changes from simulation.",
             )
-        target = self._coerce_optional_float(metrics.get("targetSignalsPerDay")) if isinstance(metrics, Mapping) else None
+        activity_diagnostics = report.model_extra.get("activityDiagnostics") if isinstance(report.model_extra, Mapping) else None
+        activity = activity_diagnostics if isinstance(activity_diagnostics, Mapping) else {}
+        order_activity = activity.get("orderActivity") if isinstance(activity.get("orderActivity"), Mapping) else {}
+        target = self._coerce_optional_float(order_activity.get("referenceOrdersPerDay"))
         if target is None or target <= 0:
             return StudioSimulationRecommendationPatchResponse(
                 runId=run_id,
                 workflowId=run.workflow_id,
                 workflowVersion=run.workflow_version,
                 applicable=False,
-                reason="No configured or backtest-derived signal-frequency reference is available.",
-                summary="Workflow draft patches are only generated after the simulation report has a valid Reference/day baseline.",
+                reason="No backtest-derived order-frequency reference is available.",
+                summary="Workflow draft patches are only generated after the simulation report has a valid backtest orders/day baseline.",
             )
-        baseline_avg = self._coerce_float(metrics.get("avgSignalsPerDay"), 0.0) if isinstance(metrics, Mapping) else 0.0
+        baseline_avg = self._coerce_float(order_activity.get("avgOrdersPerDay"), 0.0)
         baseline_gap = abs(baseline_avg - target)
         best_comparison = min(
             comparison_items,
-            key=lambda item: abs(self._coerce_float(item.get("avgSignalsPerDay"), 0.0) - target),
+            key=lambda item: abs(self._coerce_float(item.get("avgOrdersPerDay"), 0.0) - target),
         )
-        best_avg = self._coerce_float(best_comparison.get("avgSignalsPerDay"), 0.0)
+        best_avg = self._coerce_float(best_comparison.get("avgOrdersPerDay"), 0.0)
         best_gap = abs(best_avg - target)
         if best_gap >= baseline_gap:
             return StudioSimulationRecommendationPatchResponse(
@@ -527,10 +550,10 @@ class StudioSimulationRunner:
                 workflowId=run.workflow_id,
                 workflowVersion=run.workflow_version,
                 applicable=False,
-                reason="No verified candidate improved the signal-frequency target versus baseline.",
+                reason="No verified candidate improved the backtest order-frequency reference versus baseline.",
                 summary=(
-                    f"Baseline averaged {round(baseline_avg, 4)} signals/day against target {round(target, 4)}. "
-                    f"Best candidate averaged {round(best_avg, 4)} signals/day."
+                    f"Baseline averaged {round(baseline_avg, 4)} simulated orders/day against backtest reference {round(target, 4)}. "
+                    f"Best candidate averaged {round(best_avg, 4)} simulated orders/day."
                 ),
                 candidate=best_comparison,
             )
@@ -609,8 +632,8 @@ class StudioSimulationRunner:
                 candidate=best_comparison,
             )
         summary = (
-            f"Apply verified candidate {candidate_id}: baseline {round(baseline_avg, 4)} signals/day, "
-            f"candidate {round(best_avg, 4)} signals/day, target {round(target, 4)}."
+            f"Apply verified candidate {candidate_id}: baseline {round(baseline_avg, 4)} simulated orders/day, "
+            f"candidate {round(best_avg, 4)} simulated orders/day, backtest reference {round(target, 4)}."
         )
         candidate_payload = dict(candidate_config)
         candidate_payload.update(best_comparison)
@@ -619,7 +642,7 @@ class StudioSimulationRunner:
             workflowId=run.workflow_id,
             workflowVersion=run.workflow_version,
             applicable=True,
-            reason="Verified candidate improved the configured signal-frequency target versus baseline.",
+            reason="Verified candidate improved the backtest order-frequency reference versus baseline.",
             summary=summary,
             candidate=candidate_payload,
             patch={"nodeOverrides": valid_overrides, "runtimeSpecOverrides": valid_runtime_spec_overrides},
@@ -642,10 +665,13 @@ class StudioSimulationRunner:
         )
         if not comparisons:
             return False
-        target = self._coerce_optional_float(metrics.get("targetSignalsPerDay")) if isinstance(metrics, Mapping) else None
+        activity_diagnostics = report.model_extra.get("activityDiagnostics") if isinstance(report.model_extra, Mapping) else None
+        activity = activity_diagnostics if isinstance(activity_diagnostics, Mapping) else {}
+        order_activity = activity.get("orderActivity") if isinstance(activity.get("orderActivity"), Mapping) else {}
+        target = self._coerce_optional_float(order_activity.get("referenceOrdersPerDay"))
         if target is None or target <= 0:
             return False
-        baseline_avg = self._coerce_float(metrics.get("avgSignalsPerDay"), 0.0) if isinstance(metrics, Mapping) else 0.0
+        baseline_avg = self._coerce_float(order_activity.get("avgOrdersPerDay"), 0.0)
         baseline_gap = abs(baseline_avg - target)
         candidates = [dict(item) for item in self._parameter_candidates(request, workflow) if isinstance(item, Mapping)]
         candidates_by_id = {
@@ -658,7 +684,7 @@ class StudioSimulationRunner:
             for node in getattr(workflow, "nodes", []) or []
         }
         for comparison in comparisons:
-            avg = self._coerce_float(comparison.get("avgSignalsPerDay"), 0.0)
+            avg = self._coerce_float(comparison.get("avgOrdersPerDay"), 0.0)
             if abs(avg - target) >= baseline_gap:
                 continue
             candidate = candidates_by_id.get(str(comparison.get("experimentId") or "").strip())
@@ -679,15 +705,18 @@ class StudioSimulationRunner:
     async def progress_payload(self, run_id: str) -> dict[str, Any]:
         run = await self.get_run(run_id)
         logs = await self._repository.get_logs(run_id)
+        stages = await self._repository.get_stages(run_id)
         stream_version = max(
             self._stream_versions.get(run_id, 0),
             self._version_from_timestamp(run.updated_at),
+            max((self._version_from_timestamp(item.updated_at) for item in stages), default=0),
         )
         self._stream_versions[run_id] = stream_version
         return {
             "streamVersion": stream_version,
             "run": run.model_dump(mode="json", by_alias=True),
             "recentLogs": [item.model_dump(mode="json", by_alias=True) for item in logs[-20:]],
+            "stages": [item.model_dump(mode="json", by_alias=True) for item in stages],
         }
 
     async def wait_for_update(self, run_id: str, *, last_version: int, timeout: float = 30.0) -> dict[str, Any] | None:
@@ -795,6 +824,7 @@ class StudioSimulationRunner:
                 started_at=datetime.now(UTC),
                 finished_at=datetime.now(UTC),
             )
+            await self._run_inline_monte_carlo_stress(run_id, request, report, baseline)
             run = await self._repository.update_run(
                 run_id,
                 status="completed",
@@ -845,6 +875,283 @@ class StudioSimulationRunner:
                 "Post-run analysis scheduling failed",
                 {"error": str(exc), "analysis": "monte_carlo_stress"},
             )
+
+    async def _run_inline_monte_carlo_stress(
+        self,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        report: StudioSimulationReportResponse,
+        baseline: _ExperimentResult,
+    ) -> None:
+        config = getattr(getattr(request, "post_run_analyses", None), "monte_carlo_stress", None)
+        if config is None or not getattr(config, "enabled", False):
+            return
+        stage_started_at = datetime.now(UTC)
+        await self._repository.update_run(
+            run_id,
+            progress=0.94,
+            status_message="Running inline Monte Carlo stress analysis.",
+        )
+        await self._repository.save_stage(
+            run_id=run_id,
+            stage_id="monte_carlo_stress",
+            status="running",
+            progress=0.05,
+            summary={
+                "stageId": "monte_carlo_stress",
+                "phaseLabel": "Analysis",
+                "experimentId": "baseline",
+                "scope": _STAGE_SCOPES["monte_carlo_stress"],
+            },
+            diagnostics={
+                "source": "simulation_runtime_details",
+                "methods": list(getattr(config, "methods", []) or []),
+                "iterationCount": getattr(config, "iteration_count", 1000),
+                "note": "Running Monte Carlo stress while simulation runtime details remain in memory.",
+            },
+            started_at=stage_started_at,
+            finished_at=None,
+        )
+        await self._notify(run_id)
+        if self._monte_carlo_repository is None:
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id="monte_carlo_stress",
+                status="failed",
+                progress=1.0,
+                summary={
+                    "stageId": "monte_carlo_stress",
+                    "phaseLabel": "Analysis",
+                    "experimentId": "baseline",
+                    "scope": _STAGE_SCOPES["monte_carlo_stress"],
+                },
+                diagnostics={
+                    "source": "simulation_runtime_details",
+                    "reason": "monte_carlo_repository_unavailable",
+                    "note": "Inline Monte Carlo stress could not start because the repository is unavailable.",
+                },
+                started_at=stage_started_at,
+                finished_at=datetime.now(UTC),
+            )
+            await self._log(
+                run_id,
+                "warning",
+                "Inline Monte Carlo stress skipped: repository unavailable",
+                {"analysis": "monte_carlo_stress"},
+            )
+            await self._notify(run_id)
+            return
+        analysis_id = f"mc_{uuid4().hex[:12]}"
+        stress = dict(getattr(config, "stress", {}) or {})
+        if not stress:
+            stress = {
+                "slippageTicks": [0, 1, 2, 4],
+                "fillFailureRates": [0, 0.02, 0.05],
+                "latencySeconds": [0, 5, 30],
+                "commissionMultipliers": [1, 1.5, 2],
+            }
+        request_payload = StudioMonteCarloAnalysisCreateRequest(
+            sourceType="studio_simulation",
+            sourceRunId=run_id,
+            profile=getattr(config, "profile", "execution_readiness"),
+            seed=getattr(config, "seed", 20260613),
+            iterationCount=getattr(config, "iteration_count", 1000),
+            methods=list(getattr(config, "methods", []) or []),
+            constraints=dict(getattr(config, "constraints", {}) or {}),
+            stress=stress,
+        )
+        now = datetime.now(UTC)
+        await self._monte_carlo_repository.create_analysis(
+            analysis_id=analysis_id,
+            request_payload=request_payload.model_dump(mode="json", by_alias=True),
+            source_type=request_payload.source_type,
+            source_run_id=run_id,
+            seed=request_payload.seed,
+            iteration_count=request_payload.iteration_count,
+            now=now,
+        )
+        try:
+            await self._monte_carlo_repository.mark_running(analysis_id, now=datetime.now(UTC))
+            await self._repository.update_run(
+                run_id,
+                progress=0.96,
+                status_message="Monte Carlo stress is using in-memory simulation details.",
+            )
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id="monte_carlo_stress",
+                status="running",
+                progress=0.35,
+                summary={
+                    "stageId": "monte_carlo_stress",
+                    "phaseLabel": "Analysis",
+                    "experimentId": "baseline",
+                    "scope": _STAGE_SCOPES["monte_carlo_stress"],
+                },
+                diagnostics={
+                    "analysisId": analysis_id,
+                    "source": "simulation_runtime_details",
+                    "signalEvents": len(baseline.signals),
+                    "riskEvents": len(baseline.risk_events),
+                    "orderEvents": len(baseline.order_events),
+                    "note": "Built Monte Carlo input from in-memory baseline runtime details.",
+                },
+                started_at=stage_started_at,
+                finished_at=None,
+            )
+            await self._notify(run_id)
+            input_set = self._monte_carlo_input_from_runtime_details(
+                run_id=run_id,
+                request=request,
+                report=report,
+                baseline=baseline,
+            )
+            mc_report = run_monte_carlo(
+                analysis_id=analysis_id,
+                input_set=input_set,
+                config=MonteCarloAnalysisConfig(
+                    seed=request_payload.seed,
+                    iterationCount=request_payload.iteration_count,
+                    methods=request_payload.methods,
+                    constraints=request_payload.constraints,
+                    stress=request_payload.stress,
+                    positionSizing=request_payload.position_sizing,
+                ),
+            )
+            await self._monte_carlo_repository.save_report(
+                analysis_id,
+                mc_report.model_dump(mode="json", by_alias=True),
+                now=datetime.now(UTC),
+            )
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id="monte_carlo_stress",
+                status="completed",
+                progress=1.0,
+                summary={
+                    "stageId": "monte_carlo_stress",
+                    "phaseLabel": "Analysis",
+                    "experimentId": "baseline",
+                    "scope": _STAGE_SCOPES["monte_carlo_stress"],
+                },
+                diagnostics={
+                    "analysisId": analysis_id,
+                    "source": "simulation_runtime_details",
+                    "verdict": mc_report.verdict,
+                    "reliabilityScore": mc_report.reliability_score,
+                    "sampleQuality": mc_report.sample_quality,
+                    "note": "Monte Carlo stress completed from in-memory simulation runtime details.",
+                },
+                started_at=stage_started_at,
+                finished_at=datetime.now(UTC),
+            )
+            await self._repository.update_run(
+                run_id,
+                progress=0.99,
+                status_message="Inline Monte Carlo stress completed.",
+            )
+            await self._log(
+                run_id,
+                "info",
+                "Inline Monte Carlo stress completed",
+                {
+                    "analysisId": analysis_id,
+                    "verdict": mc_report.verdict,
+                    "reliabilityScore": mc_report.reliability_score,
+                    "source": "simulation_runtime_details",
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            await self._monte_carlo_repository.mark_failed(analysis_id, str(exc), now=datetime.now(UTC))
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id="monte_carlo_stress",
+                status="failed",
+                progress=1.0,
+                summary={
+                    "stageId": "monte_carlo_stress",
+                    "phaseLabel": "Analysis",
+                    "experimentId": "baseline",
+                    "scope": _STAGE_SCOPES["monte_carlo_stress"],
+                },
+                diagnostics={
+                    "analysisId": analysis_id,
+                    "source": "simulation_runtime_details",
+                    "error": str(exc),
+                    "note": "Inline Monte Carlo stress failed.",
+                },
+                started_at=stage_started_at,
+                finished_at=datetime.now(UTC),
+            )
+            await self._log(
+                run_id,
+                "warning",
+                "Inline Monte Carlo stress failed",
+                {"analysisId": analysis_id, "error": str(exc)},
+            )
+        finally:
+            await self._notify(run_id)
+
+    def _monte_carlo_input_from_runtime_details(
+        self,
+        *,
+        run_id: str,
+        request: StudioSimulationRunCreateRequest,
+        report: StudioSimulationReportResponse,
+        baseline: _ExperimentResult,
+    ) -> MonteCarloInputSet:
+        order_count = max(len(baseline.order_events), 1)
+        commission_per_order = self._coerce_float(baseline.trade_metrics.get("commission"), 0.0) / order_count
+        return MonteCarloInputSet(
+            sourceType="studio_simulation",
+            sourceRunId=run_id,
+            workflowId=request.workflow_id,
+            workflowVersion=request.workflow_version,
+            initialCash=float(request.execution.initial_cash or 100000.0),
+            currentQuantity=float(request.execution.default_quantity or 1.0),
+            commission=0.0,
+            signalEvents=[self._mc_event_row(item, prefix="signal", index=index) for index, item in enumerate(baseline.signals[:5000], start=1)],
+            riskEvents=[self._mc_event_row(item, prefix="risk", index=index) for index, item in enumerate(baseline.risk_events[:5000], start=1)],
+            exitEvents=[self._mc_event_row(item, prefix="exit", index=index) for index, item in enumerate(baseline.exit_events[:5000], start=1)],
+            orderEvents=[
+                self._mc_event_row(item, prefix="order", index=index, extra_payload={"commission": commission_per_order})
+                for index, item in enumerate(baseline.order_events[:5000], start=1)
+            ],
+            simulationReport=report.model_dump(mode="json", by_alias=True),
+            metadata={
+                "strategyName": getattr(report, "workflow", {}).get("name") if isinstance(getattr(report, "workflow", {}), Mapping) else None,
+                "symbols": request.symbols,
+                "timeframe": request.timeframe,
+                "timeframes": request.timeframes,
+                "startTime": request.start_time,
+                "endTime": request.end_time,
+                "templateId": request.template.template_id,
+                "commissionModel": request.execution.commission_model,
+                "fillModel": request.execution.fill_model,
+                "slippageTicks": request.execution.slippage_ticks,
+                "source": "simulation_runtime_details",
+            },
+        )
+
+    @staticmethod
+    def _mc_event_row(
+        item: Mapping[str, Any],
+        *,
+        prefix: str,
+        index: int,
+        extra_payload: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        timestamp = item.get("timestamp") or item.get("eventTime") or item.get("time")
+        payload = dict(item)
+        if extra_payload:
+            payload.update(dict(extra_payload))
+        return {
+            "id": f"runtime_{prefix}_{index}",
+            "eventTime": timestamp,
+            "symbol": item.get("symbol"),
+            "side": item.get("side") or item.get("action"),
+            "payload": payload,
+        }
 
     async def _stage_load_market_data(
         self,
@@ -1005,9 +1312,61 @@ class StudioSimulationRunner:
             },
         )
         await self._notify(run_id)
+        heartbeat_count = 0
+
+        async def save_running_progress(
+            *,
+            phase: str,
+            progress: float,
+            note: str,
+            diagnostics: Mapping[str, Any] | None = None,
+        ) -> None:
+            nonlocal heartbeat_count
+            heartbeat_count += 1
+            now = datetime.now(UTC)
+            elapsed_seconds = int((now - started_at).total_seconds())
+            bounded_progress = max(0.0, min(0.98, progress))
+            run_progress = progress_start + ((progress_end - progress_start) * bounded_progress)
+            await self._repository.update_run(
+                run_id,
+                progress=run_progress,
+                status_message=f"Experiment {experiment_index}/{experiment_total}: {phase} for {experiment_id}.",
+            )
+            await self._repository.save_stage(
+                run_id=run_id,
+                stage_id=stage_id,
+                status="running",
+                progress=bounded_progress,
+                summary={
+                    "stageId": stage_id,
+                    "phaseLabel": "Experiment",
+                    "experimentId": experiment_id,
+                    "experimentIndex": experiment_index,
+                    "experimentTotal": experiment_total,
+                    "kind": kind,
+                    "scope": ["simulation", "workflow_replay"],
+                },
+                diagnostics={
+                    "label": label,
+                    "primaryBars": bar_count,
+                    "primarySymbol": replay_data.primary_symbol,
+                    "primaryTimeframe": replay_data.primary_timeframe,
+                    "progressWindow": progress_window,
+                    "memory": self._process_memory_diagnostics(),
+                    "heartbeatAt": now.isoformat(),
+                    "heartbeatCount": heartbeat_count,
+                    "elapsedSeconds": elapsed_seconds,
+                    "phase": phase,
+                    "note": note,
+                    **dict(diagnostics or {}),
+                },
+                started_at=started_at,
+                finished_at=None,
+            )
+            await self._notify(run_id)
+
         signals = self._compute_strategy_replay_signals(workflow, replay_data, request, experiment_id)
         signal_source = "optimized_strategy_replay" if signals else "workflow_replay_subprocess"
-        heartbeat_count = 0
         if not signals:
             replay_task = asyncio.create_task(self._run_workflow_replay(workflow, request, replay_data))
             while not replay_task.done():
@@ -1042,6 +1401,7 @@ class StudioSimulationRunner:
                         "primarySymbol": replay_data.primary_symbol,
                         "primaryTimeframe": replay_data.primary_timeframe,
                         "progressWindow": progress_window,
+                        "memory": self._process_memory_diagnostics(),
                         "heartbeatAt": now.isoformat(),
                         "heartbeatCount": heartbeat_count,
                         "elapsedSeconds": elapsed_seconds,
@@ -1077,14 +1437,53 @@ class StudioSimulationRunner:
                 signals = self._compute_strategy_replay_signals(workflow, replay_data, request, experiment_id)
                 if signals:
                     signal_source = "optimized_strategy_replay_after_unaligned_workflow_output"
+        await save_running_progress(
+            phase="signal_replay",
+            progress=0.18,
+            note=f"Experiment {experiment_index}/{experiment_total} produced {len(signals)} signal candidate(s).",
+            diagnostics={"signalSource": signal_source, "signals": len(signals)},
+        )
         signal_metrics = self._signal_metrics(signals, request, workflow)
         risk_events = self._build_risk_events(signals, experiment_id, workflow, request)
         allowed_signals = self._allowed_signals(signals, risk_events)
+        await save_running_progress(
+            phase="risk_policy_replay",
+            progress=0.32,
+            note=f"Risk replay allowed {len(allowed_signals)} of {len(signals)} signal candidate(s).",
+            diagnostics={"signals": len(signals), "riskEvents": len(risk_events), "allowedSignals": len(allowed_signals)},
+        )
         ee_spec = self._resolve_ee_spec(workflow)
         exit_events = self._build_exit_events(allowed_signals, experiment_id, replay_data.primary_bars, ee_spec)
         executable_entry_signals = self._filter_flat_entry_signals(allowed_signals, replay_data.primary_bars, ee_spec, request)
-        order_events = await self._build_order_events(run_id, executable_entry_signals, request, workflow, experiment_id)
-        order_metrics = self._order_metrics(order_events)
+        await save_running_progress(
+            phase="exit_engine_replay",
+            progress=0.45,
+            note=f"Exit Engine replay produced {len(exit_events)} exit event(s) and {len(executable_entry_signals)} executable entry candidate(s).",
+            diagnostics={
+                "allowedSignals": len(allowed_signals),
+                "exitEvents": len(exit_events),
+                "executableEntrySignals": len(executable_entry_signals),
+            },
+        )
+
+        async def order_progress(processed: int, total: int) -> None:
+            fraction = (processed / total) if total else 1.0
+            await save_running_progress(
+                phase="asset_execution_simulation",
+                progress=0.48 + (0.32 * fraction),
+                note=f"Asset execution simulation processed {processed}/{total} order candidate(s).",
+                diagnostics={"processedOrderCandidates": processed, "totalOrderCandidates": total},
+            )
+
+        order_events = await self._build_order_events(
+            run_id,
+            executable_entry_signals,
+            request,
+            workflow,
+            experiment_id,
+            progress_callback=order_progress,
+        )
+        order_metrics = self._order_metrics(order_events, request)
         trade_events = self._build_trade_events(
             executable_entry_signals,
             order_events,
@@ -1094,62 +1493,28 @@ class StudioSimulationRunner:
             request,
         )
         trade_metrics = self._trade_metrics(trade_events, request)
+        await save_running_progress(
+            phase="trade_ledger",
+            progress=0.86,
+            note=f"Trade ledger produced {trade_metrics.get('closedTrades', 0)} closed trade(s).",
+            diagnostics={
+                "orderEvents": len(order_events),
+                "closedTrades": trade_metrics.get("closedTrades", 0),
+                "totalPnl": trade_metrics.get("totalPnl", 0.0),
+            },
+        )
 
-        await self._repository.append_signal_events(
-            [
-                {
-                    "signal_id": f"sig_{uuid4().hex[:16]}",
-                    "run_id": run_id,
-                    "stage_id": "signal_replay",
-                    "event_time": self._parse_dt(signal.get("timestamp")),
-                    "symbol": str(signal.get("symbol") or request.symbols[0]),
-                    "side": str(signal.get("action") or signal.get("side") or ""),
-                    "payload": {**signal, "experimentId": experiment_id, "sequence": index},
-                }
-                for index, signal in enumerate(signals)
-            ]
-        )
-        await self._repository.append_risk_events(
-            [
-                {
-                    "event_id": f"risk_{uuid4().hex[:16]}",
-                    "run_id": run_id,
-                    "stage_id": "risk_policy_replay",
-                    "event_time": self._parse_dt(event.get("timestamp")),
-                    "symbol": str(event.get("symbol") or request.symbols[0]),
-                    "side": str(event.get("side") or ""),
-                    "payload": event,
-                }
-                for event in risk_events
-            ]
-        )
-        await self._repository.append_exit_events(
-            [
-                {
-                    "event_id": f"exit_{uuid4().hex[:16]}",
-                    "run_id": run_id,
-                    "stage_id": "exit_engine_replay",
-                    "event_time": self._parse_dt(event.get("timestamp")),
-                    "symbol": str(event.get("symbol") or request.symbols[0]),
-                    "side": str(event.get("side") or ""),
-                    "payload": event,
-                }
-                for event in exit_events
-            ]
-        )
-        await self._repository.append_order_events(
-            [
-                {
-                    "event_id": f"ord_{uuid4().hex[:16]}",
-                    "run_id": run_id,
-                    "stage_id": "order_spec_replay",
-                    "event_time": self._parse_dt(event.get("timestamp")),
-                    "symbol": str(event.get("symbol") or request.symbols[0]),
-                    "side": str(event.get("side") or ""),
-                    "payload": event,
-                }
-                for event in order_events
-            ]
+        await save_running_progress(
+            phase="summarizing_results",
+            progress=0.98,
+            note="Skipped process-event artifact persistence; simulation stores result summaries only.",
+            diagnostics={
+                "processEventPersistence": "skipped",
+                "signalRowsSkipped": len(signals),
+                "riskRowsSkipped": len(risk_events),
+                "exitRowsSkipped": len(exit_events),
+                "orderRowsSkipped": len(order_events),
+            },
         )
 
         warnings: list[str] = []
@@ -1158,18 +1523,23 @@ class StudioSimulationRunner:
             for event in risk_events
         ):
             warnings.append("Risk decisions were not present in workflow signal payloads or runtimeSpecs.riskSpec; risk coverage is incomplete.")
+        risk_metrics = self._risk_metrics(risk_events)
+        exit_metrics = {"exitEvents": len(exit_events)}
+        retain_event_details = kind == "baseline"
         result = _ExperimentResult(
             experiment_id=experiment_id,
             label=label,
             kind=kind,
             workflow=workflow,
-            signals=signals,
+            signals=signals if retain_event_details else [],
             signal_metrics=signal_metrics,
-            risk_events=risk_events,
-            exit_events=exit_events,
-            order_events=order_events,
+            risk_events=risk_events if retain_event_details else [],
+            risk_metrics=risk_metrics,
+            exit_events=exit_events if retain_event_details else [],
+            exit_metrics=exit_metrics,
+            order_events=order_events if retain_event_details else [],
             order_metrics=order_metrics,
-            trade_events=trade_events,
+            trade_events=trade_events[:20],
             trade_metrics=trade_metrics,
             warnings=warnings,
         )
@@ -1350,24 +1720,20 @@ class StudioSimulationRunner:
                 "note": f"Replayed {baseline.signal_metrics.get('signalCount', 0)} actual signal event(s) from historical bars.",
             }
         if stage_id == "risk_policy_replay":
-            evaluated = [
-                event
-                for event in baseline.risk_events
-                if event.get("source") in {"workflow_pre_entry_risk", "runtime_risk_spec"}
-            ]
+            evaluated_events = int(baseline.risk_metrics.get("evaluatedEvents") or 0)
             return {
-                "status": "completed" if evaluated else "incomplete_evaluator_coverage",
-                "metrics": self._risk_metrics(baseline.risk_events),
+                "status": "completed" if evaluated_events else "incomplete_evaluator_coverage",
+                "metrics": baseline.risk_metrics,
                 "note": (
-                    f"Evaluated {len(evaluated)} workflow risk decision(s)."
-                    if evaluated
+                    f"Evaluated {evaluated_events} workflow risk decision(s)."
+                    if evaluated_events
                     else "Workflow replay did not expose preEntryRisk decisions or runtimeSpecs.riskSpec decisions; risk layer needs evaluator integration for full coverage."
                 ),
             }
         if stage_id == "exit_engine_replay":
             return {
                 "status": "observed_from_signals",
-                "metrics": {"exitEvents": len(baseline.exit_events)},
+                "metrics": baseline.exit_metrics,
                 "note": "Exit events are derived from replayed signal/position transitions in this implementation step.",
             }
         if stage_id in {"order_spec_replay", "asset_execution_simulation"}:
@@ -1378,7 +1744,7 @@ class StudioSimulationRunner:
                     "trade": baseline.trade_metrics,
                 },
                 "model": "sim_service.estimate",
-                "note": f"Built {len(baseline.order_events)} order candidate(s), applied the asset-level simulation estimate model, and closed {baseline.trade_metrics.get('closedTrades', 0)} simulated trade(s).",
+                "note": f"Built {baseline.order_metrics.get('orderEvents', 0)} order candidate(s), applied the asset-level simulation estimate model, and closed {baseline.trade_metrics.get('closedTrades', 0)} simulated trade(s).",
             }
         return {"status": "completed", "note": "Simulation stage completed from replay-backed events."}
 
@@ -1394,8 +1760,9 @@ class StudioSimulationRunner:
     ) -> StudioSimulationReportResponse:
         signal_metrics = baseline.signal_metrics
         order_metrics = baseline.order_metrics
-        risk_metrics = self._risk_metrics(baseline.risk_events)
+        risk_metrics = baseline.risk_metrics
         comparisons = [self._compare_experiment(baseline, item) for item in candidate_results]
+        activity_diagnostics = self._activity_diagnostics(request, workflow, baseline, comparisons)
         suggested_next_sweep = self._suggested_next_sweep_candidates(
             request,
             workflow,
@@ -1405,6 +1772,18 @@ class StudioSimulationRunner:
         target = self._coerce_optional_float(signal_metrics.get("targetSignalsPerDay"))
         target_comparable = bool(signal_metrics.get("targetSignalsComparable", True))
         avg_signals = float(signal_metrics.get("avgSignalsPerDay") or 0.0)
+        order_activity = activity_diagnostics.get("orderActivity") if isinstance(activity_diagnostics.get("orderActivity"), Mapping) else {}
+        reference_orders = self._coerce_optional_float(order_activity.get("referenceOrdersPerDay"))
+        avg_orders = self._coerce_optional_float(order_activity.get("avgOrdersPerDay"))
+        order_reference_comparable = bool(order_activity.get("referenceComparable", True))
+        order_metrics.update(
+            {
+                "referenceOrdersPerDay": reference_orders,
+                "referenceOrdersSource": order_activity.get("referenceOrdersSource"),
+                "referenceComparable": order_reference_comparable,
+                "referenceCompatibility": order_activity.get("referenceCompatibility"),
+            }
+        )
         alternation_rate = float(signal_metrics.get("directionAlternationRate") or 0.0)
         expected_slippage = float(order_metrics.get("avgExpectedSlippage") or 0.0)
         pressure = 0.0
@@ -1417,6 +1796,16 @@ class StudioSimulationRunner:
                     "key": "signal_frequency_pressure",
                     "value": round(signal_pressure, 4),
                     "reason": f"avgSignalsPerDay {round(avg_signals, 4)} versus reference {round(target, 4)}",
+                }
+            )
+        if order_reference_comparable and reference_orders is not None and reference_orders > 0 and avg_orders is not None:
+            order_pressure = abs(avg_orders - reference_orders) / reference_orders
+            pressure += order_pressure
+            confidence_components.append(
+                {
+                    "key": "order_frequency_pressure",
+                    "value": round(order_pressure, 4),
+                    "reason": f"avgOrdersPerDay {round(avg_orders, 4)} versus backtestOrdersPerDay {round(reference_orders, 4)}",
                 }
             )
         if signal_metrics.get("directionSequencePolicy") != "emits_on_direction_change_only":
@@ -1509,13 +1898,14 @@ class StudioSimulationRunner:
                     "trendStabilityAssessment",
                 ],
             },
+            activityDiagnostics=activity_diagnostics,
             riskDiagnostics={
                 "status": "completed" if risk_metrics.get("evaluatedEvents") else "incomplete_evaluator_coverage",
                 **risk_metrics,
             },
             exitDiagnostics={
                 "status": "observed_from_signals",
-                "exitEvents": len(baseline.exit_events),
+                **baseline.exit_metrics,
             },
             orderDiagnostics={
                 "status": "completed",
@@ -1526,7 +1916,7 @@ class StudioSimulationRunner:
                 "status": baseline.trade_metrics.get("status", "no_closed_trades"),
                 "baseline": baseline.trade_metrics,
                 "candidateComparisons": comparisons,
-                "sampleTrades": baseline.trade_events[:20],
+                "sampleTrades": baseline.trade_events,
                 "source": "simulation_trade_ledger",
                 "pricingModel": "bar_close_exit_ledger",
             },
@@ -2181,6 +2571,58 @@ class StudioSimulationRunner:
             "sellSignals": sum(1 for side in sides if side == "SELL"),
         }
 
+    def _activity_diagnostics(
+        self,
+        request: StudioSimulationRunCreateRequest,
+        workflow: Any,
+        baseline: _ExperimentResult,
+        comparisons: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        reference = self._backtest_baseline_trades_per_day(request, workflow)
+        reference_value = reference[0] if reference is not None else None
+        reference_source = reference[1] if reference is not None else "not_configured"
+        reference_comparable = self._target_source_is_policy_comparable(reference_source)
+        avg_orders = self._coerce_optional_float(baseline.order_metrics.get("avgOrdersPerDay"))
+        avg_closed_trades = self._coerce_optional_float(baseline.trade_metrics.get("tradesPerYear"))
+        avg_closed_trades_per_day = round(avg_closed_trades / _TRADING_DAYS_PER_YEAR, 4) if avg_closed_trades is not None else None
+        order_gap = (
+            round(float(avg_orders) - float(reference_value), 4)
+            if avg_orders is not None and reference_value is not None
+            else None
+        )
+        order_gap_ratio = (
+            round(order_gap / float(reference_value), 4)
+            if order_gap is not None and reference_value is not None and reference_value > 0
+            else None
+        )
+        return {
+            "signalActivity": {
+                "signalCount": baseline.signal_metrics.get("signalCount", 0),
+                "avgSignalsPerDay": baseline.signal_metrics.get("avgSignalsPerDay", 0.0),
+                "targetSignalsPerDay": baseline.signal_metrics.get("targetSignalsPerDay"),
+                "targetSignalsSource": baseline.signal_metrics.get("targetSignalsSource"),
+            },
+            "orderActivity": {
+                "orderEvents": baseline.order_metrics.get("orderEvents", 0),
+                "avgOrdersPerDay": avg_orders,
+                "annualizedOrders": baseline.order_metrics.get("annualizedOrders"),
+                "referenceOrdersPerDay": reference_value,
+                "referenceOrdersSource": reference_source,
+                "referenceComparable": reference_comparable,
+                "referenceCompatibility": self._target_source_compatibility_note(reference_source),
+                "ordersPerDayDelta": order_gap,
+                "ordersPerDayDeltaRatio": order_gap_ratio,
+            },
+            "tradeActivity": {
+                "closedTrades": baseline.trade_metrics.get("closedTrades", 0),
+                "tradesPerYear": baseline.trade_metrics.get("tradesPerYear", 0.0),
+                "avgClosedTradesPerDay": avg_closed_trades_per_day,
+                "source": baseline.trade_metrics.get("source"),
+                "pricingModel": baseline.trade_metrics.get("pricingModel"),
+            },
+            "candidateComparisons": comparisons,
+        }
+
     def _target_signals_per_day(self, request: StudioSimulationRunCreateRequest, workflow: Any) -> tuple[float | None, str]:
         explicit = self._first_float_param(request.template.parameter_sweep or {}, "targetSignalsPerDay", "target_signals_per_day")
         if explicit is not None and explicit > 0:
@@ -2193,9 +2635,6 @@ class StudioSimulationRunner:
         )
         if spec_target is not None and spec_target > 0:
             return spec_target, spec_source
-        backtest_target = self._backtest_baseline_trades_per_day(request, workflow)
-        if backtest_target is not None and backtest_target[0] > 0:
-            return backtest_target
         return None, "not_configured"
 
     def _backtest_target_cache_key(
@@ -3025,10 +3464,21 @@ class StudioSimulationRunner:
         request: StudioSimulationRunCreateRequest,
         workflow: Any,
         experiment_id: str,
+        *,
+        progress_callback: Callable[[int, int], Awaitable[None]] | None = None,
     ) -> list[dict[str, Any]]:
         if self._asset_simulation_service is None:
             raise RuntimeError("Asset-level SimulationService is required for order simulation.")
         events: list[dict[str, Any]] = []
+        total_signals = len(signals)
+
+        async def maybe_report_progress(processed: int) -> None:
+            if progress_callback is None:
+                return
+            if processed == 0 or processed == total_signals or processed % 100 == 0:
+                await progress_callback(processed, total_signals)
+
+        await maybe_report_progress(0)
         order_spec = self._resolve_order_spec(workflow)
         if order_spec and order_spec.get("enabled") is False:
             raise RuntimeError("OrderSpec is disabled; order simulation requires an enabled runtimeSpecs.orderSpec.")
@@ -3054,7 +3504,7 @@ class StudioSimulationRunner:
             "maxSlippageTicks": max_slippage_ticks,
             "rejectIfStaleQuoteSeconds": reject_stale_quote_seconds,
         }
-        for signal_row in signals:
+        for index, signal_row in enumerate(signals, start=1):
             price = self._coerce_float(
                 signal_row.get("price") or signal_row.get("entryPrice") or signal_row.get("close"),
                 0.0,
@@ -3117,6 +3567,7 @@ class StudioSimulationRunner:
                         "assetSimulation": None,
                     }
                 )
+                await maybe_report_progress(index)
                 continue
             if broker_validation.get("decision") == "reject":
                 events.append(
@@ -3134,6 +3585,7 @@ class StudioSimulationRunner:
                         ),
                     }
                 )
+                await maybe_report_progress(index)
                 continue
             estimate = await self._asset_level_estimate(
                 run_id,
@@ -3155,7 +3607,7 @@ class StudioSimulationRunner:
             events.append(
                 {
                     **common_event,
-                    "status": "simulated",
+                    "status": "asset_simulation_timeout" if estimate.get("status") == "timeout" else "simulated",
                     "assetSimulation": estimate,
                     "orderLifecycle": self._order_lifecycle(
                         "submitted",
@@ -3167,6 +3619,7 @@ class StudioSimulationRunner:
                     ),
                 }
             )
+            await maybe_report_progress(index)
         return events
 
     async def _asset_level_estimate(
@@ -3228,7 +3681,28 @@ class StudioSimulationRunner:
                 "max_slippage_ticks": max_slippage_ticks,
             },
         )
-        result = await self._asset_simulation_service.estimate(payload)
+        try:
+            result = await asyncio.wait_for(
+                self._asset_simulation_service.estimate(payload),
+                timeout=_ASSET_ESTIMATE_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            return {
+                "model": "sim_service.estimate",
+                "simRunId": None,
+                "execPlanId": None,
+                "status": "timeout",
+                "cacheHit": False,
+                "summary": {},
+                "recommendations": {},
+                "diagnostics": {
+                    "source": "src.sim_service.service.SimulationService.estimate",
+                    "decisionTraceId": decision_trace_id,
+                    "signalTimestamp": signal.get("timestamp"),
+                    "timeoutSeconds": _ASSET_ESTIMATE_TIMEOUT_SECONDS,
+                    "reason": "asset_simulation_estimate_timeout",
+                },
+            }
         return {
             "model": "sim_service.estimate",
             "simRunId": result.sim_run_id,
@@ -3521,30 +3995,44 @@ class StudioSimulationRunner:
         return []
 
     @staticmethod
-    def _order_metrics(order_events: list[dict[str, Any]]) -> dict[str, Any]:
+    def _order_metrics(order_events: list[dict[str, Any]], request: StudioSimulationRunCreateRequest) -> dict[str, Any]:
+        window_seconds = max((request.end_time - request.start_time).total_seconds(), 0.0)
+        window_days = max(window_seconds / 86400.0, 1.0 / 86400.0)
+        annualized_orders = (len(order_events) / window_days) * _CALENDAR_DAYS_PER_YEAR
+        avg_orders_per_day = annualized_orders / _TRADING_DAYS_PER_YEAR
         summaries = [
             event.get("assetSimulation", {}).get("summary", {})
             for event in order_events
             if isinstance(event.get("assetSimulation"), Mapping)
+            and str(event.get("assetSimulation", {}).get("status") or "") != "timeout"
         ]
         rejected = [
             event
             for event in order_events
             if str(event.get("status") or "").startswith("rejected")
         ]
+        timed_out = [event for event in order_events if str(event.get("status") or "") == "asset_simulation_timeout"]
         if not summaries:
             return {
                 "orderEvents": len(order_events),
+                "windowDays": round(window_days, 2),
+                "annualizedOrders": round(annualized_orders, 4),
+                "avgOrdersPerDay": round(avg_orders_per_day, 4),
                 "simulatedOrderEvents": 0,
                 "rejectedOrderEvents": len(rejected),
+                "assetSimulationTimeouts": len(timed_out),
                 "avgExpectedSlippage": 0.0,
                 "avgFillProbability": 0.0,
                 "avgPLoss": 0.0,
             }
         return {
             "orderEvents": len(order_events),
+            "windowDays": round(window_days, 2),
+            "annualizedOrders": round(annualized_orders, 4),
+            "avgOrdersPerDay": round(avg_orders_per_day, 4),
             "simulatedOrderEvents": len(summaries),
             "rejectedOrderEvents": len(rejected),
+            "assetSimulationTimeouts": len(timed_out),
             "avgExpectedSlippage": round(sum(float(item.get("expected_slippage") or 0.0) for item in summaries) / len(summaries), 4),
             "avgFillProbability": round(sum(float(item.get("fill_prob_30s") or 0.0) for item in summaries) / len(summaries), 4),
             "avgPLoss": round(sum(float(item.get("p_loss") or 0.0) for item in summaries) / len(summaries), 4),
@@ -4801,7 +5289,7 @@ class StudioSimulationRunner:
         return merged
 
     def _compare_experiment(self, baseline: _ExperimentResult, candidate: _ExperimentResult) -> dict[str, Any]:
-        candidate_risk = self._risk_metrics(candidate.risk_events)
+        candidate_risk = candidate.risk_metrics
         comparable = self._candidate_is_comparable(baseline, candidate)
         baseline_signals = int(baseline.signal_metrics.get("signalCount") or 0)
         candidate_signals = int(candidate.signal_metrics.get("signalCount") or 0)
@@ -4814,10 +5302,15 @@ class StudioSimulationRunner:
             "riskAllowed": candidate_risk.get("allowed", 0),
             "riskBlocked": candidate_risk.get("blocked", 0),
             "orderEvents": candidate.order_metrics.get("orderEvents", 0),
+            "avgOrdersPerDay": candidate.order_metrics.get("avgOrdersPerDay", 0.0),
+            "annualizedOrders": candidate.order_metrics.get("annualizedOrders", 0.0),
             "closedTrades": candidate.trade_metrics.get("closedTrades", 0),
+            "tradesPerYear": candidate.trade_metrics.get("tradesPerYear", 0.0),
             "totalPnl": candidate.trade_metrics.get("totalPnl", 0.0),
             "signalCountDelta": candidate.signal_metrics.get("signalCount", 0) - baseline.signal_metrics.get("signalCount", 0),
             "avgSignalsPerDayDelta": round(float(candidate.signal_metrics.get("avgSignalsPerDay") or 0.0) - float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0), 4),
+            "orderEventsDelta": int(candidate.order_metrics.get("orderEvents") or 0) - int(baseline.order_metrics.get("orderEvents") or 0),
+            "avgOrdersPerDayDelta": round(float(candidate.order_metrics.get("avgOrdersPerDay") or 0.0) - float(baseline.order_metrics.get("avgOrdersPerDay") or 0.0), 4),
             "trendFlipRateDelta": round(float(candidate.signal_metrics.get("trendFlipRate") or 0.0) - float(baseline.signal_metrics.get("trendFlipRate") or 0.0), 4),
             "expectedSlippageDelta": round(float(candidate.order_metrics.get("avgExpectedSlippage") or 0.0) - float(baseline.order_metrics.get("avgExpectedSlippage") or 0.0), 4),
             "closedTradesDelta": int(candidate.trade_metrics.get("closedTrades") or 0) - int(baseline.trade_metrics.get("closedTrades") or 0),
@@ -4845,7 +5338,7 @@ class StudioSimulationRunner:
             "label": result.label,
             "kind": result.kind,
             "signalMetrics": result.signal_metrics,
-            "riskMetrics": StudioSimulationRunner._risk_metrics(result.risk_events),
+            "riskMetrics": result.risk_metrics,
             "orderMetrics": result.order_metrics,
             "tradeMetrics": result.trade_metrics,
             "warnings": result.warnings,
@@ -4853,36 +5346,44 @@ class StudioSimulationRunner:
 
     def _executive_summary(self, baseline: _ExperimentResult, candidates: list[_ExperimentResult], verdict: str) -> list[str]:
         metrics = baseline.signal_metrics
+        order_metrics = baseline.order_metrics
         verdict_labels = {
             "ready": "ready for paper deployment",
             "watch": "needs monitoring before deployment",
             "not_ready": "not ready for deployment",
         }
         verdict_text = verdict_labels.get(verdict, verdict)
+        reference_orders = self._coerce_optional_float(order_metrics.get("referenceOrdersPerDay"))
         target = self._coerce_optional_float(metrics.get("targetSignalsPerDay"))
         target_comparable = bool(metrics.get("targetSignalsComparable", True))
         target_text = (
-            f" versus the configured/backtest pacing reference of {target}"
+            f" versus configured signal target {target}"
             if target_comparable and target is not None and target > 0
             else f"; reference {target} is informational only because {metrics.get('targetSignalsCompatibility')}"
             if target is not None and target > 0
-            else "; no trade-frequency target was configured or matched from backtest"
+            else "; no explicit signal-frequency target is configured"
+        )
+        order_reference_text = (
+            f" versus backtest order reference {reference_orders} orders/day"
+            if reference_orders is not None and reference_orders > 0
+            else " with no matched backtest order reference"
         )
         summary = [
             f"Deployment-readiness verdict is {verdict_text}; the replay emitted {metrics.get('signalCount')} actual signal event(s), averaging {metrics.get('avgSignalsPerDay')} per day{target_text}.",
-            f"Closed-trade ledger produced {baseline.trade_metrics.get('closedTrades', 0)} trade(s) with total PnL {baseline.trade_metrics.get('totalPnl', 0.0)} using {baseline.trade_metrics.get('pricingModel', 'bar_close_exit_ledger')}.",
+            f"Order simulation produced {order_metrics.get('orderEvents', 0)} executable order candidate(s), averaging {order_metrics.get('avgOrdersPerDay', 0.0)} simulated orders/day{order_reference_text}.",
+            f"Closed-trade ledger produced {baseline.trade_metrics.get('closedTrades', 0)} trade(s), annualized to {baseline.trade_metrics.get('tradesPerYear', 0.0)} trades/year, with total PnL {baseline.trade_metrics.get('totalPnl', 0.0)} using {baseline.trade_metrics.get('pricingModel', 'bar_close_exit_ledger')}.",
         ]
         if candidates:
             comparable = [item for item in candidates if self._candidate_is_comparable(baseline, item)]
-            if comparable and target_comparable and target is not None and target > 0:
-                baseline_gap = abs(float(metrics.get("avgSignalsPerDay") or 0.0) - target)
-                best = min(comparable, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
-                best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
-                best_gap = abs(best_avg - target)
+            if comparable and reference_orders is not None and reference_orders > 0:
+                baseline_gap = abs(float(order_metrics.get("avgOrdersPerDay") or 0.0) - reference_orders)
+                best = min(comparable, key=lambda item: abs(float(item.order_metrics.get("avgOrdersPerDay") or 0.0) - reference_orders))
+                best_avg = float(best.order_metrics.get("avgOrdersPerDay") or 0.0)
+                best_gap = abs(best_avg - reference_orders)
                 if best_gap < baseline_gap:
-                    summary.append(f"Best comparable candidate by pacing reference is {best.label}, averaging {best_avg} signals/day; see candidateComparisons for deltas.")
+                    summary.append(f"Best comparable candidate by backtest order reference is {best.label}, averaging {best_avg} simulated orders/day; see candidateComparisons for deltas.")
                 else:
-                    summary.append("No comparable candidate improved the configured/backtest pacing reference; candidateComparisons now labels degenerate samples separately.")
+                    summary.append("No comparable candidate improved the backtest order-frequency reference; candidateComparisons labels degenerate samples separately.")
             else:
                 summary.append("Candidate comparisons are focused on workflow parameter quality; degenerate samples are not treated as verified improvements.")
         else:
@@ -4891,7 +5392,33 @@ class StudioSimulationRunner:
 
     def _recommendations(self, baseline: _ExperimentResult, candidates: list[_ExperimentResult], verdict: str) -> list[dict[str, Any]]:
         metrics = baseline.signal_metrics
+        order_metrics = baseline.order_metrics
         recommendations: list[dict[str, Any]] = []
+        reference_orders = self._coerce_optional_float(order_metrics.get("referenceOrdersPerDay"))
+        avg_orders = self._coerce_optional_float(order_metrics.get("avgOrdersPerDay"))
+        if reference_orders is not None and reference_orders > 0 and avg_orders is not None:
+            ratio = avg_orders / reference_orders
+            if ratio > 1.25:
+                candidate_note = self._candidate_frequency_note(baseline, candidates)
+                recommendations.append(
+                    {
+                        "scope": "strategy.orderActivity",
+                        "priority": "high" if verdict == "not_ready" else "medium",
+                        "change": "Reduce executable order frequency only through candidates that preserve closed-trade quality.",
+                        "reason": f"Simulation produced {round(avg_orders, 4)} orders/day versus backtest reference {round(reference_orders, 4)} orders/day. {candidate_note}",
+                        "recommendationType": "verified_or_next_experiment",
+                    }
+                )
+            elif ratio < 0.75:
+                recommendations.append(
+                    {
+                        "scope": "simulation.riskExitOrderFlow",
+                        "priority": "high" if verdict == "not_ready" else "medium",
+                        "change": "Inspect Risk, flat-position gating, and EE state handling before treating low simulated PnL as a strategy conclusion.",
+                        "reason": f"Simulation produced only {round(avg_orders, 4)} orders/day versus backtest reference {round(reference_orders, 4)} orders/day.",
+                        "recommendationType": "diagnostic_required",
+                    }
+                )
         if (
             bool(metrics.get("targetSignalsComparable", True))
             and metrics.get("excessSignalRatio") is not None
@@ -4930,7 +5457,7 @@ class StudioSimulationRunner:
                     "recommendationType": "verified_conclusion",
                 }
             )
-        risk_metrics = self._risk_metrics(baseline.risk_events)
+        risk_metrics = baseline.risk_metrics
         if risk_metrics.get("coverage", 0) < 1:
             recommendations.append(
                 {
@@ -4957,26 +5484,24 @@ class StudioSimulationRunner:
     def _candidate_frequency_note(baseline: _ExperimentResult, candidates: list[_ExperimentResult]) -> str:
         if not candidates:
             return "No parameter candidates were verified in this run."
-        target = StudioSimulationRunner._coerce_optional_float(baseline.signal_metrics.get("targetSignalsPerDay"))
-        if not bool(baseline.signal_metrics.get("targetSignalsComparable", True)):
-            return "The backtest-derived reference is informational only because its Risk policy is not comparable with this simulation."
+        target = StudioSimulationRunner._coerce_optional_float(baseline.order_metrics.get("referenceOrdersPerDay"))
         if target is None or target <= 0:
-            return "No configured/backtest signal-frequency target was available for candidate pacing comparison."
-        baseline_avg = float(baseline.signal_metrics.get("avgSignalsPerDay") or 0.0)
+            return "No backtest order-frequency reference was available for candidate pacing comparison."
+        baseline_avg = float(baseline.order_metrics.get("avgOrdersPerDay") or 0.0)
         baseline_gap = abs(baseline_avg - target)
-        best = min(candidates, key=lambda item: abs(float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) - target))
-        best_avg = float(best.signal_metrics.get("avgSignalsPerDay") or 0.0)
+        best = min(candidates, key=lambda item: abs(float(item.order_metrics.get("avgOrdersPerDay") or 0.0) - target))
+        best_avg = float(best.order_metrics.get("avgOrdersPerDay") or 0.0)
         best_gap = abs(best_avg - target)
         if best_gap < baseline_gap:
-            return f"Verified best candidate is {best.label} at {round(best_avg, 4)} signals/day."
+            return f"Verified best candidate is {best.label} at {round(best_avg, 4)} simulated orders/day."
         zero_like = [
             item.label
             for item in candidates
-            if float(item.signal_metrics.get("avgSignalsPerDay") or 0.0) < max(target * 0.25, 0.1)
+            if float(item.order_metrics.get("avgOrdersPerDay") or 0.0) < max(target * 0.25, 0.1)
         ]
         if zero_like:
-            return f"At least one stricter candidate over-tightened signals below a usable level: {zero_like[0]}."
-        return "Verified candidates did not improve the signal-frequency target versus baseline."
+            return f"At least one stricter candidate over-tightened executable orders below a usable level: {zero_like[0]}."
+        return "Verified candidates did not improve the backtest order-frequency reference versus baseline."
 
     def _resolve_stages(self, template_ids: list[str]) -> list[str]:
         stages: list[str] = []
@@ -5289,6 +5814,12 @@ class StudioSimulationRunner:
             timestamp = timestamp.replace(tzinfo=UTC)
         return int(timestamp.timestamp() * 1000)
 
+    @staticmethod
+    def _process_memory_diagnostics() -> dict[str, Any]:
+        max_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        max_rss_mb = max_rss / (1024 * 1024) if sys.platform == "darwin" else max_rss / 1024
+        return {"pid": os.getpid(), "maxRssMb": round(max_rss_mb, 2)}
+
     async def _log(self, run_id: str, level: str, message: str, context: Mapping[str, Any]) -> None:
         await self._repository.append_log(
             log_id=f"slog_{uuid4().hex[:16]}",
@@ -5321,6 +5852,52 @@ class StudioSimulationRunner:
             start_new_session=True,
         )
         self._worker_processes[run_id] = process
+        monitor_task = self._worker_monitor_tasks.pop(run_id, None)
+        if monitor_task is not None and not monitor_task.done():
+            monitor_task.cancel()
+        self._worker_monitor_tasks[run_id] = asyncio.create_task(self._monitor_run_worker(run_id, process))
+
+    async def _monitor_run_worker(self, run_id: str, process: subprocess.Popen[Any]) -> None:
+        try:
+            return_code = await asyncio.to_thread(process.wait)
+            if self._worker_processes.get(run_id) is process:
+                self._worker_processes.pop(run_id, None)
+            run = await self._repository.get_run(run_id)
+            if run is None or run.status in {"completed", "failed", "cancelled"}:
+                await self._notify(run_id)
+                return
+            if return_code == 0:
+                await self._repository.mark_run_failed(
+                    run_id,
+                    status_message="Simulation worker exited before marking the run complete.",
+                    error_message="Simulation worker exited with code 0 while run remained non-terminal.",
+                )
+            else:
+                signal_name = "SIGKILL" if return_code == -signal.SIGKILL else None
+                detail = (
+                    f"Simulation worker exited with code {return_code}"
+                    + (f" ({signal_name}; likely external kill or container memory pressure)." if signal_name else ".")
+                )
+                await self._repository.mark_run_failed(
+                    run_id,
+                    status_message="Simulation worker exited unexpectedly.",
+                    error_message=detail,
+                )
+            await self._log(
+                run_id,
+                "error",
+                "Simulation worker exited before completion",
+                {"returnCode": return_code, "signal": "SIGKILL" if return_code == -signal.SIGKILL else None},
+            )
+            await self._notify(run_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            await self._log(run_id, "error", f"Simulation worker monitor failed: {exc}", {})
+            await self._notify(run_id)
+        finally:
+            if self._worker_monitor_tasks.get(run_id) is asyncio.current_task():
+                self._worker_monitor_tasks.pop(run_id, None)
 
     def _terminate_worker(self, run_id: str) -> None:
         process = self._worker_processes.pop(run_id, None)

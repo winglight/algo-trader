@@ -7,9 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from src.risk.models import RiskRule
+from src.risk_service.application import _hydrate_positions_from_account
 from src.risk_service.config import RiskServiceSettings
 from src.risk_service.service import RiskService
 from src.risk_service.state import RiskStateStore
+from src.server.account import AccountPositionsResponse
 
 
 class _BlockingMarketDataHelper:
@@ -217,6 +219,57 @@ async def test_refresh_keeps_latest_price_subscription_for_multiple_contract_mon
     assert helper.ensure_calls == [
         ("MNQ", None, frozenset({"latest_price"}), True)
     ]
+
+
+@pytest.mark.asyncio
+async def test_account_position_bootstrap_hydrates_state_and_triggers_latest_price_refresh() -> None:
+    class _AccountClient:
+        async def fetch_positions(self, *, refresh: bool = False) -> AccountPositionsResponse:
+            assert refresh is True
+            return AccountPositionsResponse.model_validate(
+                {
+                    "account": "DU123",
+                    "currency": "USD",
+                    "updated_at": "2026-06-15T12:00:00+00:00",
+                    "count": 1,
+                    "positions": [
+                        {
+                            "account": "DU123",
+                            "symbol": "MNQ",
+                            "sec_type": "FUT",
+                            "position": 1,
+                            "avg_cost": 24400.0,
+                            "local_symbol": "MNQM6",
+                            "contract_id": 3003,
+                            "mark_price": 24420.25,
+                        }
+                    ],
+                }
+            )
+
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    refresh_targets: list[tuple[str, int | None, str | None]] = []
+
+    def _capture_refresh(positions):
+        for position in positions:
+            refresh_targets.append(
+                (position.symbol, position.contract_id, position.local_symbol)
+            )
+
+    service.request_market_data_refresh_for_positions = _capture_refresh  # type: ignore[method-assign]
+
+    count = await _hydrate_positions_from_account(
+        account_client=_AccountClient(),  # type: ignore[arg-type]
+        state_store=store,
+        risk_service=service,
+    )
+
+    assert count == 1
+    assert refresh_targets == [("MNQ", 3003, "MNQM6")]
+    cached = await store.list_positions()
+    assert len(cached) == 1
+    assert cached[0].contract_id == 3003
 
 
 def test_position_market_data_refresh_only_triggers_when_targets_change() -> None:

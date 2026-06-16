@@ -419,6 +419,8 @@ class OrderEvaluationPayload(BaseModel):
     entry_price: float | None = Field(default=None, alias="entryPrice")
     stop_price: float | None = Field(default=None, alias="stopPrice")
     atr: float | None = None
+    local_symbol: str | None = Field(default=None, alias="localSymbol")
+    contract_id: int | None = Field(default=None, alias="contractId")
     adx: float | None = None
     atr_ratio: float | None = None
     bullish_fractal_count: int | None = None
@@ -687,6 +689,8 @@ class PositionEvaluationPayload(BaseModel):
     bearish_fractal_count: int | None = None
     daily_atr: float | None = None
     session_progress: float | None = None
+    local_symbol: str | None = None
+    contract_id: int | None = None
     position_opened_at: datetime | None = Field(default=None, alias="positionOpenedAt")
 
     def to_context(
@@ -710,6 +714,8 @@ class PositionEvaluationPayload(BaseModel):
             realized_pnl=self.realized_pnl,
             account_equity=self.account_equity,
             account=self.account,
+            local_symbol=self.local_symbol,
+            contract_id=self.contract_id,
             adx=self.adx,
             atr_ratio=self.atr_ratio,
             bullish_fractal_count=self.bullish_fractal_count,

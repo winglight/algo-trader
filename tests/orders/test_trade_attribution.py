@@ -11,7 +11,7 @@ from src.common.trade_attribution import (
 )
 from src.common.orders import OrderSide
 from src.orders.config import OrdersServiceSettings
-from src.orders.models import OrderRecord, OrderSource, OrderStatus, OrderType
+from src.orders.models import OrderRecord, OrderSource, OrderStatus, OrderType, PositionEffect
 from src.orders.service import OrderExecutionService, OrderSubmission
 
 
@@ -53,6 +53,64 @@ def test_short_close_order_is_linked_to_latest_short_entry() -> None:
     assert len(attribution.entry_links) == 1
     assert attribution.entry_links[0].order_id == "5350"
     assert attribution.entry_links[0].quantity == 1.0
+
+
+@pytest.mark.asyncio
+async def test_exit_fill_cancels_contract_specific_sibling_exits() -> None:
+    service = OrderExecutionService(
+        repository=None,  # type: ignore[arg-type]
+        settings=OrdersServiceSettings(),
+    )
+    calls: list[dict[str, object]] = []
+
+    async def fake_cancel_matching(**kwargs):
+        calls.append(dict(kwargs))
+
+    service.cancel_matching_broker_exit_orders = fake_cancel_matching  # type: ignore[method-assign]
+    previous = OrderRecord(
+        id=7671,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.SUBMITTED,
+        quantity=1.0,
+        local_symbol="MNQM6",
+        contract_fingerprint="conid:770561201",
+        position_effect=PositionEffect.CLOSE,
+        ib_open_close="C",
+    )
+    updated = OrderRecord(
+        id=7671,
+        symbol="MNQ",
+        sec_type="FUT",
+        side=OrderSide.BUY,
+        action="BUY",
+        status=OrderStatus.FILLED,
+        quantity=1.0,
+        filled_quantity=1.0,
+        local_symbol="MNQM6",
+        contract_fingerprint="conid:770561201",
+        position_effect=PositionEffect.CLOSE,
+        ib_open_close="C",
+    )
+
+    await service._maybe_cancel_sibling_exit_orders_after_fill(  # noqa: SLF001
+        previous=previous,
+        updated=updated,
+        previous_status=previous.status,
+    )
+
+    assert calls == [
+        {
+            "symbol": "MNQ",
+            "account": None,
+            "side": OrderSide.BUY,
+            "contract_id": 770561201,
+            "local_symbol": "MNQM6",
+            "reason": "Cancelled sibling exit after order 7671 filled",
+        }
+    ]
 
 
 def test_close_attribution_does_not_mix_future_expiries() -> None:
@@ -791,9 +849,17 @@ async def test_submit_order_intent_attaches_position_hint_to_payload(
     class _Position:
         position = 1.0
 
-    async def fake_load_open_position(*, symbol: str, account: str | None = None):
+    async def fake_load_open_position(
+        *,
+        symbol: str,
+        account: str | None = None,
+        contract_id: int | None = None,
+        local_symbol: str | None = None,
+    ):
         assert symbol == "MNQ"
         assert account == "DU1"
+        assert contract_id == 793356225
+        assert local_symbol == "MNQU6"
         return _Position()
 
     captured_submission: dict[str, object] = {}
@@ -814,6 +880,8 @@ async def test_submit_order_intent_attaches_position_hint_to_payload(
             "side": "buy",
             "quantity": 1,
             "orderType": "market",
+            "localSymbol": "MNQU6",
+            "contractId": 793356225,
             "ts": "2026-05-20T00:53:27Z",
             "source": "studio",
             "trace": {
@@ -822,6 +890,9 @@ async def test_submit_order_intent_attaches_position_hint_to_payload(
             },
             "metadata": {
                 "account": "DU1",
+                "secType": "FUT",
+                "localSymbol": "MNQU6",
+                "contractId": 793356225,
                 "metricsOwnerId": "spec-deployment:6",
                 "strategyName": "TrendTracker",
             },
@@ -836,3 +907,42 @@ async def test_submit_order_intent_attaches_position_hint_to_payload(
     assert raw_payload["position"] == 1.0
     assert raw_payload["metadata"]["current_position"] == 1.0
     assert raw_payload["metadata"]["position"] == 1.0
+    assert raw_payload["contract_id"] == 793356225
+    assert raw_payload["local_symbol"] == "MNQU6"
+
+
+@pytest.mark.asyncio
+async def test_submit_order_intent_rejects_future_without_contract_identity(
+    monkeypatch,
+) -> None:
+    service = _service()
+
+    async def fake_submit_order(_submission):
+        raise AssertionError("ambiguous FUT intent must not be submitted")
+
+    monkeypatch.setattr(service, "submit_order", fake_submit_order)
+
+    from src.common.schemas import OrderIntent
+    from src.orders.service import OrderExecutionError
+
+    intent = OrderIntent.model_validate(
+        {
+            "intentId": "intent-ambiguous",
+            "symbol": "MNQ",
+            "side": "sell",
+            "quantity": 1,
+            "orderType": "market",
+            "ts": "2026-05-20T00:53:27Z",
+            "source": "studio",
+            "trace": {"strategyId": "spec-deployment:6"},
+            "metadata": {
+                "account": "DU1",
+                "secType": "FUT",
+                "positionEffect": "OPEN",
+                "ibOpenClose": "O",
+            },
+        }
+    )
+
+    with pytest.raises(OrderExecutionError, match="FUT order intent must provide"):
+        await service.submit_order_intent(intent)

@@ -72,6 +72,41 @@ async def test_sim_service_uses_repository_calibration_profile_when_payoff_has_n
 
 
 @pytest.mark.asyncio
+async def test_sim_service_reuses_calibration_profile_for_same_execution_key() -> None:
+    repository = _FakeSimulationRepository(
+        {
+            "calibrated": True,
+            "source": "orders.order_fills",
+            "sampleCount": 25,
+            "minSamples": 20,
+            "avgAbsSlippage": 0.5,
+            "fillProbability": 0.8,
+            "lossProbability": 0.3,
+        }
+    )
+    service = SimulationService(repository=repository)  # type: ignore[arg-type]
+    request = SimEstimateRequest(
+        correlation_id="test",
+        trade_candidate={
+            "symbol": "MNQ",
+            "strategy_id": "wf-test",
+            "order_type": "MKT",
+            "quantity": 1,
+            "entry_price": 100,
+            "mark_price": 100,
+        },
+        payoff_spec={"horizon_s": 30, "calibrationMinSamples": 20},
+    )
+
+    first = await service.estimate(request)
+    second = await service.estimate(request)
+
+    assert len(repository.profile_requests) == 1
+    assert first.summary["expected_slippage"] == second.summary["expected_slippage"] == 0.5
+    assert len(repository.persisted_results) == 2
+
+
+@pytest.mark.asyncio
 async def test_sim_service_does_not_fetch_repository_profile_when_payoff_profile_is_explicit() -> None:
     repository = _FakeSimulationRepository({"calibrated": False, "sampleCount": 0, "minSamples": 20})
     service = SimulationService(repository=repository)  # type: ignore[arg-type]

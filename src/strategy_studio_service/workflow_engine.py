@@ -154,6 +154,77 @@ def _normalize_symbol(value: Any) -> str | None:
     return text or None
 
 
+def _extract_contract_identity(source: Any) -> dict[str, Any]:
+    if not isinstance(source, Mapping):
+        return {}
+    candidates: list[Mapping[str, Any]] = [source]
+    for key in ("contractIdentity", "contract_identity", "contract"):
+        nested = source.get(key)
+        if isinstance(nested, Mapping):
+            candidates.append(nested)
+
+    def first_text(*keys: str) -> str | None:
+        for candidate in candidates:
+            for key in keys:
+                value = candidate.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+        return None
+
+    def first_int(*keys: str) -> int | None:
+        for candidate in candidates:
+            for key in keys:
+                value = candidate.get(key)
+                if value is None or isinstance(value, bool):
+                    continue
+                try:
+                    return int(value)
+                except (TypeError, ValueError):
+                    continue
+        return None
+
+    identity: dict[str, Any] = {}
+    sec_type = first_text("secType", "sec_type")
+    if sec_type:
+        identity["secType"] = sec_type.upper()
+        identity["sec_type"] = sec_type.upper()
+    exchange = first_text("exchange")
+    if exchange:
+        identity["exchange"] = exchange
+    currency = first_text("currency")
+    if currency:
+        identity["currency"] = currency
+    local_symbol = first_text("localSymbol", "local_symbol", "ibLocalSymbol", "ib_local_symbol")
+    if local_symbol:
+        identity["localSymbol"] = local_symbol
+        identity["local_symbol"] = local_symbol
+    contract_id = first_int("contractId", "contract_id", "conId", "con_id", "ibContractId", "ib_contract_id")
+    if contract_id is not None:
+        identity["contractId"] = contract_id
+        identity["contract_id"] = contract_id
+    last_trade_date = first_text(
+        "lastTradeDate",
+        "last_trade_date",
+        "lastTradeDateOrContractMonth",
+        "expiry",
+        "expiration",
+    )
+    if last_trade_date:
+        identity["lastTradeDate"] = last_trade_date
+        identity["last_trade_date"] = last_trade_date
+    strike = first_text("strike")
+    if strike:
+        identity["strike"] = strike
+    right = first_text("right")
+    if right:
+        identity["right"] = right.upper()
+    underlying_symbol = first_text("underlyingSymbol", "underlying_symbol")
+    if underlying_symbol:
+        identity["underlyingSymbol"] = underlying_symbol
+        identity["underlying_symbol"] = underlying_symbol
+    return identity
+
+
 def _bars_to_dicts(items: Sequence[MarketDataBarPayload]) -> list[dict[str, Any]]:
     return [item.model_dump(mode="json") for item in items]
 
@@ -1892,6 +1963,14 @@ class StrategyStudioWorkflowEngine:
             or context.variables.get("symbol")
             or context.workflow.execution_profile.symbol,
         }
+        contract_identity = (
+            _extract_contract_identity(context.variables.get("contractIdentity"))
+            or _extract_contract_identity(context.variables.get("contract"))
+            or _extract_contract_identity(latest)
+            or _extract_contract_identity(features)
+        )
+        if contract_identity:
+            latest = {**latest, **contract_identity}
 
         action = "HOLD"
         confidence = 0.4
@@ -3034,6 +3113,10 @@ class StrategyStudioWorkflowEngine:
             or _timestamp_to_iso(latest.get("end"))
             or datetime.now(UTC).isoformat()
         )
+        contract_identity = _extract_contract_identity(latest)
+        metadata = {"engine": "rules"}
+        if contract_identity:
+            metadata["contractIdentity"] = contract_identity
         return {
             "type": "decision_result",
             "data": {
@@ -3044,8 +3127,9 @@ class StrategyStudioWorkflowEngine:
                 "entryPrice": latest.get("close"),
                 "timestamp": resolved_timestamp,
                 "reason": reason,
+                **contract_identity,
             },
-            "meta": {"engine": "rules"},
+            "meta": metadata,
             "trace": dict(trace or {}),
             "artifacts": {},
             "stats": {"signals": 0 if action == "HOLD" else 1},

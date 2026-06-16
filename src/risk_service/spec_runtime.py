@@ -197,6 +197,39 @@ class SpecEEStateStore:
             )
         )
 
+    @staticmethod
+    def _position_identity_key(
+        *,
+        symbol: str,
+        local_symbol: str | None,
+        contract_id: int | None,
+    ) -> str:
+        if contract_id is not None:
+            return f"CONID:{int(contract_id)}"
+        normalized_local = str(local_symbol or "").strip().upper()
+        if normalized_local:
+            return f"LOCAL:{normalized_local}"
+        return symbol.upper()
+
+    def _state_key(
+        self,
+        *,
+        record: SpecRuntimeRecord,
+        symbol: str,
+        local_symbol: str | None,
+        contract_id: int | None,
+    ) -> tuple[str, str, str, str]:
+        return (
+            record.workflow_id,
+            record.strategy_id,
+            record.spec_hash,
+            self._position_identity_key(
+                symbol=symbol,
+                local_symbol=local_symbol,
+                contract_id=contract_id,
+            ),
+        )
+
     def get_or_create(
         self,
         *,
@@ -205,8 +238,15 @@ class SpecEEStateStore:
         quantity: float,
         avg_cost: float,
         side: str | None,
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
     ) -> EEContext:
-        key = (record.workflow_id, record.strategy_id, record.spec_hash, symbol.upper())
+        key = self._state_key(
+            record=record,
+            symbol=symbol,
+            local_symbol=local_symbol,
+            contract_id=contract_id,
+        )
         position_side = self._position_side(quantity, side)
         existing = self._states.get(key)
         if existing is not None and self._same_position(
@@ -233,6 +273,8 @@ class SpecEEStateStore:
         quantity: float,
         avg_cost: float,
         side: str | None,
+        local_symbol: str | None = None,
+        contract_id: int | None = None,
     ) -> EEContext:
         position_side = self._position_side(quantity, side)
         context = self._build_context(
@@ -241,7 +283,14 @@ class SpecEEStateStore:
             avg_cost=avg_cost,
             side=position_side,
         )
-        self._states[(record.workflow_id, record.strategy_id, record.spec_hash, symbol.upper())] = context
+        self._states[
+            self._state_key(
+                record=record,
+                symbol=symbol,
+                local_symbol=local_symbol,
+                contract_id=contract_id,
+            )
+        ] = context
         return context
 
 
@@ -459,6 +508,8 @@ def evaluate_exit_v2(
     holding_seconds: int | None = None,
     signal_action: str | None = None,
     signal_side: str | None = None,
+    local_symbol: str | None = None,
+    contract_id: int | None = None,
 ) -> dict[str, Any]:
     ee_spec = record.exit_engine_spec
     if ee_spec is None or not ee_spec.enabled:
@@ -531,6 +582,8 @@ def evaluate_exit_v2(
             quantity=quantity,
             avg_cost=avg_cost,
             side=side,
+            local_symbol=local_symbol,
+            contract_id=contract_id,
         )
         if state_store is not None
         else EEContext(
@@ -555,6 +608,8 @@ def evaluate_exit_v2(
             quantity=quantity,
             avg_cost=avg_cost,
             side=side,
+            local_symbol=local_symbol,
+            contract_id=contract_id,
         )
     if holding_bars is not None:
         context.state_metrics.holding_bars = max(0, int(holding_bars))

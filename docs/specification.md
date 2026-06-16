@@ -139,6 +139,22 @@
   - 已存在 active exit order 时，close guard 即使超过短期窗口也不得重复提交同方向退出单。
   - 缺少 `deploymentId` 的 Spec runtime record 不允许生成 Risk/EE 订单。
 
+### 5.2 Spec 策略交易对象硬约定
+
+- Spec 策略输出的 `TradeSignal` / `OrderIntent` 必须明确描述实际交易对象；下游 Risk、Orders、Account、EE 不得根据 root symbol 或系统默认到期日规则自行推导交易合约。
+- 期货交易对象必须至少携带可唯一定位合约的 `contractId/conId`、`localSymbol` 或 `lastTradeDate/lastTradeDateOrContractMonth` 之一；如可用，应同时携带 `secType=FUT`、`exchange`、`currency` 与标准化 root `symbol`。
+- 期权交易对象必须携带 `contractId/conId` 或 `localSymbol`；如果没有 broker local symbol，则必须显式携带 `lastTradeDate/expiry`、`strike`、`right`、`underlyingSymbol`、`secType=OPT`、`exchange`、`currency`。不得用当前系统内默认到期日、默认 strike 或默认 right 补全。
+- Strategy Spec runtime 可以在 workflow 执行前把 market-data 订阅已经确定的合约身份作为 `contractIdentity` 注入策略运行上下文；`decision.signal_rule_engine` 等 signal 生成节点必须把该身份写入产出的 `signals[]` / `latestSignal`。这属于策略生成信号时明确交易对象，不属于 Risk/Orders 下游补齐。
+- 如果 signal 缺少衍生品合约身份，Strategy 服务必须拒绝提交订单并记录可审计的 `order.submit_skipped`，不得继续进入风控或订单服务。
+- 如果 signal 已通过 Strategy/Risk 风控并生成 OrderIntent，但 Orders 服务在提交、校验或执行入口返回业务拒绝、拦截或调用失败，Strategy 服务必须记录 `order.submit_failed`，并通过 `notifications` 与 `risk.alert` 推送可见告警；告警 payload 必须包含 `deploymentId`、`strategyId/strategyName`、`symbol`、`side`、`quantity`、`intentId`、`decisionTraceId` 与拒绝原因。
+- 如果订单已经提交到 IB，随后 IB order status / error callback 将订单置为 `Rejected`，或置为带明确 `rejection_reason` 的 `Inactive`，Orders 服务必须在发布 `orders.status` 的同时推送 `notifications` 与 `risk.alert` 告警；告警 payload 必须包含订单 ID、IB order ID、策略归因、`intentId/decisionTraceId`、交易对象字段与 IB 拒绝原因。无拒绝原因的临时 `Inactive` 不得触发告警。
+- 新增或修改 Spec 策略、signal node、Risk/Orders 链路时，必须在测试中覆盖：
+  - signal 自带明确合约身份时，Risk 请求与 OrderIntent 原样携带该身份。
+  - signal 缺少期货或期权合约身份时，不得由下游 market-data、Risk 或 Orders 补齐后继续下单。
+  - `decision.signal_rule_engine` 从 runtime `contractIdentity` 生成信号时，输出 signal 必须包含同一交易对象字段。
+  - 风控允许但 Orders 拒绝或提交失败时，必须产生订单失败事件与通知告警。
+  - IB 在下单后拒绝订单时，必须产生订单状态事件与通知告警；临时无原因 `Inactive` 不应误报。
+
 ## 6. 数据与存储策略
 - MariaDB 存储订单、风险规则、策略配置、日志等结构化数据，初始化可基于 `demo/db.sql` 补全 schema，并通过 `initialize_database()` 在部署脚本中完成建表、缺省配置播种与迁移应用。
 - MariaDB 初始化 SQL 文件必须按部署边界维护：

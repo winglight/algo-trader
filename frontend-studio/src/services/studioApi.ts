@@ -480,6 +480,7 @@ export interface StudioSimulationReport {
   riskDiagnostics: Record<string, unknown>;
   exitDiagnostics: Record<string, unknown>;
   orderDiagnostics: Record<string, unknown>;
+  activityDiagnostics?: Record<string, unknown>;
   tradeDiagnostics?: Record<string, unknown>;
   recommendations: Array<Record<string, unknown>>;
   generatedAt: string;
