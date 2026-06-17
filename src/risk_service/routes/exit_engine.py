@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 import logging
 import json
 from dataclasses import replace
@@ -27,14 +27,6 @@ __all__ = ["router"]
 router = APIRouter(prefix="/risk/exit", tags=["exit_engine"])
 LOGGER = logging.getLogger(__name__)
 _REVERSE_SIGNAL_POLICIES = {"ignore", "reduce_only", "close_only", "reduce_then_close"}
-
-
-class OrderRunnerFallbackApprovalPayload(BaseModel):
-    intent_id: str = Field(alias="intentId")
-    approved_by: str | None = Field(default=None, alias="approvedBy")
-    reason: str | None = None
-    symbol: str | None = None
-    order_spec_id: str | None = Field(default=None, alias="orderSpecId")
 
 
 def _extract_exit_settings_from_notes(notes: str | None) -> dict[str, object]:
@@ -494,31 +486,6 @@ async def summary(
         include_details=include_details,
     )
     return ExitEngineSummaryResponse.model_validate(payload)
-
-
-@router.get("/order-runner/fallback-approvals", summary="List Order Runner market fallback approvals")
-async def list_order_runner_fallback_approvals(request: Request) -> Mapping[str, Any]:
-    service = _get_service(request)
-    return {"items": service.list_order_runner_market_fallback_approvals()}
-
-
-@router.post("/order-runner/fallback-approvals", summary="Approve one Order Runner market fallback intent")
-async def approve_order_runner_fallback(
-    request: Request,
-    payload: OrderRunnerFallbackApprovalPayload,
-) -> Mapping[str, Any]:
-    service = _get_service(request)
-    try:
-        record = service.approve_order_runner_market_fallback(
-            intent_id=payload.intent_id,
-            approved_by=payload.approved_by,
-            reason=payload.reason,
-            symbol=payload.symbol,
-            order_spec_id=payload.order_spec_id,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return {"approval": record}
 
 
 @router.get("/templates", summary="List exit templates")

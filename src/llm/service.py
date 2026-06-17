@@ -1099,7 +1099,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "12. riskSpec 必须显式包含 fallbackPolicy.whenStrategyRiskMissing；没有策略级风控时只能显式使用 use_legacy_asset_risk 或生成 minimal guardrails\n"
                 "13. eeSpec 必须显式包含 strategyEESpec 或 legacyAssetEESpec；缺少策略级 EE 时必须设置 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee\n"
                 "14. orderSpec.schemaVersion 必须是 order.v2；capabilities.allowedOrderTypes 只能包含 MKT/LMT，必须声明 brokerSupportsStopOrders=false、brokerSupportsTakeProfitOrders=false\n"
-                "15. orderSpec 必须包含 exitProtection.enabled、trigger、execution；退出保护默认使用 LMT marketable_limit、preExitTicks、maxInitialSlippageTicks、retry.maxAttempts、retry.widenTicksPerAttempt，marketFallback.enabled 默认 false 且 requiresHumanReview=true\n"
+                "15. orderSpec 必须包含 exitProtection.enabled、trigger、execution；退出保护默认使用 LMT marketable_limit、preExitTicks、maxInitialSlippageTicks、retry.maxAttempts、retry.widenTicksPerAttempt，marketFallback.enabled 默认 false；若启用 fallback，必须视为部署前预授权，止损触发后不得等待人工审批\n"
                 "16. 不得生成 broker stop/take-profit/bracket 订单作为真实订单类型；止盈止损只能表达为 EE 语义，由通用 Order Runner 转换为 MKT/LMT\n"
                 "17. 不得依赖本地 Risk、Simulation 或 Exit Engine API 来补全 SPEC\n"
                 "18. Profit-layer exit rules 只能收紧风险，不得放宽已有 stop；ATR/timeframe 必须匹配真实订阅\n"
@@ -1385,7 +1385,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "8. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
                 "9. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
                 "10. symbol/timeframe 变化时必须同步调整 risk/EE/order 参数，并输出 migrationDiff。\n"
-                "11. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false，启用时必须 requiresHumanReview=true 或显式 liveApproval。\n"
+                "11. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false；若启用 fallback，必须视为部署前预授权，止损触发后不得等待人工审批。\n"
                 "12. 必须保持结果可通过 Strategy Studio preset validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"preset":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',
@@ -1421,7 +1421,7 @@ def default_prompt_templates() -> list[LlmPromptTemplate]:
                 "9. 不得生成 broker stop/take-profit/bracket 真实订单；止盈止损只能作为 EE 语义，由 Order Runner 转成 MKT/LMT。\n"
                 "10. 支持新增/替换 risk mode、EE template，或将 legacy EE 升级为 StrategyEESpec。\n"
                 "11. symbol/timeframe 变化时必须同步调整 risk/EE/order 参数，并输出 migrationDiff。\n"
-                "12. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false，启用时必须 requiresHumanReview=true 或显式 liveApproval。\n"
+                "12. 默认不要引入 live 高风险配置；marketFallback.enabled 默认 false；若启用 fallback，必须视为部署前预授权，止损触发后不得等待人工审批。\n"
                 "13. 必须保持结果可通过 Strategy Studio workflow validate 和 Risk/EE validate。\n"
             ),
             output_schema_hint='{"workflow":{...},"summary":"<string>","changeSummary":["<string>"],"migrationDiff":{"changedPaths":["<string>"],"warnings":["<string>"],"requiresReview":true}}',

@@ -112,16 +112,16 @@ def validate_order_runner_spec(order_spec: Mapping[str, Any] | None) -> list[Ord
 
     fallback = _mapping(execution.get("marketFallback") or execution.get("market_fallback")) or {}
     if _boolish(fallback.get("enabled")) and not (
-        _boolish(fallback.get("requiresHumanReview"))
-        or _boolish(fallback.get("requires_human_review"))
-        or _boolish(fallback.get("approved"))
+        _boolish(fallback.get("approved"))
+        or _boolish(fallback.get("preApproved"))
+        or _boolish(fallback.get("pre_approved"))
         or _boolish(fallback.get("liveApproval"))
         or _boolish(fallback.get("live_approval"))
     ):
         issues.append(
             OrderRunnerValidationIssue(
                 path="orderSpec.exitProtection.execution.marketFallback",
-                message="market fallback requires human review or explicit live approval",
+                message="market fallback requires deployment pre-approval or explicit live approval",
             )
         )
 
