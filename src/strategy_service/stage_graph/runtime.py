@@ -5,9 +5,20 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Mapping
 
+from src.common.node_semantics_registry import WORKFLOW_NODE_TYPES
 from src.common.schemas import StageGraphSpec
 
-_LIVE_OUTPUT_TYPES = frozenset({"TradeSignal", "OrderIntent", "ExitSignal"})
+_LIVE_OUTPUT_TYPES = frozenset(
+    {
+        "TradeSignal",
+        "OrderIntent",
+        "ExitSignal",
+        "trade_signal",
+        "trade_signal_batch",
+        "order_intent",
+        "exit_decision",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,12 +70,18 @@ class StageGraphRuntime:
                 issues.append(f"duplicate nodeId: {node_id}")
                 continue
             seen.add(node_id)
+        for node in self._spec.nodes:
+            node_type = str(node.type or "").strip()
+            if node_type not in WORKFLOW_NODE_TYPES:
+                issues.append(f"unsupported node type: {node.node_id} ({node_type})")
         known = set(seen)
         for edge in self._spec.edges:
             if edge.from_node_id not in known:
                 issues.append(f"edge references unknown source node: {edge.from_node_id}")
             if edge.to_node_id not in known:
                 issues.append(f"edge references unknown target node: {edge.to_node_id}")
+        if self._spec.output_node_id and self._spec.output_node_id not in known:
+            issues.append(f"outputNodeId references unknown node: {self._spec.output_node_id}")
         return issues
 
     def build_execution_plan(self) -> tuple[StageGraphExecutionPlan, ...]:
@@ -93,6 +110,9 @@ class StageGraphRuntime:
         *,
         node_ids: Iterable[str] | None = None,
     ) -> tuple[StageGraphExecutionPlan, ...]:
+        issues = self.validate()
+        if issues:
+            raise ValueError("; ".join(issues))
         allowed = set(node_ids or self.enabled_node_ids())
         plans: list[StageGraphExecutionPlan] = []
         for plan in self.build_execution_plan():

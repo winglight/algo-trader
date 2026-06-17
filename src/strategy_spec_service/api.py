@@ -47,6 +47,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimeEvaluationSettings,
     StrategySpecRuntimeEvaluationSettingsResponse,
     StrategySpecRuntimeManualLlmEvaluationRequest,
+    StrategySpecRuntimeReportCatalogResponse,
     StrategySpecRuntimePeriodReportGenerateRequest,
     StrategySpecRuntimePeriodReportListResponse,
     StrategySpecRuntimePeriodReportPreviewResponse,
@@ -828,6 +829,34 @@ async def preview_runtime_period_report(
         return await _get_evaluation_service(request).preview_period_report(payload)
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.get(
+    "/spec/runtime/report-catalog",
+    response_model=StrategySpecRuntimeReportCatalogResponse,
+)
+async def list_runtime_report_catalog(
+    request: Request,
+    category: str | None = None,
+    period_type: str | None = None,
+    strategy: str | None = None,
+    limit: int = 10,
+    offset: int = 0,
+) -> StrategySpecRuntimeReportCatalogResponse:
+    items, total, strategies = await _get_evaluation_service(request).list_report_catalog(
+        category=category,
+        period_type=period_type,
+        strategy=strategy,
+        limit=limit,
+        offset=offset,
+    )
+    return StrategySpecRuntimeReportCatalogResponse(
+        items=items,
+        total=total,
+        limit=max(1, min(int(limit), 50)),
+        offset=max(0, int(offset)),
+        strategies=strategies,
+    )
 
 
 @router.get(

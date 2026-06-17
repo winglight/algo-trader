@@ -361,6 +361,59 @@ def test_preset_prompt_template_uses_json_wrapper_and_attachment_only_context() 
     assert "{{node_registry}}" not in template.template
     assert "{{attachment_context_hint}}" in template.template
     assert "只依据附件 `strategy_intent.json`" not in template.template
+    assert "outputContract" in template.template
+    assert "inputContracts" in template.template
+    assert "allowMultiple=true" in template.template
+
+
+def test_workflow_revision_prompt_requires_node_registry_contract_edges() -> None:
+    template = next(item for item in default_prompt_templates() if item.id == "agents-strategy-studio-v2-workflow-revision-default")
+
+    assert "node_registry 中存在的 nodeType" in template.template
+    assert "outputContract" in template.template
+    assert "inputContracts" in template.template
+    assert "allowMultiple=true" in template.template
+
+
+@pytest.mark.asyncio
+async def test_agent_llm_variables_require_node_registry_contract_edges(tmp_path: Path) -> None:
+    service = await _build_service(tmp_path, [])
+    session = await service.create_session(
+        type(
+            "Payload",
+            (),
+            {"agent_id": "strategy_studio_agent", "title": "Strategy Studio V2 Revision", "initial_message": None, "context": None},
+        )()
+    )
+    session = await service.append_message(
+        session.session_id,
+        type("Payload", (), {"role": "user", "content": "增加 1h 趋势过滤。"})(),
+    )
+    node_registry = [
+        {
+            "nodeType": "risk.trend_guardrails",
+            "title": "Trend Guardrails",
+            "inputContracts": {"trendFeatures": {"allowMultiple": True}},
+            "outputContract": {"primaryFromPath": "$"},
+        }
+    ]
+
+    preset_variables = service._build_preset_llm_variables_with_registry(session, node_registry)  # type: ignore[attr-defined]
+    revision_variables = service._build_workflow_revision_llm_variables(  # type: ignore[attr-defined]
+        session,
+        current_workflow={"workflowId": "wf-contracts", "nodes": [], "edges": []},
+        workflow_id="wf-contracts",
+        node_registry=node_registry,
+    )
+
+    assert "outputContract" in preset_variables["preset_generation_hint"]
+    assert "inputContracts" in preset_variables["preset_generation_hint"]
+    assert "allowMultiple=true" in preset_variables["preset_generation_hint"]
+    assert "outputContract" in revision_variables["revision_generation_hint"]
+    assert "inputContracts" in revision_variables["revision_generation_hint"]
+    assert "allowMultiple=true" in revision_variables["revision_generation_hint"]
+    registry_attachment = next(item for item in revision_variables["files"] if item["name"] == "node_registry.json")
+    assert "allowMultiple" in registry_attachment["content"]
 
 
 @pytest.mark.asyncio

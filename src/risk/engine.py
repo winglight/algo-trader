@@ -73,6 +73,9 @@ class PositionRiskContext:
     local_symbol: str | None = None
     contract_id: int | None = None
     position_opened_at: datetime | None = None
+    market_timeframe: str | None = None
+    is_bar_close: bool = False
+    confirmed_timeframes: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)

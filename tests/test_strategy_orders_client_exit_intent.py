@@ -5,6 +5,7 @@ from types import MappingProxyType
 
 import pytest
 
+from src.common import risk_runtime
 from src.common.orders import OrderSide
 from src.strategy.base import BaseStrategy
 from src.strategy.orders_client import (
@@ -78,6 +79,33 @@ def test_annotate_submission_notes_falls_back_to_risk_state_without_snapshot() -
     )
 
     assert submission.notes == "strategy_exit"
+
+
+def test_annotate_submission_notes_includes_spec_risk_summary() -> None:
+    strategy = _DummyStrategy(name="spec-strategy", identifier="spec-deployment:8")
+    executor = StrategyOrderExecutor(_DummyClient())  # type: ignore[arg-type]
+    submission = OrderSubmissionRequest(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=1,
+        workflow_id="wf-1",
+        spec_hash="hash-1",
+        raw_payload={
+            "metadata": {
+                "spec_risk_notes": "Spec rules: risk_engine: permitted (strategy risk spec shadowed legacy asset rules)"
+            }
+        },
+    )
+
+    executor._annotate_submission_notes(  # noqa: SLF001
+        strategy,
+        submission,
+        {"symbol": "MNQ", "side": "BUY", "quantity": 1, "reason": "entry"},
+    )
+
+    assert submission.notes is not None
+    assert "strategy_entry" in submission.notes
+    assert "Spec rules: risk_engine: permitted" in submission.notes
 
 
 @pytest.mark.asyncio
@@ -525,6 +553,40 @@ async def test_reverse_signal_uses_extended_exit_cooldown() -> None:
     assert permitted is True
     assert reason is None
     assert seen["cooldown"] == pytest.approx(180.0)
+
+
+@pytest.mark.asyncio
+async def test_exit_cooldown_memory_path_delegates_to_shared_runtime_rule(monkeypatch) -> None:
+    executor = StrategyOrderExecutor(_DummyClient())  # type: ignore[arg-type]
+    executor._exit_cooldown_seconds = 30.0  # type: ignore[attr-defined]
+    calls = []
+
+    def fake_evaluate_runtime_risk_rule(rule, **kwargs):  # noqa: ANN001
+        calls.append((rule, kwargs))
+        return {"decision": "block", "reason": "cooldown after order blocked signal", "metrics": {}}
+
+    monkeypatch.setattr(risk_runtime, "evaluate_runtime_risk_rule", fake_evaluate_runtime_risk_rule)
+
+    allowed, source = await executor._acquire_exit_cooldown(  # noqa: SLF001
+        strategy_id="dom1",
+        symbol="MES",
+        cooldown_seconds=30.0,
+    )
+    assert allowed is True
+    assert source == "memory"
+
+    allowed, source = await executor._acquire_exit_cooldown(  # noqa: SLF001
+        strategy_id="dom1",
+        symbol="MES",
+        cooldown_seconds=30.0,
+    )
+
+    assert allowed is False
+    assert source == "memory"
+    assert calls
+    assert calls[-1][0]["type"] == "cooldown_after_order"
+    assert calls[-1][0]["params"]["cooldownSeconds"] == pytest.approx(30.0)
+    assert calls[-1][1]["scope"] == "order"
 
 
 def test_risk_global_halt_is_treated_as_expected_order_rejection() -> None:

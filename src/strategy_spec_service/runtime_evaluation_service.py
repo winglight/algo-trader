@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import statistics
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import uuid4
@@ -22,6 +24,7 @@ from .runtime_evaluation_schemas import (
     StrategySpecRuntimePeriodReportListItem,
     StrategySpecRuntimePeriodReportPreviewResponse,
     StrategySpecRuntimePeriodReportSummary,
+    StrategySpecRuntimeReportCatalogItem,
     StrategySpecRuntimeManualLlmEvaluationRequest,
     StrategySpecRuntimeReportTaskRunSummary,
     StrategySpecRuntimeReportGenerateRequest,
@@ -41,6 +44,16 @@ _WEEKDAY_BY_NAME = {
     "FRI": 4,
     "SAT": 5,
     "SUN": 6,
+}
+_POINT_VALUE_BY_ROOT = {
+    "MNQ": 2.0,
+    "MES": 5.0,
+    "M2K": 5.0,
+    "MYM": 0.5,
+    "NQ": 20.0,
+    "ES": 50.0,
+    "RTY": 50.0,
+    "YM": 5.0,
 }
 
 
@@ -173,6 +186,15 @@ class StrategySpecRuntimeEvaluationService:
             overall=overall,
             strategies=ranked_strategies,
         )
+        execution_quality = self._build_execution_quality_report(
+            ranked_strategies,
+            period=period,
+            period_type=payload.period_type,
+        )
+        ranked_strategies = [
+            {key: value for key, value in item.items() if key != "orders"}
+            for item in ranked_strategies
+        ]
         local_analysis = self._build_local_analysis(
             overall,
             ranked_strategies,
@@ -223,6 +245,7 @@ class StrategySpecRuntimeEvaluationService:
             "appendix": {
                 "settings": settings.model_dump(by_alias=True),
                 "generatedFromDeploymentIds": deployment_ids,
+                "executionQuality": execution_quality,
             },
         }
         stored = await self._repository.save_period_report(
@@ -257,6 +280,110 @@ class StrategySpecRuntimeEvaluationService:
             limit=limit,
         )
         return [StrategySpecRuntimePeriodReportListItem.model_validate(item) for item in items], total
+
+    async def list_report_catalog(
+        self,
+        *,
+        category: str | None = None,
+        period_type: str | None = None,
+        strategy: str | None = None,
+        limit: int = 10,
+        offset: int = 0,
+    ) -> tuple[list[StrategySpecRuntimeReportCatalogItem], int, list[str]]:
+        period_items, _ = await self.list_period_reports(limit=200)
+        evaluation_items, _ = await self.list_reports(limit=200)
+        catalog: list[dict[str, Any]] = []
+        strategies: set[str] = set()
+        for item in period_items:
+            names = self._catalog_strategy_names(item.strategies)
+            strategies.update(names)
+            period_label = item.period_label or item.report_id
+            catalog.append(
+                {
+                    "id": f"spec_runtime:{item.report_id}",
+                    "reportId": item.report_id,
+                    "category": "spec_runtime",
+                    "detailType": "period",
+                    "periodType": item.period_type,
+                    "periodLabel": period_label,
+                    "title": "SPEC Runtime Performance",
+                    "subtitle": f"{item.status} · {item.data_status} · {item.trade_count} trades",
+                    "metric": f"${item.net_pnl:,.2f} · {item.strategy_count} strategies",
+                    "createdAt": item.created_at,
+                    "strategyNames": names,
+                }
+            )
+            quality = item.execution_quality or {}
+            daily = quality.get("dailyReport") if isinstance(quality.get("dailyReport"), dict) else {}
+            daily_summary = daily.get("summary") if isinstance(daily.get("summary"), dict) else {}
+            weekly = quality.get("weeklyTrendReport") if isinstance(quality.get("weeklyTrendReport"), dict) else {}
+            weekly_summary = weekly.get("summary") if isinstance(weekly.get("summary"), dict) else {}
+            if item.period_type == "daily":
+                catalog.append(
+                    {
+                        "id": f"daily_execution_quality:{item.report_id}",
+                        "reportId": item.report_id,
+                        "category": "daily_execution_quality",
+                        "detailType": "period",
+                        "periodType": item.period_type,
+                        "periodLabel": period_label,
+                        "title": "Daily Execution Quality",
+                        "subtitle": "Order Runner Exit Protection vs actual adverse fill",
+                        "metric": f"{self._fmt_number(daily_summary.get('protectedExitCount'))} protected / {self._fmt_number(daily_summary.get('exitOrderCount'))} exits",
+                        "createdAt": item.created_at,
+                        "strategyNames": names,
+                    }
+                )
+            if item.period_type == "weekly":
+                catalog.append(
+                    {
+                        "id": f"weekly_execution_trend:{item.report_id}",
+                        "reportId": item.report_id,
+                        "category": "weekly_execution_trend",
+                        "detailType": "period",
+                        "periodType": item.period_type,
+                        "periodLabel": period_label,
+                        "title": "Weekly Slippage Trend",
+                        "subtitle": "Protected vs unprotected slippage trend by day and timeframe",
+                        "metric": f"{self._fmt_number(weekly_summary.get('estimatedSavedPointsVsUnprotected'))} estimated saved pts",
+                        "createdAt": item.created_at,
+                        "strategyNames": names,
+                    }
+                )
+        for item in evaluation_items:
+            report = item.report or {}
+            perf = report.get("performance") if isinstance(report.get("performance"), dict) else {}
+            strategy_name = str(perf.get("strategyName") or item.package_id or item.deployment_id or "").strip()
+            names = [strategy_name] if strategy_name else []
+            strategies.update(names)
+            catalog.append(
+                {
+                    "id": f"spec_evaluation:{item.report_id}",
+                    "reportId": item.report_id,
+                    "category": "spec_evaluation",
+                    "detailType": "evaluation",
+                    "periodType": item.period_type,
+                    "periodLabel": f"{item.period_start[:10]} - {item.period_end[:10]}",
+                    "title": "SPEC Evaluation Report",
+                    "subtitle": f"{item.recommendation} · {item.drift_type or 'no_drift_type'}",
+                    "metric": f"deployment {item.deployment_id or '—'}",
+                    "createdAt": item.created_at,
+                    "strategyNames": names,
+                }
+            )
+        normalized_category = str(category or "all").strip()
+        normalized_period = str(period_type or "all").strip()
+        normalized_strategy = str(strategy or "all").strip()
+        filtered = [
+            item for item in catalog
+            if (normalized_category == "all" or item["category"] == normalized_category)
+            and (normalized_period == "all" or item["periodType"] == normalized_period)
+            and (normalized_strategy == "all" or normalized_strategy in item["strategyNames"])
+        ]
+        start = max(0, int(offset))
+        size = max(1, min(int(limit), 50))
+        page = filtered[start:start + size]
+        return [StrategySpecRuntimeReportCatalogItem.model_validate(item) for item in page], len(filtered), sorted(strategies)
 
     async def get_period_report(self, report_id: str) -> StrategySpecRuntimePeriodReportSummary:
         report = await self._repository.get_period_report(report_id)
@@ -812,16 +939,33 @@ class StrategySpecRuntimeEvaluationService:
                     start_time=period_start.isoformat(),
                     end_time=period_end.isoformat(),
                     orders_page=1,
-                    orders_page_size=20,
+                    orders_page_size=200,
                 )
             except KeyError:
                 return None
             payload = performance.model_dump(by_alias=True)
+            recent_orders = list(payload.get("recentOrders") or [])
+            orders_total = int(payload.get("ordersTotal") or len(recent_orders))
+            next_page = 2
+            while len(recent_orders) < orders_total:
+                page = await self._spec_service.get_deployment_performance(
+                    deployment_id,
+                    start_time=period_start.isoformat(),
+                    end_time=period_end.isoformat(),
+                    orders_page=next_page,
+                    orders_page_size=200,
+                )
+                page_payload = page.model_dump(by_alias=True)
+                page_orders = list(page_payload.get("recentOrders") or [])
+                if not page_orders:
+                    break
+                recent_orders.extend(page_orders)
+                next_page += 1
             package_id = str(payload.get("packageId") or "")
             if package_ids and package_id not in package_ids:
                 return None
             symbol = None
-            for order in payload.get("recentOrders") or []:
+            for order in recent_orders:
                 if isinstance(order, dict) and order.get("symbol"):
                     symbol = str(order["symbol"])
                     break
@@ -829,7 +973,7 @@ class StrategySpecRuntimeEvaluationService:
             gross_loss = 0.0
             largest_win = 0.0
             largest_loss = 0.0
-            for order in payload.get("recentOrders") or []:
+            for order in recent_orders:
                 if not isinstance(order, dict):
                     continue
                 pnl = float(order.get("realizedPnl") or 0.0)
@@ -863,6 +1007,7 @@ class StrategySpecRuntimeEvaluationService:
                 "largestWin": largest_win,
                 "largestLoss": largest_loss,
                 "byDay": payload.get("byDay") or [],
+                "orders": recent_orders,
             }
 
         loaded = await asyncio.gather(*(load_one(deployment_id) for deployment_id in deployment_ids))
@@ -1009,6 +1154,239 @@ class StrategySpecRuntimeEvaluationService:
             bucket["tradeCount"] = int(bucket["tradeCount"]) + int(day.get("tradeCount") or 0)
             bucket["netPnl"] = float(bucket["netPnl"]) + float(day.get("netPnl") or 0.0)
         return [buckets[key] for key in sorted(buckets)]
+
+    @classmethod
+    def _build_execution_quality_report(
+        cls,
+        strategies: list[dict[str, Any]],
+        *,
+        period: dict[str, Any],
+        period_type: str,
+    ) -> dict[str, Any]:
+        rows: list[dict[str, Any]] = []
+        for strategy in strategies:
+            for order in strategy.get("orders") or []:
+                if not isinstance(order, dict):
+                    continue
+                parsed = cls._execution_quality_order(order, strategy)
+                if parsed is not None:
+                    rows.append(parsed)
+        rows.sort(key=lambda item: str(item.get("executedAt") or ""))
+        return {
+            "schemaVersion": "order-runner-execution-quality-v1",
+            "periodType": period_type,
+            "periodLabel": period.get("label"),
+            "generatedAt": datetime.now(UTC).isoformat(),
+            "dailyReport": {
+                "category": "order_runner_execution_quality",
+                "title": "Daily Execution Quality",
+                "summary": cls._summarize_execution_quality(rows),
+                "byStrategy": cls._group_execution_quality(rows, "strategyName"),
+                "byRule": cls._group_execution_quality(rows, "eeRuleId"),
+                "byOrderSpec": cls._group_execution_quality(rows, "orderSpecId"),
+                "orders": rows[:200],
+            },
+            "weeklyTrendReport": {
+                "category": "order_runner_weekly_trend",
+                "title": "Weekly Slippage Trend",
+                "summary": cls._summarize_execution_quality(rows),
+                "byDay": cls._group_execution_quality(rows, "day"),
+                "byTriggerTimeframe": cls._group_execution_quality(rows, "monitorTimeframe"),
+                "byProtection": cls._group_execution_quality(rows, "protectionBucket"),
+                "failureTop": cls._top_execution_failures(rows),
+            },
+        }
+
+    @classmethod
+    def _execution_quality_order(cls, order: dict[str, Any], strategy: dict[str, Any]) -> dict[str, Any] | None:
+        metadata = order.get("metadata") if isinstance(order.get("metadata"), dict) else {}
+        notes = str(metadata.get("notes") or "")
+        position_effect = str(metadata.get("positionEffect") or "").upper()
+        intent_type = str(order.get("intentType") or "").lower()
+        protected = "OrderRunner ExitProtection" in notes or isinstance(metadata.get("orderRunnerExitProtection"), dict)
+        is_exit = (
+            intent_type == "exit"
+            or position_effect in {"CLOSE", "EXIT"}
+            or "EXIT_POSITION" in notes
+            or protected
+        )
+        if not is_exit:
+            return None
+        avg_fill = cls._num(order.get("avgFillPrice"))
+        target = cls._first_num(notes, (r"target threshold\s+(-?\d+(?:\.\d+)?)", r"target=(-?\d+(?:\.\d+)?)"))
+        breach = cls._first_num(notes, (r"breach\s+(-?\d+(?:\.\d+)?)\s+points",))
+        side_text = cls._first_text(notes, (r"\b(LONG|SHORT)\b",))
+        actual_adverse = None
+        if avg_fill is not None and target is not None and side_text:
+            raw_adverse = target - avg_fill if side_text == "LONG" else avg_fill - target
+            actual_adverse = max(0.0, raw_adverse)
+        post_trigger_adverse = None
+        if actual_adverse is not None and breach is not None:
+            post_trigger_adverse = max(0.0, actual_adverse - breach)
+        symbol = str(order.get("symbol") or strategy.get("symbol") or "")
+        point_value = cls._point_value(symbol)
+        quantity = cls._num(order.get("filledQuantity")) or cls._num(order.get("quantity")) or 0.0
+        fallback_used = cls._first_text(notes, (r"fallbackUsed=([^;\s]+)",))
+        status = cls._first_text(notes, (r"status=([^;\s]+)",))
+        monitor_timeframe = (
+            cls._first_text(notes, (r"monitorTimeframe=([^;\s]+)", r"timeframe\[[^\]]*monitor=([^;\]\s]+)"))
+            or "realtime"
+        )
+        order_spec_id = (
+            str(metadata.get("orderSpecId") or "").strip()
+            or cls._first_text(notes, (r"spec=([^;\s]+)",))
+            or "unspecified"
+        )
+        ee_rule_id = (
+            str(metadata.get("eeRuleId") or "").strip()
+            or cls._first_text(notes, (r"eeRuleId=([^;\s]+)", r"ruleId=([^;\s]+)",))
+            or "unspecified"
+        )
+        executed_at = str(order.get("executedAt") or order.get("updatedAt") or "")
+        return {
+            "orderId": order.get("orderId"),
+            "symbol": symbol,
+            "strategyName": str(strategy.get("strategyName") or metadata.get("strategyName") or metadata.get("strategy") or "Unknown"),
+            "deploymentId": strategy.get("deploymentId"),
+            "orderSpecId": order_spec_id,
+            "eeRuleId": ee_rule_id,
+            "sideContext": side_text,
+            "targetPrice": target,
+            "avgFillPrice": avg_fill,
+            "breachPoints": breach,
+            "actualAdversePoints": actual_adverse,
+            "postTriggerAdversePoints": post_trigger_adverse,
+            "estimatedAdverseValue": (actual_adverse * point_value * quantity) if actual_adverse is not None else None,
+            "quantity": quantity,
+            "protected": protected,
+            "protectionBucket": "protected" if protected else "unprotected",
+            "fallbackUsed": str(fallback_used or "").lower() == "true",
+            "runnerStatus": status or "not_recorded",
+            "monitorTimeframe": monitor_timeframe,
+            "executedAt": executed_at or None,
+            "day": executed_at[:10] if len(executed_at) >= 10 else "unknown",
+        }
+
+    @classmethod
+    def _summarize_execution_quality(cls, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        protected = [item for item in rows if item.get("protected")]
+        unprotected = [item for item in rows if not item.get("protected")]
+        actual_values = cls._values(rows, "actualAdversePoints")
+        breach_values = cls._values(rows, "breachPoints")
+        post_trigger_values = cls._values(rows, "postTriggerAdversePoints")
+        protected_actual = cls._values(protected, "actualAdversePoints")
+        unprotected_actual = cls._values(unprotected, "actualAdversePoints")
+        protected_avg = statistics.fmean(protected_actual) if protected_actual else None
+        unprotected_avg = statistics.fmean(unprotected_actual) if unprotected_actual else None
+        estimated_saved_points = None
+        if protected_avg is not None and unprotected_avg is not None:
+            estimated_saved_points = max(0.0, unprotected_avg - protected_avg) * len(protected)
+        return {
+            "exitOrderCount": len(rows),
+            "protectedExitCount": len(protected),
+            "unprotectedExitCount": len(unprotected),
+            "protectionRate": (len(protected) / len(rows)) if rows else None,
+            "avgBreachPoints": statistics.fmean(breach_values) if breach_values else None,
+            "medianBreachPoints": statistics.median(breach_values) if breach_values else None,
+            "avgActualAdversePoints": statistics.fmean(actual_values) if actual_values else None,
+            "medianActualAdversePoints": statistics.median(actual_values) if actual_values else None,
+            "avgPostTriggerAdversePoints": statistics.fmean(post_trigger_values) if post_trigger_values else None,
+            "protectedAvgActualAdversePoints": protected_avg,
+            "unprotectedAvgActualAdversePoints": unprotected_avg,
+            "estimatedSavedPointsVsUnprotected": estimated_saved_points,
+            "fallbackCount": sum(1 for item in rows if item.get("fallbackUsed")),
+            "notFilledOrUnknownRunnerCount": sum(1 for item in rows if str(item.get("runnerStatus") or "").lower() not in {"filled", "submitted"}),
+            "measuredOrderCount": len(actual_values),
+        }
+
+    @classmethod
+    def _group_execution_quality(cls, rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+        buckets: dict[str, list[dict[str, Any]]] = {}
+        for item in rows:
+            bucket_key = str(item.get(key) or "unknown")
+            buckets.setdefault(bucket_key, []).append(item)
+        grouped = [
+            {
+                "key": bucket_key,
+                **cls._summarize_execution_quality(items),
+            }
+            for bucket_key, items in buckets.items()
+        ]
+        return sorted(grouped, key=lambda item: (-int(item.get("exitOrderCount") or 0), str(item.get("key") or "")))
+
+    @staticmethod
+    def _top_execution_failures(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        counts: dict[str, int] = {}
+        for item in rows:
+            if item.get("fallbackUsed"):
+                counts["fallback_used"] = counts.get("fallback_used", 0) + 1
+            status_text = str(item.get("runnerStatus") or "not_recorded").lower()
+            if status_text not in {"filled", "submitted"}:
+                counts[f"runner_status:{status_text}"] = counts.get(f"runner_status:{status_text}", 0) + 1
+            if item.get("actualAdversePoints") is None:
+                counts["missing_target_or_fill"] = counts.get("missing_target_or_fill", 0) + 1
+        return [
+            {"code": key, "count": count}
+            for key, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:8]
+        ]
+
+    @staticmethod
+    def _values(rows: list[dict[str, Any]], key: str) -> list[float]:
+        values: list[float] = []
+        for item in rows:
+            value = item.get(key)
+            if isinstance(value, (int, float)) and value == value:
+                values.append(float(value))
+        return values
+
+    @staticmethod
+    def _num(value: Any) -> float | None:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed == parsed else None
+
+    @classmethod
+    def _first_num(cls, text: str, patterns: tuple[str, ...]) -> float | None:
+        for pattern in patterns:
+            match = re.search(pattern, text)
+            if match:
+                return cls._num(match.group(1))
+        return None
+
+    @staticmethod
+    def _first_text(text: str, patterns: tuple[str, ...]) -> str | None:
+        for pattern in patterns:
+            match = re.search(pattern, text)
+            if match:
+                value = str(match.group(1)).strip()
+                return value or None
+        return None
+
+    @staticmethod
+    def _point_value(symbol: str) -> float:
+        root = re.sub(r"[^A-Za-z]", "", symbol or "").upper()
+        return _POINT_VALUE_BY_ROOT.get(root, 1.0)
+
+    @staticmethod
+    def _catalog_strategy_names(strategies: list[dict[str, Any]]) -> list[str]:
+        names = {
+            str(item.get("strategyName") or "").strip()
+            for item in strategies
+            if isinstance(item, dict) and str(item.get("strategyName") or "").strip()
+        }
+        return sorted(names)
+
+    @staticmethod
+    def _fmt_number(value: Any) -> str:
+        try:
+            parsed = float(value)
+        except (TypeError, ValueError):
+            return "—"
+        if parsed != parsed:
+            return "—"
+        return f"{parsed:,.2f}".rstrip("0").rstrip(".")
 
     def _build_local_analysis(
         self,

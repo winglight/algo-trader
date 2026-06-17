@@ -576,6 +576,7 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
         report = _load(row.get("report_json"), {})
         period = report.get("period") if isinstance(report, Mapping) else {}
         period_label = period.get("label") if isinstance(period, Mapping) else None
+        appendix = report.get("appendix") if isinstance(report, Mapping) and isinstance(report.get("appendix"), dict) else {}
         return {
             "reportId": row.get("report_id"),
             "schemaVersion": row.get("schema_version") or "spec-runtime-report-v1",
@@ -595,7 +596,8 @@ class StrategySpecRuntimeEvaluationRepository(BaseRepository):
             "comparison": report.get("comparison") if isinstance(report, Mapping) and isinstance(report.get("comparison"), dict) else {},
             "localAnalysis": report.get("localAnalysis") if isinstance(report, Mapping) and isinstance(report.get("localAnalysis"), dict) else {},
             "llmEvaluation": report.get("llmEvaluation") if isinstance(report, Mapping) and isinstance(report.get("llmEvaluation"), dict) else {},
-            "appendix": report.get("appendix") if isinstance(report, Mapping) and isinstance(report.get("appendix"), dict) else {},
+            "appendix": appendix,
+            "executionQuality": appendix.get("executionQuality") if isinstance(appendix.get("executionQuality"), dict) else {},
             "createdAt": _ts(row.get("created_at")),
         }
 

@@ -6,8 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, time as dt_time, timedelta, timezone
 from enum import Enum
 from typing import Any, Mapping, Sequence
-from zoneinfo import ZoneInfo
 
+from src.common.strategy_semantics import live_guardrails
 from .base import BaseStrategy
 from .types import StrategyIdentifier, normalize_strategy_identifier
 
@@ -423,59 +423,46 @@ class StrategyGuardrails:
         state: GuardrailRuntimeState,
         now_utc: datetime,
     ) -> str | None:
-        if state.state == GuardrailState.MANUAL_LOCKOUT and state.manual_lock_until is not None:
-            return "manual_lockout"
-        if state.state == GuardrailState.SUSPENDED:
-            return "intent_pause"
-        if state.state == GuardrailState.COOLDOWN and state.cooldown_until is not None:
-            return "cooldown_active"
-        if not self._config.entry_enabled:
-            return None
-        if not self._is_within_allowed_window(event, now_utc):
-            return "outside_allowed_window"
-        if self._config.data_quality_enabled and self._config.block_on_data_quality_red:
-            dq = event.get("data_quality")
-            if isinstance(dq, Mapping):
-                status = str(dq.get("status") or "").upper()
-                if status == "RED":
-                    return "data_quality_red"
-        vol = _coerce_float(event.get("vol_ticks"))
-        if vol is None:
-            vol = _coerce_float(event.get("volatility_scale"))
-        if vol is not None and vol < max(0.0, self._config.min_entry_vol_ticks):
-            return "low_volatility"
-        max_spread_ticks = max(0.0, float(self._config.max_spread_ticks))
-        if max_spread_ticks > 0.0:
-            spread_ticks = self._resolve_spread_ticks(event, state)
-            if spread_ticks is not None and spread_ticks > max_spread_ticks:
-                return "wide_spread"
-        min_total_depth = max(0.0, float(self._config.min_total_depth))
-        if min_total_depth > 0.0:
-            total_depth = self._resolve_total_depth(event)
-            if total_depth is not None and total_depth < min_total_depth:
-                return "thin_depth"
-        return None
+        result = live_guardrails.evaluate_live_entry_guardrails(
+            event,
+            {
+                "entryEnabled": self._config.entry_enabled,
+                "entryTimezone": self._config.entry_timezone,
+                "allowedWindows": self._config.allowed_windows,
+                "dataQualityEnabled": self._config.data_quality_enabled,
+                "blockOnDataQualityRed": self._config.block_on_data_quality_red,
+                "minEntryVolTicks": self._config.min_entry_vol_ticks,
+                "maxSpreadTicks": self._config.max_spread_ticks,
+                "minTotalDepth": self._config.min_total_depth,
+            },
+            {
+                "manualLockoutActive": state.state == GuardrailState.MANUAL_LOCKOUT and state.manual_lock_until is not None,
+                "entrySuspended": state.state == GuardrailState.SUSPENDED,
+                "cooldownActive": state.state == GuardrailState.COOLDOWN and state.cooldown_until is not None,
+                "tickSize": state.tick_size,
+                "nowUtc": now_utc,
+            },
+        )
+        return str(result.get("reason")) if result.get("decision") == "block" else None
 
     def _is_within_allowed_window(
         self, event: Mapping[str, Any], now_utc: datetime
     ) -> bool:
-        windows = self._parse_allowed_windows()
-        if not windows:
-            return True
-        try:
-            tz = ZoneInfo(self._config.entry_timezone)
-        except Exception:
-            tz = timezone.utc
-        timestamp = _parse_timestamp(event.get("timestamp")) or now_utc
-        local_time = timestamp.astimezone(tz).time()
-        for start, end in windows:
-            if start <= end:
-                if start <= local_time <= end:
-                    return True
-            else:
-                if local_time >= start or local_time <= end:
-                    return True
-        return False
+        result = live_guardrails.evaluate_live_entry_guardrails(
+            event,
+            {
+                "entryEnabled": True,
+                "entryTimezone": self._config.entry_timezone,
+                "allowedWindows": self._config.allowed_windows,
+                "dataQualityEnabled": False,
+                "blockOnDataQualityRed": False,
+                "minEntryVolTicks": 0.0,
+                "maxSpreadTicks": 0.0,
+                "minTotalDepth": 0.0,
+            },
+            {"nowUtc": now_utc, "tickSize": 1.0},
+        )
+        return result.get("reason") != "outside_allowed_window"
 
     def _build_position_management_orders(
         self,
@@ -710,30 +697,13 @@ class StrategyGuardrails:
 
     @staticmethod
     def _resolve_total_depth(event: Mapping[str, Any]) -> float | None:
-        bid = _coerce_float(event.get("total_bid_size"))
-        ask = _coerce_float(event.get("total_ask_size"))
-        if bid is None and ask is None:
-            return None
-        return max(0.0, float(bid or 0.0) + float(ask or 0.0))
+        return live_guardrails.resolve_total_depth(event)
 
     @staticmethod
     def _resolve_spread_ticks(
         event: Mapping[str, Any], state: GuardrailRuntimeState
     ) -> float | None:
-        spread = _coerce_float(event.get("spread"))
-        if spread is None:
-            best_bid = _coerce_float(event.get("best_bid"))
-            best_ask = _coerce_float(event.get("best_ask"))
-            if best_bid is not None and best_ask is not None:
-                spread = max(0.0, best_ask - best_bid)
-        if spread is None:
-            return None
-        tick = max(1e-9, float(state.tick_size or 1.0))
-        if spread < 0:
-            spread = abs(spread)
-        if spread <= 0:
-            return 0.0
-        return float(spread) / tick
+        return live_guardrails.resolve_spread_ticks(event, tick_size=float(state.tick_size or 1.0))
 
     def _parse_allowed_windows(self) -> tuple[tuple[dt_time, dt_time], ...]:
         cached = self._windows_cache
@@ -811,22 +781,12 @@ class StrategyGuardrails:
     def _next_allowed_window_start(
         self, event: Mapping[str, Any], now_utc: datetime
     ) -> datetime | None:
-        windows = self._parse_allowed_windows()
-        if not windows:
-            return None
-        try:
-            tz = ZoneInfo(self._config.entry_timezone)
-        except Exception:
-            tz = timezone.utc
-        timestamp = _parse_timestamp(event.get("timestamp")) or now_utc
-        local_now = timestamp.astimezone(tz)
-        for offset_days in range(0, 8):
-            candidate_date = (local_now + timedelta(days=offset_days)).date()
-            for start, _ in windows:
-                candidate_local = datetime.combine(candidate_date, start, tz)
-                if candidate_local > local_now:
-                    return candidate_local.astimezone(timezone.utc)
-        return None
+        return live_guardrails.next_allowed_window_start(
+            event,
+            timezone_name=self._config.entry_timezone,
+            allowed_windows=self._config.allowed_windows,
+            now_utc=now_utc,
+        )
 
     @staticmethod
     def _reason_display(reason: str | None) -> str | None:

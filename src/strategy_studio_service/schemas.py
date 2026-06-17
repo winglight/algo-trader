@@ -91,6 +91,13 @@ _NODE_OUTPUT_CONTRACT_LIBRARY: dict[str, dict[str, Any]] = {
         "compatibleFromPaths": ["$", "$.data"],
         "summary": "Decision nodes should normally pass the full envelope; legacy `$.data` is still accepted by runtime consumers.",
     },
+    "exit_decision": {
+        "objectType": "exit_decision",
+        "envelopePath": "$",
+        "primaryFromPath": "$",
+        "compatibleFromPaths": ["$", "$.data"],
+        "summary": "Exit decision nodes should normally pass the full envelope so downstream execution planning keeps action, source, and safety metadata together.",
+    },
     "trade_signal_batch": {
         "objectType": "trade_signal_batch",
         "envelopePath": "$",
@@ -129,8 +136,10 @@ _NODE_OUTPUT_CONTRACT_BY_TYPE: dict[str, str] = {
     "decision.signal_rule_engine": "decision_result",
     "decision.coded_signal": "decision_result",
     "decision.ee_signal_engine": "decision_result",
+    "exit.ee_rule": "exit_decision",
     "risk.signal_guardrails": "decision_result",
     "risk.trend_guardrails": "decision_result",
+    "risk.runtime_rule": "decision_result",
     "risk.volatility_range_gate": "decision_result",
     "execution.trade_signal_batch": "trade_signal_batch",
     "strategy.trend_tracker": "trade_signal",
@@ -205,6 +214,38 @@ _NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
             "summary": "EE signal engine should normally receive the full analysis envelope.",
         },
     },
+    "exit.ee_rule": {
+        "position": {
+            "expectedObjectTypes": ["generic_object", "market_snapshot"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Exit Engine rule nodes require the current position payload.",
+        },
+        "market": {
+            "expectedObjectTypes": ["market_snapshot", "feature_set"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Market input provides current price, timestamp, timeframe, ATR, and signal context.",
+        },
+        "risk": {
+            "expectedObjectTypes": ["generic_object"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional risk input provides EE risk state such as current stop and initial risk.",
+        },
+        "state": {
+            "expectedObjectTypes": ["generic_object"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional state input provides EE state metrics and triggered rules.",
+        },
+        "signal": {
+            "expectedObjectTypes": ["decision_result", "trade_signal"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional signal input provides reverse-signal context.",
+        },
+    },
     "risk.signal_guardrails": {
         "decision": {
             "expectedObjectTypes": ["decision_result"],
@@ -237,6 +278,46 @@ _NODE_INPUT_CONTRACTS_BY_TYPE: dict[str, dict[str, dict[str, Any]]] = {
             "preferredFromPaths": ["$"],
             "acceptedFromPaths": ["$", "$.data"],
             "summary": "Feature inputs should normally use the full feature envelope.",
+        },
+        "trendFeatures": {
+            "expectedObjectTypes": ["feature_set"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "allowMultiple": True,
+            "summary": "Higher-timeframe feature inputs may be connected multiple times; runtime exposes them as `trendFeaturesList`.",
+        },
+        "trendFeaturesList": {
+            "expectedObjectTypes": ["feature_set"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "allowMultiple": True,
+            "summary": "Explicit list input for higher-timeframe feature bundles.",
+        },
+    },
+    "risk.runtime_rule": {
+        "decision": {
+            "expectedObjectTypes": ["decision_result"],
+            "preferredFromPaths": ["$"],
+            "acceptedFromPaths": ["$", "$.data"],
+            "summary": "Runtime risk rule nodes should receive the full decision envelope.",
+        },
+        "market": {
+            "expectedObjectTypes": ["market_snapshot"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional market inputs provide runtime risk metrics such as quote age, PnL, margin, and halt state.",
+        },
+        "account": {
+            "expectedObjectTypes": ["market_snapshot"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional account inputs provide runtime risk metrics such as position exposure, daily PnL, and global halt state.",
+        },
+        "context": {
+            "expectedObjectTypes": ["generic_object", "market_snapshot"],
+            "preferredFromPaths": ["$.data"],
+            "acceptedFromPaths": ["$.data", "$"],
+            "summary": "Optional context inputs provide runtime counters or lifecycle metrics for this rule.",
         },
     },
     "risk.volatility_range_gate": {
@@ -310,7 +391,8 @@ def strategy_studio_node_input_contracts(
         for key, value in _NODE_INPUT_CONTRACTS_BY_TYPE.get((node_type or "").strip(), {}).items()
     }
     optional = set(optional_input_keys or ())
-    for key in input_keys:
+    ordered_keys = list(dict.fromkeys([*input_keys, *(optional_input_keys or ())]))
+    for key in ordered_keys:
         contracts.setdefault(
             key,
             {
@@ -683,9 +765,6 @@ class StrategyStudioWorkflowDefinition(BaseModel):
                 preferred_path = strategy_studio_node_primary_from_path(source_node.type)
                 compatible_paths = set(strategy_studio_node_compatible_from_paths(source_node.type))
                 if normalized_path not in compatible_paths:
-                    edge.from_path = preferred_path
-                    continue
-                if normalized_path != preferred_path:
                     edge.from_path = preferred_path
                     continue
             edge.from_path = normalized_path

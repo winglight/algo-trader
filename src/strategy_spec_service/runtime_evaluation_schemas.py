@@ -217,6 +217,8 @@ class StrategySpecRuntimePeriodReportListItem(BaseModel):
     llm_status: str | None = Field(default=None, alias="llmStatus")
     llm_log_id: str | None = Field(default=None, alias="llmLogId")
     period: dict[str, Any] = Field(default_factory=dict)
+    strategies: list[dict[str, Any]] = Field(default_factory=list)
+    execution_quality: dict[str, Any] = Field(default_factory=dict, alias="executionQuality")
     created_at: str | None = Field(default=None, alias="createdAt")
 
 
@@ -225,6 +227,32 @@ class StrategySpecRuntimePeriodReportListResponse(BaseModel):
 
     items: list[StrategySpecRuntimePeriodReportListItem]
     total: int
+
+
+class StrategySpecRuntimeReportCatalogItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    id: str
+    report_id: str = Field(alias="reportId")
+    category: str
+    detail_type: str = Field(alias="detailType")
+    period_type: str = Field(alias="periodType")
+    period_label: str | None = Field(default=None, alias="periodLabel")
+    title: str
+    subtitle: str | None = None
+    metric: str | None = None
+    created_at: str | None = Field(default=None, alias="createdAt")
+    strategy_names: list[str] = Field(default_factory=list, alias="strategyNames")
+
+
+class StrategySpecRuntimeReportCatalogResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    items: list[StrategySpecRuntimeReportCatalogItem]
+    total: int
+    limit: int
+    offset: int
+    strategies: list[str] = Field(default_factory=list)
 
 
 class StrategySpecRuntimeReportTaskRunSummary(BaseModel):

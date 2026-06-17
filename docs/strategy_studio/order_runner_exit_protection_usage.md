@@ -158,6 +158,16 @@ http://127.0.0.1:5173/spec-runtime
 
 在 deployment detail 中查看 `Risk / Exit Engine / Order Spec / Simulation Spec` 四组摘要，确认当前 deployment 生效的 Order Runner 和 simulation 配置。
 
+## EE 退出触发时机
+
+`workflow.runtimeSpecs.eeSpec` 通过每条 EE rule 的 `params.triggerMode` 控制触发时机。缺省仍是 `realtime_price`，以兼容旧策略。
+
+- Protective Exit：`hard_stop.*`、`take_profit.*` 默认 `realtime_price`，可声明 `orderLink=broker_side_oco_preferred`，但 IB 实盘仍由 Order Runner 转成 MKT/LMT。
+- Managed Exit：`break_even.after_rr` 激活、`trailing_stop.atr` 更新 stop level 默认 `bar_close_confirmed`；`monitorTimeframe` 默认 workflow primary timeframe。stop level 一旦更新，穿越执行仍实时触发。
+- Strategy Exit：反向信号和趋势失效使用 `bar_close_confirmed`；time exit 使用 `bar_count` 或 `fixed_time`。
+
+Cloud Studio backtest/simulation 与本地 live runner 读取同一份 `runtimeSpecs.eeSpec`。云端回放按 primary bar close confirmed 评估非实时规则；本地 live runtime 只有收到明确 confirmed timeframe 上下文时才评估非实时规则。
+
 ## Cloud Studio 共用说明
 
 Cloud Studio 的 backtest 和 simulation 会从 `workflow.runtimeSpecs.orderSpec.exitProtection` 读取同一份配置，并调用同一个 common Order Runner planner：

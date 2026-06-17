@@ -1,0 +1,4 @@
+interface:
+  display_name: "Workflow Node Semantics"
+  short_description: "Keep trading workflow rules node-driven"
+  default_prompt: "Use $workflow-node-semantics to design or modify a trading workflow node without adding runner-only rule logic."

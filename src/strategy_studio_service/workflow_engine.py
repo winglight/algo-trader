@@ -14,12 +14,19 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from src.common.market_data.api import MarketDataBarPayload, MarketDataServiceClient
+from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EERiskState, EEStateMetrics, evaluate_ee
+from src.common.node_semantics_registry import COMBINED_RSI_PIVOT_STRATEGY_TYPE, TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
+from src.common.risk_runtime import evaluate_runtime_risk_rule
+from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 from src.common.strategy_semantics import (
     adx_series as _shared_adx_series,
     atr_series as _shared_atr_series,
     emit_trendtracker_state_machine_signals,
+    evaluate_basic_signal_rule,
+    evaluate_combined_rsi_pivot_reversal,
+    evaluate_volatility_range_gate,
     hma_series as _shared_hma_series,
     percentile_linear as _shared_percentile_linear,
     rsi_series as _shared_rsi_series,
@@ -32,9 +39,11 @@ from .builtin_nodes import (
     DecisionCodedSignalNode,
     DecisionSignalRuleEngineNode,
     DecisionEESignalEngineNode,
+    ExitEERuleNode,
     ExecutionTradeSignalBatchNode,
     FeatureIndicatorPackNode,
     RiskSignalGuardrailsNode,
+    RiskRuntimeRuleNode,
     RiskTrendGuardrailsNode,
     RiskVolatilityRangeGateNode,
     SelectorSymbolRankerNode,
@@ -643,6 +652,7 @@ class StrategyStudioWorkflowEngine:
                 category="decision",
                 description="通过可编辑 Python 代码实现自定义交易信号逻辑。",
                 inputKeys=[],
+                optionalInputKeys=["bars", "features", "analysis", "market", "context"],
                 configSchema={"required": ["sourceCode"]},
                 uiSchema={"fields": [
                     {"name": "entryFunction", "component": "text"},
@@ -658,6 +668,24 @@ class StrategyStudioWorkflowEngine:
                 description="结合 feature_set 与 analysis_result 输出增强 decision_result。",
                 inputKeys=["features", "analysis"],
                 configSchema={"required": []},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "exit.ee_rule": StrategyStudioNodeDefinition(
+                nodeType="exit.ee_rule",
+                title="Exit Engine Rule",
+                category="exit",
+                description="用节点配置表达单条 Exit Engine 规则，并通过共享 ee_engine 语义评估退出动作。",
+                inputKeys=["position", "market"],
+                optionalInputKeys=["risk", "state", "signal"],
+                configSchema={"required": ["ruleId", "layer", "type"]},
+                uiSchema={"fields": [
+                    {"name": "ruleId", "component": "text"},
+                    {"name": "layer", "component": "text"},
+                    {"name": "type", "component": "text"},
+                    {"name": "enabled", "component": "boolean"},
+                    {"name": "params", "component": "json"},
+                    {"name": "runtime", "component": "json"},
+                ]},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
             "risk.signal_guardrails": StrategyStudioNodeDefinition(
@@ -677,7 +705,7 @@ class StrategyStudioWorkflowEngine:
                 category="risk",
                 description="在开仓前基于多周期趋势、regime、位置和执行质量对 decision_result 做 allow/degrade/block 评估。",
                 inputKeys=["decision", "features"],
-                optionalInputKeys=["trendFeatures", "market", "execution", "context", "account"],
+                optionalInputKeys=["trendFeatures", "trendFeaturesList", "market", "execution", "context", "account"],
                 configSchema={"required": []},
                 uiSchema={"fields": [
                     {"name": "requireMtfAlignment", "component": "boolean"},
@@ -690,6 +718,22 @@ class StrategyStudioWorkflowEngine:
                     {"name": "degradePositionMultiplier", "component": "number"},
                     {"name": "degradeRequireLimitOrder", "component": "boolean"},
                     {"name": "degradeTtlSeconds", "component": "number"},
+                ]},
+                outputSchema={"type": "object", "required": ["type", "data"]},
+            ),
+            "risk.runtime_rule": StrategyStudioNodeDefinition(
+                nodeType="risk.runtime_rule",
+                title="Runtime Risk Rule",
+                category="risk",
+                description="用节点配置表达单条 risk.v2 规则，并通过共享 runtime risk 语义执行 allow/degrade/block。",
+                inputKeys=["decision"],
+                optionalInputKeys=["market", "account", "context"],
+                configSchema={"required": ["scope", "type"]},
+                uiSchema={"fields": [
+                    {"name": "scope", "component": "text"},
+                    {"name": "type", "component": "text"},
+                    {"name": "ruleId", "component": "text"},
+                    {"name": "params", "component": "json"},
                 ]},
                 outputSchema={"type": "object", "required": ["type", "data"]},
             ),
@@ -784,8 +828,10 @@ class StrategyStudioWorkflowEngine:
             "decision.signal_rule_engine": self._execute_signal_rule_engine,
             "decision.coded_signal": self._execute_coded_signal,
             "decision.ee_signal_engine": self._execute_ee_signal_engine,
+            "exit.ee_rule": self._execute_exit_ee_rule,
             "risk.signal_guardrails": self._execute_signal_guardrails,
             "risk.trend_guardrails": self._execute_trend_guardrails,
+            "risk.runtime_rule": self._execute_runtime_risk_rule,
             "risk.volatility_range_gate": self._execute_volatility_range_gate,
             "execution.trade_signal_batch": self._execute_trade_signal_batch,
             "source.account_positions": self._execute_account_positions,
@@ -853,11 +899,17 @@ class StrategyStudioWorkflowEngine:
         self._framework_nodes["decision.ee_signal_engine"] = DecisionEESignalEngineNode(
             lambda node_ctx, inputs: self._run_framework_node("decision.ee_signal_engine", node_ctx, inputs)
         )
+        self._framework_nodes["exit.ee_rule"] = ExitEERuleNode(
+            lambda node_ctx, inputs: self._run_framework_node("exit.ee_rule", node_ctx, inputs)
+        )
         self._framework_nodes["risk.signal_guardrails"] = RiskSignalGuardrailsNode(
             lambda node_ctx, inputs: self._run_framework_node("risk.signal_guardrails", node_ctx, inputs)
         )
         self._framework_nodes["risk.trend_guardrails"] = RiskTrendGuardrailsNode(
             lambda node_ctx, inputs: self._run_framework_node("risk.trend_guardrails", node_ctx, inputs)
+        )
+        self._framework_nodes["risk.runtime_rule"] = RiskRuntimeRuleNode(
+            lambda node_ctx, inputs: self._run_framework_node("risk.runtime_rule", node_ctx, inputs)
         )
         self._framework_nodes["risk.volatility_range_gate"] = RiskVolatilityRangeGateNode(
             lambda node_ctx, inputs: self._run_framework_node("risk.volatility_range_gate", node_ctx, inputs)
@@ -1022,6 +1074,53 @@ class StrategyStudioWorkflowEngine:
             incoming[edge.to_node_id].append(edge.to_input_key)
             outgoing[edge.from_node_id].append(edge.to_node_id)
             source_node = nodes_by_id[edge.from_node_id]
+            target_node = nodes_by_id[edge.to_node_id]
+            target_definition = self._definitions.get(target_node.type)
+            if target_definition is not None:
+                allowed_input_keys = set(target_definition.input_keys) | set(target_definition.optional_input_keys)
+                if edge.to_input_key not in allowed_input_keys:
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"edges[{index}].toInputKey",
+                            message=(
+                                f"Edge to `{edge.to_node_id}` (`{target_node.type}`) uses unsupported input "
+                                f"`{edge.to_input_key}`. Allowed inputs: {', '.join(sorted(allowed_input_keys))}."
+                            ),
+                        )
+                    )
+                else:
+                    target_contracts = strategy_studio_node_input_contracts(
+                        target_definition.node_type,
+                        target_definition.input_keys,
+                        target_definition.optional_input_keys,
+                    )
+                    input_contract = target_contracts.get(edge.to_input_key) or {}
+                    expected_object_types = {
+                        str(item).strip()
+                        for item in input_contract.get("expectedObjectTypes", [])
+                        if isinstance(item, str) and item.strip()
+                    }
+                    source_object_type = str(
+                        strategy_studio_node_output_contract(source_node.type).get("objectType") or ""
+                    ).strip()
+                    if (
+                        expected_object_types
+                        and "generic_object" not in expected_object_types
+                        and source_object_type
+                        and source_object_type not in expected_object_types
+                    ):
+                        issues.append(
+                            StrategyStudioWorkflowValidationIssue(
+                                severity="error",
+                                path=f"edges[{index}].toInputKey",
+                                message=(
+                                    f"Edge to `{edge.to_node_id}` input `{edge.to_input_key}` expects "
+                                    f"{', '.join(sorted(expected_object_types))}, but source `{edge.from_node_id}` "
+                                    f"outputs `{source_object_type}`."
+                                ),
+                            )
+                        )
             normalized_from_path = str(edge.from_path or "$").strip() or "$"
             compatible_paths = strategy_studio_node_compatible_from_paths(source_node.type)
             preferred_path = strategy_studio_node_primary_from_path(source_node.type)
@@ -1062,6 +1161,36 @@ class StrategyStudioWorkflowEngine:
                 continue
             optional_inputs = set(definition.optional_input_keys)
             required_inputs = {key for key in definition.input_keys if key not in optional_inputs}
+            input_contracts = strategy_studio_node_input_contracts(
+                definition.node_type,
+                definition.input_keys,
+                definition.optional_input_keys,
+            )
+            incoming_counts: dict[str, int] = {}
+            for key in incoming.get(node.node_id, []):
+                incoming_counts[key] = incoming_counts.get(key, 0) + 1
+            for key, count in sorted(incoming_counts.items()):
+                if count <= 1:
+                    continue
+                contract = input_contracts.get(key) or {}
+                max_connections = contract.get("maxConnections")
+                allow_multiple = contract.get("allowMultiple") is True
+                if not allow_multiple:
+                    try:
+                        allow_multiple = float(max_connections) > 1
+                    except (TypeError, ValueError):
+                        allow_multiple = False
+                if not allow_multiple:
+                    issues.append(
+                        StrategyStudioWorkflowValidationIssue(
+                            severity="error",
+                            path=f"nodes[{index}].inputs.{key}",
+                            message=(
+                                f"Node `{node.node_id}` input `{key}` has {count} incoming edges but its "
+                                "input contract does not allow multiple connections."
+                            ),
+                        )
+                    )
             missing_inputs = sorted(key for key in required_inputs if key not in incoming.get(node.node_id, []))
             for key in missing_inputs:
                 issues.append(
@@ -1264,7 +1393,13 @@ class StrategyStudioWorkflowEngine:
             executor = self._executors[node.type]
             resolved_inputs: dict[str, Any] = {}
             for edge in edges_by_target.get(node.node_id, []):
-                resolved_inputs[edge.to_input_key] = _json_path_get(outputs.get(edge.from_node_id), edge.from_path)
+                input_value = _json_path_get(outputs.get(edge.from_node_id), edge.from_path)
+                if edge.to_input_key in resolved_inputs:
+                    list_key = f"{edge.to_input_key}List"
+                    if list_key not in resolved_inputs:
+                        resolved_inputs[list_key] = [resolved_inputs[edge.to_input_key]]
+                    resolved_inputs[list_key].append(input_value)
+                resolved_inputs[edge.to_input_key] = input_value
             node_started_at = datetime.now(UTC)
             cache_key = self._build_cache_key(node, resolved_inputs)
             cache_enabled = self._is_cache_enabled(node)
@@ -1989,7 +2124,7 @@ class StrategyStudioWorkflowEngine:
             },
         }
 
-        if signal_type == "trendtracker_2_pro":
+        if signal_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             decision = self._evaluate_trendtracker_rule(
                 node=node,
                 bars=bars,
@@ -2001,40 +2136,7 @@ class StrategyStudioWorkflowEngine:
             reason = decision["reason"]
             latest = {**latest, **decision["latest"]}
             trace = dict(decision.get("trace") or trace)
-        elif signal_type == "mnq_5m_buy_the_dip_mean_reversion":
-            atr_threshold = (atr or 0.0) * 0.15
-            trigger = (
-                close is not None
-                and hma is not None
-                and rsi is not None
-                and rsi <= 35.0
-                and close <= (hma - atr_threshold)
-            )
-            trace["checks"] = [
-                {"name": "close_present", "passed": close is not None, "value": close},
-                {"name": "hma_present", "passed": hma is not None, "value": hma},
-                {"name": "rsi_present", "passed": rsi is not None, "value": rsi},
-                {"name": "rsi_oversold", "passed": rsi is not None and rsi <= 35.0, "value": rsi, "threshold": 35.0},
-                {
-                    "name": "close_below_hma_minus_atr_buffer",
-                    "passed": close is not None and hma is not None and close <= (hma - atr_threshold),
-                    "value": close,
-                    "threshold": hma - atr_threshold if hma is not None else None,
-                    "atrThreshold": atr_threshold,
-                },
-            ]
-            if close is not None and hma is not None and rsi is not None:
-                if rsi <= 35.0 and close <= (hma - atr_threshold):
-                    action = "BUY"
-                    confidence = 0.72
-                    reason = "buy_the_dip_mean_reversion_setup"
-            if not trigger:
-                trace["reasons"] = [
-                    str(item["name"])
-                    for item in trace["checks"]
-                    if not bool(item.get("passed"))
-                ]
-        elif signal_type == "combined_rsi_pivot_reversal":
+        elif signal_type == COMBINED_RSI_PIVOT_STRATEGY_TYPE:
             decision = self._evaluate_combined_rsi_pivot_reversal_rule(
                 node=node,
                 bars=bars,
@@ -2045,56 +2147,20 @@ class StrategyStudioWorkflowEngine:
             reason = decision["reason"]
             latest = {**latest, **decision["latest"]}
             trace = dict(decision.get("trace") or trace)
-        elif signal_type == "stock_swing_trend_breakout_research":
-            trigger = (
-                close is not None
-                and hma is not None
-                and rsi is not None
-                and close > hma
-                and rsi >= 55.0
-                and (adx is None or adx >= 18.0)
-            )
-            trace["checks"] = [
-                {"name": "close_present", "passed": close is not None, "value": close},
-                {"name": "hma_present", "passed": hma is not None, "value": hma},
-                {"name": "rsi_present", "passed": rsi is not None, "value": rsi},
-                {"name": "close_above_hma", "passed": close is not None and hma is not None and close > hma, "value": close, "threshold": hma},
-                {"name": "rsi_breakout", "passed": rsi is not None and rsi >= 55.0, "value": rsi, "threshold": 55.0},
-                {"name": "adx_strength", "passed": adx is None or adx >= 18.0, "value": adx, "threshold": 18.0},
-            ]
-            if close is not None and hma is not None and rsi is not None:
-                if close > hma and rsi >= 55.0 and (adx is None or adx >= 18.0):
-                    action = "BUY"
-                    confidence = 0.69
-                    reason = "stock_swing_breakout_setup"
-            if not trigger:
-                trace["reasons"] = [
-                    str(item["name"])
-                    for item in trace["checks"]
-                    if not bool(item.get("passed"))
-                ]
         else:
-            trace["checks"] = [
-                {"name": "close_present", "passed": close is not None, "value": close},
-                {"name": "hma_present", "passed": hma is not None, "value": hma},
-                {"name": "rsi_present", "passed": rsi is not None, "value": rsi},
-                {"name": "long_condition", "passed": close is not None and hma is not None and rsi is not None and close >= hma and rsi >= 50.0, "close": close, "hma": hma, "rsi": rsi},
-                {"name": "short_condition", "passed": close is not None and hma is not None and rsi is not None and close < hma and rsi < 50.0, "close": close, "hma": hma, "rsi": rsi},
-            ]
-            if close is not None and hma is not None and rsi is not None:
-                if close >= hma and rsi >= 50.0:
-                    action = "BUY"
-                    confidence = 0.72
-                elif close < hma and rsi < 50.0:
-                    action = "SELL"
-                    confidence = 0.68
-            if action == "HOLD":
-                trace["reasons"] = [
-                    str(item["name"])
-                    for item in trace["checks"]
-                    if not bool(item.get("passed"))
-                ]
-
+            decision = evaluate_basic_signal_rule(
+                strategy_type=signal_type,
+                close=close,
+                hma=hma,
+                rsi=rsi,
+                adx=adx,
+                atr=atr,
+                direction=direction,
+            )
+            action = decision["action"]
+            confidence = decision["confidence"]
+            reason = decision["reason"]
+            trace = dict(decision.get("trace") or trace)
         if direction == "long_only" and action == "SELL":
             action = "HOLD"
             reason = "direction_filter_blocked_short"
@@ -2122,172 +2188,7 @@ class StrategyStudioWorkflowEngine:
         bars: Sequence[Mapping[str, Any]],
         latest: Mapping[str, Any],
     ) -> dict[str, Any]:
-        if len(bars) < 8:
-            return {
-                "action": "HOLD",
-                "confidence": 0.25,
-                "reason": "rsi_pivot_reversal_insufficient_bars",
-                "latest": dict(latest),
-                "trace": {
-                    "rule": "combined_rsi_pivot_reversal",
-                    "reasons": ["insufficient_bars"],
-                    "bars": len(bars),
-                    "requiredBars": 8,
-                },
-            }
-
-        closes = [_coerce_float(bar.get("close")) for bar in bars]
-        highs = [_coerce_float(bar.get("high")) for bar in bars]
-        lows = [_coerce_float(bar.get("low")) for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        rsi_values = _rsi_series(closes, max(_coerce_int(node.config.get("rsiLen"), default=14), 1))
-        left_bars = 3
-        right_bars = 3
-        pivot_index = len(bars) - 1 - right_bars
-        latest_index = len(bars) - 1
-        if pivot_index < left_bars or pivot_index <= 0:
-            return {
-                "action": "HOLD",
-                "confidence": 0.25,
-                "reason": "rsi_pivot_reversal_waiting_for_confirmation",
-                "latest": dict(latest),
-                "trace": {
-                    "rule": "combined_rsi_pivot_reversal",
-                    "reasons": ["waiting_for_confirmation"],
-                    "bars": len(bars),
-                    "pivotIndex": pivot_index,
-                    "leftBars": left_bars,
-                    "rightBars": right_bars,
-                },
-            }
-
-        pivot_high = highs[pivot_index]
-        pivot_low = lows[pivot_index]
-        pivot_rsi = rsi_values[pivot_index]
-        latest_close = closes[latest_index]
-        previous_close = closes[latest_index - 1] if latest_index > 0 else None
-        if None in {pivot_high, pivot_low, pivot_rsi, latest_close}:
-            return {
-                "action": "HOLD",
-                "confidence": 0.25,
-                "reason": "rsi_pivot_reversal_missing_values",
-                "latest": dict(latest),
-                "trace": {
-                    "rule": "combined_rsi_pivot_reversal",
-                    "reasons": ["missing_values"],
-                    "pivotHigh": pivot_high,
-                    "pivotLow": pivot_low,
-                    "pivotRsi": pivot_rsi,
-                    "latestClose": latest_close,
-                },
-            }
-
-        low_window = [lows[i] for i in range(pivot_index - left_bars, pivot_index + right_bars + 1)]
-        high_window = [highs[i] for i in range(pivot_index - left_bars, pivot_index + right_bars + 1)]
-        has_confirmed_pivot_low = all(value is not None and pivot_low <= value for value in low_window)
-        has_confirmed_pivot_high = all(value is not None and pivot_high >= value for value in high_window)
-
-        long_trigger = (
-            has_confirmed_pivot_low
-            and float(pivot_rsi) <= 30.0
-            and float(latest_close) > float(pivot_high)
-            and (previous_close is None or float(previous_close) <= float(pivot_high))
-        )
-        short_trigger = (
-            has_confirmed_pivot_high
-            and float(pivot_rsi) >= 70.0
-            and float(latest_close) < float(pivot_low)
-            and (previous_close is None or float(previous_close) >= float(pivot_low))
-        )
-
-        merged_latest = dict(latest)
-        merged_latest["close"] = latest_close
-        merged_latest["timestamp"] = (
-            _timestamp_to_iso(bars[latest_index].get("time"))
-            or _timestamp_to_iso(bars[latest_index].get("timestamp"))
-            or merged_latest.get("timestamp")
-        )
-        if long_trigger:
-            return {
-                "action": "BUY",
-                "confidence": 0.82,
-                "reason": "rsi_pivot_reversal_long_confirmed",
-                "latest": merged_latest,
-                "trace": {
-                    "rule": "combined_rsi_pivot_reversal",
-                    "reasons": [],
-                    "checks": [
-                        {"name": "confirmed_pivot_low", "passed": has_confirmed_pivot_low},
-                        {"name": "pivot_rsi_oversold", "passed": float(pivot_rsi) <= 30.0, "value": pivot_rsi, "threshold": 30.0},
-                        {"name": "breakout_above_pivot_high", "passed": float(latest_close) > float(pivot_high), "value": latest_close, "threshold": pivot_high},
-                        {"name": "previous_close_not_already_above_pivot_high", "passed": previous_close is None or float(previous_close) <= float(pivot_high), "value": previous_close, "threshold": pivot_high},
-                    ],
-                },
-            }
-        if short_trigger:
-            return {
-                "action": "SELL",
-                "confidence": 0.82,
-                "reason": "rsi_pivot_reversal_short_confirmed",
-                "latest": merged_latest,
-                "trace": {
-                    "rule": "combined_rsi_pivot_reversal",
-                    "reasons": [],
-                    "checks": [
-                        {"name": "confirmed_pivot_high", "passed": has_confirmed_pivot_high},
-                        {"name": "pivot_rsi_overbought", "passed": float(pivot_rsi) >= 70.0, "value": pivot_rsi, "threshold": 70.0},
-                        {"name": "breakdown_below_pivot_low", "passed": float(latest_close) < float(pivot_low), "value": latest_close, "threshold": pivot_low},
-                        {"name": "previous_close_not_already_below_pivot_low", "passed": previous_close is None or float(previous_close) >= float(pivot_low), "value": previous_close, "threshold": pivot_low},
-                    ],
-                },
-            }
-        long_checks = [
-            {"name": "confirmed_pivot_low", "passed": has_confirmed_pivot_low},
-            {"name": "pivot_rsi_oversold", "passed": float(pivot_rsi) <= 30.0, "value": pivot_rsi, "threshold": 30.0},
-            {"name": "breakout_above_pivot_high", "passed": float(latest_close) > float(pivot_high), "value": latest_close, "threshold": pivot_high},
-            {"name": "previous_close_not_already_above_pivot_high", "passed": previous_close is None or float(previous_close) <= float(pivot_high), "value": previous_close, "threshold": pivot_high},
-        ]
-        short_checks = [
-            {"name": "confirmed_pivot_high", "passed": has_confirmed_pivot_high},
-            {"name": "pivot_rsi_overbought", "passed": float(pivot_rsi) >= 70.0, "value": pivot_rsi, "threshold": 70.0},
-            {"name": "breakdown_below_pivot_low", "passed": float(latest_close) < float(pivot_low), "value": latest_close, "threshold": pivot_low},
-            {"name": "previous_close_not_already_below_pivot_low", "passed": previous_close is None or float(previous_close) >= float(pivot_low), "value": previous_close, "threshold": pivot_low},
-        ]
-        return {
-            "action": "HOLD",
-            "confidence": 0.3,
-            "reason": "rsi_pivot_reversal_no_confirmed_breakout",
-            "latest": merged_latest,
-            "trace": {
-                "rule": "combined_rsi_pivot_reversal",
-                "reasons": [
-                    "long:" + str(item["name"])
-                    for item in long_checks
-                    if not bool(item.get("passed"))
-                ]
-                + [
-                    "short:" + str(item["name"])
-                    for item in short_checks
-                    if not bool(item.get("passed"))
-                ],
-                "pivot": {
-                    "index": pivot_index,
-                    "high": pivot_high,
-                    "low": pivot_low,
-                    "rsi": pivot_rsi,
-                    "confirmedLow": has_confirmed_pivot_low,
-                    "confirmedHigh": has_confirmed_pivot_high,
-                },
-                "latest": {
-                    "close": latest_close,
-                    "previousClose": previous_close,
-                },
-                "checks": {
-                    "long": long_checks,
-                    "short": short_checks,
-                },
-            },
-        }
+        return evaluate_combined_rsi_pivot_reversal(bars, node.config, latest=latest)
 
     def _evaluate_trendtracker_rule(
         self,
@@ -2312,130 +2213,34 @@ class StrategyStudioWorkflowEngine:
             }
 
         bars = _sort_bars_chronologically([dict(item) for item in bars if isinstance(item, Mapping)])
-        closes = [_coerce_float(bar.get("close")) for bar in bars]
-        highs = [_coerce_float(bar.get("high")) for bar in bars]
-        lows = [_coerce_float(bar.get("low")) for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        hma_len = max(_coerce_int(node.config.get("hmaLen"), default=55), 1)
-        rsi_len = max(_coerce_int(node.config.get("rsiLen"), default=14), 1)
-        adx_len = max(_coerce_int(node.config.get("adxLen"), default=14), 1)
-        adx_smooth = max(_coerce_int(node.config.get("adxSmooth"), default=14), 1)
-        slope_lookback = 4
-        slope_filter_cfg = dict(node.config.get("slopeFilter") or {})
-        auto_window = max(
-            _coerce_int(slope_filter_cfg.get("autoWindowBars"), default=600),
-            50,
-        )
-        slope_percentile = _coerce_float(slope_filter_cfg.get("percentile")) or 75.0
-        cap_floor = _coerce_float(slope_filter_cfg.get("capFloor")) or 6.0
-        cap_multiplier = _coerce_float(slope_filter_cfg.get("capMultiplier")) or 1.8
-        min_stars = max(
-            _coerce_int(
-                dict(node.config.get("signalPolicy") or {}).get("minStars"),
-                default=4,
+        emitted_signals = emit_trendtracker_state_machine_signals(
+            bars,
+            node.config,
+            symbol=(
+                str(latest.get("symbol") or "").strip()
+                or (str(context.variables.get("symbol") or "").strip() if context is not None else None)
+                or None
             ),
-            1,
+            replay_source="workflow_engine_trendtracker",
         )
-        hma_values = _hma_series(closes, hma_len)
-        rsi_values = _rsi_series(closes, rsi_len)
-        atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
-        _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
-
-        accepted_signals: list[tuple[int, str]] = []
-        latest_diagnostics: dict[str, Any] = {}
-        latest_candidate_side: str | None = None
         last_bar = bars[-1]
-
-        for index in range(len(bars)):
-            close = closes[index]
-            hma_value = hma_values[index]
-            rsi_value = rsi_values[index]
-            adx_value = adx_values[index]
-            atr_value = atr_values[index]
-            if None in {close, hma_value, rsi_value, adx_value}:
-                continue
-            if index < slope_lookback or hma_values[index - slope_lookback] is None:
-                continue
-
-            raw_slope = float(hma_value) - float(hma_values[index - slope_lookback])
-            hma_slope_pct = 0.0
-            if atr_value not in (None, 0):
-                hma_slope_pct = (raw_slope / float(atr_value)) * 100.0
-
-            history: list[float] = []
-            history_start = max(0, index - auto_window + 1)
-            for offset in range(history_start, index + 1):
-                if offset < slope_lookback or hma_values[offset] is None or hma_values[offset - slope_lookback] is None:
-                    continue
-                atr_hist = atr_values[offset]
-                if atr_hist in (None, 0):
-                    continue
-                hist_slope = float(hma_values[offset]) - float(hma_values[offset - slope_lookback])
-                history.append(abs((hist_slope / float(atr_hist)) * 100.0))
-            auto_threshold = _percentile_linear(history, slope_percentile) if history else cap_floor
-            median_abs_slope = _percentile_linear(history, 50.0) if history else 0.0
-            slope_threshold = min(auto_threshold, max(cap_floor, median_abs_slope * cap_multiplier))
-
-            long_stars = 0
-            short_stars = 0
-            if hma_slope_pct > 0:
-                long_stars += 1
-            if hma_slope_pct < 0:
-                short_stars += 1
-            if float(close) >= float(hma_value):
-                long_stars += 1
-            if float(close) <= float(hma_value):
-                short_stars += 1
-            if hma_slope_pct > slope_threshold:
-                long_stars += 1
-            if hma_slope_pct < -slope_threshold:
-                short_stars += 1
-            if float(rsi_value) >= 50.0:
-                long_stars += 1
-            if float(rsi_value) <= 50.0:
-                short_stars += 1
-            if float(adx_value) >= 15.0:
-                long_stars += 1
-                short_stars += 1
-
-            if index == len(bars) - 1:
-                latest_diagnostics = {
-                    "close": close,
-                    "hma": hma_value,
-                    "rsi": rsi_value,
-                    "adx": adx_value,
-                    "atr": atr_value,
-                    "hmaSlopePct": hma_slope_pct,
-                    "slopeThreshold": slope_threshold,
-                    "longStars": long_stars,
-                    "shortStars": short_stars,
-                    "minStars": min_stars,
-                }
-
-            candidate_side: str | None = None
-            if long_stars >= min_stars and long_stars >= short_stars + 1:
-                candidate_side = "BUY"
-            elif short_stars >= min_stars and short_stars >= long_stars + 1:
-                candidate_side = "SELL"
-            if candidate_side is None:
-                continue
-            if index == len(bars) - 1:
-                latest_candidate_side = candidate_side
-
-            if accepted_signals:
-                last_index, last_side = accepted_signals[-1]
-                if index == len(bars) - 1:
-                    latest_diagnostics["barsSinceLastSignal"] = index - last_index
-                    latest_diagnostics["lastSignalSide"] = last_side
-
-            accepted_signals.append((index, candidate_side))
-
         merged_latest = dict(latest)
-        merged_latest["close"] = closes[-1]
+        latest_signal = emitted_signals[-1] if emitted_signals else None
+        latest_diagnostics = dict(latest_signal or {})
+        merged_latest["close"] = _coerce_float(last_bar.get("close"))
         merged_latest["timestamp"] = (
             _timestamp_to_iso(last_bar.get("time"))
             or _timestamp_to_iso(last_bar.get("timestamp"))
             or merged_latest.get("timestamp")
+        )
+        if latest_signal is not None:
+            for key in ("hma", "rsi", "adx", "atr", "hmaSlopePct", "slopeThreshold", "trend"):
+                if key in latest_signal:
+                    merged_latest[key] = latest_signal.get(key)
+        latest_candidate_side = (
+            str(latest_signal.get("action") or "").upper()
+            if latest_signal is not None and int(latest_signal.get("barIndex") or -1) == len(bars) - 1
+            else None
         )
         realtime_decision = self._evaluate_realtime_trendtracker_candidate(
             context=context,
@@ -2455,18 +2260,16 @@ class StrategyStudioWorkflowEngine:
                         "reasons": [],
                         "latest": latest_diagnostics,
                         "acceptedSignals": [
-                            {"index": index, "side": accepted_side}
-                            for index, accepted_side in accepted_signals[-5:]
+                            {"index": int(item.get("barIndex") or -1), "side": item.get("action")}
+                            for item in emitted_signals[-5:]
                         ],
                         "runtimeSignalState": realtime_decision.get("state"),
                     },
                 }
             latest_diagnostics["spacingBlock"] = realtime_decision["reason"]
-        if not accepted_signals or accepted_signals[-1][0] != len(bars) - 1:
+        if latest_signal is None or int(latest_signal.get("barIndex") or -1) != len(bars) - 1:
             reasons: list[str] = []
             if latest_diagnostics:
-                if int(latest_diagnostics.get("longStars") or 0) < min_stars and int(latest_diagnostics.get("shortStars") or 0) < min_stars:
-                    reasons.append("stars_below_minimum")
                 if latest_diagnostics.get("spacingBlock"):
                     reasons.append(str(latest_diagnostics["spacingBlock"]))
                 if not reasons:
@@ -2483,25 +2286,25 @@ class StrategyStudioWorkflowEngine:
                     "reasons": reasons,
                     "latest": latest_diagnostics,
                     "acceptedSignals": [
-                        {"index": index, "side": side}
-                        for index, side in accepted_signals[-5:]
+                        {"index": int(item.get("barIndex") or -1), "side": item.get("action")}
+                        for item in emitted_signals[-5:]
                     ],
                 },
             }
 
-        side = accepted_signals[-1][1]
+        side = str(latest_signal.get("action") or "").upper()
         return {
             "action": side,
-            "confidence": 0.79,
-            "reason": f"trendtracker_{side.lower()}_qualified",
+            "confidence": _coerce_float(latest_signal.get("confidence")) or 0.79,
+            "reason": str(latest_signal.get("reason") or f"trendtracker_{side.lower()}_qualified"),
             "latest": merged_latest,
             "trace": {
                 "rule": "trendtracker_2_pro",
                 "reasons": [],
                 "latest": latest_diagnostics,
                 "acceptedSignals": [
-                    {"index": index, "side": accepted_side}
-                    for index, accepted_side in accepted_signals[-5:]
+                    {"index": int(item.get("barIndex") or -1), "side": item.get("action")}
+                    for item in emitted_signals[-5:]
                 ],
             },
         }
@@ -2684,6 +2487,195 @@ class StrategyStudioWorkflowEngine:
             "stats": {"signals": 1},
         }
 
+    async def _execute_exit_ee_rule(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        rule_id = str(node.config.get("ruleId") or node.config.get("rule_id") or "").strip()
+        layer = str(node.config.get("layer") or "").strip().lower()
+        rule_type = str(node.config.get("type") or node.config.get("ruleType") or "").strip()
+        if not rule_id or layer not in {"risk", "profit", "state"} or not rule_type:
+            raise RuntimeError("Exit Engine rule requires node config `ruleId`, `layer`, and `type`.")
+        raw_params = node.config.get("params") or {}
+        params = dict(raw_params) if isinstance(raw_params, Mapping) else {}
+        raw_runtime = node.config.get("runtime") or {}
+        runtime = dict(raw_runtime) if isinstance(raw_runtime, Mapping) else {}
+
+        def _payload(value: Any) -> dict[str, Any]:
+            data = _unwrap_node_output_data(value)
+            if isinstance(data, Mapping):
+                latest = data.get("latest")
+                if isinstance(latest, Mapping):
+                    return {**dict(data), **dict(latest)}
+                return dict(data)
+            if isinstance(value, Mapping):
+                return dict(value)
+            return {}
+
+        position_payload = _payload(inputs.get("position"))
+        market_payload = _payload(inputs.get("market"))
+        risk_payload = {
+            **position_payload,
+            **_payload(inputs.get("risk")),
+        }
+        state_payload = _payload(inputs.get("state"))
+        signal_payload = _payload(inputs.get("signal"))
+
+        symbol = str(position_payload.get("symbol") or market_payload.get("symbol") or "").strip()
+        side = str(
+            position_payload.get("side")
+            or position_payload.get("positionSide")
+            or position_payload.get("direction")
+            or ""
+        ).strip().lower()
+        if side in {"buy", "long"}:
+            side = "long"
+        elif side in {"sell", "short"}:
+            side = "short"
+        quantity = (
+            _coerce_float(position_payload.get("quantity"))
+            or _coerce_float(position_payload.get("position"))
+            or _coerce_float(position_payload.get("size"))
+        )
+        entry_price = (
+            _coerce_float(position_payload.get("entryPrice"))
+            or _coerce_float(position_payload.get("avgCost"))
+            or _coerce_float(position_payload.get("averagePrice"))
+        )
+        if not symbol or side not in {"long", "short"} or quantity is None or quantity <= 0 or entry_price is None:
+            raise RuntimeError("Exit Engine rule requires position symbol, side, quantity, and entryPrice.")
+
+        price = (
+            _coerce_float(market_payload.get("price"))
+            or _coerce_float(market_payload.get("lastPrice"))
+            or _coerce_float(market_payload.get("close"))
+            or _coerce_float(position_payload.get("currentPrice"))
+        )
+        if price is None:
+            raise RuntimeError("Exit Engine rule requires market price.")
+
+        enabled_value = node.config.get("enabled", True)
+        enabled = enabled_value if isinstance(enabled_value, bool) else str(enabled_value).strip().lower() not in {"0", "false", "no", "off"}
+        spec = ExitEngineSpec.model_validate(
+            {
+                "schemaVersion": "ee.v2",
+                "eeSpecId": node.config.get("eeSpecId") or f"workflow-node.{node.node_id}",
+                "strategyEESpec": {
+                    "runtime": runtime,
+                    "layers": {
+                        "risk": [
+                            {
+                                "ruleId": rule_id,
+                                "layer": "risk",
+                                "type": rule_type,
+                                "enabled": enabled,
+                                "params": params,
+                            }
+                        ]
+                        if layer == "risk"
+                        else [],
+                        "profit": [
+                            {
+                                "ruleId": rule_id,
+                                "layer": "profit",
+                                "type": rule_type,
+                                "enabled": enabled,
+                                "params": params,
+                            }
+                        ]
+                        if layer == "profit"
+                        else [],
+                        "state": [
+                            {
+                                "ruleId": rule_id,
+                                "layer": "state",
+                                "type": rule_type,
+                                "enabled": enabled,
+                                "params": params,
+                            }
+                        ]
+                        if layer == "state"
+                        else [],
+                    },
+                },
+            }
+        )
+        state = str(state_payload.get("state") or "ACTIVE").strip().upper()
+        confirmed_raw = market_payload.get("confirmedTimeframes") or market_payload.get("confirmed_timeframes") or []
+        confirmed_timeframes = [confirmed_raw] if isinstance(confirmed_raw, str) else list(confirmed_raw) if isinstance(confirmed_raw, Sequence) and not isinstance(confirmed_raw, (bytes, bytearray)) else []
+        signal_action = str(signal_payload.get("action") or "").strip().upper() or None
+        signal_side = str(signal_payload.get("side") or "").strip().lower() or None
+        if signal_action not in {"BUY", "SELL", "HOLD"}:
+            signal_action = None
+        if signal_side not in {"long", "short"}:
+            signal_side = None
+
+        context = EEContext(
+            state=state,  # type: ignore[arg-type]
+            position=EEPosition(
+                symbol=symbol,
+                side=side,  # type: ignore[arg-type]
+                quantity=abs(quantity),
+                entryPrice=entry_price,
+                currentPrice=price,
+                entryTime=position_payload.get("entryTime") or position_payload.get("entryTimestamp"),
+            ),
+            risk=EERiskState(
+                initialStopPrice=_coerce_float(risk_payload.get("initialStopPrice")),
+                initialRiskPoints=_coerce_float(risk_payload.get("initialRiskPoints")),
+                currentStopPrice=_coerce_float(risk_payload.get("currentStopPrice")),
+                currentTakeProfitPrice=_coerce_float(risk_payload.get("currentTakeProfitPrice")),
+                currentRR=_coerce_float(risk_payload.get("currentRR")) or 0.0,
+                unrealizedPnLPoints=_coerce_float(risk_payload.get("unrealizedPnLPoints")) or 0.0,
+            ),
+            stateMetrics=EEStateMetrics(
+                holdingBars=max(_coerce_int(state_payload.get("holdingBars"), default=0), 0),
+                holdingSeconds=max(_coerce_int(state_payload.get("holdingSeconds"), default=0), 0),
+                mfePoints=_coerce_float(state_payload.get("mfePoints")) or 0.0,
+                maePoints=_coerce_float(state_payload.get("maePoints")) or 0.0,
+                highWatermark=_coerce_float(state_payload.get("highWatermark")),
+                lowWatermark=_coerce_float(state_payload.get("lowWatermark")),
+            ),
+            triggeredRules=(
+                dict(state_payload.get("triggeredRules"))
+                if isinstance(state_payload.get("triggeredRules"), Mapping)
+                else {}
+            ),
+            orders=dict(state_payload.get("orders")) if isinstance(state_payload.get("orders"), Mapping) else {},
+        )
+        market = EEMarketSnapshot(
+            price=price,
+            timestamp=market_payload.get("timestamp") or market_payload.get("time"),
+            timeframe=market_payload.get("timeframe") or market_payload.get("interval"),
+            atr=_coerce_float(market_payload.get("atr")),
+            barIndex=_coerce_int(market_payload.get("barIndex"), default=0) if market_payload.get("barIndex") is not None else None,
+            isBarClose=bool(market_payload.get("isBarClose", market_payload.get("is_bar_close", False))),
+            confirmedTimeframes=confirmed_timeframes,
+            dataAgeSeconds=_coerce_float(market_payload.get("dataAgeSeconds")),
+            signalAction=signal_action,  # type: ignore[arg-type]
+            signalSide=signal_side,  # type: ignore[arg-type]
+        )
+        decision = evaluate_ee(spec, context, market)
+        payload = decision.model_dump(mode="json", by_alias=True)
+        return {
+            "type": "exit_decision",
+            "data": payload,
+            "meta": {"exitRuleApplied": True, "ruleId": rule_id, "layer": layer},
+            "trace": {
+                "exitEngineRule": {
+                    "ruleId": rule_id,
+                    "layer": layer,
+                    "type": rule_type,
+                    "params": params,
+                    "decision": payload,
+                }
+            },
+            "artifacts": {},
+            "stats": {"actions": 0 if payload.get("action", {}).get("type") == "NO_ACTION" else 1},
+        }
+
     async def _execute_signal_guardrails(
         self,
         node: StrategyStudioWorkflowNode,
@@ -2751,7 +2743,7 @@ class StrategyStudioWorkflowEngine:
                 "timestamp": signal_data.get("timestamp"),
             },
             features=inputs.get("features"),
-            trend_features=inputs.get("trendFeatures"),
+            trend_features=inputs.get("trendFeaturesList") or inputs.get("trendFeatures"),
             market=inputs.get("market"),
             execution=inputs.get("execution"),
             context=inputs.get("context") or inputs.get("account"),
@@ -2799,6 +2791,142 @@ class StrategyStudioWorkflowEngine:
             },
         }
 
+    async def _execute_runtime_risk_rule(
+        self,
+        node: StrategyStudioWorkflowNode,
+        inputs: dict[str, Any],
+        _: WorkflowExecutionContext,
+    ) -> dict[str, Any]:
+        decision = inputs.get("decision")
+        decision_data = _unwrap_node_output_data(decision)
+        if not isinstance(decision_data, Mapping):
+            raise RuntimeError("Runtime risk rule requires decision_result input.")
+
+        scope = str(node.config.get("scope") or "").strip()
+        rule_type = str(node.config.get("type") or node.config.get("ruleType") or "").strip()
+        if not scope or not rule_type:
+            raise RuntimeError("Runtime risk rule requires node config `scope` and `type`.")
+        raw_params = node.config.get("params") or node.config.get("config") or {}
+        params = dict(raw_params) if isinstance(raw_params, Mapping) else {}
+        rule = {
+            "ruleId": node.config.get("ruleId") or node.config.get("rule_id") or rule_type,
+            "type": rule_type,
+            "params": params,
+        }
+
+        def _payload(value: Any) -> dict[str, Any]:
+            data = _unwrap_node_output_data(value)
+            if isinstance(data, Mapping):
+                return dict(data)
+            if isinstance(value, Mapping):
+                return dict(value)
+            return {}
+
+        market_payload = _payload(inputs.get("market"))
+        account_payload = _payload(inputs.get("account"))
+        context_payload = _payload(inputs.get("context"))
+        signal = {
+            **market_payload,
+            **account_payload,
+            **context_payload,
+            **dict(decision_data),
+        }
+        if "side" not in signal and signal.get("action"):
+            signal["side"] = signal.get("action")
+        if "price" not in signal:
+            for key in ("entryPrice", "close", "marketPrice", "lastPrice"):
+                if signal.get(key) is not None:
+                    signal["price"] = signal.get(key)
+                    break
+
+        positions_by_symbol: dict[str, float] = {}
+        for payload in (account_payload, context_payload):
+            raw_positions = payload.get("positionsBySymbol") or payload.get("positions_by_symbol")
+            if isinstance(raw_positions, Mapping):
+                for symbol, quantity in raw_positions.items():
+                    parsed_quantity = _coerce_float(quantity)
+                    if parsed_quantity is not None:
+                        positions_by_symbol[str(symbol)] = parsed_quantity
+            raw_list = payload.get("positions")
+            if isinstance(raw_list, Sequence) and not isinstance(raw_list, (str, bytes, bytearray)):
+                for item in raw_list:
+                    if not isinstance(item, Mapping):
+                        continue
+                    symbol = item.get("symbol") or item.get("ticker") or item.get("underlyingSymbol")
+                    quantity = (
+                        _coerce_float(item.get("position"))
+                        or _coerce_float(item.get("quantity"))
+                        or _coerce_float(item.get("netPosition"))
+                        or _coerce_float(item.get("netQuantity"))
+                    )
+                    if symbol and quantity is not None:
+                        positions_by_symbol[str(symbol)] = quantity
+
+        configured_default_qty = _coerce_float(node.config.get("defaultQuantity"))
+        signal_qty = (
+            _coerce_float(signal.get("riskAdjustedQuantity"))
+            or _coerce_float(signal.get("quantity"))
+            or _coerce_float(signal.get("targetQuantity"))
+            or _coerce_float(signal.get("intendedQty"))
+            or _coerce_float(signal.get("size"))
+        )
+        default_quantity = configured_default_qty or signal_qty or 1.0
+        symbols = [str(signal.get("symbol"))] if signal.get("symbol") else []
+
+        result = evaluate_runtime_risk_rule(
+            rule,
+            scope=scope,
+            signal=signal,
+            default_quantity=default_quantity,
+            symbols=symbols,
+            positions_by_symbol=positions_by_symbol,
+        )
+        if result is None:
+            raise RuntimeError(f"Runtime risk rule `{rule_type}` is not supported by shared risk runtime.")
+
+        data = dict(decision_data)
+        data["runtimeRisk"] = result
+        data["preEntryRisk"] = result
+        decision_status = str(result.get("decision") or "not_evaluated")
+        adjustment = result.get("adjustment") if isinstance(result.get("adjustment"), Mapping) else {}
+        if decision_status == "block":
+            data["blockedAction"] = decision_data.get("action")
+            data["blockedSide"] = decision_data.get("side") or decision_data.get("action")
+            data["action"] = "HOLD"
+            data["reason"] = result.get("reason") or "runtime risk rule blocked signal"
+        elif decision_status == "degrade":
+            effective_quantity = _coerce_float(adjustment.get("effectiveQuantity"))
+            quantity_multiplier = _coerce_float(adjustment.get("quantityMultiplier"))
+            if effective_quantity is not None:
+                data["effectiveQuantity"] = effective_quantity
+                data["quantity"] = effective_quantity
+            if quantity_multiplier is not None:
+                data["quantityMultiplier"] = quantity_multiplier
+            data["reason"] = result.get("reason") or "runtime risk rule degraded signal"
+        else:
+            data["reason"] = data.get("reason") or result.get("reason") or "runtime risk rule allowed signal"
+
+        return {
+            "type": "decision_result",
+            "data": data,
+            "meta": {"runtimeRiskRuleApplied": True, "runtimeRiskDecision": decision_status},
+            "trace": {
+                "runtimeRiskRule": result,
+                "inputRuleTrace": (
+                    dict(decision.get("trace"))
+                    if isinstance(decision, Mapping) and isinstance(decision.get("trace"), Mapping)
+                    else {}
+                ),
+            },
+            "artifacts": {},
+            "stats": {
+                "allow": 1 if decision_status == "allow" else 0,
+                "degrade": 1 if decision_status == "degrade" else 0,
+                "block": 1 if decision_status == "block" else 0,
+                "notEvaluated": 1 if decision_status == "not_evaluated" else 0,
+            },
+        }
+
     async def _execute_volatility_range_gate(
         self,
         node: StrategyStudioWorkflowNode,
@@ -2835,97 +2963,9 @@ class StrategyStudioWorkflowEngine:
         if not bars:
             raise RuntimeError("Volatility range gate received empty bars input.")
 
-        atr_len = max(_coerce_int(config.get("atrLen"), default=14), 1)
-        range_lookback = max(_coerce_int(config.get("rangeLookback"), default=12), 2)
-        min_atr_points = _coerce_float(config.get("minAtrPoints"))
-        min_range_points = _coerce_float(config.get("minRangePoints"))
-        min_range_atr = _coerce_float(config.get("minRangeAtr"))
-        min_body_atr_ratio = _coerce_float(config.get("minBodyAtrRatio"))
-        min_directional_efficiency = _coerce_float(config.get("minDirectionalEfficiency"))
-
-        diagnostics: dict[str, Any] = {
-            "atrLen": atr_len,
-            "rangeLookback": range_lookback,
-            "thresholds": {
-                "minAtrPoints": min_atr_points,
-                "minRangePoints": min_range_points,
-                "minRangeAtr": min_range_atr,
-                "minBodyAtrRatio": min_body_atr_ratio,
-                "minDirectionalEfficiency": min_directional_efficiency,
-            },
-        }
-        reasons: list[str] = []
-
-        signal_time = _parse_timestamp(data.get("timestamp"))
-        index = len(bars) - 1
-        if signal_time is not None:
-            matched_index = None
-            for cursor, bar in enumerate(bars):
-                bar_time = _parse_timestamp(bar.get("time") or bar.get("timestamp") or bar.get("end"))
-                if bar_time is not None and bar_time <= signal_time:
-                    matched_index = cursor
-            if matched_index is not None:
-                index = matched_index
-        if index < 0 or index + 1 < max(atr_len, range_lookback):
-            reasons.append("insufficient_bars")
-        else:
-            highs = [_coerce_float(bar.get("high")) for bar in bars]
-            lows = [_coerce_float(bar.get("low")) for bar in bars]
-            opens = [_coerce_float(bar.get("open")) for bar in bars]
-            closes = [_coerce_float(bar.get("close")) for bar in bars]
-            timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-            atr_values = _atr_series(highs, lows, closes, atr_len, timestamps=timestamps)
-            atr = atr_values[index] if index < len(atr_values) else None
-            start = max(0, index - range_lookback + 1)
-            window = bars[start : index + 1]
-            window_highs = [_coerce_float(bar.get("high")) for bar in window]
-            window_lows = [_coerce_float(bar.get("low")) for bar in window]
-            window_opens = [_coerce_float(bar.get("open")) for bar in window]
-            window_closes = [_coerce_float(bar.get("close")) for bar in window]
-            valid_highs = [value for value in window_highs if value is not None]
-            valid_lows = [value for value in window_lows if value is not None]
-            valid_bodies = [
-                abs(float(close) - float(open_))
-                for open_, close in zip(window_opens, window_closes, strict=False)
-                if open_ is not None and close is not None
-            ]
-            range_points = (max(valid_highs) - min(valid_lows)) if valid_highs and valid_lows else None
-            avg_body = (sum(valid_bodies) / len(valid_bodies)) if valid_bodies else None
-            first_close = next((value for value in window_closes if value is not None), None)
-            last_close = next((value for value in reversed(window_closes) if value is not None), None)
-            body_atr_ratio = (avg_body / float(atr)) if avg_body is not None and atr not in (None, 0) else None
-            range_atr = (range_points / float(atr)) if range_points is not None and atr not in (None, 0) else None
-            directional_efficiency = (
-                abs(float(last_close) - float(first_close)) / float(range_points)
-                if first_close is not None and last_close is not None and range_points not in (None, 0)
-                else None
-            )
-            diagnostics.update(
-                {
-                    "barIndex": index,
-                    "atr": atr,
-                    "rangePoints": range_points,
-                    "rangeAtr": range_atr,
-                    "avgBody": avg_body,
-                    "bodyAtrRatio": body_atr_ratio,
-                    "directionalEfficiency": directional_efficiency,
-                }
-            )
-            if atr is None:
-                reasons.append("atr_unavailable")
-            if min_atr_points is not None and (atr is None or atr < min_atr_points):
-                reasons.append("atr_below_min")
-            if min_range_points is not None and (range_points is None or range_points < min_range_points):
-                reasons.append("range_below_min")
-            if min_range_atr is not None and (range_atr is None or range_atr < min_range_atr):
-                reasons.append("range_atr_below_min")
-            if min_body_atr_ratio is not None and (body_atr_ratio is None or body_atr_ratio < min_body_atr_ratio):
-                reasons.append("body_atr_ratio_below_min")
-            if (
-                min_directional_efficiency is not None
-                and (directional_efficiency is None or directional_efficiency < min_directional_efficiency)
-            ):
-                reasons.append("directional_efficiency_below_min")
+        gate_result = evaluate_volatility_range_gate(bars, config, signal_timestamp=data.get("timestamp"))
+        reasons = list(gate_result["reasons"])
+        diagnostics = dict(gate_result["diagnostics"])
 
         data["volatilityRangeGate"] = {
             "decision": "block" if reasons else "allow",
@@ -3306,7 +3346,7 @@ class StrategyStudioWorkflowEngine:
                 signal_type = str(
                     config.get("strategyType") or config.get("strategy") or ""
                 ).strip().lower()
-                if signal_type == "trendtracker_2_pro":
+                if signal_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
                     required = max(required, 80)
             if target.type == "strategy.trend_tracker":
                 config = dict(target.config)

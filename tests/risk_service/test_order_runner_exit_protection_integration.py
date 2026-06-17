@@ -61,6 +61,11 @@ def _event(order_spec: dict | None = None, *, attempt: int = 1) -> RiskEvent:
         "stop_threshold": 30931.5,
         "position_side": "long",
         "order_runner_attempt": attempt,
+        "ee_trigger_mode": "bar_close_confirmed",
+        "ee_monitor_timeframe": "5m",
+        "market_timeframe": "5m",
+        "is_bar_close": 1,
+        "confirmed_timeframes": "5m",
     }
     if order_spec is not None:
         metrics["order_spec"] = order_spec
@@ -101,6 +106,13 @@ def test_spec_ee_exit_uses_order_runner_limit_when_order_spec_is_present() -> No
     assert metadata["order_runner"] is True
     assert metadata["target_stop_price"] == 30931.5
     assert metadata["attempt"] == 1
+    notes = submission.notes or ""
+    assert "OrderRunner ExitProtection" in notes
+    assert "spec=order.mnq.exit.v1" in notes
+    assert "attempt=1" in notes
+    assert "orderType=LMT" in notes
+    assert "limit=30929.5" in notes
+    assert "timeframe[eeTrigger=bar_close_confirmed, monitorTf=5m, marketTf=5m, barClose=True, confirmedTf=5m]" in notes
 
 
 def test_spec_ee_exit_without_order_spec_keeps_legacy_market_submission() -> None:

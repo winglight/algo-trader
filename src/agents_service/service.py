@@ -1607,6 +1607,7 @@ class AgentsService:
                 "`preset_authoring_guide.md`、`ai_preset_generation_guide.md`、`risk_ee_v2_operation_guide.md` 和 `node_registry.json` 生成 Strategy Studio SPEC V2 Preset；"
                 "不要沿用任何 V1 workflow / V1 strategy 语义；"
                 "严格遵循 node_registry 里的 `outputContract` / `inputContracts` 约定来选择 edge 的 `fromPath`；"
+                "只有 inputContracts 显式标记 allowMultiple=true 或 maxConnections>1 的输入才允许多条边连接到同一个 toInputKey；"
                 "必须生成完整 runtimeSpecs.riskSpec / runtimeSpecs.eeSpec / runtimeSpecs.orderSpec；"
                 "riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing；"
                 "eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec，legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee；"
@@ -1726,6 +1727,7 @@ class AgentsService:
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
                 " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
                 " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
+                " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
                 " 输出完整修订后的 preset JSON 对象。"
             ),
@@ -1783,6 +1785,7 @@ class AgentsService:
                 " runtimeSpecs 必须包含 riskSpec/eeSpec/orderSpec，riskSpec.schemaVersion=risk.v2，eeSpec.schemaVersion=ee.v2。"
                 " riskSpec 必须显式声明 fallbackPolicy.whenStrategyRiskMissing。"
                 " eeSpec 必须显式声明 strategyEESpec 或 legacyAssetEESpec；legacy 时必须声明 fallbackPolicy.whenStrategyEEMissing=use_legacy_asset_ee。"
+                " 所有新增或修改的 edge 必须严格遵循 node_registry 中 outputContract/inputContracts；只有 allowMultiple=true 或 maxConnections>1 的输入才允许同一 toInputKey 多边连接。"
                 " 如变更 symbol/timeframe 或 risk/EE template，必须同步输出 migrationDiff.changedPaths/warnings/requiresReview。"
             ),
         }

@@ -59,6 +59,7 @@ from .repository import (
 )
 from .schemas import (
     STRATEGY_STUDIO_SPEC_TEMPLATE_ID,
+    _NODE_OUTPUT_CONTRACT_BY_TYPE,
     StrategyStudioArtifactChartResponse,
     StrategyStudioArtifactPageResponse,
     StrategyStudioArtifactPreviewResponse,
@@ -262,6 +263,9 @@ def _coerce_non_empty_str(value: Any) -> str | None:
 
 def _node_output_object_type(node_type: str) -> str:
     normalized = (node_type or "").strip().lower()
+    registered_output_type = _NODE_OUTPUT_CONTRACT_BY_TYPE.get(normalized)
+    if registered_output_type:
+        return registered_output_type
     if normalized.startswith("input.market_"):
         return "DataBundle"
     if normalized.startswith("gate."):
@@ -374,6 +378,8 @@ def _normalize_exit_engine_settings(
                             "value": stop_points,
                             "unit": "points",
                             "orderType": "stop_market",
+                            "triggerMode": "realtime_price",
+                            "orderLink": "broker_side_oco_preferred",
                         },
                     }
                 )
@@ -389,6 +395,8 @@ def _normalize_exit_engine_settings(
                                 "maxHoldingBars": max_holding_bars,
                                 "onlyWhenNotProfitable": True,
                                 "action": "exit_position",
+                                "triggerMode": "bar_count",
+                                "monitorTimeframe": timeframe,
                             },
                         }
                     )
@@ -404,6 +412,8 @@ def _normalize_exit_engine_settings(
                             "initialRiskPoints": stop_points,
                             "action": "exit_position",
                             "orderType": "limit",
+                            "triggerMode": "realtime_price",
+                            "orderLink": "broker_side_oco_preferred",
                         },
                     }
                 )
@@ -418,6 +428,8 @@ def _normalize_exit_engine_settings(
                             "offset": 0,
                             "unit": "points",
                             "onceOnly": True,
+                            "triggerMode": "bar_close_confirmed",
+                            "monitorTimeframe": timeframe,
                         },
                     }
                 )
@@ -3131,19 +3143,22 @@ class StrategyStudioService:
         for node in workflow.nodes:
             definition = self._workflow_engine.get_node_definition(node.type)
             input_items = []
-            for input_key in definition.input_keys:
+            input_keys = list(dict.fromkeys([*definition.input_keys, *definition.optional_input_keys]))
+            for input_key in input_keys:
                 matching_edges = [
                     edge
                     for edge in workflow.edges
                     if edge.to_node_id == node.node_id and edge.to_input_key == input_key
                 ]
                 if matching_edges:
-                    edge = matching_edges[0]
+                    source_values = [f"{edge.from_node_id}.{edge.from_path}" for edge in matching_edges]
                     input_items.append(
                         {
                             "inputKey": input_key,
-                            "sourceType": "edge",
-                            "sourceValue": f"{edge.from_node_id}.{edge.from_path}",
+                            "sourceType": "edges" if len(source_values) > 1 else "edge",
+                            "sourceValue": source_values if len(source_values) > 1 else source_values[0],
+                            "sourceValues": source_values,
+                            "edgeCount": len(source_values),
                             "transform": None,
                         }
                     )

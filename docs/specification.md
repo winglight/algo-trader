@@ -122,6 +122,8 @@
   - Strategy Studio 在 `stage run` 中优先走 `market_data + LLM`；若 `market_data`、历史行情或 LLM 调用失败，则直接返回错误，并继续持久化 `stageRuns / audit / llm log id` 供页面与审计查看。
   - Strategy Studio 的上线链路是“生成/部署 `StrategySpec` -> 发布 `studio.spec.deploy` -> Strategy Service 运行 Spec 策略”；不得再依赖工作台直接持续运行 workflow 并向 `strategy_studio.trade_signals` 推送实盘信号。
   - 系统层面的抽象是通用 workflow nodes，而不是“帖子页面”；当前首个策略只是预置了一组节点组合：`screener -> technical -> options -> signal`。
+  - 交易信号、风控规则、退出规则、仓位 sizing、cooldown、时间窗与订单意图等交易语义必须由 workflow node 或明确的 node-backed spec 规则表达；runner/runtime 只负责调度、数据准备、持久化、外部服务调用和审计，不得新增独立的交易决策规则。详细硬约束见 `docs/strategy_studio/node_semantics_contract.md`。
+  - `risk.trend_guardrails` 等 workflow 风控节点按节点类型、输入边和节点 `config` 独立执行，不依赖 Risk Guardrails 页面或 runner 的隐藏开关才能生效；如需要全局/资产级风控参与，必须通过显式节点输入或 node-backed spec 配置接入。
   - 期权相关能力必须优先由 `market_data` 提供，当前 readiness 接口为 `GET /market/options/capabilities`。
   - 每个 workflow 节点都必须遵循统一模式：先准备结构化 `dataContext`，再交给 `src/llm` 做分析；不得把“无数据的纯 LLM 生成”当成正式节点执行模式。
   - 当前服务最小接口集合包括：`GET /strategy-studio/workspace`、`PUT /strategy-studio/workspace`、`GET /strategy-studio/blueprints/default`、`GET /strategy-studio/options/capability`、`POST /strategy-studio/strategies/draft`、`POST /strategy-studio/signals/publish`、`POST /strategy-studio/stages/run`。
@@ -158,6 +160,15 @@
   - signal 缺少期货或期权合约身份时，不得由下游 market-data、Risk 或 Orders 补齐后继续下单。
   - `decision.signal_rule_engine` 从 runtime `contractIdentity` 生成信号时，输出 signal 必须包含同一交易对象字段。
   - 风控允许但 Orders 拒绝或提交失败时，必须产生订单失败事件与通知告警。
+
+### 5.3 Strategy EE 退出触发时机约定
+
+- `runtimeSpecs.eeSpec.strategyEESpec.layers.*[].params.triggerMode` 是退出规则触发时机的规范字段；缺省值为 `realtime_price`，用于保持旧策略兼容。
+- 保护层退出默认实时触发：`hard_stop.*` 与 `take_profit.*` 使用 `triggerMode=realtime_price`。若 broker 支持 OCO 可通过 `orderLink=broker_side_oco_preferred` 表达偏好；当前 IB 链路仍只能由通用 Order Runner 转换为 MKT/LMT，不得生成 broker stop/take-profit/bracket 真实订单。
+- 管理层退出默认分两段：`break_even.after_rr` 的激活与 `trailing_stop.atr` 的 stop level 更新使用 `triggerMode=bar_close_confirmed`；一旦 stop level 写入 `currentStopPrice`，stop 穿越执行仍必须实时触发。
+- 策略层退出默认基于确认 bar：`reverse_signal.reduce_then_close` 与 `trend_invalidation.close_confirmed` 使用 `triggerMode=bar_close_confirmed`；`time_stop.not_profitable` 使用 `triggerMode=bar_count` 或 `fixed_time`。
+- 非实时触发规则必须允许设置 `monitorTimeframe`；未设置时，生成/迁移 workflow 必须默认使用 workflow primary timeframe（`executionProfile.timeframe` / `strategyEESpec.runtime.timeframe`）。
+- Risk runtime、Cloud Studio backtest 和 Cloud Studio simulation 必须读取同一份 `runtimeSpecs.eeSpec`。backtest/simulation 每根 primary bar 评估时应作为该 timeframe 的 close confirmed；live runtime 只有收到明确的 confirmed timeframe 上下文时才执行非实时规则。
   - IB 在下单后拒绝订单时，必须产生订单状态事件与通知告警；临时无原因 `Inactive` 不应误报。
 
 ## 6. 数据与存储策略

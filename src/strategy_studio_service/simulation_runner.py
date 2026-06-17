@@ -22,8 +22,10 @@ from uuid import uuid4
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, ee_signal_context_from_action, estimate_ee_atr_series, evaluate_ee
 from src.common.monte_carlo import MonteCarloAnalysisConfig, MonteCarloInputSet, run_monte_carlo
+from src.common.node_semantics_registry import TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.runtime_baseline import build_simulation_runtime_baseline_artifact
+from src.common.risk_runtime import evaluate_runtime_risk_rule
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
@@ -31,6 +33,7 @@ from src.common.strategy_semantics import (
     trend_bias_context_at as _shared_trend_bias_context_at,
 )
 from src.market_data.storage import DataUnavailableError, HistoricalDataProvider
+from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 from src.sim_service.schemas import SimEstimateRequest
 from src.sim_service.service import SimulationService
 
@@ -2224,152 +2227,40 @@ class StudioSimulationRunner:
         config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(config.get("strategyType") or config.get("strategy") or "").strip().lower()
         node_type = str(getattr(strategy_node, "type", "") or "")
-        if node_type == "strategy.trend_tracker" or strategy_type == "trendtracker_2_pro":
-            return self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)
-        if node_type == "decision.signal_rule_engine" and strategy_type in {"mnq_trend_tracker_pro", "trendtracker_2_pro"}:
-            return self._compute_signal_rule_engine_replay(workflow, replay_data, request, config, experiment_id)
+        if node_type == "strategy.trend_tracker" or strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
+            signals = self._compute_trendtracker_2_pro_signals(replay_data.primary_bars, request, config, experiment_id)
+            return self._apply_trend_guardrails_to_replay_signals(signals, workflow, replay_data)
         return []
 
-    def _compute_signal_rule_engine_replay(
+    def _apply_trend_guardrails_to_replay_signals(
         self,
+        signals: list[dict[str, Any]],
         workflow: Any,
         replay_data: _ReplayData,
-        request: StudioSimulationRunCreateRequest,
-        config: Mapping[str, Any],
-        experiment_id: str,
     ) -> list[dict[str, Any]]:
-        bars = replay_data.primary_bars
-        indicator_config = self._primary_indicator_config(workflow)
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
-        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
-        volumes = [float(bar.get("volume") or 0.0) for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        hma_len = self._coerce_positive_int(indicator_config.get("hmaLen"), 55) or 55
-        rsi_len = self._coerce_positive_int(indicator_config.get("rsiLen"), 14) or 14
-        adx_len = self._coerce_positive_int(indicator_config.get("adxLen"), 14) or 14
-        adx_smooth = self._coerce_positive_int(indicator_config.get("adxSmooth"), 14) or 14
-        volume_sma_len = self._coerce_positive_int(indicator_config.get("volumeSmaLen"), 20) or 20
-        hma_values = _hma_series(closes, hma_len)
-        rsi_values = _rsi_series(closes, rsi_len)
-        _, _, adx_values = _adx_series(highs, lows, closes, adx_len, adx_smooth)
-        atr_values = _atr_series(highs, lows, closes, 14, timestamps=timestamps)
-        volume_sma = self._sma_series(volumes, volume_sma_len)
+        if self._find_node(workflow, "risk.trend_guardrails") is None:
+            return signals
         trend_context = self._build_trend_guardrail_context(workflow, replay_data)
-        signal_rules = config.get("signalRules") if isinstance(config.get("signalRules"), Mapping) else {}
-        directions = [
-            str(item).strip().upper()
-            for item in config.get("directions", ["BUY", "SELL"])
-            if str(item).strip()
-        ]
-        signals: list[dict[str, Any]] = []
-        for index, bar in enumerate(bars):
-            close = closes[index]
-            hma_value = hma_values[index]
-            rsi_value = rsi_values[index]
-            adx_value = adx_values[index]
-            atr_value = atr_values[index]
-            vol_sma = volume_sma[index]
-            if hma_value is None or rsi_value is None or adx_value is None or atr_value is None:
+        filtered: list[dict[str, Any]] = []
+        for signal in signals:
+            action = str(signal.get("action") or signal.get("side") or "").strip().upper()
+            if action not in {"BUY", "SELL"}:
                 continue
-            candidates: list[tuple[str, int, list[str]]] = []
-            for action in directions:
-                rule = signal_rules.get(action) if isinstance(signal_rules, Mapping) else None
-                rule_map = dict(rule or {})
-                conditions = [
-                    str(item).strip()
-                    for item in rule_map.get("conditions", [])
-                    if str(item).strip()
-                ]
-                min_score = self._coerce_positive_int(rule_map.get("minScore"), self._coerce_positive_int(config.get("minStarRating"), 4))
-                score = 0
-                passed: list[str] = []
-                for condition in conditions:
-                    ok = self._trendtracker_condition_passed(
-                        condition,
-                        close=close,
-                        hma=hma_value,
-                        rsi=rsi_value,
-                        adx=adx_value,
-                        volume=volumes[index],
-                        volume_sma=vol_sma,
-                        index=index,
-                        hma_values=hma_values,
-                    )
-                    if ok:
-                        score += 1
-                        passed.append(condition)
-                if score >= min_score:
-                    candidates.append((action, score, passed))
-            if not candidates:
-                continue
-            candidates.sort(key=lambda item: item[1], reverse=True)
-            action, score, passed = candidates[0]
-            timestamp = self._timestamp_iso(bar.get("timestamp") or bar.get("time"))
             risk = self._evaluate_trend_guardrail_for_signal(
                 workflow,
                 replay_data,
                 action,
-                timestamp,
-                close,
-                adx_value,
+                self._timestamp_iso(signal.get("timestamp")),
+                self._coerce_optional_float(signal.get("price") or signal.get("entryPrice")) or 0.0,
+                self._coerce_optional_float(signal.get("adx")),
                 trend_context=trend_context,
             )
-            signals.append(
-                {
-                    "timestamp": timestamp,
-                    "symbol": request.symbols[0],
-                    "action": action,
-                    "side": action,
-                    "price": close,
-                    "entryPrice": close,
-                    "reason": "mnq_trend_tracker_pro_signal_rule_engine",
-                    "confidence": round(min(0.95, 0.45 + score * 0.08), 4),
-                    "starScore": score,
-                    "passedConditions": passed,
-                    "rsi": rsi_value,
-                    "adx": adx_value,
-                    "atr": atr_value,
-                    "hma": hma_value,
-                    "preEntryRisk": risk,
-                    "experimentId": experiment_id,
-                    "replaySource": "simulation_runner_signal_rule_engine_per_bar",
-                }
-            )
-        return signals
-
-    @staticmethod
-    def _trendtracker_condition_passed(
-        condition: str,
-        *,
-        close: float,
-        hma: float,
-        rsi: float,
-        adx: float,
-        volume: float,
-        volume_sma: float | None,
-        index: int,
-        hma_values: list[float | None],
-    ) -> bool:
-        previous_hma = hma_values[index - 1] if index > 0 else None
-        hma_slope = None if previous_hma is None else float(hma) - float(previous_hma)
-        if condition == "hma_slope_positive":
-            return hma_slope is not None and hma_slope > 0
-        if condition == "hma_slope_negative":
-            return hma_slope is not None and hma_slope < 0
-        if condition == "price_above_hma":
-            return close > float(hma)
-        if condition == "price_below_hma":
-            return close < float(hma)
-        if condition == "adx_above_threshold":
-            return float(adx) >= 20.0
-        if condition == "rsi_not_overbought":
-            return float(rsi) <= 70.0
-        if condition == "rsi_not_oversold":
-            return float(rsi) >= 30.0
-        if condition == "volume_above_sma":
-            return volume_sma is not None and float(volume) >= float(volume_sma)
-        return False
+            if risk.get("decision") == "block":
+                continue
+            enriched = dict(signal)
+            enriched["preEntryRisk"] = risk
+            filtered.append(enriched)
+        return filtered
 
     def _evaluate_trend_guardrail_for_signal(
         self,
@@ -2384,15 +2275,13 @@ class StudioSimulationRunner:
     ) -> dict[str, Any]:
         guardrail = self._find_node(workflow, "risk.trend_guardrails")
         config = dict(getattr(guardrail, "config", {}) or {}) if guardrail is not None else {}
-        min_adx = self._coerce_float(config.get("minAdx"), 20.0)
-        reasons: list[str] = []
-        if adx is None or float(adx) < min_adx:
-            reasons.append(f"ADX below minimum {min_adx}.")
         expected = "long" if action == "BUY" else "short"
+        parsed_timestamp = self._parse_dt(timestamp)
+        timestamp_iso = parsed_timestamp.isoformat() if parsed_timestamp is not None else timestamp
+        confirming = self._required_mtf_timeframes(config, replay_data) if bool(config.get("requireMtfAlignment", False)) else []
+        feature_configs = self._mtf_feature_configs_by_timeframe(workflow, replay_data) if confirming else {}
+        trend_features: list[dict[str, Any]] = []
         if bool(config.get("requireMtfAlignment", False)):
-            confirming = self._required_mtf_timeframes(config, replay_data)
-            feature_configs = self._mtf_feature_configs_by_timeframe(workflow, replay_data)
-            mtf_diagnostics: dict[str, Any] = {}
             for timeframe in confirming:
                 if trend_context is not None:
                     bias, status = self._trend_bias_context_from_lookup(trend_context.get(timeframe), timestamp)
@@ -2402,36 +2291,47 @@ class StudioSimulationRunner:
                         timestamp,
                         feature_configs.get(timeframe, {}),
                     )
-                mtf_diagnostics[timeframe] = {
-                    "status": status,
-                    "bias": bias,
-                    "expected": expected,
-                }
-                if bias is None:
-                    if status == "no_bars":
-                        reasons.append(f"{timeframe} trend data unavailable.")
-                    elif status == "warmup":
-                        reasons.append(f"{timeframe} trend warming up.")
-                    else:
-                        reasons.append(f"{timeframe} trend unavailable.")
-                elif bias != expected:
-                    reasons.append(f"{timeframe} trend is {bias}, expected {expected}.")
-        decision = "allow" if not reasons else "block"
-        return {
-            "decision": decision,
-            "direction": expected,
-            "score": 1.0 if decision == "allow" else 0.0,
-            "confidence": 1.0 if decision == "allow" else 0.0,
-            "reasons": reasons or ["Trend guardrails passed."],
-            "actions": {},
-            "diagnostics": {
-                "price": price,
-                "adx": adx,
-                "source": "simulation_runner_trend_guardrails",
-                **({"multiTimeframe": mtf_diagnostics} if bool(config.get("requireMtfAlignment", False)) else {}),
+                trend_features.append(
+                    {
+                        "type": "analysis_result",
+                        "data": {
+                            "latest": {
+                                "trendBias": bias,
+                                "timeframe": timeframe,
+                                "timestamp": timestamp_iso,
+                                "status": status,
+                            }
+                        },
+                    }
+                )
+        result = evaluate_pre_entry_trend_risk(
+            decision={"data": {"action": action, "price": price}},
+            signal={
+                "symbol": replay_data.primary_symbol,
+                "side": action,
+                "intendedQty": 1.0,
+                "timestamp": timestamp_iso,
             },
-            "effectiveQty": 1.0 if decision == "allow" else 0.0,
-        }
+            features={
+                "type": "analysis_result",
+                "data": {
+                    "latest": {
+                        "trendBias": expected,
+                        "close": price,
+                        "price": price,
+                        "adx": adx,
+                        "timestamp": timestamp_iso,
+                    }
+                },
+            },
+            trend_features=trend_features,
+            market={"price": price},
+            context={"timestamp": timestamp_iso},
+            config=config,
+        )
+        payload = result.to_payload()
+        payload.setdefault("diagnostics", {})["source"] = "simulation_runner_trend_guardrails"
+        return payload
 
     def _build_trend_guardrail_context(
         self,
@@ -3050,14 +2950,22 @@ class StudioSimulationRunner:
             if position is None or ee_spec is None or ee_context is None:
                 return None
             signal_action, signal_side = self._ee_signal_context(signal)
+            ee_timeframe = (
+                ee_spec.strategy_ee_spec.runtime.timeframe
+                if ee_spec.strategy_ee_spec is not None
+                else None
+            )
             decision = evaluate_ee(
                 ee_spec,
                 ee_context,
                 EEMarketSnapshot(
                     price=close_price,
                     timestamp=bar_time,
+                    timeframe=ee_timeframe,
                     atr=ee_atr_values[bar_index] if ee_atr_values is not None and 0 <= bar_index < len(ee_atr_values) else None,
                     barIndex=bar_index,
+                    isBarClose=True,
+                    confirmedTimeframes=[ee_timeframe] if ee_timeframe else [],
                     signalAction=signal_action,
                     signalSide=signal_side,
                 ),
@@ -3248,14 +3156,22 @@ class StudioSimulationRunner:
                     if entry_time is not None and current_time is not None:
                         ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
                     signal_action, signal_side = self._ee_signal_context(signal)
+                    ee_timeframe = (
+                        ee_spec.strategy_ee_spec.runtime.timeframe
+                        if ee_spec.strategy_ee_spec is not None
+                        else None
+                    )
                     decision = evaluate_ee(
                         ee_spec,
                         ee_context,
                         EEMarketSnapshot(
                             price=close,
                             timestamp=bar_time,
+                            timeframe=ee_timeframe,
                             atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
                             barIndex=index,
+                            isBarClose=True,
+                            confirmedTimeframes=[ee_timeframe] if ee_timeframe else [],
                             signalAction=signal_action,
                             signalSide=signal_side,
                         ),
@@ -3314,14 +3230,22 @@ class StudioSimulationRunner:
                 )
                 position.ee_context = ee_context
                 signal_action, signal_side = self._ee_signal_context(signal)
+                ee_timeframe = (
+                    ee_spec.strategy_ee_spec.runtime.timeframe
+                    if ee_spec.strategy_ee_spec is not None
+                    else None
+                )
                 decision = evaluate_ee(
                     ee_spec,
                     ee_context,
                     EEMarketSnapshot(
                         price=close,
                         timestamp=bar_time,
+                        timeframe=ee_timeframe,
                         atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
                         barIndex=index,
+                        isBarClose=True,
+                        confirmedTimeframes=[ee_timeframe] if ee_timeframe else [],
                         signalAction=signal_action,
                         signalSide=signal_side,
                     ),
@@ -3392,14 +3316,22 @@ class StudioSimulationRunner:
                         ee_context.state_metrics.holding_seconds = int(max((current_time - entry_time).total_seconds(), 0.0))
                     signal = signals_by_time.get(bar_time)
                     signal_action, signal_side = self._ee_signal_context(signal)
+                    ee_timeframe = (
+                        ee_spec.strategy_ee_spec.runtime.timeframe
+                        if ee_spec.strategy_ee_spec is not None
+                        else None
+                    )
                     decision = evaluate_ee(
                         ee_spec,
                         ee_context,
                         EEMarketSnapshot(
                             price=close,
                             timestamp=bar_time,
+                            timeframe=ee_timeframe,
                             atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
                             barIndex=index,
+                            isBarClose=True,
+                            confirmedTimeframes=[ee_timeframe] if ee_timeframe else [],
                             signalAction=signal_action,
                             signalSide=signal_side,
                         ),
@@ -3442,14 +3374,22 @@ class StudioSimulationRunner:
                 )
                 position.ee_context = ee_context
                 signal_action, signal_side = self._ee_signal_context(signal)
+                ee_timeframe = (
+                    ee_spec.strategy_ee_spec.runtime.timeframe
+                    if ee_spec.strategy_ee_spec is not None
+                    else None
+                )
                 decision = evaluate_ee(
                     ee_spec,
                     ee_context,
                     EEMarketSnapshot(
                         price=close,
                         timestamp=bar_time,
+                        timeframe=ee_timeframe,
                         atr=ee_atr_values[index] if ee_atr_values is not None and 0 <= index < len(ee_atr_values) else None,
                         barIndex=index,
+                        isBarClose=True,
+                        confirmedTimeframes=[ee_timeframe] if ee_timeframe else [],
                         signalAction=signal_action,
                         signalSide=signal_side,
                     ),
@@ -3965,8 +3905,6 @@ class StudioSimulationRunner:
         reject_stale_quote_seconds: float,
         order_spec: Mapping[str, Any],
     ) -> dict[str, Any]:
-        quote_time = self._parse_dt(signal.get("quoteTimestamp") or signal.get("marketDataTimestamp") or signal.get("sourceTimestamp"))
-        signal_time = self._parse_dt(signal.get("timestamp"))
         require_fresh_quote = self._coerce_bool(order_spec.get("requireFreshQuote"), False)
         if reject_stale_quote_seconds <= 0:
             return {
@@ -3975,21 +3913,30 @@ class StudioSimulationRunner:
                 "reason": "quote freshness guard is not configured",
                 "metrics": {"rejectIfStaleQuoteSeconds": reject_stale_quote_seconds},
             }
-        if quote_time is None or signal_time is None:
-            decision = "reject" if require_fresh_quote else "not_evaluated"
-            return {
-                "check": "quote_freshness",
-                "decision": decision,
-                "reason": "fresh quote timestamp is required but unavailable" if decision == "reject" else "quote freshness not evaluated: quote timestamp unavailable in replay signal",
-                "metrics": {"rejectIfStaleQuoteSeconds": reject_stale_quote_seconds, "requireFreshQuote": require_fresh_quote},
-            }
-        age_seconds = max((signal_time - quote_time).total_seconds(), 0.0)
-        rejected = age_seconds > reject_stale_quote_seconds
+        result = evaluate_runtime_risk_rule(
+            {
+                "ruleId": "order.quote_freshness",
+                "type": "stale_quote_reject",
+                "params": {
+                    "rejectIfStaleQuoteSeconds": reject_stale_quote_seconds,
+                    "requireQuoteTimestamp": require_fresh_quote,
+                },
+            },
+            scope="order",
+            signal=signal,
+        ) or {
+            "decision": "not_evaluated",
+            "reason": "quote freshness not evaluated",
+            "metrics": {},
+        }
+        decision = str(result.get("decision") or "not_evaluated").strip().lower()
+        metrics = dict(result.get("metrics") or {}) if isinstance(result.get("metrics"), Mapping) else {}
+        metrics.setdefault("rejectIfStaleQuoteSeconds", reject_stale_quote_seconds)
         return {
             "check": "quote_freshness",
-            "decision": "reject" if rejected else "allow",
-            "reason": f"quote age {age_seconds:g}s exceeds max {reject_stale_quote_seconds:g}s" if rejected else "quote freshness passed",
-            "metrics": {"quoteAgeSeconds": age_seconds, "rejectIfStaleQuoteSeconds": reject_stale_quote_seconds},
+            "decision": "reject" if decision == "block" else decision,
+            "reason": str(result.get("reason") or "quote freshness not evaluated"),
+            "metrics": metrics,
         }
 
     def _attached_order_plan(
@@ -4408,257 +4355,26 @@ class StudioSimulationRunner:
     ) -> dict[str, Any] | None:
         rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
         rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or f"risk.{scope}.rule").strip()
-        params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
-        if scope == "preEntry" and rule_type == "daily_trade_limit":
-            max_trades = self._coerce_float(
-                params.get("maxTradesPerDay", params.get("max_trades_per_day", params.get("value"))),
-                0.0,
-            )
-            day_key = str(signal.get("timestamp") or "")[:10]
-            used = trade_count_by_day.get(day_key, 0)
-            blocked = max_trades > 0 and used >= max_trades
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"daily trade count {used + 1:g} exceeds max {max_trades:g}" if blocked else "daily trade limit passed",
-                "metrics": {"currentTradesForDay": used, "maxTradesPerDay": max_trades, "day": day_key},
-            }
-        if scope == "preEntry" and rule_type == "time_window_gate":
-            allowed, metrics = self._time_window_allows(signal, params)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "allow" if allowed else "block",
-                "reason": "signal timestamp is inside an allowed trading window" if allowed else "signal timestamp is outside allowed trading windows",
-                "metrics": metrics,
-            }
-        if scope == "preEntry" and rule_type == "market_data_freshness_gate":
-            signal_time = self._parse_dt(signal.get("timestamp"))
-            market_time = self._parse_dt(
-                signal.get("marketDataTimestamp")
-                or signal.get("market_data_timestamp")
-                or signal.get("sourceTimestamp")
-                or signal.get("barTimestamp")
-                or signal.get("timestamp")
-            )
-            max_age = self._first_float_param(params, "maxAgeSeconds", "max_age_seconds", "value")
-            require_timestamp = self._coerce_bool(params.get("requireTimestamp"), False)
-            if signal_time is None or market_time is None:
-                blocked = require_timestamp
-                return {
-                    "ruleId": rule_id,
-                    "type": rule_type,
-                    "scope": scope,
-                    "decision": "block" if blocked else "not_evaluated",
-                    "reason": "market data timestamp is required but unavailable" if blocked else "market data freshness not evaluated: missing timestamp input",
-                    "metrics": {"maxAgeSeconds": max_age, "requireTimestamp": require_timestamp},
-                }
-            age_seconds = max((signal_time - market_time).total_seconds(), 0.0)
-            blocked = max_age is not None and age_seconds > max_age
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"market data age {age_seconds:g}s exceeds max {max_age:g}s" if blocked else "market data freshness passed",
-                "metrics": {"ageSeconds": age_seconds, "maxAgeSeconds": max_age},
-            }
-        if scope == "preEntry" and rule_type == "regime_filter_gate":
-            regime = str(signal.get("regime") or signal.get("marketRegime") or signal.get("trendRegime") or "").strip()
-            allowed_regimes = self._string_set(params.get("allowedRegimes") or params.get("allowed_regimes"))
-            blocked_regimes = self._string_set(params.get("blockedRegimes") or params.get("blocked_regimes"))
-            if not regime:
-                return {
-                    "ruleId": rule_id,
-                    "type": rule_type,
-                    "scope": scope,
-                    "decision": "not_evaluated",
-                    "reason": "regime filter not evaluated: signal has no regime input",
-                    "metrics": {"allowedRegimes": sorted(allowed_regimes), "blockedRegimes": sorted(blocked_regimes)},
-                }
-            regime_key = regime.lower()
-            blocked = regime_key in blocked_regimes or (bool(allowed_regimes) and regime_key not in allowed_regimes)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"regime '{regime}' is not allowed" if blocked else "regime filter passed",
-                "metrics": {"regime": regime, "allowedRegimes": sorted(allowed_regimes), "blockedRegimes": sorted(blocked_regimes)},
-            }
-        if scope == "preEntry" and rule_type == "entry_location_gate":
-            result = self._evaluate_entry_location_gate(rule_id, rule_type, scope, signal, request, params)
-            if result is not None:
-                return result
-        if scope == "preEntry" and rule_type in {"trend_alignment_gate", "event_blackout_gate", "loss_streak_gate"}:
+        shared_result = evaluate_runtime_risk_rule(
+            rule,
+            scope=scope,
+            signal=signal,
+            default_quantity=float(getattr(request.execution, "default_quantity", 1.0) or 1.0),
+            symbols=request.symbols,
+            trade_count_by_day=trade_count_by_day,
+            last_order_by_key=last_order_by_key,
+            positions_by_symbol=positions_by_symbol,
+            point_value_resolver=self._default_point_value,
+        )
+        if shared_result is not None:
+            return shared_result
+        if scope == "preEntry" and rule_type == "trend_alignment_gate":
             return {
                 "ruleId": rule_id,
                 "type": rule_type,
                 "scope": scope,
                 "decision": "not_evaluated",
                 "reason": f"{rule_type} not evaluated: required historical context is not present in replay signal payload",
-            }
-        if scope == "order" and rule_type == "max_order_quantity":
-            quantity = self._risk_order_quantity(signal, request)
-            max_quantity = self._first_float_param(params, "maxQuantity", "max_quantity", "value")
-            blocked = max_quantity is not None and quantity > max_quantity
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"order quantity {quantity:g} exceeds max {max_quantity:g}" if blocked else "max order quantity passed",
-                "metrics": {"quantity": quantity, "maxQuantity": max_quantity},
-            }
-        if scope == "order" and rule_type == "max_notional":
-            quantity = self._risk_order_quantity(signal, request)
-            entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price") or signal.get("close"), 0.0)
-            notional = abs(quantity * entry_price)
-            max_notional = self._first_float_param(params, "maxNotional", "max_notional", "value")
-            blocked = max_notional is not None and notional > max_notional
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"order notional {notional:g} exceeds max {max_notional:g}" if blocked else "max notional passed",
-                "metrics": {"quantity": quantity, "entryPrice": entry_price, "notional": notional, "maxNotional": max_notional},
-            }
-        if scope == "order" and rule_type == "max_risk_per_trade":
-            quantity = self._risk_order_quantity(signal, request)
-            max_risk = self._first_float_param(params, "maxRiskPerTrade", "max_risk_per_trade", "maxRisk", "value")
-            estimated_risk = self._estimate_signal_order_risk(signal, quantity=quantity, params=params)
-            blocked = max_risk is not None and estimated_risk is not None and estimated_risk > max_risk
-            missing_inputs = max_risk is not None and estimated_risk is None
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked or missing_inputs else "allow",
-                "reason": (
-                    f"estimated order risk {estimated_risk:g} exceeds max {max_risk:g}"
-                    if blocked
-                    else "max risk per trade could not be evaluated: missing stop distance inputs"
-                    if missing_inputs
-                    else "max risk per trade passed"
-                ),
-                "metrics": {"quantity": quantity, "estimatedRisk": estimated_risk, "maxRiskPerTrade": max_risk},
-            }
-        if scope == "order" and rule_type == "duplicate_order_guard":
-            duplicate, metrics = self._recent_order_state_hit(signal, last_order_by_key, params, default_window_seconds=0.0)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if duplicate else "allow",
-                "reason": "duplicate order guard blocked repeated signal" if duplicate else "duplicate order guard passed",
-                "metrics": metrics,
-            }
-        if rule_type == "cooldown_after_order":
-            hit, metrics = self._recent_order_state_hit(signal, last_order_by_key, params, default_window_seconds=0.0)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if hit else "allow",
-                "reason": "cooldown after order blocked signal" if hit else "cooldown after order passed",
-                "metrics": metrics,
-            }
-        if scope == "order" and rule_type in {"slippage_guard", "stale_quote_reject", "limit_price_band"}:
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "not_evaluated",
-                "reason": f"{rule_type} is evaluated by OrderSpec/asset execution simulation when quote/order pricing inputs are available",
-            }
-        if scope == "position" and rule_type == "max_open_positions":
-            open_positions = sum(1 for quantity in positions_by_symbol.values() if abs(quantity) > 0)
-            symbol = str(signal.get("symbol") or request.symbols[0]).strip().upper()
-            currently_open = abs(float(positions_by_symbol.get(symbol, 0.0))) > 0
-            proposed_open = open_positions if currently_open else open_positions + 1
-            max_open = self._first_float_param(params, "maxOpenPositions", "max_open_positions", "value")
-            blocked = max_open is not None and proposed_open > max_open
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"open positions {proposed_open:g} exceeds max {max_open:g}" if blocked else "max open positions passed",
-                "metrics": {"currentOpenPositions": open_positions, "proposedOpenPositions": proposed_open, "maxOpenPositions": max_open},
-            }
-        if scope == "position" and rule_type == "max_symbol_position":
-            symbol = str(signal.get("symbol") or request.symbols[0]).strip().upper()
-            current = abs(float(positions_by_symbol.get(symbol, 0.0)))
-            quantity = self._risk_order_quantity(signal, request)
-            proposed = current + quantity
-            max_position = self._first_float_param(params, "maxSymbolPosition", "max_symbol_position", "maxPosition", "value")
-            blocked = max_position is not None and proposed > max_position
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"symbol position {proposed:g} exceeds max {max_position:g}" if blocked else "max symbol position passed",
-                "metrics": {"currentPosition": current, "quantity": quantity, "proposedPosition": proposed, "maxSymbolPosition": max_position},
-            }
-        if scope == "position" and rule_type == "max_strategy_exposure":
-            price = self._coerce_float(signal.get("entryPrice") or signal.get("price") or signal.get("close"), 0.0)
-            quantity = self._risk_order_quantity(signal, request)
-            current_exposure = sum(abs(float(item)) * price for item in positions_by_symbol.values())
-            proposed_exposure = current_exposure + abs(quantity * price)
-            max_exposure = self._first_float_param(params, "maxStrategyExposure", "max_strategy_exposure", "maxExposure", "value")
-            blocked = max_exposure is not None and proposed_exposure > max_exposure
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"strategy exposure {proposed_exposure:g} exceeds max {max_exposure:g}" if blocked else "max strategy exposure passed",
-                "metrics": {"currentExposure": current_exposure, "proposedExposure": proposed_exposure, "maxStrategyExposure": max_exposure},
-            }
-        if scope == "position" and rule_type == "reduce_on_risk_score":
-            return self._evaluate_reduce_on_risk_score(rule_id, rule_type, scope, signal, request, params)
-        if scope == "position" and rule_type in {"max_unrealized_loss", "max_position_age"}:
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "not_evaluated",
-                "reason": f"{rule_type} not evaluated: position lifecycle inputs are not present in replay state",
-            }
-        if scope == "account" and rule_type == "daily_max_loss":
-            pnl = self._first_float_param(signal, "dailyPnl", "daily_pnl", "accountDailyPnl", "realizedPnl")
-            max_loss = self._first_float_param(params, "dailyMaxLoss", "maxDailyLoss", "daily_max_loss", "value")
-            require_pnl = self._coerce_bool(params.get("requirePnl"), False)
-            if pnl is None or max_loss is None:
-                return {
-                    "ruleId": rule_id,
-                    "type": rule_type,
-                    "scope": scope,
-                    "decision": "block" if require_pnl else "not_evaluated",
-                    "reason": "daily max loss requires PnL input that is unavailable" if require_pnl else "daily max loss not evaluated: PnL input unavailable",
-                    "metrics": {"dailyPnl": pnl, "dailyMaxLoss": max_loss, "requirePnl": require_pnl},
-                }
-            blocked = pnl <= -abs(max_loss)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block" if blocked else "allow",
-                "reason": f"daily PnL {pnl:g} breaches max loss {max_loss:g}" if blocked else "daily max loss passed",
-                "metrics": {"dailyPnl": pnl, "dailyMaxLoss": max_loss},
-            }
-        if scope == "account" and rule_type in {"max_drawdown", "max_margin_usage", "global_halt", "loss_streak_days"}:
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "not_evaluated",
-                "reason": f"{rule_type} not evaluated: account-level history is not present in strategy replay input",
             }
         return None
 
@@ -4683,262 +4399,6 @@ class StudioSimulationRunner:
         signed = quantity if side in {"BUY", "LONG"} else -quantity if side in {"SELL", "SHORT"} else 0.0
         if signed:
             positions_by_symbol[symbol] = positions_by_symbol.get(symbol, 0.0) + signed
-
-    def _time_window_allows(self, signal: Mapping[str, Any], params: Mapping[str, Any]) -> tuple[bool, dict[str, Any]]:
-        timestamp = self._parse_dt(signal.get("timestamp"))
-        if timestamp is None:
-            return False, {"reason": "missingTimestamp"}
-        windows = self._time_windows(params)
-        if not windows:
-            return True, {"time": timestamp.time().isoformat(timespec="minutes"), "windows": []}
-        minutes = timestamp.hour * 60 + timestamp.minute
-        for start_minutes, end_minutes, label in windows:
-            if start_minutes <= end_minutes:
-                matched = start_minutes <= minutes <= end_minutes
-            else:
-                matched = minutes >= start_minutes or minutes <= end_minutes
-            if matched:
-                return True, {"time": timestamp.time().isoformat(timespec="minutes"), "matchedWindow": label}
-        return False, {"time": timestamp.time().isoformat(timespec="minutes"), "windows": [label for _, _, label in windows]}
-
-    def _time_windows(self, params: Mapping[str, Any]) -> list[tuple[int, int, str]]:
-        raw_windows = params.get("windows") or params.get("allowedWindows") or params.get("allowed_windows")
-        windows: list[tuple[int, int, str]] = []
-        if isinstance(raw_windows, Sequence) and not isinstance(raw_windows, (str, bytes)):
-            for item in raw_windows:
-                if not isinstance(item, Mapping):
-                    continue
-                start = str(item.get("start") or item.get("startTime") or "").strip()
-                end = str(item.get("end") or item.get("endTime") or "").strip()
-                parsed = self._parse_time_window(start, end)
-                if parsed is not None:
-                    windows.append((*parsed, f"{start}-{end}"))
-        else:
-            start = str(params.get("startTime") or params.get("start") or "").strip()
-            end = str(params.get("endTime") or params.get("end") or "").strip()
-            parsed = self._parse_time_window(start, end)
-            if parsed is not None:
-                windows.append((*parsed, f"{start}-{end}"))
-        return windows
-
-    @staticmethod
-    def _parse_time_window(start: str, end: str) -> tuple[int, int] | None:
-        def parse(value: str) -> int | None:
-            if not value:
-                return None
-            parts = value.split(":")
-            try:
-                hour = int(parts[0])
-                minute = int(parts[1]) if len(parts) > 1 else 0
-            except (TypeError, ValueError):
-                return None
-            if hour < 0 or hour > 23 or minute < 0 or minute > 59:
-                return None
-            return hour * 60 + minute
-
-        start_minutes = parse(start)
-        end_minutes = parse(end)
-        if start_minutes is None or end_minutes is None:
-            return None
-        return start_minutes, end_minutes
-
-    def _recent_order_state_hit(
-        self,
-        signal: Mapping[str, Any],
-        last_order_by_key: Mapping[str, datetime],
-        params: Mapping[str, Any],
-        *,
-        default_window_seconds: float,
-    ) -> tuple[bool, dict[str, Any]]:
-        timestamp = self._parse_dt(signal.get("timestamp"))
-        symbol = str(signal.get("symbol") or "").strip().upper()
-        side = str(signal.get("action") or signal.get("side") or "").strip().upper()
-        window_seconds = self._first_float_param(
-            params,
-            "windowSeconds",
-            "window_seconds",
-            "cooldownSeconds",
-            "cooldown_seconds",
-            "value",
-        )
-        if window_seconds is None:
-            window_seconds = default_window_seconds
-        key = f"{symbol}|{side}" if self._coerce_bool(params.get("sideAware"), True) else symbol
-        last_timestamp = last_order_by_key.get(key) or last_order_by_key.get(symbol)
-        if timestamp is None or last_timestamp is None:
-            return False, {"key": key, "windowSeconds": window_seconds, "lastTimestamp": self._timestamp_iso(last_timestamp)}
-        elapsed = max((timestamp - last_timestamp).total_seconds(), 0.0)
-        hit = elapsed <= window_seconds
-        return hit, {
-            "key": key,
-            "elapsedSeconds": elapsed,
-            "windowSeconds": window_seconds,
-            "lastTimestamp": self._timestamp_iso(last_timestamp),
-        }
-
-    def _evaluate_entry_location_gate(
-        self,
-        rule_id: str,
-        rule_type: str,
-        scope: str,
-        signal: Mapping[str, Any],
-        request: StudioSimulationRunCreateRequest,
-        params: Mapping[str, Any],
-    ) -> dict[str, Any] | None:
-        price = self._first_float_param(signal, "entryPrice", "price", "close")
-        reference = self._first_float_param(params, "referencePrice", "reference_price")
-        reference_source = "params.referencePrice"
-        if reference is None:
-            for key in ("hma", "vwap", "ema", "sma", "referencePrice", "reference_price"):
-                reference = self._first_float_param(signal, key)
-                if reference is not None:
-                    reference_source = f"signal.{key}"
-                    break
-        max_distance = self._first_float_param(
-            params,
-            "maxDistancePoints",
-            "max_distance_points",
-            "maxDistanceFromReference",
-            "maxDistanceFromHma",
-            "maxDistanceFromVWAP",
-            "value",
-        )
-        degrade_distance = self._first_float_param(params, "degradeDistancePoints", "degrade_distance_points")
-        if price is None or reference is None or max_distance is None:
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "not_evaluated",
-                "reason": "entry location not evaluated: price, reference, or max distance input unavailable",
-                "metrics": {"price": price, "reference": reference, "maxDistancePoints": max_distance},
-            }
-        distance = abs(price - reference)
-        quantity = self._risk_order_quantity(signal, request)
-        if distance > max_distance:
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block",
-                "reason": f"entry distance {distance:g} exceeds max {max_distance:g}",
-                "metrics": {"price": price, "reference": reference, "referenceSource": reference_source, "distancePoints": distance, "maxDistancePoints": max_distance},
-            }
-        if degrade_distance is not None and distance > degrade_distance:
-            multiplier = min(max(self._first_float_param(params, "degradePositionMultiplier", "degrade_position_multiplier") or 0.5, 0.0), 1.0)
-            effective_quantity = max(quantity * multiplier, 0.0)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "degrade",
-                "reason": f"entry distance {distance:g} exceeds degrade threshold {degrade_distance:g}; quantity reduced",
-                "metrics": {
-                    "price": price,
-                    "reference": reference,
-                    "referenceSource": reference_source,
-                    "distancePoints": distance,
-                    "degradeDistancePoints": degrade_distance,
-                    "maxDistancePoints": max_distance,
-                    "originalQuantity": quantity,
-                    "effectiveQuantity": effective_quantity,
-                },
-                "adjustment": {"effectiveQuantity": effective_quantity, "quantityMultiplier": multiplier},
-            }
-        return {
-            "ruleId": rule_id,
-            "type": rule_type,
-            "scope": scope,
-            "decision": "allow",
-            "reason": "entry location passed",
-            "metrics": {"price": price, "reference": reference, "referenceSource": reference_source, "distancePoints": distance, "maxDistancePoints": max_distance},
-        }
-
-    def _evaluate_reduce_on_risk_score(
-        self,
-        rule_id: str,
-        rule_type: str,
-        scope: str,
-        signal: Mapping[str, Any],
-        request: StudioSimulationRunCreateRequest,
-        params: Mapping[str, Any],
-    ) -> dict[str, Any]:
-        risk_score = self._first_float_param(signal, "riskScore", "risk_score")
-        degrade_threshold = self._first_float_param(params, "degradeThreshold", "degrade_threshold", "threshold")
-        block_threshold = self._first_float_param(params, "blockThreshold", "block_threshold")
-        if risk_score is None or (degrade_threshold is None and block_threshold is None):
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "not_evaluated",
-                "reason": "reduce on risk score not evaluated: risk score or thresholds unavailable",
-                "metrics": {"riskScore": risk_score, "degradeThreshold": degrade_threshold, "blockThreshold": block_threshold},
-            }
-        if block_threshold is not None and risk_score >= block_threshold:
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "block",
-                "reason": f"risk score {risk_score:g} breaches block threshold {block_threshold:g}",
-                "metrics": {"riskScore": risk_score, "blockThreshold": block_threshold},
-            }
-        if degrade_threshold is not None and risk_score >= degrade_threshold:
-            quantity = self._risk_order_quantity(signal, request)
-            multiplier = min(max(self._first_float_param(params, "degradePositionMultiplier", "degrade_position_multiplier") or 0.5, 0.0), 1.0)
-            effective_quantity = max(quantity * multiplier, 0.0)
-            return {
-                "ruleId": rule_id,
-                "type": rule_type,
-                "scope": scope,
-                "decision": "degrade",
-                "reason": f"risk score {risk_score:g} breaches degrade threshold {degrade_threshold:g}; quantity reduced",
-                "metrics": {
-                    "riskScore": risk_score,
-                    "degradeThreshold": degrade_threshold,
-                    "originalQuantity": quantity,
-                    "effectiveQuantity": effective_quantity,
-                },
-                "adjustment": {"effectiveQuantity": effective_quantity, "quantityMultiplier": multiplier},
-            }
-        return {
-            "ruleId": rule_id,
-            "type": rule_type,
-            "scope": scope,
-            "decision": "allow",
-            "reason": "risk score reduction rule passed",
-            "metrics": {"riskScore": risk_score, "degradeThreshold": degrade_threshold, "blockThreshold": block_threshold},
-        }
-
-    def _estimate_signal_order_risk(
-        self,
-        signal: Mapping[str, Any],
-        *,
-        quantity: float,
-        params: Mapping[str, Any],
-    ) -> float | None:
-        point_value = self._first_float_param(params, "pointValue", "point_value", "contractMultiplier")
-        symbol = str(signal.get("symbol") or "")
-        if point_value is None:
-            point_value = self._default_point_value(symbol)
-        stop_distance = self._first_float_param(signal, "stopDistancePoints", "stop_distance_points", "stopPoints")
-        if stop_distance is None:
-            stop_distance = self._first_float_param(params, "stopDistancePoints", "stop_distance_points", "stopPoints")
-        entry_price = self._coerce_float(signal.get("entryPrice") or signal.get("price") or signal.get("close"), 0.0)
-        stop_price = self._first_float_param(signal, "stopPrice", "stop_price")
-        if stop_distance is None and stop_price is not None:
-            stop_distance = abs(entry_price - stop_price)
-        if stop_distance is None:
-            atr = self._first_float_param(signal, "atr", "ATR")
-            atr_multiple = self._first_float_param(signal, "atrMultiple", "atr_multiple")
-            if atr_multiple is None:
-                atr_multiple = self._first_float_param(params, "atrMultiple", "atr_multiple")
-            if atr is not None and atr_multiple is not None:
-                stop_distance = atr * atr_multiple
-        if stop_distance is None or stop_distance <= 0 or point_value is None or point_value <= 0:
-            return None
-        return abs(quantity) * stop_distance * point_value
 
     @staticmethod
     def _risk_order_quantity(signal: Mapping[str, Any], request: StudioSimulationRunCreateRequest) -> float:
@@ -5047,7 +4507,7 @@ class StudioSimulationRunner:
         signal_node_id = self._node_id(signal_node)
         signal_config = dict(getattr(signal_node, "config", {}) or {}) if signal_node is not None else {}
         strategy_type = str(signal_config.get("strategyType") or "").strip().lower()
-        trendtracker_like = strategy_type in {"mnq_trend_tracker_pro", "trendtracker_2_pro"}
+        trendtracker_like = strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 
         if signal_node_id and trendtracker_like:
             signal_rules = signal_config.get("signalRules") if isinstance(signal_config.get("signalRules"), Mapping) else {}
@@ -5235,7 +4695,7 @@ class StudioSimulationRunner:
         signal_node_id = str(getattr(signal_node, "node_id", "") or getattr(signal_node, "nodeId", "") or "")
         signal_config = dict(getattr(signal_node, "config", {}) or {})
         strategy_type = str(signal_config.get("strategyType") or "").strip().lower()
-        if strategy_type not in {"mnq_trend_tracker_pro", "trendtracker_2_pro"}:
+        if strategy_type not in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             return []
         risk_node = self._find_node(workflow, "risk.trend_guardrails")
         risk_node_id = str(getattr(risk_node, "node_id", "") or getattr(risk_node, "nodeId", "") or "") if risk_node is not None else ""
@@ -5708,17 +5168,6 @@ class StudioSimulationRunner:
     def _primary_indicator_config(self, workflow: Any) -> Mapping[str, Any]:
         node = self._primary_indicator_node(workflow)
         return dict(getattr(node, "config", {}) or {}) if node is not None else {}
-
-    @staticmethod
-    def _sma_series(values: Sequence[float], period: int) -> list[float | None]:
-        result: list[float | None] = []
-        for index in range(len(values)):
-            if index + 1 < period:
-                result.append(None)
-                continue
-            window = values[index - period + 1 : index + 1]
-            result.append(sum(window) / period)
-        return result
 
     def _trend_bias_at(
         self,

@@ -293,3 +293,66 @@ def test_manual_llm_payload_marks_manual_source() -> None:
     assert result["source"] == "manual_entry"
     assert result["error"] is None
     assert result["summary"] == "Manual review"
+
+
+def test_execution_quality_report_compares_protected_and_unprotected_slippage() -> None:
+    strategies = [
+        {
+            "strategyName": "TrendTracker",
+            "deploymentId": 8,
+            "symbol": "MNQ",
+            "orders": [
+                {
+                    "orderId": 7750,
+                    "symbol": "MNQ",
+                    "intentType": "exit",
+                    "filledQuantity": 4,
+                    "avgFillPrice": 30930.5,
+                    "executedAt": "2026-06-15T14:31:00+00:00",
+                    "metadata": {
+                        "positionEffect": "CLOSE",
+                        "eeRuleId": "hard_stop",
+                        "orderSpecId": "order_spec.marketable_limit",
+                        "notes": (
+                            "Strategy EE requested EXIT_POSITION: current_stop_crossed. "
+                            "LONG market price 30929.25 <= target threshold 30931.5; "
+                            "breach 2.25 points; OrderRunner ExitProtection; "
+                            "status=filled; fallbackUsed=false; timeframe[trigger=realtime monitor=1m]"
+                        ),
+                    },
+                },
+                {
+                    "orderId": 7751,
+                    "symbol": "MNQ",
+                    "intentType": "exit",
+                    "filledQuantity": 4,
+                    "avgFillPrice": 30914.0,
+                    "executedAt": "2026-06-16T14:31:00+00:00",
+                    "metadata": {
+                        "positionEffect": "CLOSE",
+                        "eeRuleId": "hard_stop",
+                        "orderSpecId": "order_spec.direct_limit",
+                        "notes": (
+                            "Strategy EE requested EXIT_POSITION: current_stop_crossed. "
+                            "LONG market price 30929.25 <= target threshold 30931.5; "
+                            "breach 2.25 points"
+                        ),
+                    },
+                },
+            ],
+        }
+    ]
+
+    report = StrategySpecRuntimeEvaluationService._build_execution_quality_report(  # noqa: SLF001
+        strategies,
+        period={"label": "2026-06-15 - 2026-06-19"},
+        period_type="weekly",
+    )
+
+    summary = report["weeklyTrendReport"]["summary"]
+    assert summary["exitOrderCount"] == 2
+    assert summary["protectedExitCount"] == 1
+    assert summary["protectedAvgActualAdversePoints"] == 1.0
+    assert summary["unprotectedAvgActualAdversePoints"] == 17.5
+    assert summary["estimatedSavedPointsVsUnprotected"] == 16.5
+    assert report["weeklyTrendReport"]["byTriggerTimeframe"][0]["key"] == "1m"

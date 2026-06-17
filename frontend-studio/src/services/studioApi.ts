@@ -228,6 +228,8 @@ export interface StudioNodeRegistryResponse {
     optionalInputKeys?: string[];
     configSchema: Record<string, unknown>;
     outputSchema: Record<string, unknown>;
+    inputContracts?: Record<string, Record<string, unknown>>;
+    outputContract?: Record<string, unknown>;
   }>;
 }
 

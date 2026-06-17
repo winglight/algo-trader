@@ -26,16 +26,21 @@ from src.common.ee_engine import (
     evaluate_ee,
     extract_ee_atr_period,
 )
+from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, COMBINED_RSI_PIVOT_STRATEGY_TYPE, TRENDTRACKER_SIGNAL_STRATEGY_TYPES
 from src.common.pricing_defaults import extract_index_future_root, resolve_index_future_point_value
 from src.common.runtime_baseline import build_backtest_runtime_baseline_artifact
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.common.order_runner import ExecutionQuote, ExitExecutionIntent, build_exit_execution_plan
 from src.common.strategy_semantics import (
     compute_trend_bias_series as _shared_compute_trend_bias_series,
+    emit_combined_rsi_pivot_reversal_signals,
     emit_trendtracker_state_machine_signals,
+    evaluate_basic_signal_rule,
+    evaluate_volatility_range_gate,
     latest_trend_at_or_before as _shared_latest_trend_at_or_before,
 )
 from src.market_data.storage import HistoricalDataProvider
+from src.risk.pre_entry import evaluate_pre_entry_trend_risk
 
 from .backtest_schemas import (
     StudioBacktestBatchCreateRequest,
@@ -65,6 +70,17 @@ from .workflow_engine import (
 )
 
 BACKTEST_MARKET_TIMEZONE = "America/New_York"
+_FAST_SIGNAL_WORKFLOW_NODE_TYPES = frozenset(
+    {
+        "decision.signal_rule_engine",
+        "execution.trade_signal_batch",
+        "feature.indicator_pack",
+        "input.market_bars",
+        "risk.trend_guardrails",
+        "risk.volatility_range_gate",
+        "source.market_bars",
+    }
+)
 IBKR_DEFAULT_FUTURES_COMMISSION = 0.85
 IBKR_DEFAULT_MICRO_FUTURES_COMMISSION = 0.62
 IBKR_DEFAULT_US_STOCK_PER_SHARE_COMMISSION = 0.005
@@ -1061,14 +1077,22 @@ class StudioBacktestRunner:
                     position.ee_context.state_metrics.holding_seconds = int(
                         max((current_time - position.entry_time).total_seconds(), 0.0)
                     )
+                    ee_timeframe = (
+                        ee_spec.strategy_ee_spec.runtime.timeframe
+                        if ee_spec.strategy_ee_spec is not None
+                        else None
+                    )
                     decision = evaluate_ee(
                         ee_spec,
                         position.ee_context,
                         EEMarketSnapshot(
                             price=float(bar["close"]),
                             timestamp=current_time.isoformat(),
+                            timeframe=ee_timeframe,
                             atr=ee_atr_values[index] if ee_atr_values is not None else None,
                             barIndex=index,
+                            isBarClose=True,
+                            confirmedTimeframes=[ee_timeframe] if ee_timeframe else [],
                             signalAction=signal_action,
                             signalSide=signal_side,
                         ),
@@ -2071,6 +2095,8 @@ class StudioBacktestRunner:
                 break
         if strategy_node is None:
             return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
+        if self._workflow_has_unsupported_fast_signal_business_nodes(workflow):
+            return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         if (
             market_data is not None
             and self._workflow_requires_full_vector_run(workflow, market_data)
@@ -2079,7 +2105,7 @@ class StudioBacktestRunner:
             return self._try_compute_full_workflow_signal_rows(workflow, bars, request, market_data)
         strategy_config = dict(getattr(strategy_node, "config", {}) or {})
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
-        if strategy_type == "combined_rsi_pivot_reversal":
+        if strategy_type == COMBINED_RSI_PIVOT_STRATEGY_TYPE:
             return self._compute_combined_rsi_pivot_reversal_signals(
                 bars,
                 request,
@@ -2096,6 +2122,14 @@ class StudioBacktestRunner:
             workflow=workflow,
             market_data=market_data,
         )
+
+    @staticmethod
+    def _workflow_has_unsupported_fast_signal_business_nodes(workflow: Any) -> bool:
+        for node in getattr(workflow, "nodes", []) or []:
+            node_type = str(getattr(node, "type", "") or "")
+            if node_type in BUSINESS_NODE_SEMANTICS and node_type not in _FAST_SIGNAL_WORKFLOW_NODE_TYPES:
+                return True
+        return False
 
     @staticmethod
     def _workflow_requires_full_vector_run(workflow: Any, market_data: _BacktestMarketData) -> bool:
@@ -2214,7 +2248,7 @@ class StudioBacktestRunner:
     ) -> list[Mapping[str, Any] | None]:
         direction = str(strategy_config.get("direction") or "long_short").strip().lower()
         strategy_type = str(strategy_config.get("strategyType") or strategy_config.get("strategy") or "").strip().lower()
-        if strategy_type == "trendtracker_2_pro":
+        if strategy_type in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             signals = self._compute_trendtracker_2_pro_signals(bars, request, strategy_config, direction)
         else:
             signals = [None] * len(bars)
@@ -2232,7 +2266,7 @@ class StudioBacktestRunner:
         atr_values = _engine_atr_series(highs, lows, closes, 14, timestamps=timestamps)
         _, _, adx_values = _engine_adx_series(highs, lows, closes, adx_len, adx_smooth)
 
-        if strategy_type != "trendtracker_2_pro":
+        if strategy_type not in TRENDTRACKER_SIGNAL_STRATEGY_TYPES:
             for index, bar in enumerate(bars):
                 close = closes[index]
                 hma = hma_values[index]
@@ -2241,33 +2275,16 @@ class StudioBacktestRunner:
                     continue
                 atr = atr_values[index] or 0.0
                 adx = adx_values[index]
-                action = "HOLD"
-                confidence = 0.4
-                reason = "signal_rule_engine"
-
-                if strategy_type == "mnq_5m_buy_the_dip_mean_reversion":
-                    atr_threshold = atr * 0.15
-                    if rsi <= 35.0 and close <= (float(hma) - atr_threshold):
-                        action = "BUY"
-                        confidence = 0.72
-                        reason = "buy_the_dip_mean_reversion_setup"
-                elif strategy_type == "stock_swing_trend_breakout_research":
-                    if close > float(hma) and rsi >= 55.0 and (adx is None or adx >= 18.0):
-                        action = "BUY"
-                        confidence = 0.69
-                        reason = "stock_swing_breakout_setup"
-                else:
-                    if close >= float(hma) and rsi >= 50.0:
-                        action = "BUY"
-                        confidence = 0.72
-                    elif close < float(hma) and rsi < 50.0:
-                        action = "SELL"
-                        confidence = 0.68
-
-                if direction == "long_only" and action == "SELL":
-                    action = "HOLD"
-                elif direction == "short_only" and action == "BUY":
-                    action = "HOLD"
+                decision = evaluate_basic_signal_rule(
+                    strategy_type=strategy_type,
+                    close=close,
+                    hma=float(hma),
+                    rsi=float(rsi),
+                    adx=None if adx is None else float(adx),
+                    atr=float(atr),
+                    direction=direction,
+                )
+                action = str(decision.get("action") or "HOLD").upper()
                 if action == "HOLD":
                     continue
                 timestamp = bar["timestamp"]
@@ -2278,8 +2295,13 @@ class StudioBacktestRunner:
                     "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
                     "price": close,
                     "entryPrice": close,
-                    "reason": reason,
-                    "confidence": confidence,
+                    "reason": decision.get("reason"),
+                    "confidence": decision.get("confidence"),
+                    "hma": float(hma),
+                    "rsi": float(rsi),
+                    "adx": None if adx is None else float(adx),
+                    "atr": float(atr),
+                    "trace": decision.get("trace"),
                 }
         signals = self._apply_trend_guardrails_to_signals(signals, workflow=workflow, market_data=market_data)
         return self._apply_volatility_range_gate_to_signals(signals, bars=bars, workflow=workflow)
@@ -2321,22 +2343,21 @@ class StudioBacktestRunner:
             return signals
         config = dict(getattr(guardrail_node, "config", {}) or {})
         mtf_config = dict(config.get("mtfAlignment") or {})
-        if not bool(config.get("requireMtfAlignment", True)):
-            return signals
-        required_timeframes = [
-            str(item).strip()
-            for item in mtf_config.get("requiredTimeframes", [])
-            if str(item).strip()
-        ]
-        if not required_timeframes:
+        require_mtf_alignment = bool(config.get("requireMtfAlignment", True))
+        required_timeframes: list[str] = []
+        if require_mtf_alignment:
             required_timeframes = [
-                item.timeframe
-                for item in market_data.subscriptions
-                if item.timeframe != market_data.primary_timeframe
+                str(item).strip()
+                for item in mtf_config.get("requiredTimeframes", [])
+                if str(item).strip()
             ]
-        required_timeframes = list(dict.fromkeys(required_timeframes))
-        if not required_timeframes:
-            return signals
+            if not required_timeframes:
+                required_timeframes = [
+                    item.timeframe
+                    for item in market_data.subscriptions
+                    if item.timeframe != market_data.primary_timeframe
+                ]
+            required_timeframes = list(dict.fromkeys(required_timeframes))
 
         node_timeframes = {
             item.node_id: item.timeframe
@@ -2378,30 +2399,56 @@ class StudioBacktestRunner:
             if expected is None or signal_time is None:
                 filtered.append(signal)
                 continue
-            allowed = True
-            reasons: list[str] = []
+            trend_features: list[dict[str, Any]] = []
             for timeframe in required_timeframes:
                 trend = self._latest_trend_at_or_before(trend_series_by_timeframe.get(timeframe, []), signal_time)
-                if trend is None:
-                    allowed = False
-                    reasons.append(f"{timeframe}:missing")
-                    continue
-                if trend != expected:
-                    allowed = False
-                    reasons.append(f"{timeframe}:{trend}")
-            if allowed:
-                filtered.append(signal)
+                trend_features.append(
+                    {
+                        "type": "analysis_result",
+                        "data": {
+                            "latest": {
+                                "trendBias": trend,
+                                "timeframe": timeframe,
+                                "timestamp": signal_time.isoformat(),
+                            }
+                        },
+                    }
+                )
+            primary_latest = {
+                "trendBias": expected,
+                "close": signal.get("price") or signal.get("entryPrice"),
+                "price": signal.get("price") or signal.get("entryPrice"),
+                "hma": signal.get("hma"),
+                "rsi": signal.get("rsi"),
+                "adx": signal.get("adx"),
+                "atr": signal.get("atr"),
+                "timestamp": signal_time.isoformat(),
+            }
+            result = evaluate_pre_entry_trend_risk(
+                decision={"data": {"action": action, "price": signal.get("price") or signal.get("entryPrice")}},
+                signal={
+                    "symbol": signal.get("symbol"),
+                    "side": action,
+                    "intendedQty": signal.get("quantity") or signal.get("targetQuantity") or 1.0,
+                    "timestamp": signal_time.isoformat(),
+                },
+                features={"type": "analysis_result", "data": {"latest": primary_latest}},
+                trend_features=trend_features,
+                market={"price": signal.get("price") or signal.get("entryPrice")},
+                context={"timestamp": signal_time.isoformat()},
+                config=config,
+            )
+            risk_payload = result.to_payload()
+            if risk_payload["decision"] != "block":
+                allowed_signal = dict(signal)
+                allowed_signal["preEntryRisk"] = risk_payload
+                filtered.append(allowed_signal)
             else:
                 blocked = dict(signal)
                 blocked["action"] = "HOLD"
                 blocked["side"] = "HOLD"
                 blocked["reason"] = "trend_guardrails blocked entry"
-                blocked["preEntryRisk"] = {
-                    "decision": "block",
-                    "direction": expected,
-                    "reasons": reasons,
-                    "diagnostics": {"requiredTimeframes": required_timeframes},
-                }
+                blocked["preEntryRisk"] = risk_payload
                 filtered.append(blocked)
         return filtered
 
@@ -2418,19 +2465,6 @@ class StudioBacktestRunner:
         config = dict(getattr(gate_node, "config", {}) or {})
         if not bool(config.get("enabled", True)):
             return signals
-        atr_len = max(self._coerce_positive_int(config.get("atrLen"), 14), 1)
-        range_lookback = max(self._coerce_positive_int(config.get("rangeLookback"), 12), 2)
-        min_atr_points = self._coerce_optional_numeric_value(config.get("minAtrPoints"))
-        min_range_points = self._coerce_optional_numeric_value(config.get("minRangePoints"))
-        min_range_atr = self._coerce_optional_numeric_value(config.get("minRangeAtr"))
-        min_body_atr_ratio = self._coerce_optional_numeric_value(config.get("minBodyAtrRatio"))
-        min_directional_efficiency = self._coerce_optional_numeric_value(config.get("minDirectionalEfficiency"))
-        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
-        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
-        opens = [float(bar.get("open") or bar.get("close") or 0.0) for bar in bars]
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        timestamps = [bar.get("timestamp") or bar.get("time") or bar.get("end") or bar.get("start") for bar in bars]
-        atr_values = _engine_atr_series(highs, lows, closes, atr_len, timestamps=timestamps)
         filtered: list[Mapping[str, Any] | None] = []
         for index, signal in enumerate(signals):
             if signal is None:
@@ -2440,65 +2474,13 @@ class StudioBacktestRunner:
             if action not in {"BUY", "SELL", "LONG", "SHORT"}:
                 filtered.append(signal)
                 continue
-            reasons: list[str] = []
-            diagnostics: dict[str, Any] = {
-                "atrLen": atr_len,
-                "rangeLookback": range_lookback,
-                "thresholds": {
-                    "minAtrPoints": min_atr_points,
-                    "minRangePoints": min_range_points,
-                    "minRangeAtr": min_range_atr,
-                    "minBodyAtrRatio": min_body_atr_ratio,
-                    "minDirectionalEfficiency": min_directional_efficiency,
-                },
-            }
-            if index + 1 < max(atr_len, range_lookback):
-                reasons.append("insufficient_bars")
-            else:
-                atr = atr_values[index] if index < len(atr_values) else None
-                start = max(0, index - range_lookback + 1)
-                window_highs = highs[start : index + 1]
-                window_lows = lows[start : index + 1]
-                window_opens = opens[start : index + 1]
-                window_closes = closes[start : index + 1]
-                range_points = (max(window_highs) - min(window_lows)) if window_highs and window_lows else None
-                valid_bodies = [abs(close - open_) for open_, close in zip(window_opens, window_closes, strict=False)]
-                avg_body = (sum(valid_bodies) / len(valid_bodies)) if valid_bodies else None
-                first_close = window_closes[0] if window_closes else None
-                last_close = window_closes[-1] if window_closes else None
-                body_atr_ratio = (avg_body / float(atr)) if avg_body is not None and atr not in (None, 0) else None
-                range_atr = (range_points / float(atr)) if range_points is not None and atr not in (None, 0) else None
-                directional_efficiency = (
-                    abs(float(last_close) - float(first_close)) / float(range_points)
-                    if first_close is not None and last_close is not None and range_points not in (None, 0)
-                    else None
-                )
-                diagnostics.update(
-                    {
-                        "barIndex": index,
-                        "atr": atr,
-                        "rangePoints": range_points,
-                        "rangeAtr": range_atr,
-                        "avgBody": avg_body,
-                        "bodyAtrRatio": body_atr_ratio,
-                        "directionalEfficiency": directional_efficiency,
-                    }
-                )
-                if atr is None:
-                    reasons.append("atr_unavailable")
-                if min_atr_points is not None and (atr is None or atr < min_atr_points):
-                    reasons.append("atr_below_min")
-                if min_range_points is not None and (range_points is None or range_points < min_range_points):
-                    reasons.append("range_below_min")
-                if min_range_atr is not None and (range_atr is None or range_atr < min_range_atr):
-                    reasons.append("range_atr_below_min")
-                if min_body_atr_ratio is not None and (body_atr_ratio is None or body_atr_ratio < min_body_atr_ratio):
-                    reasons.append("body_atr_ratio_below_min")
-                if (
-                    min_directional_efficiency is not None
-                    and (directional_efficiency is None or directional_efficiency < min_directional_efficiency)
-                ):
-                    reasons.append("directional_efficiency_below_min")
+            gate_result = evaluate_volatility_range_gate(
+                bars[: index + 1],
+                config,
+                signal_timestamp=signal.get("timestamp"),
+            )
+            reasons = list(gate_result["reasons"])
+            diagnostics = dict(gate_result["diagnostics"])
             if not reasons:
                 filtered.append(signal)
                 continue
@@ -2587,60 +2569,19 @@ class StudioBacktestRunner:
         request: StudioBacktestRunCreateRequest,
         config: Mapping[str, Any],
     ) -> list[Mapping[str, Any] | None]:
-        closes = [float(bar.get("close") or 0.0) for bar in bars]
-        highs = [float(bar.get("high") or bar.get("close") or 0.0) for bar in bars]
-        lows = [float(bar.get("low") or bar.get("close") or 0.0) for bar in bars]
-        rsi_len = self._coerce_positive_int(config.get("rsiLen"), 14) or 14
-        rsi_values = self._rsi_series(closes, rsi_len)
         direction = str(config.get("direction") or "long_short").strip().lower()
-        left_bars = 3
-        right_bars = 3
         signals: list[Mapping[str, Any] | None] = [None] * len(bars)
-        for latest_index, bar in enumerate(bars):
-            pivot_index = latest_index - right_bars
-            if pivot_index < left_bars or pivot_index <= 0:
-                continue
-            pivot_high = highs[pivot_index]
-            pivot_low = lows[pivot_index]
-            pivot_rsi = rsi_values[pivot_index]
-            if pivot_rsi is None:
-                continue
-            low_window = lows[pivot_index - left_bars : pivot_index + right_bars + 1]
-            high_window = highs[pivot_index - left_bars : pivot_index + right_bars + 1]
-            latest_close = closes[latest_index]
-            previous_close = closes[latest_index - 1] if latest_index > 0 else latest_close
-            action: str | None = None
-            reason: str | None = None
-            if (
-                direction != "short_only"
-                and pivot_low <= min(low_window)
-                and float(pivot_rsi) <= 30.0
-                and latest_close > pivot_high
-                and previous_close <= pivot_high
-            ):
-                action = "BUY"
-                reason = "rsi_pivot_reversal_long_confirmed"
-            elif (
-                direction != "long_only"
-                and pivot_high >= max(high_window)
-                and float(pivot_rsi) >= 70.0
-                and latest_close < pivot_low
-                and previous_close >= pivot_low
-            ):
-                action = "SELL"
-                reason = "rsi_pivot_reversal_short_confirmed"
-            if action is None:
-                continue
-            timestamp = bar["timestamp"]
-            signals[latest_index] = {
-                "symbol": request.symbols[0],
-                "action": action,
-                "side": action,
-                "timestamp": timestamp.isoformat() if isinstance(timestamp, datetime) else str(timestamp),
-                "entryPrice": latest_close,
-                "reason": reason,
-                "confidence": 0.82,
-            }
+        emitted = emit_combined_rsi_pivot_reversal_signals(
+            bars,
+            config,
+            symbol=request.symbols[0] if request.symbols else None,
+            direction=direction,
+            replay_source="backtest_runner_combined_rsi_pivot_reversal",
+        )
+        for signal in emitted:
+            index = int(signal.get("barIndex") or -1)
+            if 0 <= index < len(signals):
+                signals[index] = dict(signal)
         return signals
 
     @staticmethod

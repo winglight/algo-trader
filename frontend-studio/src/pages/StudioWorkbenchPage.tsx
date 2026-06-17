@@ -89,6 +89,7 @@ import {
   type StudioWorkflowBindingResolutionResponse,
   type StudioWorkflowDefinition,
   type StudioWorkflowDetailResponse,
+  type StudioWorkflowEdgeDefinition,
   type StudioWorkflowNodeDefinition,
   type StudioWorkflowNodeRun,
   type StudioWorkflowRunState,
@@ -1363,20 +1364,21 @@ const updateRuntimeRuleParams = (
 
 const EE_RULE_CATALOG: Record<'risk' | 'profit' | 'state', Array<{ ruleId: string; label: string; type: string; defaultParams: Record<string, unknown> }>> = {
   risk: [
-    { ruleId: 'hard_stop.fixed_points', label: 'Hard stop points', type: 'hardStop', defaultParams: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market' } },
-    { ruleId: 'hard_stop.atr_multiple', label: 'Hard stop ATR', type: 'hardStop', defaultParams: { mode: 'atr_multiple', value: 2, atrPeriod: 14, unit: 'atr', orderType: 'stop_market' } },
-    { ruleId: 'time_stop.not_profitable', label: 'Time stop', type: 'timeStop', defaultParams: { maxHoldingBars: 8, onlyWhenNotProfitable: true, action: 'exit_position' } },
+    { ruleId: 'hard_stop.fixed_points', label: 'Hard stop points', type: 'hardStop', defaultParams: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' } },
+    { ruleId: 'hard_stop.atr_multiple', label: 'Hard stop ATR', type: 'hardStop', defaultParams: { mode: 'atr_multiple', value: 2, atrPeriod: 14, unit: 'atr', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' } },
+    { ruleId: 'time_stop.not_profitable', label: 'Time stop', type: 'timeStop', defaultParams: { maxHoldingBars: 8, onlyWhenNotProfitable: true, action: 'exit_position', triggerMode: 'bar_count', monitorTimeframe: '5m' } },
     { ruleId: 'max_unrealized_loss.points', label: 'Max unrealized loss', type: 'maxUnrealizedLoss', defaultParams: { value: 30, unit: 'points', action: 'exit_position' } },
     { ruleId: 'stale_data.freeze_or_exit', label: 'Stale data exit', type: 'staleDataExit', defaultParams: { maxDataAgeSeconds: 10, action: 'freeze_or_exit' } }
   ],
   profit: [
-    { ruleId: 'take_profit.rr', label: 'Take profit RR', type: 'takeProfit', defaultParams: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit' } },
-    { ruleId: 'break_even.after_rr', label: 'Break-even', type: 'breakEven', defaultParams: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true } },
-    { ruleId: 'trailing_stop.atr', label: 'Trailing ATR', type: 'trailingStop', defaultParams: { activateAtRR: 1.5, atrMultiple: 2, monotonic: true } },
+    { ruleId: 'take_profit.rr', label: 'Take profit RR', type: 'takeProfit', defaultParams: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' } },
+    { ruleId: 'break_even.after_rr', label: 'Break-even', type: 'breakEven', defaultParams: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: '5m' } },
+    { ruleId: 'trailing_stop.atr', label: 'Trailing ATR', type: 'trailingStop', defaultParams: { activateAtRR: 1.5, atrMultiple: 2, monotonic: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: '5m' } },
     { ruleId: 'profit_giveback.percent', label: 'Profit giveback', type: 'profitGiveback', defaultParams: { maxGivebackPercent: 45, minMfeAtrMultiple: 1, action: 'exit_position' } }
   ],
   state: [
-    { ruleId: 'reverse_signal.reduce_then_close', label: 'Reverse signal', type: 'reverseSignal', defaultParams: { policy: 'reduce_then_close' } },
+    { ruleId: 'reverse_signal.reduce_then_close', label: 'Reverse signal', type: 'reverseSignal', defaultParams: { policy: 'reduce_then_close', triggerMode: 'bar_close_confirmed', monitorTimeframe: '5m' } },
+    { ruleId: 'trend_invalidation.close_confirmed', label: 'Trend invalidation', type: 'trendInvalidation', defaultParams: { triggerMode: 'bar_close_confirmed', monitorTimeframe: '5m', trendValid: true } },
     { ruleId: 'emergency_exit.engine_or_order_error', label: 'Emergency exit', type: 'emergencyExit', defaultParams: { action: 'exit_position' } }
   ]
 };
@@ -1541,6 +1543,15 @@ const formatRuleValue = (value: unknown, suffix = ''): string => {
   return `${String(value)}${suffix}`;
 };
 
+const formatEeTrigger = (params: Record<string, unknown>, fallbackTimeframe?: unknown): string => {
+  const mode = String(params.triggerMode ?? params.trigger_mode ?? 'realtime_price');
+  if (mode === 'realtime_price' || mode === 'realtime' || mode === 'real_time_price') {
+    return 'real-time';
+  }
+  const timeframe = String(params.monitorTimeframe ?? params.monitor_timeframe ?? params.timeframe ?? fallbackTimeframe ?? '—');
+  return timeframe && timeframe !== '—' ? `${mode} @ ${timeframe}` : mode;
+};
+
 const findEeRuleParams = (spec: Record<string, unknown>, layer: 'risk' | 'profit' | 'state', ruleId: string): Record<string, unknown> =>
   asRecord(findRuntimeRule(spec, layer, ruleId)?.params);
 
@@ -1565,6 +1576,7 @@ const summarizeRiskPolicy = (spec: Record<string, unknown>, templateCount: numbe
 
 const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: number): string[] => {
   const strategy = asRecord(spec.strategyEESpec);
+  const runtime = asRecord(strategy.runtime);
   const fixedStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.fixed_points');
   const atrStopParams = findEeRuleParams(spec, 'risk', 'hard_stop.atr_multiple');
   const timeStopParams = findEeRuleParams(spec, 'risk', 'time_stop.not_profitable');
@@ -1580,11 +1592,11 @@ const summarizeExitEngine = (spec: Record<string, unknown>, templateCount: numbe
   return [
     `Schema: ${summarizeValue(spec.schemaVersion)}`,
     `Mode: ${summarizeValue(spec.mode)}`,
-    `Hard stop: ${hardStopValue}`,
-    `Take profit RR: ${formatRuleValue(takeProfitParams.rr)}`,
-    `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR)}`,
-    `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple)}`,
-    `Time stop bars: ${formatRuleValue(timeStopParams.maxHoldingBars)}`,
+    `Hard stop: ${hardStopValue} · ${formatEeTrigger(fixedStopParams.value != null ? fixedStopParams : atrStopParams, runtime.timeframe)}`,
+    `Take profit RR: ${formatRuleValue(takeProfitParams.rr)} · ${formatEeTrigger(takeProfitParams, runtime.timeframe)}`,
+    `Break-even RR: ${formatRuleValue(breakEvenParams.activateAtRR)} · ${formatEeTrigger(breakEvenParams, runtime.timeframe)}`,
+    `Trailing ATR: ${formatRuleValue(trailingParams.atrMultiple)} · update ${formatEeTrigger(trailingParams, runtime.timeframe)}; stop real-time`,
+    `Time stop bars: ${formatRuleValue(timeStopParams.maxHoldingBars)} · ${formatEeTrigger(timeStopParams, runtime.timeframe)}`,
     `Available templates: ${templateCount}`,
     `Template: ${summarizeValue(strategy.templateId)}`
   ];
@@ -1735,6 +1747,10 @@ const parameterOptionsFor = (paramKey: string): string[] | null => {
       return ['points', 'ticks', 'atr', 'currency', 'percent'];
     case 'orderType':
       return ['market', 'limit', 'stop_market'];
+    case 'triggerMode':
+      return ['realtime_price', 'bar_close_confirmed', 'bar_count', 'fixed_time'];
+    case 'orderLink':
+      return ['broker_side_oco_preferred', 'none'];
     case 'action':
       return ['exit_position', 'freeze_or_exit', 'reduce_position', 'reject_order'];
     case 'policy':
@@ -1830,8 +1846,8 @@ const buildEeSpecFromTemplate = (
       type: 'hardStop',
       enabled: true,
       params: hasRule('hard_stop.atr_multiple')
-        ? { mode: 'atr_multiple', value: Number(params.hardStopAtr ?? 2), atrPeriod: Number(params.atrPeriod ?? 14), unit: 'atr', orderType: 'stop_market' }
-        : { mode: 'fixed_points', value: Number(params.hardStopPoints ?? 10), unit: 'points', orderType: 'stop_market' }
+        ? { mode: 'atr_multiple', value: Number(params.hardStopAtr ?? 2), atrPeriod: Number(params.atrPeriod ?? 14), unit: 'atr', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' }
+        : { mode: 'fixed_points', value: Number(params.hardStopPoints ?? 10), unit: 'points', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' }
     }
   ];
   if (hasRule('time_stop.not_profitable')) {
@@ -1840,7 +1856,7 @@ const buildEeSpecFromTemplate = (
       layer: 'risk',
       type: 'timeStop',
       enabled: true,
-      params: { maxHoldingBars: Number(params.maxHoldingBars ?? 8), onlyWhenNotProfitable: true, action: 'exit_position' }
+      params: { maxHoldingBars: Number(params.maxHoldingBars ?? 8), onlyWhenNotProfitable: true, action: 'exit_position', triggerMode: 'bar_count', monitorTimeframe: timeframe }
     });
   }
   if (hasRule('max_unrealized_loss.points')) {
@@ -1859,7 +1875,7 @@ const buildEeSpecFromTemplate = (
           layer: 'profit',
           type: 'partialTakeProfit',
           enabled: true,
-          params: { levels: params.partialLevels ?? [{ atRR: 1.25, closePercent: 0.33 }], onceOnly: true }
+          params: { levels: params.partialLevels ?? [{ atRR: 1.25, closePercent: 0.33 }], onceOnly: true, triggerMode: 'realtime_price' }
         }
       : {
           ruleId: 'take_profit.rr',
@@ -1870,7 +1886,9 @@ const buildEeSpecFromTemplate = (
             mode: 'risk_reward',
             rr: Number(params.takeProfitRR ?? 2),
             action: 'exit_position',
-            orderType: templateHasTakeProfitRule ? 'limit' : 'market'
+            orderType: templateHasTakeProfitRule ? 'limit' : 'market',
+            triggerMode: 'realtime_price',
+            orderLink: 'broker_side_oco_preferred'
           }
         }
   ];
@@ -1880,7 +1898,7 @@ const buildEeSpecFromTemplate = (
       layer: 'profit',
       type: 'breakEven',
       enabled: true,
-      params: { activateAtRR: Number(params.breakEvenAtRR ?? 1), offset: 0, unit: 'points', onceOnly: true }
+      params: { activateAtRR: Number(params.breakEvenAtRR ?? 1), offset: 0, unit: 'points', onceOnly: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: timeframe }
     });
   }
   if (hasRule('trailing_stop.atr')) {
@@ -1889,7 +1907,7 @@ const buildEeSpecFromTemplate = (
       layer: 'profit',
       type: 'trailingStop',
       enabled: true,
-      params: { activateAtRR: Number(params.trailActivateAtRR ?? 1.5), atrMultiple: Number(params.trailAtr ?? 2), monotonic: true }
+      params: { activateAtRR: Number(params.trailActivateAtRR ?? 1.5), atrMultiple: Number(params.trailAtr ?? 2), monotonic: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: timeframe }
     });
   }
   if (hasRule('profit_giveback.percent')) {
@@ -2067,6 +2085,40 @@ const buildNodeId = (nodeType: string, existingIds: Set<string>): string => {
   return candidate;
 };
 
+type RegistryNodeDefinition = StudioNodeRegistryResponse['items'][number];
+
+const resolveNodePrimaryFromPath = (definition?: RegistryNodeDefinition | null): string => {
+  const primary = definition?.outputContract?.primaryFromPath;
+  return typeof primary === 'string' && primary.trim() ? primary.trim() : DEFAULT_EDGE_PATH;
+};
+
+const inputContractAllowsMultiple = (definition: RegistryNodeDefinition | undefined, inputKey: string): boolean => {
+  const contract = definition?.inputContracts?.[inputKey];
+  if (!contract) {
+    return false;
+  }
+  if (contract.allowMultiple === true) {
+    return true;
+  }
+  const maxConnections = Number(contract.maxConnections);
+  return Number.isFinite(maxConnections) && maxConnections > 1;
+};
+
+const resolveConnectInputKey = (
+  definition: RegistryNodeDefinition | undefined,
+  existingEdges: StudioWorkflowEdgeDefinition[],
+  toNodeId: string
+): string => {
+  const occupied = new Set(existingEdges.filter((edge) => edge.toNodeId === toNodeId).map((edge) => edge.toInputKey));
+  const candidates = Array.from(new Set([...(definition?.inputKeys ?? []), ...(definition?.optionalInputKeys ?? [])]));
+  return (
+    candidates.find((key) => !occupied.has(key) || inputContractAllowsMultiple(definition, key)) ??
+    definition?.inputKeys[0] ??
+    definition?.optionalInputKeys?.[0] ??
+    'input'
+  );
+};
+
 const buildSubscriptionId = (stream: string, symbol: string, timeframe?: string | null): string => {
   const normalizedStream = String(stream || '').trim().toLowerCase();
   const normalizedSymbol = String(symbol || '').trim().toUpperCase();
@@ -2241,7 +2293,7 @@ const DEFAULT_EE_SPEC = {
           layer: 'risk',
           type: 'hardStop',
           enabled: true,
-          params: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market' }
+          params: { mode: 'fixed_points', value: 10, unit: 'points', orderType: 'stop_market', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' }
         }
       ],
       profit: [
@@ -2250,14 +2302,14 @@ const DEFAULT_EE_SPEC = {
           layer: 'profit',
           type: 'takeProfit',
           enabled: true,
-          params: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit' }
+          params: { mode: 'risk_reward', rr: 2, action: 'exit_position', orderType: 'limit', triggerMode: 'realtime_price', orderLink: 'broker_side_oco_preferred' }
         },
         {
           ruleId: 'break_even.after_rr',
           layer: 'profit',
           type: 'breakEven',
           enabled: true,
-          params: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true }
+          params: { activateAtRR: 1, offset: 0, unit: 'points', onceOnly: true, triggerMode: 'bar_close_confirmed', monitorTimeframe: '5m' }
         }
       ],
       state: []
@@ -2437,6 +2489,17 @@ const buildDefaultEeSpecForWorkflow = (
   }
   const nextSpec = cloneJson(DEFAULT_EE_SPEC);
   const strategySpec = asRecord(nextSpec.strategyEESpec);
+  const runtimeTimeframe = workflow.executionProfile?.timeframe || asRecord(strategySpec.runtime).timeframe || '5m';
+  const layers = asRecord(strategySpec.layers);
+  const normalizeLayerRules = (layer: unknown): Array<Record<string, unknown>> =>
+    asArray(layer).map((rule) => {
+      const params = asRecord(rule.params);
+      const triggerMode = String(params.triggerMode ?? params.trigger_mode ?? '');
+      if (!triggerMode || triggerMode === 'realtime_price') {
+        return rule;
+      }
+      return { ...rule, params: { ...params, monitorTimeframe: params.monitorTimeframe ?? runtimeTimeframe } };
+    });
   return {
     ...nextSpec,
     eeSpecId: `ee.${workflow.workflowId}.layered_v2`,
@@ -2450,7 +2513,13 @@ const buildDefaultEeSpecForWorkflow = (
       },
       runtime: {
         ...asRecord(strategySpec.runtime),
-        timeframe: workflow.executionProfile?.timeframe || asRecord(strategySpec.runtime).timeframe || '5m'
+        timeframe: runtimeTimeframe
+      },
+      layers: {
+        ...layers,
+        risk: normalizeLayerRules(layers.risk),
+        profit: normalizeLayerRules(layers.profit),
+        state: normalizeLayerRules(layers.state)
       }
     }
   };
@@ -3848,14 +3917,13 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
         return;
       }
       const targetNode = workflowDraft.nodes.find((item) => item.nodeId === toNodeId);
+      const sourceNode = workflowDraft.nodes.find((item) => item.nodeId === fromNodeId);
       if (!targetNode) {
         return;
       }
+      const sourceDefinition = sourceNode ? nodeRegistryRef.current.find((item) => item.nodeType === sourceNode.type) : undefined;
       const definition = nodeRegistryRef.current.find((item) => item.nodeType === targetNode.type);
-      const occupied = new Set(
-        workflowDraft.edges.filter((edge) => edge.toNodeId === toNodeId).map((edge) => edge.toInputKey)
-      );
-      const inputKey = definition?.inputKeys.find((item) => !occupied.has(item)) ?? definition?.inputKeys[0] ?? 'input';
+      const inputKey = resolveConnectInputKey(definition, workflowDraft.edges, toNodeId);
       const duplicate = workflowDraft.edges.some(
         (edge) => edge.fromNodeId === fromNodeId && edge.toNodeId === toNodeId && edge.toInputKey === inputKey
       );
@@ -3870,7 +3938,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
             fromNodeId,
             toNodeId,
             toInputKey: inputKey,
-            fromPath: DEFAULT_EDGE_PATH
+            fromPath: resolveNodePrimaryFromPath(sourceDefinition)
           }
         ]
       }));

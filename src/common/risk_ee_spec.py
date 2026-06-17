@@ -24,6 +24,7 @@ _EE_RULES: dict[str, dict[str, Any]] = {
     "trailing_stop.atr": {"layer": "profit", "type": "trailingStop"},
     "profit_giveback.percent": {"layer": "profit", "type": "profitGiveback"},
     "reverse_signal.reduce_then_close": {"layer": "state", "type": "reverseSignal"},
+    "trend_invalidation.close_confirmed": {"layer": "state", "type": "trendInvalidation"},
     "emergency_exit.engine_or_order_error": {"layer": "state", "type": "emergencyExit"},
 }
 
@@ -285,7 +286,7 @@ def build_strategy_exit_engine_spec(
                 "layer": "risk",
                 "type": "hardStop",
                 "enabled": True,
-                "params": {"mode": "fixed_points", "value": hard_stop_points or 10, "unit": "points", "orderType": "stop_market"},
+                "params": {"mode": "fixed_points", "value": hard_stop_points or 10, "unit": "points", "orderType": "stop_market", "triggerMode": "realtime_price", "orderLink": "broker_side_oco_preferred"},
             }
         ],
         "profit": [
@@ -294,7 +295,7 @@ def build_strategy_exit_engine_spec(
                 "layer": "profit",
                 "type": "takeProfit",
                 "enabled": True,
-                "params": {"mode": "risk_reward", "rr": take_profit_rr or 2.0, "action": "exit_position", "orderType": "limit"},
+                "params": {"mode": "risk_reward", "rr": take_profit_rr or 2.0, "action": "exit_position", "orderType": "limit", "triggerMode": "realtime_price", "orderLink": "broker_side_oco_preferred"},
             }
         ],
         "state": [],
@@ -375,7 +376,7 @@ def build_percent_exit_engine_spec(
                             "layer": "risk",
                             "type": "hardStop",
                             "enabled": True,
-                            "params": {"mode": "percent", "value": stop_loss_pct or 0.005, "unit": "pct", "orderType": "stop_market"},
+                            "params": {"mode": "percent", "value": stop_loss_pct or 0.005, "unit": "pct", "orderType": "stop_market", "triggerMode": "realtime_price", "orderLink": "broker_side_oco_preferred"},
                         }
                     ],
                     "profit": [
@@ -384,7 +385,7 @@ def build_percent_exit_engine_spec(
                             "layer": "profit",
                             "type": "takeProfit",
                             "enabled": True,
-                            "params": {"mode": "percent", "value": take_profit_pct or 0.01, "action": "exit_position", "orderType": "limit"},
+                            "params": {"mode": "percent", "value": take_profit_pct or 0.01, "action": "exit_position", "orderType": "limit", "triggerMode": "realtime_price", "orderLink": "broker_side_oco_preferred"},
                         }
                     ],
                     "state": [],
@@ -497,16 +498,17 @@ def _validate_supported_ee_rules(rules: list[EERuleSpec], issues: list[SpecValid
 
 def _validate_timeframes(spec: StrategySpecDocument, ee: ExitEngineSpec, rules: list[EERuleSpec], issues: list[SpecValidationIssue]) -> None:
     subscribed = {
-        str(item.timeframe).strip().lower()
+        str(item.timeframe).strip().lower().removeprefix("bar_")
         for item in spec.data_subscription_spec.subscriptions
         if item.stream == "bars" and item.timeframe
     }
     runtime_timeframe = ee.strategy_ee_spec.runtime.timeframe if ee.strategy_ee_spec else None
-    required = {str(runtime_timeframe).strip().lower()} if runtime_timeframe else set()
+    required = {str(runtime_timeframe).strip().lower().removeprefix("bar_")} if runtime_timeframe else set()
     for rule in rules:
-        timeframe = rule.params.get("timeframe")
-        if timeframe:
-            required.add(str(timeframe).strip().lower())
+        for key in ("timeframe", "monitorTimeframe", "monitor_timeframe"):
+            timeframe = rule.params.get(key)
+            if timeframe:
+                required.add(str(timeframe).strip().lower().removeprefix("bar_"))
     for timeframe in sorted(item for item in required if item):
         if subscribed and timeframe not in subscribed:
             issues.append(SpecValidationIssue(severity="error", path="exitEngineSpec.strategyEESpec.runtime.timeframe", message=f"EE timeframe {timeframe} is not present in dataSubscriptionSpec"))

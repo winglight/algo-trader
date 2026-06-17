@@ -7,6 +7,7 @@ import pytest
 
 from src.common.orders import OrderSide
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
+from src.risk_service import spec_runtime
 from src.risk_service.routes.evaluation import evaluate_order, evaluate_pre_entry
 from src.risk_service.schemas import OrderEvaluationPayload, PositionEvaluationPayload, PreEntryEvaluationPayload
 
@@ -180,6 +181,66 @@ async def test_evaluate_order_uses_strategy_spec_v2_without_handling_legacy_even
     assert risk_service.preview_calls == 1
     assert risk_service.evaluate_calls == 0
     assert len(registry.registered) == 1
+
+
+@pytest.mark.asyncio
+async def test_evaluate_order_v2_delegates_order_rules_to_shared_runtime_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_evaluate_runtime_risk_rule(rule, *, scope, signal, **_kwargs):
+        calls.append((scope, str(rule["type"])))
+        assert signal["symbol"] == "MNQ"
+        assert signal["quantity"] == 2.0
+        return {
+            "ruleId": rule["ruleId"],
+            "type": rule["type"],
+            "scope": scope,
+            "decision": "block",
+            "reason": "shared runtime blocked",
+            "metrics": {"sharedRuntime": 1},
+        }
+
+    monkeypatch.setattr(spec_runtime, "evaluate_runtime_risk_rule", fake_evaluate_runtime_risk_rule)
+    risk_service = _RiskServiceV2Stub()
+    registry = _SpecRuntimeRegistryStub()
+    request = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(
+                risk_service=risk_service,
+                spec_runtime_registry=registry,
+            )
+        )
+    )
+    payload = OrderEvaluationPayload(
+        symbol="MNQ",
+        side=OrderSide.BUY,
+        quantity=2.0,
+        workflowId="wf-1",
+        strategyId="pkg-1",
+        specHash="hash-1",
+        riskManagementSpec={
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.pkg-1",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "max_order_quantity.default",
+                        "type": "max_order_quantity",
+                        "enabled": True,
+                        "params": {"maxQuantity": 10},
+                    }
+                ],
+            },
+        },
+    )
+
+    response = await evaluate_order(payload, request)
+
+    assert calls == [("order", "max_order_quantity")]
+    assert response.permitted is False
+    assert response.reason == "shared runtime blocked"
+    assert response.events[0].metrics["sharedRuntime"] == 1
 
 
 @pytest.mark.asyncio

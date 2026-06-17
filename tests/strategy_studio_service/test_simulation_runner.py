@@ -940,6 +940,36 @@ async def test_order_broker_validation_rejects_stale_quote_without_asset_simulat
     assert asset_service.requests == []
 
 
+def test_order_quote_freshness_delegates_to_shared_runtime_risk(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str]] = []
+
+    def fake_evaluate_runtime_risk_rule(rule, *, scope, signal, **_kwargs):
+        calls.append((scope, str(rule["type"])))
+        assert signal["symbol"] == "MNQ"
+        return {
+            "ruleId": rule["ruleId"],
+            "type": rule["type"],
+            "scope": scope,
+            "decision": "block",
+            "reason": "shared stale quote blocked",
+            "metrics": {"sharedRuntime": 1},
+        }
+
+    monkeypatch.setattr(simulation_runner_module, "evaluate_runtime_risk_rule", fake_evaluate_runtime_risk_rule)
+    runner = _runner(_CapturingAssetSimulationService())
+
+    validation = runner._quote_freshness_validation(
+        _signal_with(symbol="MNQ"),
+        30.0,
+        {"requireFreshQuote": True},
+    )
+
+    assert calls == [("order", "stale_quote_reject")]
+    assert validation["decision"] == "reject"
+    assert validation["reason"] == "shared stale quote blocked"
+    assert validation["metrics"]["sharedRuntime"] == 1
+
+
 @pytest.mark.asyncio
 async def test_order_broker_validation_rejects_live_channel_when_live_orders_not_allowed() -> None:
     asset_service = _CapturingAssetSimulationService()
@@ -1446,6 +1476,41 @@ def test_runtime_risk_spec_max_risk_per_trade_blocks_signal_with_stop_distance()
     assert result["metrics"]["maxRiskPerTrade"] == 10
 
 
+def test_runtime_risk_spec_slippage_guard_uses_shared_runtime_inputs() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = _workflow(
+        {"schemaVersion": "order.v2", "enabled": True},
+        {
+            "schemaVersion": "risk.v2",
+            "riskSpecId": "risk.test",
+            "enabled": True,
+            "rules": {
+                "order": [
+                    {
+                        "ruleId": "slippage.default",
+                        "type": "slippage_guard",
+                        "enabled": True,
+                        "params": {"maxSlippageTicks": 1},
+                    }
+                ]
+            },
+        },
+    )
+
+    risk_events = runner._build_risk_events(
+        [_signal_with(estimatedSlippageTicks=2)],
+        "baseline",
+        workflow,
+        _request(),
+    )
+
+    assert risk_events[0]["decision"] == "block"
+    result = risk_events[0]["ruleResults"][0]
+    assert result["ruleId"] == "slippage.default"
+    assert result["metrics"]["slippageTicks"] == 2
+    assert "OrderSpec/asset execution simulation" not in result.get("reason", "")
+
+
 def test_runtime_risk_spec_max_risk_per_trade_uses_exit_engine_hard_stop_distance() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     workflow = _workflow(
@@ -1542,12 +1607,13 @@ def test_runtime_risk_spec_max_risk_per_trade_uses_signal_rule_engine_atr_multip
     assert result["metrics"]["estimatedRisk"] == 10
 
 
-def test_signal_rule_engine_replay_emits_atr_for_runtime_risk() -> None:
+def test_mnq_signal_rule_engine_replay_uses_shared_trendtracker_state_machine() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
-    bars = _bars(100)
+    bars = _bars(220)
     workflow = SimpleNamespace(
         nodes=[
+            SimpleNamespace(node_id="signal", type="decision.signal_rule_engine", config={"strategyType": "mnq_trend_tracker_pro"}),
             SimpleNamespace(node_id="ind_5m", type="feature.indicator_pack", config={"hmaLen": 10, "rsiLen": 5, "adxLen": 5, "adxSmooth": 5}),
         ]
     )
@@ -1559,29 +1625,21 @@ def test_signal_rule_engine_replay_emits_atr_for_runtime_risk() -> None:
         bars_by_key={("MNQ", "5m"): bars},
         bars_by_node={},
     )
-    config = {
-        "strategyType": "mnq_trend_tracker_pro",
-        "directions": ["BUY"],
-        "signalRules": {
-            "BUY": {
-                "minScore": 2,
-                "conditions": ["price_above_hma", "adx_above_threshold"],
-            }
-        },
-    }
 
-    signals = runner._compute_signal_rule_engine_replay(workflow, replay_data, request, config, "baseline")
+    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
 
     assert signals
+    assert all(signal.get("replaySource") == "simulation_runner_trendtracker_2_pro" for signal in signals)
     assert any(signal.get("atr") is not None for signal in signals)
 
 
-def test_signal_rule_engine_replay_emits_per_bar_same_direction_candidates() -> None:
+def test_mnq_signal_rule_engine_replay_does_not_emit_per_bar_same_direction_candidates() -> None:
     runner = _runner(_CapturingAssetSimulationService())
     request = _request()
-    bars = _bars(120)
+    bars = _bars(220)
     workflow = SimpleNamespace(
         nodes=[
+            SimpleNamespace(node_id="signal", type="decision.signal_rule_engine", config={"strategyType": "mnq_trend_tracker_pro"}),
             SimpleNamespace(
                 node_id="ind_5m",
                 type="feature.indicator_pack",
@@ -1597,25 +1655,15 @@ def test_signal_rule_engine_replay_emits_per_bar_same_direction_candidates() -> 
         bars_by_key={("MNQ", "5m"): bars},
         bars_by_node={},
     )
-    config = {
-        "strategyType": "mnq_trend_tracker_pro",
-        "directions": ["BUY"],
-        "signalRules": {
-            "BUY": {
-                "minScore": 2,
-                "conditions": ["price_above_hma", "adx_above_threshold"],
-            }
-        },
-    }
 
-    signals = runner._compute_signal_rule_engine_replay(workflow, replay_data, request, config, "baseline")
+    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
     buy_timestamps = [signal["timestamp"] for signal in signals if signal.get("action") == "BUY"]
     metrics = runner._signal_metrics(signals, request, workflow)
 
-    assert len(buy_timestamps) > 3
-    assert all(signal.get("replaySource") == "simulation_runner_signal_rule_engine_per_bar" for signal in signals)
-    assert metrics["directionRepeatRate"] > 0
-    assert metrics["directionSequencePolicy"] == "raw_signal_sequence"
+    assert 0 < len(buy_timestamps) <= 1
+    assert all(signal.get("replaySource") == "simulation_runner_trendtracker_2_pro" for signal in signals)
+    assert metrics["directionRepeatRate"] == 0
+    assert metrics["directionSequencePolicy"] == "emits_on_direction_change_only"
 
 
 def test_flat_entry_filter_skips_same_direction_candidates_while_position_open() -> None:
@@ -1706,6 +1754,7 @@ def test_trend_guardrail_uses_mtf_alignment_required_timeframes() -> None:
     )
     workflow = SimpleNamespace(
         nodes=[
+            SimpleNamespace(node_id="signal", type="decision.signal_rule_engine", config={"strategyType": "mnq_trend_tracker_pro"}),
             SimpleNamespace(
                 node_id="guardrails",
                 type="risk.trend_guardrails",
@@ -1730,7 +1779,60 @@ def test_trend_guardrail_uses_mtf_alignment_required_timeframes() -> None:
     )
 
     assert risk["decision"] == "allow"
-    assert risk["reasons"] == ["Trend guardrails passed."]
+    assert risk["ruleResults"]["mtf_alignment"] == "pass"
+    assert risk["diagnostics"]["higherTimeframeBiases"] == ["long", "long"]
+
+
+def test_trend_guardrail_missing_htf_is_node_property_driven() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    start = datetime(2026, 4, 13, tzinfo=timezone.utc)
+    bars_5m = _bars(40, start=start, step=timedelta(minutes=5), base=100)
+    replay_data = _ReplayData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=bars_5m,
+        subscriptions=[
+            _BarSubscription(node_id=None, symbol="MNQ", timeframe="5m"),
+            _BarSubscription(node_id="bars_1h", symbol="MNQ", timeframe="1h"),
+        ],
+        bars_by_key={("MNQ", "5m"): bars_5m, ("MNQ", "1h"): []},
+        bars_by_node={"bars_1h": []},
+    )
+    guardrail = SimpleNamespace(
+        node_id="guardrails",
+        type="risk.trend_guardrails",
+        config={
+            "minAdx": 20,
+            "requireMtfAlignment": True,
+            "blockOnMissingHtf": True,
+            "mtfAlignment": {"requiredTimeframes": ["1h"]},
+        },
+    )
+    workflow = SimpleNamespace(nodes=[guardrail])
+
+    blocked = runner._evaluate_trend_guardrail_for_signal(
+        workflow,
+        replay_data,
+        "BUY",
+        (start + timedelta(hours=2)).isoformat(),
+        130.0,
+        30.0,
+    )
+    assert blocked["decision"] == "block"
+    assert blocked["ruleResults"]["mtf_alignment"] == "missing"
+    assert blocked["diagnostics"]["higherTimeframeBiases"] == [None]
+
+    guardrail.config["blockOnMissingHtf"] = False
+    allowed = runner._evaluate_trend_guardrail_for_signal(
+        workflow,
+        replay_data,
+        "BUY",
+        (start + timedelta(hours=2)).isoformat(),
+        130.0,
+        30.0,
+    )
+    assert allowed["decision"] != "block"
+    assert allowed["diagnostics"]["higherTimeframeBiases"] == [None]
 
 
 def test_signal_rule_engine_replay_precomputes_mtf_trend_context(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1754,6 +1856,7 @@ def test_signal_rule_engine_replay_precomputes_mtf_trend_context(monkeypatch: py
     )
     workflow = SimpleNamespace(
         nodes=[
+            SimpleNamespace(node_id="signal", type="decision.signal_rule_engine", config={"strategyType": "mnq_trend_tracker_pro"}),
             SimpleNamespace(
                 node_id="guardrails",
                 type="risk.trend_guardrails",
@@ -1775,18 +1878,8 @@ def test_signal_rule_engine_replay_precomputes_mtf_trend_context(monkeypatch: py
         ]
 
     monkeypatch.setattr(simulation_runner_module, "_shared_compute_trend_bias_series", fake_compute_trend_bias_series)
-    config = {
-        "strategyType": "mnq_trend_tracker_pro",
-        "directions": ["BUY", "SELL"],
-        "signalRules": {
-            "BUY": {"minScore": 2, "conditions": ["price_above_hma", "adx_above_threshold"]},
-            "SELL": {"minScore": 2, "conditions": ["price_below_hma", "adx_above_threshold"]},
-        },
-    }
+    signals = runner._compute_strategy_replay_signals(workflow, replay_data, request, "baseline")
 
-    signals = runner._compute_signal_rule_engine_replay(workflow, replay_data, request, config, "baseline")
-
-    assert signals
     assert calls == [len(bars_1h), len(bars_1d)]
 
 
@@ -1878,6 +1971,78 @@ def test_runtime_risk_spec_cooldown_after_order_blocks_repeated_signal() -> None
     assert risk_events[1]["ruleResults"][0]["metrics"]["elapsedSeconds"] == 300
 
 
+def test_runtime_risk_spec_max_open_positions_blocks_after_allowed_signal() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = _workflow(
+        {"schemaVersion": "order.v2", "enabled": True},
+        {
+            "schemaVersion": "risk.v2",
+            "enabled": True,
+            "rules": {
+                "position": [
+                    {
+                        "ruleId": "position.max_open",
+                        "type": "max_open_positions",
+                        "enabled": True,
+                        "params": {"maxOpenPositions": 1},
+                    }
+                ]
+            },
+        },
+    )
+    signals = [
+        _signal_with(symbol="MNQ", timestamp="2026-04-27T14:35:00+00:00", quantity=1),
+        _signal_with(symbol="MES", timestamp="2026-04-27T14:40:00+00:00", quantity=1),
+    ]
+
+    risk_events = runner._build_risk_events(signals, "baseline", workflow, _request())
+
+    assert [event["decision"] for event in risk_events] == ["allow", "block"]
+    result = risk_events[1]["ruleResults"][0]
+    assert result["ruleId"] == "position.max_open"
+    assert result["metrics"]["currentOpenPositions"] == 1
+    assert result["metrics"]["proposedOpenPositions"] == 2
+
+
+@pytest.mark.asyncio
+async def test_runtime_risk_spec_reduce_on_risk_score_degrades_order_quantity() -> None:
+    asset_service = _CapturingAssetSimulationService()
+    runner = _runner(asset_service)
+    workflow = _workflow(
+        {"schemaVersion": "order.v2", "enabled": True, "defaults": {"orderType": "market"}},
+        {
+            "schemaVersion": "risk.v2",
+            "enabled": True,
+            "rules": {
+                "position": [
+                    {
+                        "ruleId": "position.reduce_risk_score",
+                        "type": "reduce_on_risk_score",
+                        "enabled": True,
+                        "params": {
+                            "degradeThreshold": 0.7,
+                            "blockThreshold": 0.9,
+                            "degradePositionMultiplier": 0.25,
+                        },
+                    }
+                ]
+            },
+        },
+    )
+    signal = _signal_with(riskScore=0.8, quantity=4)
+
+    risk_events = runner._build_risk_events([signal], "baseline", workflow, _request())
+    allowed = runner._allowed_signals([signal], risk_events)
+    order_events = await runner._build_order_events("ssim_test", allowed, _request(), workflow, "baseline")
+
+    assert risk_events[0]["decision"] == "degrade"
+    assert risk_events[0]["ruleResults"][0]["ruleId"] == "position.reduce_risk_score"
+    assert risk_events[0]["adjustments"]["effectiveQuantity"] == 1
+    assert allowed[0]["riskAdjustedQuantity"] == 1
+    assert order_events[0]["quantity"] == 1
+    assert asset_service.requests[0].trade_candidate["quantity"] == 1
+
+
 @pytest.mark.asyncio
 async def test_runtime_risk_spec_entry_location_degrade_reduces_order_simulation_quantity() -> None:
     asset_service = _CapturingAssetSimulationService()
@@ -1942,6 +2107,80 @@ def test_runtime_risk_spec_account_daily_loss_is_not_evaluated_without_pnl_input
     assert risk_events[0]["decision"] == "allow"
     assert risk_events[0]["ruleResults"][0]["decision"] == "not_evaluated"
     assert "PnL input unavailable" in risk_events[0]["ruleResults"][0]["reason"]
+
+
+def test_runtime_risk_spec_position_lifecycle_rules_use_shared_runtime_inputs() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = _workflow(
+        {"schemaVersion": "order.v2", "enabled": True},
+        {
+            "schemaVersion": "risk.v2",
+            "enabled": True,
+            "rules": {
+                "position": [
+                    {
+                        "ruleId": "position.max_unrealized_loss",
+                        "type": "max_unrealized_loss",
+                        "enabled": True,
+                        "params": {"maxUnrealizedLoss": 500},
+                    },
+                    {
+                        "ruleId": "position.max_age",
+                        "type": "max_position_age",
+                        "enabled": True,
+                        "params": {"maxAgeMinutes": 30},
+                    },
+                ]
+            },
+        },
+    )
+    signal = _signal_with(
+        unrealizedPnl=-750,
+        entryTimestamp="2026-04-27T14:00:00+00:00",
+        timestamp="2026-04-27T14:45:00+00:00",
+    )
+
+    risk_events = runner._build_risk_events([signal], "baseline", workflow, _request())
+
+    assert risk_events[0]["decision"] == "block"
+    assert [result["decision"] for result in risk_events[0]["ruleResults"]] == ["block", "block"]
+    assert risk_events[0]["ruleResults"][0]["ruleId"] == "position.max_unrealized_loss"
+    assert risk_events[0]["ruleResults"][1]["metrics"]["positionAgeSeconds"] == 2700
+
+
+def test_runtime_risk_spec_account_rules_use_shared_runtime_inputs() -> None:
+    runner = _runner(_CapturingAssetSimulationService())
+    workflow = _workflow(
+        {"schemaVersion": "order.v2", "enabled": True},
+        {
+            "schemaVersion": "risk.v2",
+            "enabled": True,
+            "rules": {
+                "account": [
+                    {
+                        "ruleId": "account.max_drawdown",
+                        "type": "max_drawdown",
+                        "enabled": True,
+                        "params": {"maxDrawdownPct": 0.1},
+                    },
+                    {
+                        "ruleId": "account.global_halt",
+                        "type": "global_halt",
+                        "enabled": True,
+                        "params": {},
+                    },
+                ]
+            },
+        },
+    )
+    signal = _signal_with(drawdownPct=0.12, globalHaltActive=True)
+
+    risk_events = runner._build_risk_events([signal], "baseline", workflow, _request())
+
+    assert risk_events[0]["decision"] == "block"
+    assert [result["decision"] for result in risk_events[0]["ruleResults"]] == ["block", "block"]
+    assert "drawdown" in risk_events[0]["ruleResults"][0]["reason"]
+    assert risk_events[0]["ruleResults"][1]["metrics"]["globalHaltActive"] is True
 
 
 def test_trade_ledger_closes_trade_and_computes_performance() -> None:

@@ -213,6 +213,28 @@ class DecisionEESignalEngineNode(_RunnerBackedNode):
     )
 
 
+class ExitEERuleNode(_RunnerBackedNode):
+    output_type = "exit_decision"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="exit.ee_rule",
+        title="Exit Engine Rule",
+        category="exit",
+        description="用节点配置表达单条 Exit Engine 规则，并通过共享 ee_engine 语义评估退出动作。",
+        inputKeys=["position", "market"],
+        optionalInputKeys=["risk", "state", "signal"],
+        configSchema={"required": ["ruleId", "layer", "type"]},
+        uiSchema={"fields": [
+            {"name": "ruleId", "component": "text"},
+            {"name": "layer", "component": "text"},
+            {"name": "type", "component": "text"},
+            {"name": "enabled", "component": "boolean"},
+            {"name": "params", "component": "json"},
+            {"name": "runtime", "component": "json"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
 class RiskSignalGuardrailsNode(_RunnerBackedNode):
     output_type = "decision_result"
     DEFINITION = StrategyStudioNodeDefinition(
@@ -236,7 +258,7 @@ class RiskTrendGuardrailsNode(_RunnerBackedNode):
         category="risk",
         description="在开仓前基于多周期趋势、regime、位置和执行质量对 decision_result 做 allow/degrade/block 评估。",
         inputKeys=["decision", "features"],
-        optionalInputKeys=["trendFeatures", "market", "execution", "context", "account"],
+        optionalInputKeys=["trendFeatures", "trendFeaturesList", "market", "execution", "context", "account"],
         configSchema={"required": []},
         uiSchema={"fields": [
             {"name": "requireMtfAlignment", "component": "boolean"},
@@ -249,6 +271,26 @@ class RiskTrendGuardrailsNode(_RunnerBackedNode):
             {"name": "degradePositionMultiplier", "component": "number"},
             {"name": "degradeRequireLimitOrder", "component": "boolean"},
             {"name": "degradeTtlSeconds", "component": "number"},
+        ]},
+        outputSchema={"type": "object", "required": ["type", "data"]},
+    )
+
+
+class RiskRuntimeRuleNode(_RunnerBackedNode):
+    output_type = "decision_result"
+    DEFINITION = StrategyStudioNodeDefinition(
+        nodeType="risk.runtime_rule",
+        title="Runtime Risk Rule",
+        category="risk",
+        description="用节点配置表达单条 risk.v2 规则，并通过共享 runtime risk 语义执行 allow/degrade/block。",
+        inputKeys=["decision"],
+        optionalInputKeys=["market", "account", "context"],
+        configSchema={"required": ["scope", "type"]},
+        uiSchema={"fields": [
+            {"name": "scope", "component": "text"},
+            {"name": "type", "component": "text"},
+            {"name": "ruleId", "component": "text"},
+            {"name": "params", "component": "json"},
         ]},
         outputSchema={"type": "object", "required": ["type", "data"]},
     )
