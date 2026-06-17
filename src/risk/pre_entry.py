@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Mapping, Sequence
 
-from src.common.risk_semantics import evaluate_mtf_alignment
+from src.common.risk_semantics import MtfAlignmentResult, evaluate_mtf_alignment
 
 DEFAULT_SCORE_WEIGHTS: dict[str, float] = {
     "trend_alignment": 0.30,
@@ -73,6 +73,13 @@ def _feature_latest(payload: Any) -> dict[str, Any]:
     if isinstance(latest, Mapping):
         return dict(latest)
     return data
+
+
+def _feature_latest_items(payload: Any) -> list[dict[str, Any]]:
+    if isinstance(payload, Sequence) and not isinstance(payload, (str, bytes, bytearray)):
+        return [_feature_latest(item) for item in payload if isinstance(item, Mapping)]
+    latest = _feature_latest(payload)
+    return [latest] if latest else []
 
 
 def _normalize_side(value: Any) -> str | None:
@@ -205,7 +212,7 @@ def evaluate_pre_entry_trend_risk(
     decision: Mapping[str, Any] | None = None,
     signal: Mapping[str, Any] | None = None,
     features: Mapping[str, Any] | None = None,
-    trend_features: Mapping[str, Any] | None = None,
+    trend_features: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None,
     market: Mapping[str, Any] | None = None,
     execution: Mapping[str, Any] | None = None,
     context: Mapping[str, Any] | None = None,
@@ -218,7 +225,8 @@ def evaluate_pre_entry_trend_risk(
     execution_map = _extract_payload_data(execution)
     context_map = _extract_payload_data(context)
     primary = _feature_latest(features)
-    trend = _feature_latest(trend_features)
+    trend_items = _feature_latest_items(trend_features)
+    trend = trend_items[0] if trend_items else {}
     context_latest = _feature_latest(context)
 
     direction = _resolve_action_from_decision(decision_map) or _normalize_side(signal_map.get("side")) or "none"
@@ -243,15 +251,65 @@ def evaluate_pre_entry_trend_risk(
     block_on_misalignment = _coerce_bool(config_map.get("blockOnMtfMisalignment"), default=True)
     block_on_missing_htf = _coerce_bool(config_map.get("blockOnMissingHtf"), default=False)
     primary_bias = _resolve_bias(primary)
-    higher_bias = _resolve_bias(trend) or _resolve_bias(context_latest)
-    alignment = evaluate_mtf_alignment(
-        direction=direction,
-        primary_bias=primary_bias,
-        higher_bias=higher_bias,
-        require_alignment=require_alignment,
-        block_on_misalignment=block_on_misalignment,
-        block_on_missing_htf=block_on_missing_htf,
-    )
+    context_bias = _resolve_bias(context_latest)
+    higher_biases = [_resolve_bias(item) for item in trend_items]
+    if not higher_biases and context_bias is not None:
+        higher_biases = [context_bias]
+    higher_bias = next((item for item in higher_biases if item is not None), context_bias)
+    if len(higher_biases) <= 1:
+        alignment = evaluate_mtf_alignment(
+            direction=direction,
+            primary_bias=primary_bias,
+            higher_bias=higher_bias,
+            require_alignment=require_alignment,
+            block_on_misalignment=block_on_misalignment,
+            block_on_missing_htf=block_on_missing_htf,
+        )
+    elif not require_alignment:
+        alignment = evaluate_mtf_alignment(
+            direction=direction,
+            primary_bias=primary_bias,
+            higher_bias=higher_bias,
+            require_alignment=False,
+            block_on_misalignment=block_on_misalignment,
+            block_on_missing_htf=block_on_missing_htf,
+        )
+    else:
+        missing_count = sum(1 for item in higher_biases if item is None)
+        conflicting_biases = [item for item in higher_biases if item is not None and item != direction]
+        mtf_reasons: list[str] = []
+        mtf_hard_failures: list[str] = []
+        if primary_bias != direction:
+            reason = "MTF primary trend conflicts with entry direction."
+            mtf_reasons.append(reason)
+            if block_on_misalignment:
+                mtf_hard_failures.append(reason)
+        if conflicting_biases:
+            reason = "MTF higher-timeframe trend alignment conflicts with entry direction."
+            mtf_reasons.append(reason)
+            if block_on_misalignment:
+                mtf_hard_failures.append(reason)
+        if missing_count:
+            reason = "MTF higher-timeframe trend input missing."
+            mtf_reasons.append(reason)
+            if block_on_missing_htf:
+                mtf_hard_failures.append(reason)
+        if not mtf_reasons:
+            alignment = evaluate_mtf_alignment(
+                direction=direction,
+                primary_bias=primary_bias,
+                higher_bias=direction,
+                require_alignment=True,
+                block_on_misalignment=block_on_misalignment,
+                block_on_missing_htf=block_on_missing_htf,
+            )
+        else:
+            alignment = MtfAlignmentResult(
+                score=0.15 if mtf_hard_failures else 0.55,
+                state="fail" if conflicting_biases or primary_bias != direction else "missing",
+                reasons=tuple(mtf_reasons),
+                hard_failures=tuple(mtf_hard_failures),
+            )
     alignment_score = alignment.score
     alignment_state = alignment.state
     reasons.extend(alignment.reasons)
@@ -443,6 +501,7 @@ def evaluate_pre_entry_trend_risk(
         "direction": direction,
         "primaryBias": primary_bias,
         "higherTimeframeBias": higher_bias,
+        "higherTimeframeBiases": higher_biases,
         "contextBias": _resolve_bias(context_latest),
         "adx": adx,
         "price": price,

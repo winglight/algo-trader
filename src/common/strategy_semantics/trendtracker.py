@@ -64,6 +64,8 @@ def emit_trendtracker_state_machine_signals(
     signals: list[dict[str, Any]] = []
 
     for index, bar in enumerate(bars):
+        if index + 1 < 80:
+            continue
         close = closes[index]
         hma_value = hma[index]
         rsi_value = rsi[index]

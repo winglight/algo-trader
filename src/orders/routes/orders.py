@@ -237,6 +237,7 @@ def _record_list_payload(record: OrderRecord) -> dict[str, Any]:
             "ib_open_close",
             "position_effect",
             "execution_kind",
+            "notes",
         )
         if payload.get(key) is not None
     }

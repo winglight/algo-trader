@@ -35,6 +35,7 @@ from src.common.schemas import (
     compute_strategy_spec_hash,
 )
 from src.common.risk_ee_spec import validate_strategy_spec_risk_ee
+from src.common.risk_runtime import evaluate_runtime_risk_rule
 from src.common.market_hours import is_market_open, next_market_open
 from src.common.market_data.api import MarketDataServiceClient
 from src.common.market_data.api import MarketDataHistoryCacheSyncRequest
@@ -1610,14 +1611,38 @@ class StrategySpecService:
         *,
         symbol: str,
         now: datetime,
+        cooldown_seconds: float | None = None,
     ) -> tuple[datetime, float] | None:
         runtime_state = dict(deployment.get("runtime_state") or {})
         entry_cooldowns = dict(runtime_state.get("entryCooldowns") or {})
         entry_state = dict(entry_cooldowns.get(symbol) or {})
         until = self._parse_utc_datetime(entry_state.get("until"))
-        if until is None or until <= now:
+        configured_seconds = (
+            cooldown_seconds
+            if cooldown_seconds is not None
+            else self._coerce_positive_float(entry_state.get("seconds"), 0.0)
+        )
+        started_at = self._parse_utc_datetime(entry_state.get("startedAt"))
+        if started_at is None and until is not None and configured_seconds > 0:
+            started_at = until - timedelta(seconds=configured_seconds)
+        if started_at is None or configured_seconds <= 0:
             return None
-        return until, max((until - now).total_seconds(), 0.0)
+        result = evaluate_runtime_risk_rule(
+            {
+                "ruleId": "entry_cooldown.runtime_state",
+                "type": "cooldown_after_order",
+                "params": {"cooldownSeconds": configured_seconds, "sideAware": False},
+            },
+            scope="order",
+            signal={"timestamp": now.isoformat(), "symbol": symbol},
+            last_order_by_key={symbol: started_at},
+        )
+        if not isinstance(result, Mapping) or result.get("decision") != "block":
+            return None
+        cooldown_until = until or started_at + timedelta(seconds=configured_seconds)
+        if cooldown_until <= now:
+            return None
+        return cooldown_until, max((cooldown_until - now).total_seconds(), 0.0)
 
     async def _resolve_attributed_exit_cooldown_block(
         self,
@@ -1642,6 +1667,18 @@ class StrategySpecService:
             order.get("executed_at") or order.get("updated_at") or order.get("created_at")
         )
         if executed_at is None:
+            return None
+        result = evaluate_runtime_risk_rule(
+            {
+                "ruleId": "entry_cooldown.attributed_exit",
+                "type": "cooldown_after_order",
+                "params": {"cooldownSeconds": cooldown_seconds, "sideAware": False},
+            },
+            scope="order",
+            signal={"timestamp": now.isoformat(), "symbol": symbol},
+            last_order_by_key={symbol: executed_at},
+        )
+        if not isinstance(result, Mapping) or result.get("decision") != "block":
             return None
         until = executed_at + timedelta(seconds=cooldown_seconds)
         if until <= now:
@@ -3431,6 +3468,9 @@ class StrategySpecService:
                 continue
             return {
                 "ruleId": str(rule.get("ruleId") or rule.get("rule_id") or "daily_trade_limit.default"),
+                "type": "daily_trade_limit",
+                "scope": "preEntry",
+                "params": dict(params),
                 "maxTradesPerDay": max_trades,
             }
         return None
@@ -3481,24 +3521,27 @@ class StrategySpecService:
             end_time=self._format_db_utc(next_day_start_utc - timedelta(microseconds=1)),
             filled_only=True,
         )
-        max_trades = int(rule["maxTradesPerDay"])
-        if current_count < max_trades:
-            return {
-                **rule,
-                "currentTrades": current_count,
-                "tradingDate": trading_date,
-                "dayStartUtc": day_start_utc.isoformat(),
-                "dayEndUtc": next_day_start_utc.isoformat(),
-                "blocked": False,
-            }
+        shared_result = evaluate_runtime_risk_rule(
+            rule,
+            scope="preEntry",
+            signal={"timestamp": f"{trading_date}T00:00:00+00:00"},
+            trade_count_by_day={trading_date: int(current_count)},
+        )
+        if shared_result is None:
+            return None
+        metrics = shared_result.get("metrics") if isinstance(shared_result.get("metrics"), Mapping) else {}
+        max_trades = int(metrics.get("maxTradesPerDay") or rule["maxTradesPerDay"])
         return {
             **rule,
             "currentTrades": current_count,
+            "currentTradesForDay": metrics.get("currentTradesForDay", current_count),
             "tradingDate": trading_date,
             "dayStartUtc": day_start_utc.isoformat(),
             "dayEndUtc": next_day_start_utc.isoformat(),
-            "blocked": True,
-            "reason": f"daily trade limit reached: {current_count} filled entries >= max {max_trades}",
+            "blocked": shared_result.get("decision") == "block",
+            "reason": shared_result.get("reason"),
+            "ruleResult": shared_result,
+            "maxTradesPerDay": max_trades,
         }
 
     async def _emit_runtime_signal_flow(
@@ -3727,6 +3770,7 @@ class StrategySpecService:
                     deployment,
                     symbol=symbol,
                     now=datetime.now(timezone.utc),
+                    cooldown_seconds=cooldown_seconds,
                 )
                 if cooldown_seconds > 0
                 else None
@@ -7010,13 +7054,19 @@ class StrategySpecService:
     def _normalize_order_row(self, row: dict[str, Any]) -> dict[str, Any]:
         payload = row.get("raw_payload")
         raw_payload = payload if isinstance(payload, dict) else {}
+        raw_metadata = raw_payload.get("metadata")
+        metadata_payload = raw_metadata if isinstance(raw_metadata, dict) else {}
         def pick(*keys: str) -> Any:
             for key in keys:
                 if row.get(key) is not None:
                     return row.get(key)
                 if raw_payload.get(key) is not None:
                     return raw_payload.get(key)
+                if metadata_payload.get(key) is not None:
+                    return metadata_payload.get(key)
             return None
+        notes = self._string_or_none(pick("notes", "submission_notes", "submissionNotes"))
+        order_runner = pick("order_runner", "orderRunner", "order_runner_exit_protection", "orderRunnerExitProtection")
         return {
             "orderId": int(row.get("id") or 0),
             "positionGroupId": self._coerce_int(pick("position_group_id")),
@@ -7044,6 +7094,13 @@ class StrategySpecService:
                 "decisionTraceId": self._string_or_none(pick("decision_trace_id")),
                 "simRunId": self._string_or_none(pick("sim_run_id")),
                 "execPlanId": self._string_or_none(pick("exec_plan_id")),
+                "notes": notes,
+                "positionEffect": self._string_or_none(pick("position_effect", "positionEffect")),
+                "eeRuleId": self._string_or_none(pick("ee_rule_id", "rule_id", "ruleId")),
+                "orderSpecId": self._string_or_none(pick("order_spec_id", "orderSpecId")),
+                "orderType": self._string_or_none(pick("order_type", "orderType")),
+                "limitPrice": self._coerce_float(pick("limit_price", "limitPrice")),
+                "orderRunnerExitProtection": order_runner if isinstance(order_runner, dict) else None,
             },
         }
 

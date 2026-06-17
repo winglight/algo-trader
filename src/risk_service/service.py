@@ -5079,6 +5079,17 @@ class RiskService:
             return "n/a"
         return f"{value:.4f}".rstrip("0").rstrip(".")
 
+    @staticmethod
+    def _append_note_part(notes: str | None, part: str | None, *, limit: int = 1024) -> str | None:
+        text = str(part or "").strip()
+        if not text:
+            return notes
+        current = str(notes or "").strip()
+        if current and text in current:
+            return current[:limit]
+        combined = text if not current else f"{current} | {text}"
+        return combined[:limit]
+
     def _find_spec_ee_rule(self, record: Any, ee_rule_id: str) -> tuple[str | None, str | None, dict[str, Any]]:
         ee_spec = getattr(record, "exit_engine_spec", None)
         strategy_ee = getattr(ee_spec, "strategy_ee_spec", None) if ee_spec is not None else None
@@ -5179,6 +5190,12 @@ class RiskService:
 
         rule_mode = self._to_text(rule_params.get("mode"))
         rule_unit = self._to_text(rule_params.get("unit"))
+        trigger_mode = self._to_text(rule_params.get("triggerMode") or rule_params.get("trigger_mode"))
+        monitor_timeframe = self._to_text(
+            rule_params.get("monitorTimeframe")
+            or rule_params.get("monitor_timeframe")
+            or rule_params.get("timeframe")
+        )
         rule_value = self._to_float(
             rule_params.get("value")
             or rule_params.get("points")
@@ -5386,6 +5403,10 @@ class RiskService:
             params_detail.append(f"atr={self._format_price(atr_value)}")
         if current_rr is not None:
             params_detail.append(f"currentRR={self._format_price(current_rr)}")
+        if trigger_mode:
+            params_detail.append(f"triggerMode={trigger_mode}")
+        if monitor_timeframe:
+            params_detail.append(f"monitorTimeframe={monitor_timeframe}")
         params_detail.append(f"quantity={self._format_price(quantity)}")
         if params_detail:
             details.append("rule params: " + ", ".join(params_detail))
@@ -5401,6 +5422,17 @@ class RiskService:
             metrics["rule_mode"] = rule_mode
         if rule_unit:
             metrics["rule_unit"] = rule_unit
+        if trigger_mode:
+            metrics["ee_trigger_mode"] = trigger_mode
+        if monitor_timeframe:
+            metrics["ee_monitor_timeframe"] = monitor_timeframe
+        if getattr(context, "market_timeframe", None):
+            metrics["market_timeframe"] = str(context.market_timeframe)
+        if getattr(context, "is_bar_close", False):
+            metrics["is_bar_close"] = 1
+        confirmed = getattr(context, "confirmed_timeframes", ())
+        if confirmed:
+            metrics["confirmed_timeframes"] = ",".join(str(item) for item in confirmed)
         if rule_value is not None:
             metrics["rule_value"] = rule_value
             if ee_rule_id == "profit_giveback.percent":
@@ -5488,6 +5520,9 @@ class RiskService:
                 state_store=self._spec_ee_state_store,
                 holding_bars=holding_bars,
                 holding_seconds=holding_seconds,
+                market_timeframe=context.market_timeframe,
+                is_bar_close=context.is_bar_close,
+                confirmed_timeframes=context.confirmed_timeframes,
                 local_symbol=context.local_symbol,
                 contract_id=context.contract_id,
             )
@@ -7224,6 +7259,15 @@ class RiskService:
         submission.intent_type = "risk_ee_exit"
         submission.pricing_policy = "order_runner_exit_protection"
         submission.pricing_trace_json = plan.model_dump(by_alias=True)
+        submission.notes = self._append_note_part(
+            submission.notes,
+            self._format_order_runner_exit_note(
+                plan=plan,
+                action_plan=action_plan,
+                metrics=metrics,
+            ),
+            limit=1536,
+        )
         metadata = self._submission_metadata(submission)
         metadata.update(
             {
@@ -7295,6 +7339,73 @@ class RiskService:
             },
         )
         return True
+
+    def _format_order_runner_exit_note(
+        self,
+        *,
+        plan: Any,
+        action_plan: Any,
+        metrics: Mapping[str, Any],
+    ) -> str:
+        parts = [
+            "OrderRunner ExitProtection",
+            f"plan={self._to_text(getattr(plan, 'plan_id', None)) or '-'}",
+            f"spec={self._to_text(getattr(plan, 'order_spec_id', None)) or '-'}",
+            f"adapter={self._to_text(getattr(plan, 'runtime_adapter', None)) or 'live'}",
+            f"status={self._to_text(getattr(plan, 'status', None)) or '-'}",
+            f"attempt={int(self._to_float(getattr(plan, 'attempt', None)) or 1)}",
+        ]
+        action_type = self._to_text(getattr(action_plan, "order_type", None))
+        if action_type:
+            parts.append(f"orderType={action_type}")
+        limit_price = self._to_float(getattr(action_plan, "limit_price", None))
+        if limit_price is not None:
+            parts.append(f"limit={self._format_price(limit_price)}")
+        for label, attr in (
+            ("target", "target_stop_price"),
+            ("preExit", "pre_exit_price"),
+            ("trigger", "trigger_price"),
+        ):
+            value = self._to_float(getattr(plan, attr, None))
+            if value is not None:
+                parts.append(f"{label}={self._format_price(value)}")
+        tick_size = self._to_float(getattr(plan, "tick_size", None))
+        if tick_size is not None:
+            parts.append(f"tick={self._format_price(tick_size)}")
+        metadata = getattr(action_plan, "metadata", None)
+        if isinstance(metadata, Mapping) and metadata.get("fallback_used") is not None:
+            parts.append(f"fallbackUsed={bool(metadata.get('fallback_used'))}")
+        trace = getattr(plan, "trace", None)
+        if isinstance(trace, Mapping):
+            formula = self._to_text(trace.get("formula") or trace.get("limitFormula"))
+            if formula:
+                parts.append(f"formula={formula}")
+            widen = self._to_float(trace.get("widenTicks") or trace.get("widen_ticks"))
+            if widen is not None:
+                parts.append(f"widenTicks={self._format_price(widen)}")
+            initial_slippage = self._to_float(
+                trace.get("initialSlippageTicks") or trace.get("initial_slippage_ticks")
+            )
+            if initial_slippage is not None:
+                parts.append(f"initialSlippageTicks={self._format_price(initial_slippage)}")
+        trigger_mode = self._to_text(metrics.get("ee_trigger_mode"))
+        monitor_timeframe = self._to_text(metrics.get("ee_monitor_timeframe"))
+        market_timeframe = self._to_text(metrics.get("market_timeframe"))
+        confirmed_timeframes = self._to_text(metrics.get("confirmed_timeframes"))
+        if trigger_mode or monitor_timeframe or market_timeframe or confirmed_timeframes:
+            timeframe_parts = []
+            if trigger_mode:
+                timeframe_parts.append(f"eeTrigger={trigger_mode}")
+            if monitor_timeframe:
+                timeframe_parts.append(f"monitorTf={monitor_timeframe}")
+            if market_timeframe:
+                timeframe_parts.append(f"marketTf={market_timeframe}")
+            if metrics.get("is_bar_close") is not None:
+                timeframe_parts.append(f"barClose={bool(self._to_float(metrics.get('is_bar_close')))}")
+            if confirmed_timeframes:
+                timeframe_parts.append(f"confirmedTf={confirmed_timeframes}")
+            parts.append("timeframe[" + ", ".join(timeframe_parts) + "]")
+        return "; ".join(parts)
 
     def _record_order_runner_audit_plan(
         self,

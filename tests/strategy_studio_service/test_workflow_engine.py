@@ -6,7 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS, WORKFLOW_NODE_TYPES
 from src.common.schemas import StrategySpecDocument
+from src.common.strategy_semantics import emit_trendtracker_state_machine_signals
 from src.strategy_studio_service.repository import StrategyStudioWorkspaceStore
 from src.strategy_studio_service.repository import (
     StrategyStudioBindingStore,
@@ -15,6 +17,7 @@ from src.strategy_studio_service.repository import (
     StrategyStudioWorkflowRunStore,
 )
 from src.strategy_studio_service.schemas import (
+    _NODE_OUTPUT_CONTRACT_BY_TYPE,
     StrategyStudioBinding,
     StrategyStudioCompatibilityCheckRequest,
     StrategyStudioNodeDebugRunRequest,
@@ -176,6 +179,182 @@ async def test_indicator_pack_sorts_bars_before_calculating_atr() -> None:
 
 
 @pytest.mark.asyncio
+async def test_runtime_risk_rule_node_blocks_decision_from_node_config() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="max_qty",
+        type="risk.runtime_rule",
+        title="Max Quantity",
+        config={"scope": "order", "type": "max_order_quantity", "params": {"maxQuantity": 1}},
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-runtime-risk", name="Runtime Risk", nodes=[node])
+
+    output = await engine._execute_runtime_risk_rule(  # noqa: SLF001
+        node,
+        {
+            "decision": {
+                "type": "decision_result",
+                "data": {"symbol": "MNQ", "action": "BUY", "quantity": 2, "timestamp": "2026-04-27T14:40:00+00:00"},
+            }
+        },
+        WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+    )
+
+    assert output["data"]["action"] == "HOLD"
+    assert output["data"]["blockedAction"] == "BUY"
+    assert output["data"]["preEntryRisk"]["decision"] == "block"
+    assert output["data"]["preEntryRisk"]["metrics"]["quantity"] == pytest.approx(2)
+    assert output["meta"]["runtimeRiskDecision"] == "block"
+
+
+@pytest.mark.asyncio
+async def test_runtime_risk_rule_node_degrades_decision_quantity_from_node_config() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="risk_score",
+        type="risk.runtime_rule",
+        title="Risk Score",
+        config={
+            "scope": "position",
+            "type": "reduce_on_risk_score",
+            "params": {"degradeThreshold": 0.7, "blockThreshold": 0.95, "degradePositionMultiplier": 0.25},
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-runtime-risk", name="Runtime Risk", nodes=[node])
+
+    output = await engine._execute_runtime_risk_rule(  # noqa: SLF001
+        node,
+        {
+            "decision": {
+                "type": "decision_result",
+                "data": {"symbol": "MNQ", "action": "BUY", "quantity": 4},
+            },
+            "context": {"riskScore": 0.8},
+        },
+        WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+    )
+
+    assert output["data"]["action"] == "BUY"
+    assert output["data"]["quantity"] == pytest.approx(1)
+    assert output["data"]["effectiveQuantity"] == pytest.approx(1)
+    assert output["data"]["quantityMultiplier"] == pytest.approx(0.25)
+    assert output["data"]["preEntryRisk"]["decision"] == "degrade"
+    assert output["meta"]["runtimeRiskDecision"] == "degrade"
+
+
+@pytest.mark.asyncio
+async def test_runtime_risk_rule_node_supports_order_execution_guard_from_node_config() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="slippage",
+        type="risk.runtime_rule",
+        title="Slippage",
+        config={"scope": "order", "type": "slippage_guard", "params": {"maxSlippageTicks": 2}},
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-runtime-risk", name="Runtime Risk", nodes=[node])
+
+    output = await engine._execute_runtime_risk_rule(  # noqa: SLF001
+        node,
+        {
+            "decision": {
+                "type": "decision_result",
+                "data": {"symbol": "MNQ", "action": "BUY", "quantity": 1, "estimatedSlippageTicks": 3},
+            }
+        },
+        WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+    )
+
+    assert output["data"]["action"] == "HOLD"
+    assert output["data"]["preEntryRisk"]["decision"] == "block"
+    assert output["data"]["preEntryRisk"]["metrics"]["slippageTicks"] == pytest.approx(3)
+
+
+@pytest.mark.asyncio
+async def test_exit_ee_rule_node_exits_on_hard_stop_from_node_config() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="hard_stop",
+        type="exit.ee_rule",
+        title="Hard Stop",
+        config={
+            "ruleId": "hard_stop.fixed_points",
+            "layer": "risk",
+            "type": "hardStop",
+            "params": {"value": 5, "orderType": "STP"},
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-ee-rule", name="EE Rule", nodes=[node])
+
+    output = await engine._execute_exit_ee_rule(  # noqa: SLF001
+        node,
+        {
+            "position": {"symbol": "MNQ", "side": "long", "quantity": 1, "entryPrice": 100},
+            "market": {"price": 94, "timestamp": "2026-04-27T14:40:00+00:00"},
+        },
+        WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+    )
+
+    assert output["type"] == "exit_decision"
+    assert output["data"]["action"]["type"] == "EXIT_POSITION"
+    assert output["data"]["action"]["targetPrice"] == pytest.approx(95)
+    assert output["data"]["source"]["ruleId"] == "hard_stop.fixed_points"
+    assert output["meta"]["ruleId"] == "hard_stop.fixed_points"
+
+
+@pytest.mark.asyncio
+async def test_exit_ee_rule_node_exits_on_take_profit_rr_from_node_config() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="take_profit",
+        type="exit.ee_rule",
+        title="Take Profit",
+        config={
+            "ruleId": "take_profit.rr",
+            "layer": "profit",
+            "type": "takeProfit",
+            "params": {"rr": 2.0, "orderType": "LMT"},
+        },
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-ee-rule", name="EE Rule", nodes=[node])
+
+    output = await engine._execute_exit_ee_rule(  # noqa: SLF001
+        node,
+        {
+            "position": {"symbol": "MNQ", "side": "long", "quantity": 1, "entryPrice": 100},
+            "risk": {"initialRiskPoints": 5},
+            "market": {"price": 111, "timestamp": "2026-04-27T14:40:00+00:00"},
+        },
+        WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+    )
+
+    assert output["data"]["action"]["type"] == "EXIT_POSITION"
+    assert output["data"]["action"]["targetPrice"] == pytest.approx(110)
+    assert output["data"]["source"]["ruleId"] == "take_profit.rr"
+
+
+@pytest.mark.asyncio
+async def test_exit_ee_rule_node_requires_node_rule_identity() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="bad_exit",
+        type="exit.ee_rule",
+        title="Bad Exit",
+        config={"ruleId": "hard_stop.fixed_points", "params": {"value": 5}},
+    )
+    workflow = StrategyStudioWorkflowDefinition(workflowId="wf-ee-rule", name="EE Rule", nodes=[node])
+
+    with pytest.raises(RuntimeError, match="ruleId`, `layer`, and `type"):
+        await engine._execute_exit_ee_rule(  # noqa: SLF001
+            node,
+            {
+                "position": {"symbol": "MNQ", "side": "long", "quantity": 1, "entryPrice": 100},
+                "market": {"price": 94},
+            },
+            WorkflowExecutionContext(workflow=workflow, inputs={}, variables={}),
+        )
+
+
+@pytest.mark.asyncio
 async def test_market_bars_source_sorts_inline_bars_before_slicing_lookback() -> None:
     bars = _build_bars_from(datetime(2026, 6, 10, 14, 0, tzinfo=UTC), 60)
     reversed_bars = list(reversed(bars))
@@ -226,6 +405,16 @@ def _build_downtrend_bars(count: int = 720) -> list[dict[str, object]]:
             }
         )
     return bars
+
+
+def _bars_through_latest_trendtracker_signal(
+    bars: list[dict[str, object]],
+    config: dict[str, object],
+) -> list[dict[str, object]]:
+    emitted = emit_trendtracker_state_machine_signals(bars, config, symbol="MNQ")
+    assert emitted
+    latest_index = int(emitted[-1]["barIndex"])
+    return bars[: latest_index + 1]
 
 
 class _WorkflowMarketDataClient:
@@ -631,13 +820,270 @@ async def test_validate_default_trend_tracker_workflow(tmp_path) -> None:
     assert "execution.trade_signal_batch" in node_types
     assert "source.account_positions" in node_types
     assert "risk.trend_guardrails" in node_types
+    assert "risk.runtime_rule" in node_types
     assert "risk.volatility_range_gate" in node_types
+    assert "exit.ee_rule" in node_types
     bars_definition = next(item for item in registry.items if item.node_type == "source.market_bars")
     assert bars_definition.output_contract["primaryFromPath"] == "$.data.bars"
     assert "$.data.bars" in bars_definition.output_contract["compatibleFromPaths"]
     trade_plan_definition = next(item for item in registry.items if item.node_type == "signal.trade_plan")
     assert trade_plan_definition.input_contracts["strategy"]["preferredFromPaths"] == ["$"]
     assert "$.data" in trade_plan_definition.input_contracts["strategy"]["acceptedFromPaths"]
+    runtime_rule_definition = next(item for item in registry.items if item.node_type == "risk.runtime_rule")
+    assert runtime_rule_definition.output_contract["objectType"] == "decision_result"
+    assert runtime_rule_definition.input_contracts["decision"]["preferredFromPaths"] == ["$"]
+    assert runtime_rule_definition.input_contracts["context"]["acceptedFromPaths"] == ["$.data", "$"]
+    exit_rule_definition = next(item for item in registry.items if item.node_type == "exit.ee_rule")
+    assert exit_rule_definition.output_contract["objectType"] == "exit_decision"
+    assert exit_rule_definition.input_contracts["position"]["acceptedFromPaths"] == ["$.data", "$"]
+    assert exit_rule_definition.input_contracts["signal"]["expectedObjectTypes"] == ["decision_result", "trade_signal"]
+    trend_guardrails_definition = next(item for item in registry.items if item.node_type == "risk.trend_guardrails")
+    assert "trendFeatures" in trend_guardrails_definition.optional_input_keys
+    assert trend_guardrails_definition.input_contracts["trendFeatures"]["allowMultiple"] is True
+    assert trend_guardrails_definition.input_contracts["trendFeaturesList"]["allowMultiple"] is True
+
+
+def test_runtime_and_exit_rule_nodes_validate_with_backend_registry_contracts() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-runtime-exit-nodes",
+        name="Runtime And Exit Nodes",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="bars",
+                type="source.market_bars",
+                title="Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 100},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="features",
+                type="feature.indicator_pack",
+                title="Features",
+                config={"hmaLen": 21, "rsiLen": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config={"strategyType": "generic"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="runtime_risk",
+                type="risk.runtime_rule",
+                title="Runtime Risk",
+                config={"scope": "order", "type": "slippage_guard", "params": {"maxSlippageTicks": 1}},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="position",
+                type="source.account_positions",
+                title="Position",
+                config={},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="quote",
+                type="source.market_quote",
+                title="Quote",
+                config={"symbol": "MNQ"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="exit_rule",
+                type="exit.ee_rule",
+                title="Exit Rule",
+                config={
+                    "ruleId": "hard_stop.fixed_points",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "params": {"value": 5},
+                },
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="features", toNodeId="decision", toInputKey="features", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="decision", toNodeId="runtime_risk", toInputKey="decision", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="position", toNodeId="exit_rule", toInputKey="position", fromPath="$.data"),
+            StrategyStudioWorkflowEdge(fromNodeId="quote", toNodeId="exit_rule", toInputKey="market", fromPath="$.data"),
+            StrategyStudioWorkflowEdge(fromNodeId="runtime_risk", toNodeId="exit_rule", toInputKey="signal", fromPath="$.data"),
+        ],
+        outputNodeId="exit_rule",
+    )
+
+    issues = engine.validate(workflow)
+
+    assert not [item for item in issues if item.severity == "error"]
+
+
+def test_workflow_validation_rejects_unknown_and_duplicate_disallowed_inputs() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-invalid-input-contract",
+        name="Invalid Input Contract",
+        nodes=[
+            StrategyStudioWorkflowNode(nodeId="bars", type="source.market_bars", title="Bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            StrategyStudioWorkflowNode(nodeId="features_a", type="feature.indicator_pack", title="Features A", config={}),
+            StrategyStudioWorkflowNode(nodeId="features_b", type="feature.indicator_pack", title="Features B", config={}),
+            StrategyStudioWorkflowNode(nodeId="decision", type="decision.signal_rule_engine", title="Decision", config={}),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features_a", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="features_b", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="features_a", toNodeId="decision", toInputKey="features", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="features_b", toNodeId="decision", toInputKey="features", fromPath="$"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars", toNodeId="decision", toInputKey="unknown", fromPath="$.data.bars"),
+        ],
+        outputNodeId="decision",
+    )
+
+    issues = engine.validate(workflow)
+
+    assert any(item.path == "edges[4].toInputKey" and "unsupported input `unknown`" in item.message for item in issues)
+    assert any(item.path == "nodes[3].inputs.features" and "does not allow multiple" in item.message for item in issues)
+
+
+def test_workflow_node_semantics_registry_matches_backend_node_registry() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    backend_node_types = {item.node_type for item in engine.list_node_definitions()}
+    contract_node_types = set(_NODE_OUTPUT_CONTRACT_BY_TYPE)
+    executor_node_types = set(engine._executors)  # noqa: SLF001
+
+    assert WORKFLOW_NODE_TYPES <= backend_node_types
+    assert WORKFLOW_NODE_TYPES <= contract_node_types
+    assert WORKFLOW_NODE_TYPES <= executor_node_types
+
+
+def test_service_node_registry_exposes_all_business_nodes_for_studio_palette(tmp_path) -> None:
+    service = StrategyStudioService(
+        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+
+    registry = service.get_node_registry()
+    definitions = {item.node_type: item for item in registry.items}
+
+    assert set(BUSINESS_NODE_SEMANTICS) <= set(definitions)
+    for node_type in BUSINESS_NODE_SEMANTICS:
+        definition = definitions[node_type]
+        assert definition.config_schema is not None
+        assert definition.input_contracts is not None
+        assert definition.output_contract is not None
+        assert definition.output_contract["objectType"] == _NODE_OUTPUT_CONTRACT_BY_TYPE[node_type]
+
+
+@pytest.mark.asyncio
+async def test_strategy_spec_draft_and_summary_preserve_business_node_graph(tmp_path) -> None:
+    store = StrategyStudioWorkspaceStore(tmp_path / "workspace.json")
+    service = StrategyStudioService(
+        workspace_store=store,
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    workflow = StrategyStudioWorkflowDefinition.model_validate(
+        {
+            "workflowId": "wf-business-node-spec",
+            "name": "Business Node Spec",
+            "executionProfile": {"symbol": "MNQ", "timeframe": "5m", "duration": "1d"},
+            "nodes": [
+                {
+                    "nodeId": "bars",
+                    "type": "source.market_bars",
+                    "title": "Bars",
+                    "config": {"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 120},
+                },
+                {
+                    "nodeId": "features",
+                    "type": "feature.indicator_pack",
+                    "title": "Features",
+                    "config": {"hmaLen": 21, "rsiLen": 14},
+                },
+                {
+                    "nodeId": "decision",
+                    "type": "decision.signal_rule_engine",
+                    "title": "Decision",
+                    "config": {"strategyType": "trendtracker_2_1_pro", "directionFilter": "long_only"},
+                },
+                {
+                    "nodeId": "volatility_gate",
+                    "type": "risk.volatility_range_gate",
+                    "title": "Volatility Gate",
+                    "config": {"atrLen": 14, "rangeLookback": 12, "minAtrPoints": 1.25},
+                },
+                {
+                    "nodeId": "runtime_risk",
+                    "type": "risk.runtime_rule",
+                    "title": "Runtime Risk",
+                    "config": {"scope": "order", "type": "slippage_guard", "params": {"maxSlippageTicks": 1}},
+                },
+                {"nodeId": "position", "type": "source.account_positions", "title": "Position", "config": {}},
+                {"nodeId": "quote", "type": "source.market_quote", "title": "Quote", "config": {"symbol": "MNQ"}},
+                {
+                    "nodeId": "exit_rule",
+                    "type": "exit.ee_rule",
+                    "title": "Exit Rule",
+                    "config": {
+                        "ruleId": "hard_stop.fixed_points",
+                        "layer": "risk",
+                        "type": "hardStop",
+                        "params": {"value": 5},
+                    },
+                },
+            ],
+            "edges": [
+                {"fromNodeId": "bars", "toNodeId": "features", "toInputKey": "bars", "fromPath": "$.data.bars"},
+                {"fromNodeId": "features", "toNodeId": "decision", "toInputKey": "features", "fromPath": "$"},
+                {"fromNodeId": "decision", "toNodeId": "volatility_gate", "toInputKey": "decision", "fromPath": "$"},
+                {"fromNodeId": "features", "toNodeId": "volatility_gate", "toInputKey": "features", "fromPath": "$"},
+                {
+                    "fromNodeId": "volatility_gate",
+                    "toNodeId": "runtime_risk",
+                    "toInputKey": "decision",
+                    "fromPath": "$",
+                },
+                {"fromNodeId": "position", "toNodeId": "exit_rule", "toInputKey": "position", "fromPath": "$.data"},
+                {"fromNodeId": "quote", "toNodeId": "exit_rule", "toInputKey": "market", "fromPath": "$.data"},
+                {"fromNodeId": "runtime_risk", "toNodeId": "exit_rule", "toInputKey": "signal", "fromPath": "$.data"},
+            ],
+            "outputNodeId": "exit_rule",
+        }
+    )
+    workspace = store.get_workspace()
+    workspace.workflow_definitions = [workflow]
+    workspace.selected_workflow_id = workflow.workflow_id
+    store._workspaces[workspace.workspace_id] = workspace  # noqa: SLF001
+
+    draft = service.build_strategy_draft()
+    strategy_spec = next(
+        item["value"]
+        for item in draft.strategy_payload["parameters"]
+        if item["name"] == "strategy_spec"
+    )
+    stage_graph = strategy_spec["stageGraphSpec"]
+    nodes = {item["nodeId"]: item for item in stage_graph["nodes"]}
+    edges = {
+        (item["fromNodeId"], item["toNodeId"], item["toInputKey"], item.get("fromPath"))
+        for item in stage_graph["edges"]
+    }
+
+    assert nodes["volatility_gate"]["type"] == "risk.volatility_range_gate"
+    assert nodes["volatility_gate"]["config"]["minAtrPoints"] == 1.25
+    assert nodes["runtime_risk"]["type"] == "risk.runtime_rule"
+    assert nodes["runtime_risk"]["config"]["params"]["maxSlippageTicks"] == 1
+    assert nodes["exit_rule"]["type"] == "exit.ee_rule"
+    assert nodes["exit_rule"]["config"]["ruleId"] == "hard_stop.fixed_points"
+    assert ("volatility_gate", "runtime_risk", "decision", "$") in edges
+    assert ("runtime_risk", "exit_rule", "signal", "$.data") in edges
+    assert stage_graph["outputNodeId"] == "exit_rule"
+
+    summary = service.get_strategy_spec_summary(workflow_id=workflow.workflow_id)
+    summary_nodes = {item.node_id: item for item in summary.nodes}
+    assert summary.mappings["specNodeCount"] == len(workflow.nodes)
+    assert summary_nodes["volatility_gate"].node_type == "risk.volatility_range_gate"
+    assert summary_nodes["runtime_risk"].output_object_type == "decision_result"
+    assert summary_nodes["exit_rule"].output_object_type == "exit_decision"
 
 
 @pytest.mark.asyncio
@@ -694,7 +1140,7 @@ async def test_volatility_range_gate_blocks_low_volatility_compression() -> None
     assert "range_below_min" in data["preEntryRisk"]["reasons"]
 
 
-def test_workflow_edge_paths_are_canonicalized_by_node_contracts() -> None:
+def test_workflow_edge_paths_preserve_compatible_node_contract_paths() -> None:
     workflow = StrategyStudioWorkflowDefinition.model_validate(
         {
             "workflowId": "wf-contract-canonicalization",
@@ -721,10 +1167,10 @@ def test_workflow_edge_paths_are_canonicalized_by_node_contracts() -> None:
 
     edges = {(edge.from_node_id, edge.to_node_id, edge.to_input_key): edge.from_path for edge in workflow.edges}
     assert edges[("bars", "features", "bars")] == "$.data.bars"
-    assert edges[("features", "decision", "features")] == "$"
-    assert edges[("decision", "signals", "decision")] == "$"
-    assert edges[("signals", "plan", "strategy")] == "$"
-    assert edges[("quote", "guardrails", "market")] == "$.data"
+    assert edges[("features", "decision", "features")] == "$.data"
+    assert edges[("decision", "signals", "decision")] == "$.data"
+    assert edges[("signals", "plan", "strategy")] == "$.data"
+    assert edges[("quote", "guardrails", "market")] == "$"
 
 
 @pytest.mark.asyncio
@@ -1353,6 +1799,136 @@ async def test_trend_guardrails_block_preserves_original_entry_action() -> None:
     assert data["blockedSide"] == "SELL"
     assert data["preEntryRisk"]["decision"] == "block"
     assert data["preEntryRisk"]["direction"] == "short"
+
+
+@pytest.mark.asyncio
+async def test_trend_guardrails_evaluates_all_duplicate_trend_feature_edges(tmp_path) -> None:
+    engine = StrategyStudioWorkflowEngine()
+    workflow = StrategyStudioWorkflowDefinition(
+        workflowId="wf-mtf-guardrail",
+        name="MTF Guardrail",
+        nodes=[
+            StrategyStudioWorkflowNode(
+                nodeId="primary_bars",
+                type="source.market_bars",
+                title="Primary Bars",
+                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 100, "bars": _build_bars(120)},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="primary_features",
+                type="feature.indicator_pack",
+                title="Primary Features",
+                config={"hmaLen": 21, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="decision",
+                type="decision.signal_rule_engine",
+                title="Decision",
+                config={"strategyType": "stock_swing_trend_breakout_research"},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1h",
+                type="source.market_bars",
+                title="1h Bars",
+                config={"symbol": "MNQ", "timeframe": "1h", "lookbackBars": 100, "bars": _build_bars(120)},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="trend_1h",
+                type="feature.indicator_pack",
+                title="1h Trend",
+                config={"hmaLen": 21, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="bars_1d",
+                type="source.market_bars",
+                title="1d Bars",
+                config={"symbol": "MNQ", "timeframe": "1d", "lookbackBars": 100, "bars": _build_downtrend_bars(120)},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="trend_1d",
+                type="feature.indicator_pack",
+                title="1d Trend",
+                config={"hmaLen": 21, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14},
+            ),
+            StrategyStudioWorkflowNode(
+                nodeId="guardrails",
+                type="risk.trend_guardrails",
+                title="Trend Guardrails",
+                config={"requireMtfAlignment": True, "blockOnMtfMisalignment": True, "minAdx": 20},
+            ),
+        ],
+        edges=[
+            StrategyStudioWorkflowEdge(fromNodeId="primary_bars", toNodeId="primary_features", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="primary_features", toNodeId="decision", toInputKey="features"),
+            StrategyStudioWorkflowEdge(fromNodeId="decision", toNodeId="guardrails", toInputKey="decision"),
+            StrategyStudioWorkflowEdge(fromNodeId="primary_features", toNodeId="guardrails", toInputKey="features"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1h", toNodeId="trend_1h", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="trend_1h", toNodeId="guardrails", toInputKey="trendFeatures"),
+            StrategyStudioWorkflowEdge(fromNodeId="bars_1d", toNodeId="trend_1d", toInputKey="bars", fromPath="$.data.bars"),
+            StrategyStudioWorkflowEdge(fromNodeId="trend_1d", toNodeId="guardrails", toInputKey="trendFeatures"),
+        ],
+        outputNodeId="guardrails",
+    )
+
+    service = StrategyStudioService(
+        workspace_store=StrategyStudioWorkspaceStore(tmp_path / "workspace.json"),
+        signal_channel="strategy_studio.trade_signals",
+        stage_job_channel="strategy_studio.job",
+        market_data_service_url=None,
+        market_data_request_timeout=5.0,
+    )
+    bindings = service.resolve_workflow_bindings("wf-mtf-guardrail", inline_workflow=workflow)
+    guardrail_bindings = next(item for item in bindings.items if item["nodeId"] == "guardrails")
+    trend_features_binding = next(item for item in guardrail_bindings["inputs"] if item["inputKey"] == "trendFeatures")
+    assert trend_features_binding["sourceType"] == "edges"
+    assert trend_features_binding["sourceValue"] == ["trend_1h.$", "trend_1d.$"]
+    assert trend_features_binding["edgeCount"] == 2
+
+    response = await engine.run(workflow)
+    guardrail_run = next(item for item in response.node_runs if item.node_id == "guardrails")
+
+    assert response.output["data"]["action"] == "HOLD"
+    assert response.output["data"]["blockedAction"] == "BUY"
+    assert response.output["data"]["preEntryRisk"]["decision"] == "block"
+    assert response.output["data"]["preEntryRisk"]["diagnostics"]["higherTimeframeBiases"] == ["long", "short"]
+
+
+@pytest.mark.asyncio
+async def test_mnq_trend_tracker_uses_trendtracker_state_machine_not_generic_rule() -> None:
+    engine = StrategyStudioWorkflowEngine()
+    node = StrategyStudioWorkflowNode(
+        nodeId="decision",
+        type="decision.signal_rule_engine",
+        title="Decision",
+        config={"strategyType": "mnq_trend_tracker_pro", "minStarRating": 4},
+    )
+
+    output = await engine._execute_signal_rule_engine(  # noqa: SLF001
+        node,
+        {
+            "features": {
+                "data": {
+                    "latest": {
+                        "symbol": "MNQ",
+                        "close": 105.0,
+                        "hma": 100.0,
+                        "rsi": 60.0,
+                        "adx": 30.0,
+                    },
+                    "bars": _build_bars(20),
+                }
+            }
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-test", name="MNQ TrendTracker"),
+            inputs={},
+            variables={},
+        ),
+    )
+
+    assert output["data"]["action"] == "HOLD"
+    assert output["data"]["reason"] == "trendtracker_insufficient_bars"
+    assert output["trace"]["rule"] == "trendtracker_2_pro"
 
 
 @pytest.mark.asyncio
@@ -2411,10 +2987,11 @@ def test_trendtracker_realtime_spacing_uses_emitted_signal_state() -> None:
             "signalPolicy": {"minStars": 4},
         },
     )
+    bars = _bars_through_latest_trendtracker_signal(_build_bars(300), dict(node.config))
 
     decision = engine._evaluate_trendtracker_rule(
         node=node,
-        bars=_build_bars(300),
+        bars=bars,
         latest={},
         context=context,  # type: ignore[arg-type]
     )
@@ -2460,10 +3037,11 @@ def test_trendtracker_realtime_ignores_reentry_flag_in_signal_layer() -> None:
             "signalPolicy": {"minStars": 4},
         },
     )
+    bars = _bars_through_latest_trendtracker_signal(_build_downtrend_bars(300), dict(node.config))
 
     decision = engine._evaluate_trendtracker_rule(
         node=node,
-        bars=_build_downtrend_bars(300),
+        bars=bars,
         latest={},
         context=context,  # type: ignore[arg-type]
     )
@@ -2501,10 +3079,11 @@ def test_trendtracker_backtest_ignores_workflow_risk_spacing() -> None:
             "signalPolicy": {"minStars": 4},
         },
     )
+    bars = _bars_through_latest_trendtracker_signal(_build_bars(300), dict(node.config))
 
     decision = engine._evaluate_trendtracker_rule(
         node=node,
-        bars=_build_bars(300),
+        bars=bars,
         latest={},
         context=context,  # type: ignore[arg-type]
     )
@@ -2658,7 +3237,7 @@ async def test_validate_workflow_rejects_non_data_root_from_source_nodes(tmp_pat
 
     assert validation.ok is False
     assert any(
-        issue.path == "edges[0].fromPath" and "$.data" in issue.message
+        issue.path == "edges[0].toInputKey" and "expects feature_set" in issue.message and "market_bars" in issue.message
         for issue in validation.issues
     )
 

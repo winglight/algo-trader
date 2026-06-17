@@ -6,12 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.common.node_semantics_registry import BUSINESS_NODE_SEMANTICS
 from src.common.schemas.strategy_spec import ExitEngineSpec
 from src.strategy_studio_service.monte_carlo_runner import StudioMonteCarloRunner
 from src.strategy_studio_service.monte_carlo_inputs import build_backtest_monte_carlo_input
 from src.strategy_studio_service.monte_carlo_schemas import StudioMonteCarloAnalysisCreateRequest
 from src.strategy_studio_service.simulation_schemas import StudioSimulationRunCreateRequest
-from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription
+from src.strategy_studio_service.backtest_runner import StudioBacktestRunner, _BacktestMarketData, _BarSubscription, _FAST_SIGNAL_WORKFLOW_NODE_TYPES
 from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestBatchCreateRequest,
     StudioBacktestCompareRequest,
@@ -19,6 +20,8 @@ from src.strategy_studio_service.backtest_schemas import (
     StudioBacktestRunCreateRequest,
     StudioBacktestTradeRecord,
 )
+from src.strategy_studio_service.schemas import StrategyStudioWorkflowDefinition, StrategyStudioWorkflowNode
+from src.strategy_studio_service.workflow_engine import StrategyStudioWorkflowEngine, WorkflowExecutionContext
 
 
 def _request(start: datetime) -> StudioBacktestRunCreateRequest:
@@ -292,6 +295,43 @@ def test_get_trades_page_rejects_unsupported_sort_field() -> None:
         StudioBacktestRunner.get_trades_page(runner, "run_1", sort_by="raw")
 
 
+def test_backtest_fast_signal_path_business_node_allowlist_is_explicit() -> None:
+    assert _FAST_SIGNAL_WORKFLOW_NODE_TYPES & set(BUSINESS_NODE_SEMANTICS) == {
+        "decision.signal_rule_engine",
+        "execution.trade_signal_batch",
+        "risk.trend_guardrails",
+        "risk.volatility_range_gate",
+    }
+
+
+def test_backtest_fast_signal_path_routes_unsupported_business_nodes_to_full_workflow() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars()
+    sentinel = [{"timestamp": bars[0]["timestamp"], "action": "BUY"}]
+    calls = {"full": 0}
+
+    def _full_workflow_rows(*_args, **_kwargs):
+        calls["full"] += 1
+        return sentinel
+
+    runner._try_compute_full_workflow_signal_rows = _full_workflow_rows  # type: ignore[method-assign]
+
+    signals = runner._try_compute_fast_signals(
+        SimpleNamespace(
+            nodes=[
+                SimpleNamespace(type="feature.indicator_pack", config={"hmaLen": 21, "rsiLen": 14}),
+                SimpleNamespace(type="decision.signal_rule_engine", config={"strategyType": "trendtracker_2_pro"}),
+                SimpleNamespace(type="exit.ee_rule", config={"ruleId": "hard_stop.fixed_points", "type": "hard_stop.fixed_points"}),
+            ]
+        ),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert calls["full"] == 1
+    assert signals is sentinel
+
+
 def _buy_the_dip_workflow(direction: str = "long_only") -> SimpleNamespace:
     return SimpleNamespace(
         nodes=[
@@ -334,34 +374,38 @@ def _generic_signal_workflow(strategy_type: str = "new_custom_rule_strategy") ->
     )
 
 
-def _combined_rsi_pivot_reversal_workflow() -> SimpleNamespace:
-    return SimpleNamespace(
-        nodes=[
-            SimpleNamespace(
-                node_id="mnq_5m_bars",
-                type="source.market_bars",
-                enabled=True,
-                config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
-            ),
-            SimpleNamespace(
-                node_id="intraday_indicator_features",
-                type="feature.indicator_pack",
-                enabled=True,
-                config={"hmaLen": 21, "rsiLen": 14, "atrLen": 14, "adxLen": 14, "adxSmooth": 14},
-            ),
-            SimpleNamespace(
-                node_id="rsi_pivot_reversal_rules",
-                type="decision.signal_rule_engine",
-                enabled=True,
-                config={"strategyType": "combined_rsi_pivot_reversal", "direction": "long_short"},
-            ),
+def _combined_rsi_pivot_reversal_workflow(*, include_signal_guardrails: bool = False) -> SimpleNamespace:
+    nodes = [
+        SimpleNamespace(
+            node_id="mnq_5m_bars",
+            type="source.market_bars",
+            enabled=True,
+            config={"symbol": "MNQ", "timeframe": "5m", "lookbackBars": 300},
+        ),
+        SimpleNamespace(
+            node_id="intraday_indicator_features",
+            type="feature.indicator_pack",
+            enabled=True,
+            config={"hmaLen": 21, "rsiLen": 14, "atrLen": 14, "adxLen": 14, "adxSmooth": 14},
+        ),
+        SimpleNamespace(
+            node_id="rsi_pivot_reversal_rules",
+            type="decision.signal_rule_engine",
+            enabled=True,
+            config={"strategyType": "combined_rsi_pivot_reversal", "direction": "long_short"},
+        ),
+    ]
+    if include_signal_guardrails:
+        nodes.append(
             SimpleNamespace(
                 node_id="signal_guardrails",
                 type="risk.signal_guardrails",
                 enabled=True,
                 config={"maxPositions": 1, "allowNewPositions": True},
             ),
-        ],
+        )
+    return SimpleNamespace(
+        nodes=nodes,
         execution_profile=SimpleNamespace(subscription_targets=[]),
     )
 
@@ -525,6 +569,45 @@ def test_full_workflow_signal_rows_are_mapped_without_per_bar_replay() -> None:
     assert signals[10]["action"] == "BUY"
 
 
+def test_fast_signals_falls_back_for_unoptimized_business_nodes() -> None:
+    class _Engine:
+        def __init__(self, signal_timestamp: str) -> None:
+            self.calls = 0
+            self.signal_timestamp = signal_timestamp
+
+        async def run(self, *_args, **_kwargs) -> SimpleNamespace:
+            self.calls += 1
+            return SimpleNamespace(
+                status="completed",
+                output={
+                    "signals": [
+                        {
+                            "timestamp": self.signal_timestamp,
+                            "symbol": "MNQ",
+                            "action": "BUY",
+                            "entryPrice": 101.0,
+                        }
+                    ]
+                },
+            )
+
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars()
+    engine = _Engine(bars[10]["timestamp"].isoformat())  # type: ignore[union-attr]
+    runner._studio_service = SimpleNamespace(_workflow_engine=engine)
+
+    signals = runner._try_compute_fast_signals(
+        _combined_rsi_pivot_reversal_workflow(include_signal_guardrails=True),
+        bars,
+        _request(bars[0]["timestamp"]),  # type: ignore[arg-type]
+    )
+
+    assert engine.calls == 1
+    assert signals is not None
+    assert signals[10] is not None
+    assert signals[10]["action"] == "BUY"
+
+
 def test_trendtracker_with_volatility_gate_uses_optimized_signal_path() -> None:
     class _Engine:
         async def run(self, *_args, **_kwargs) -> SimpleNamespace:
@@ -558,6 +641,84 @@ def test_trendtracker_with_volatility_gate_uses_optimized_signal_path() -> None:
     assert len(signals) == len(bars)
     first_signal = next(item for item in signals if item is not None and item.get("action") == "BUY")
     assert first_signal["reason"] == "trendtracker_buy_qualified"
+
+
+@pytest.mark.asyncio
+async def test_trendtracker_fast_signal_path_matches_workflow_engine_decision() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(240)
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+    config = {"strategyType": "trendtracker_2_pro", "direction": "long_short", "signalPolicy": {"minStars": 4}}
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="features_5m", type="feature.indicator_pack", config={"hmaLen": 55, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14}),
+            SimpleNamespace(node_id="signal", type="decision.signal_rule_engine", config=config),
+        ]
+    )
+
+    fast_signals = runner._try_compute_fast_signals(workflow, bars, request)
+
+    assert fast_signals is not None
+    last_signal_index = max(index for index, signal in enumerate(fast_signals) if signal is not None)
+    fast_signal = fast_signals[last_signal_index]
+    assert fast_signal is not None
+    truncated_bars = bars[: last_signal_index + 1]
+    latest_bar = truncated_bars[-1]
+    workflow_node = StrategyStudioWorkflowNode(
+        nodeId="signal",
+        type="decision.signal_rule_engine",
+        title="Signal",
+        config=config,
+    )
+    workflow_decision = await StrategyStudioWorkflowEngine()._execute_signal_rule_engine(  # noqa: SLF001
+        workflow_node,
+        {
+            "features": {
+                "data": {
+                    "latest": {
+                        "symbol": "MNQ",
+                        "close": latest_bar["close"],
+                        "timestamp": latest_bar["timestamp"],
+                    },
+                    "bars": truncated_bars,
+                }
+            }
+        },
+        WorkflowExecutionContext(
+            workflow=StrategyStudioWorkflowDefinition(workflowId="wf-trendtracker-parity", name="TrendTracker Parity"),
+            inputs={},
+            variables={"symbol": "MNQ", "runtimeMode": "backtest"},
+        ),
+    )
+
+    assert workflow_decision["data"]["action"] == fast_signal["action"]
+    assert workflow_decision["data"]["reason"] == fast_signal["reason"]
+    assert workflow_decision["trace"]["rule"] == "trendtracker_2_pro"
+
+
+def test_mnq_trendtracker_backtest_alias_uses_shared_state_machine() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    bars = _uptrend_bars(240)
+    request = _request(bars[0]["timestamp"])  # type: ignore[arg-type]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="features_5m", type="feature.indicator_pack", config={"hmaLen": 55, "rsiLen": 14, "adxLen": 14, "adxSmooth": 14}),
+            SimpleNamespace(
+                node_id="signal",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "mnq_trend_tracker_pro", "direction": "long_short", "signalPolicy": {"minStars": 4}},
+            ),
+        ]
+    )
+
+    signals = runner._try_compute_fast_signals(workflow, bars, request)
+
+    assert signals is not None
+    first_signal = next(item for item in signals if item is not None and item.get("action") == "BUY")
+    assert first_signal["reason"] == "trendtracker_buy_qualified"
+    assert first_signal["replaySource"] == "backtest_runner_trendtracker_2_pro"
 
 
 @pytest.mark.asyncio
@@ -674,6 +835,7 @@ def test_signal_rule_engine_applies_higher_timeframe_trend_guardrails() -> None:
                 type="risk.trend_guardrails",
                 config={
                     "requireMtfAlignment": True,
+                    "blockOnMissingHtf": True,
                     "mtfAlignment": {
                         "requiredTimeframes": ["1h"],
                         "trendFeatureRefs": [{"nodeId": "features_1h", "timeframe": "1h"}],
@@ -699,6 +861,57 @@ def test_signal_rule_engine_applies_higher_timeframe_trend_guardrails() -> None:
     blocked = [item for item in signals if item is not None and item.get("reason") == "trend_guardrails blocked entry"]
     assert blocked
     assert all(item.get("action") == "HOLD" for item in blocked)
+    assert blocked[0]["preEntryRisk"]["ruleResults"]["mtf_alignment"] == "missing"
+    assert blocked[0]["preEntryRisk"]["diagnostics"]["higherTimeframeBiases"] == [None]
+
+    guard_node = next(node for node in workflow.nodes if getattr(node, "node_id", None) == "guard")
+    guard_node.config["blockOnMissingHtf"] = False
+    allowed_signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
+    assert allowed_signals is not None
+    assert not [item for item in allowed_signals if item is not None and item.get("reason") == "trend_guardrails blocked entry"]
+
+
+def test_backtest_trend_guardrails_evaluates_non_mtf_node_properties() -> None:
+    runner = object.__new__(StudioBacktestRunner)
+    primary_bars = _uptrend_bars()
+    request = _request(primary_bars[0]["timestamp"])  # type: ignore[arg-type]
+    workflow = SimpleNamespace(
+        nodes=[
+            SimpleNamespace(node_id="bars_5m", type="source.market_bars", config={"symbol": "MNQ", "timeframe": "5m"}),
+            SimpleNamespace(node_id="features_5m", type="feature.indicator_pack", config={"hmaLen": 8, "rsiLen": 4}),
+            SimpleNamespace(
+                node_id="signal",
+                type="decision.signal_rule_engine",
+                config={"strategyType": "generic", "direction": "long_short"},
+            ),
+            SimpleNamespace(
+                node_id="guard",
+                type="risk.trend_guardrails",
+                config={
+                    "requireMtfAlignment": False,
+                    "minAdx": 999,
+                    "allowThreshold": 0.99,
+                    "degradeThreshold": 0.99,
+                },
+            ),
+        ]
+    )
+    market_data = _BacktestMarketData(
+        primary_symbol="MNQ",
+        primary_timeframe="5m",
+        primary_bars=primary_bars,
+        bars_by_subscription={"bars_5m": primary_bars},
+        subscriptions=[_BarSubscription(node_id="bars_5m", symbol="MNQ", timeframe="5m")],
+    )
+
+    signals = runner._try_compute_fast_signals(workflow, primary_bars, request, market_data)
+
+    assert signals is not None
+    blocked = [item for item in signals if item is not None and item.get("reason") == "trend_guardrails blocked entry"]
+    assert blocked
+    risk = next(item["preEntryRisk"] for item in blocked if item["preEntryRisk"]["diagnostics"]["adx"] is not None)
+    assert risk["ruleResults"]["regime_filter"] == "soft_fail"
+    assert any("ADX" in reason for reason in risk["reasons"])
 
 
 def test_backtest_projects_request_symbol_to_workflow_bar_sources() -> None:

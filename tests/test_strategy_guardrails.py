@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, ClassVar, Mapping
 
+from src.common.strategy_semantics import live_guardrails
 from src.strategy.base import BaseStrategy
 from src.strategy.guardrails import StrategyGuardrails, StrategyGuardrailsConfig
 
@@ -50,6 +51,58 @@ def test_guardrails_blocks_low_volatility_entry() -> None:
         [{"side": "BUY", "quantity": 1}],
     )
     assert filtered == []
+
+
+def test_live_entry_guardrail_semantics_block_low_volatility() -> None:
+    result = live_guardrails.evaluate_live_entry_guardrails(
+        _event(vol_ticks=0.3),
+        {
+            "entryEnabled": True,
+            "entryTimezone": "UTC",
+            "allowedWindows": ("00:00-23:59",),
+            "minEntryVolTicks": 0.8,
+            "maxSpreadTicks": 0.0,
+            "minTotalDepth": 0.0,
+        },
+        {"tickSize": 1.0, "nowUtc": datetime.now(timezone.utc)},
+    )
+
+    assert result["decision"] == "block"
+    assert result["reason"] == "low_volatility"
+
+
+def test_strategy_guardrails_delegate_entry_rules_to_shared_semantics(monkeypatch: Any) -> None:
+    strategy = _DummyStrategy(name="dom-test")
+    guardrails = StrategyGuardrails(
+        StrategyGuardrailsConfig(
+            enabled=True,
+            entry_enabled=True,
+            entry_timezone="UTC",
+            allowed_windows=("00:00-23:59",),
+            min_entry_vol_ticks=0.8,
+        )
+    )
+    calls: list[tuple[Mapping[str, Any], Mapping[str, Any], Mapping[str, Any]]] = []
+
+    def fake_evaluator(
+        event: Mapping[str, Any],
+        config: Mapping[str, Any],
+        runtime_state: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        calls.append((event, config, runtime_state))
+        return {"decision": "block", "reason": "low_volatility", "metrics": {}}
+
+    monkeypatch.setattr(live_guardrails, "evaluate_live_entry_guardrails", fake_evaluator)
+
+    filtered = guardrails.filter_orders(
+        strategy,
+        _event(vol_ticks=1.5),
+        [{"side": "BUY", "quantity": 1}],
+    )
+
+    assert filtered == []
+    assert calls
+    assert calls[0][1]["minEntryVolTicks"] == 0.8
 
 
 def test_guardrails_allows_entry_in_window() -> None:

@@ -276,6 +276,55 @@ def test_evaluate_ee_outputs_layered_decision_without_live_orders() -> None:
     assert context.risk.current_stop_price == 101
 
 
+def test_evaluate_ee_bar_close_trigger_gates_managed_stop_updates() -> None:
+    ee = ExitEngineSpec.model_validate(
+        _layered_ee(
+            [
+                {
+                    "ruleId": "hard_stop.fixed_points",
+                    "layer": "risk",
+                    "type": "hardStop",
+                    "enabled": True,
+                    "params": {"value": 10, "orderType": "stop_market", "triggerMode": "realtime_price"},
+                },
+                {
+                    "ruleId": "break_even.after_rr",
+                    "layer": "profit",
+                    "type": "breakEven",
+                    "enabled": True,
+                    "params": {
+                        "activateAtRR": 1.0,
+                        "offset": 1,
+                        "triggerMode": "bar_close_confirmed",
+                        "monitorTimeframe": "5m",
+                    },
+                },
+            ]
+        )
+    )
+    context = EEContext(
+        eeId="ee.phase1",
+        position=EEPosition(symbol="MNQ", side="long", quantity=1, entryPrice=100),
+    )
+
+    first = evaluate_ee(ee, context, EEMarketSnapshot(price=100, timeframe="5m"))
+    skipped = evaluate_ee(ee, context, EEMarketSnapshot(price=112, timeframe="5m"))
+    updated = evaluate_ee(
+        ee,
+        context,
+        EEMarketSnapshot(price=112, timeframe="5m", isBarClose=True, confirmedTimeframes=["5m"]),
+    )
+    crossed = evaluate_ee(ee, context, EEMarketSnapshot(price=100.5, timeframe="5m"))
+
+    assert first.action.type == "PLACE_STOP"
+    assert skipped.action.type == "NO_ACTION"
+    assert updated.action.type == "MOVE_STOP"
+    assert updated.source.rule_id == "break_even.after_rr"
+    assert context.risk.current_stop_price == 101
+    assert crossed.action.type == "EXIT_POSITION"
+    assert crossed.action.reason == "current_stop_crossed"
+
+
 def test_evaluate_ee_trailing_atr_moves_stop_without_take_profit_rule() -> None:
     ee = ExitEngineSpec.model_validate(
         _layered_ee(

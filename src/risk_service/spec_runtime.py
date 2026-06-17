@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from src.common.ee_engine import EEContext, EEMarketSnapshot, EEPosition, EEStateMetrics, ee_signal_context_from_action, evaluate_ee
 from src.common.orders import OrderSide
+from src.common.risk_runtime import evaluate_runtime_risk_rule
 from src.common.schemas.strategy_spec import ExitEngineSpec, RiskManagementSpec
 from src.risk.engine import RiskDecision
 from src.risk.models import RiskAction, RiskActionType, RiskEvent, RiskEventLevel
@@ -348,114 +349,55 @@ def evaluate_order_v2(
         )
     events: list[RiskEvent] = []
     unsupported: list[str] = []
+    signal = _order_runtime_signal(
+        symbol=symbol,
+        side=side,
+        quantity=quantity,
+        entry_price=entry_price,
+        stop_price=stop_price,
+        atr=atr,
+    )
     for rule in spec.rules.get("order", []):
         if not isinstance(rule, Mapping) or rule.get("enabled") is False:
             continue
         rule_type = str(rule.get("type") or rule.get("ruleType") or rule.get("rule_id") or rule.get("ruleId") or "").strip()
         params = dict(rule.get("params") or rule.get("config") or {}) if isinstance(rule.get("params") or rule.get("config"), Mapping) else {}
         rule_id = str(rule.get("ruleId") or rule.get("rule_id") or rule_type or "risk.order.rule").strip()
-        if rule_type == "max_order_quantity":
-            max_quantity = _float_param(params, "maxQuantity", "max_quantity", "value")
-            if max_quantity is not None and quantity > max_quantity:
-                events.append(
-                    _event(
-                        rule_id=rule_id,
-                        symbol=symbol,
-                        message=f"order quantity {quantity:g} exceeds max {max_quantity:g}",
-                        level=RiskEventLevel.CRITICAL,
-                        decision_trace_id=decision_trace_id,
-                        metrics={
-                            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
-                            "quantity": quantity,
-                            "maxQuantity": max_quantity,
-                            "side": side.value,
-                        },
-                    )
-                )
-        elif rule_type == "max_risk_per_trade":
-            max_risk = _float_param(
-                params,
-                "maxRiskPerTrade",
-                "max_risk_per_trade",
-                "maxRisk",
-                "value",
-            )
-            estimated_risk = _estimate_order_risk(
-                record=record,
-                symbol=symbol,
-                quantity=quantity,
-                entry_price=entry_price,
-                stop_price=stop_price,
-                atr=atr,
-                params=params,
-            )
-            if max_risk is not None and estimated_risk is not None and estimated_risk > max_risk:
-                events.append(
-                    _event(
-                        rule_id=rule_id,
-                        symbol=symbol,
-                        message=f"estimated order risk {estimated_risk:g} exceeds max {max_risk:g}",
-                        level=RiskEventLevel.CRITICAL,
-                        decision_trace_id=decision_trace_id,
-                        metrics={
-                            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
-                            "estimatedRisk": estimated_risk,
-                            "maxRiskPerTrade": max_risk,
-                            "quantity": quantity,
-                            "entryPrice": entry_price,
-                            "stopPrice": stop_price,
-                            "atr": atr,
-                            "side": side.value,
-                        },
-                    )
-                )
-            elif max_risk is not None and estimated_risk is None:
-                events.append(
-                    _event(
-                        rule_id=rule_id,
-                        symbol=symbol,
-                        message="max risk per trade could not be evaluated: missing stop distance inputs",
-                        level=RiskEventLevel.WARNING,
-                        decision_trace_id=decision_trace_id,
-                        metrics={
-                            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
-                            "maxRiskPerTrade": max_risk,
-                            "quantity": quantity,
-                            "entryPrice": entry_price,
-                            "stopPrice": stop_price,
-                            "atr": atr,
-                            "side": side.value,
-                        },
-                    )
-                )
-        elif rule_type == "max_notional":
-            max_notional = _float_param(params, "maxNotional", "max_notional", "value")
-            notional = abs(quantity * entry_price) if entry_price is not None else None
-            if max_notional is not None and notional is not None and notional > max_notional:
-                events.append(
-                    _event(
-                        rule_id=rule_id,
-                        symbol=symbol,
-                        message=f"order notional {notional:g} exceeds max {max_notional:g}",
-                        level=RiskEventLevel.CRITICAL,
-                        decision_trace_id=decision_trace_id,
-                        metrics={
-                            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
-                            "notional": notional,
-                            "maxNotional": max_notional,
-                            "quantity": quantity,
-                            "entryPrice": entry_price,
-                            "side": side.value,
-                        },
-                    )
-                )
-        elif rule_type == "cooldown_after_order":
-            # Strategy Spec service enforces entry cooldown before invoking final
-            # order risk. The Risk runtime must recognize the rule so strict
-            # fallback policies do not reject a spec whose cooldown did not hit.
+        runtime_rule = dict(rule)
+        if rule_type == "max_risk_per_trade" and _float_param(params, "atrMultiple", "atr_multiple") is None:
+            atr_multiple = _risk_stop_atr_multiple(record)
+            if atr_multiple is not None:
+                params = {**params, "atrMultiple": atr_multiple}
+                runtime_rule["params"] = params
+        result = evaluate_runtime_risk_rule(
+            runtime_rule,
+            scope="order",
+            signal=signal,
+            default_quantity=quantity,
+            point_value_resolver=_default_point_value,
+        )
+        if result is None:
+            if rule_type:
+                unsupported.append(rule_id)
             continue
-        elif rule_type:
-            unsupported.append(rule_id)
+        decision = str(result.get("decision") or "").strip().lower()
+        if decision not in {"block", "degrade"}:
+            continue
+        metrics = {
+            **_runtime_metrics(record, shadowed_asset_rules=len(legacy_events)),
+            **(dict(result.get("metrics") or {}) if isinstance(result.get("metrics"), Mapping) else {}),
+            "side": side.value,
+        }
+        events.append(
+            _event(
+                rule_id=rule_id,
+                symbol=symbol,
+                message=str(result.get("reason") or f"{rule_id} {decision}"),
+                level=RiskEventLevel.CRITICAL if decision == "block" else RiskEventLevel.WARNING,
+                decision_trace_id=decision_trace_id,
+                metrics=metrics,
+            )
+        )
     if unsupported and str(spec.fallback_policy.get("whenRuleUnsupported") or "") == "reject_spec":
         events.append(
             _event(
@@ -508,6 +450,9 @@ def evaluate_exit_v2(
     holding_seconds: int | None = None,
     signal_action: str | None = None,
     signal_side: str | None = None,
+    market_timeframe: str | None = None,
+    is_bar_close: bool = False,
+    confirmed_timeframes: Sequence[str] = (),
     local_symbol: str | None = None,
     contract_id: int | None = None,
 ) -> dict[str, Any]:
@@ -547,7 +492,10 @@ def evaluate_exit_v2(
             context,
             EEMarketSnapshot(
                 price=float(market_price),
+                timeframe=market_timeframe,
                 atr=atr,
+                isBarClose=is_bar_close,
+                confirmedTimeframes=list(confirmed_timeframes),
                 signalAction=snapshot_signal_action,
                 signalSide=snapshot_signal_side,
             ),
@@ -623,7 +571,10 @@ def evaluate_exit_v2(
         context,
         EEMarketSnapshot(
             price=float(market_price),
+            timeframe=market_timeframe,
             atr=atr,
+            isBarClose=is_bar_close,
+            confirmedTimeframes=list(confirmed_timeframes),
             signalAction=snapshot_signal_action,
             signalSide=snapshot_signal_side,
         ),
@@ -639,6 +590,32 @@ def evaluate_exit_v2(
         }
     )
     return payload
+
+
+def _order_runtime_signal(
+    *,
+    symbol: str,
+    side: OrderSide,
+    quantity: float,
+    entry_price: float | None,
+    stop_price: float | None,
+    atr: float | None,
+) -> dict[str, Any]:
+    signal: dict[str, Any] = {
+        "symbol": symbol,
+        "side": side.value,
+        "quantity": abs(float(quantity)),
+        "riskAdjustedQuantity": abs(float(quantity)),
+        "targetQuantity": abs(float(quantity)),
+    }
+    if entry_price is not None:
+        signal["entryPrice"] = float(entry_price)
+        signal["price"] = float(entry_price)
+    if stop_price is not None:
+        signal["stopPrice"] = float(stop_price)
+    if atr is not None:
+        signal["atr"] = float(atr)
+    return signal
 
 
 def _blocked(
@@ -696,31 +673,6 @@ def _float_param(params: Mapping[str, Any], *keys: str) -> float | None:
         except (TypeError, ValueError):
             return None
     return None
-
-
-def _estimate_order_risk(
-    *,
-    record: SpecRuntimeRecord,
-    symbol: str,
-    quantity: float,
-    entry_price: float | None,
-    stop_price: float | None,
-    atr: float | None,
-    params: Mapping[str, Any],
-) -> float | None:
-    point_value = _float_param(params, "pointValue", "point_value", "contractMultiplier")
-    if point_value is None:
-        point_value = _default_point_value(symbol)
-    stop_distance = _float_param(params, "stopDistancePoints", "stop_distance_points", "stopPoints")
-    if stop_distance is None and entry_price is not None and stop_price is not None:
-        stop_distance = abs(float(entry_price) - float(stop_price))
-    if stop_distance is None and atr is not None:
-        atr_multiple = _risk_stop_atr_multiple(record)
-        if atr_multiple is not None:
-            stop_distance = float(atr) * atr_multiple
-    if stop_distance is None or stop_distance <= 0 or point_value is None or point_value <= 0:
-        return None
-    return abs(float(quantity)) * float(stop_distance) * float(point_value)
 
 
 def _risk_stop_atr_multiple(record: SpecRuntimeRecord) -> float | None:

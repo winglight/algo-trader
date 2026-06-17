@@ -42,6 +42,7 @@ class _FakeRepository:
     def __init__(self) -> None:
         self.events: list[dict] = []
         self.runtime_state: dict = {}
+        self.entry_order_count = 0
 
     async def get_position_group_by_key(self, _key: str):
         return {"position_group_id": 7}
@@ -97,7 +98,7 @@ class _FakeRepository:
         return rows[-limit:]
 
     async def count_entry_orders_for_spec(self, **_kwargs):
-        return 0
+        return self.entry_order_count
 
 
 class _FakeRiskClient:
@@ -1104,6 +1105,80 @@ def test_daily_trade_limit_rule_resolver_ignores_disabled_rules() -> None:
     )
 
     assert StrategySpecService._resolve_daily_trade_limit_rule(effective_spec) is None
+
+
+def test_entry_cooldown_block_uses_shared_runtime_rule() -> None:
+    service = StrategySpecService(repository=_FakeRepository())
+    now = datetime(2026, 6, 11, 2, 40, 11, tzinfo=timezone.utc)
+    deployment = _deployment_row(
+        runtime_state={
+            "entryCooldowns": {
+                "MNQ": {
+                    "startedAt": "2026-06-11T02:39:21+00:00",
+                    "until": "2026-06-11T02:44:21+00:00",
+                    "seconds": 300,
+                }
+            }
+        }
+    )
+
+    block = service._resolve_entry_cooldown_block(  # noqa: SLF001
+        deployment,
+        symbol="MNQ",
+        now=now,
+        cooldown_seconds=300,
+    )
+
+    assert block is not None
+    cooldown_until, remaining_seconds = block
+    assert cooldown_until == datetime(2026, 6, 11, 2, 44, 21, tzinfo=timezone.utc)
+    assert remaining_seconds == 250
+    assert (
+        service._resolve_entry_cooldown_block(  # noqa: SLF001
+            deployment,
+            symbol="MNQ",
+            now=datetime(2026, 6, 11, 2, 44, 22, tzinfo=timezone.utc),
+            cooldown_seconds=300,
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_daily_trade_limit_uses_shared_runtime_risk_rule() -> None:
+    repository = _FakeRepository()
+    repository.entry_order_count = 5
+    service = StrategySpecService(repository=repository)
+    effective_spec = SimpleNamespace(
+        risk_management_spec=SimpleNamespace(
+            rules={
+                "preEntry": [
+                    {
+                        "ruleId": "daily_trade_limit.default",
+                        "type": "daily_trade_limit",
+                        "enabled": True,
+                        "params": {"maxTradesPerDay": 5},
+                    }
+                ]
+            }
+        )
+    )
+
+    result = await service._evaluate_daily_trade_limit(  # noqa: SLF001
+        deployment={
+            "deployment_id": 8,
+            "package_id": 7,
+            "version_id": 17,
+        },
+        effective_spec=effective_spec,
+    )
+
+    assert result is not None
+    assert result["blocked"] is True
+    assert result["currentTrades"] == 5
+    assert result["maxTradesPerDay"] == 5
+    assert result["ruleResult"]["decision"] == "block"
+    assert result["ruleResult"]["metrics"]["currentTradesForDay"] == 5
 
 
 @pytest.mark.asyncio

@@ -96,7 +96,12 @@ def _registry() -> SpecRiskRuntimeRegistry:
                                     "type": "hardStop",
                                     "layer": "risk",
                                     "enabled": True,
-                                    "params": {"mode": "atr_multiple", "value": 1.5},
+                                    "params": {
+                                        "mode": "atr_multiple",
+                                        "value": 1.5,
+                                        "triggerMode": "realtime_price",
+                                        "monitorTimeframe": "5m",
+                                    },
                                 }
                             ],
                             "profit": [],
@@ -528,6 +533,8 @@ async def test_spec_strategy_ee_submits_spec_attributed_exit_when_hard_stop_cros
     assert "entry 100 + ATR 1 * 1.5 = 1.5 points" in notes
     assert "breach 0.5 points" in notes
     assert "mode=atr_multiple" in notes
+    assert "triggerMode=realtime_price" in notes
+    assert "monitorTimeframe=5m" in notes
     assert "strategy_exit_stop_loss" not in (submission.notes or "")
     assert submission.raw_payload is not None
     metadata = submission.raw_payload["metadata"]

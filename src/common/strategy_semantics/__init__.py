@@ -13,6 +13,7 @@ from .indicators import (
     rsi_series,
     wma_series,
 )
+from .basic_signal_rules import evaluate_basic_signal_rule
 from .trend_context import (
     TrendBiasContext,
     TrendBiasPoint,
@@ -20,7 +21,19 @@ from .trend_context import (
     latest_trend_at_or_before,
     trend_bias_context_at,
 )
+from .combined_rsi_pivot import (
+    emit_combined_rsi_pivot_reversal_signals,
+    evaluate_combined_rsi_pivot_reversal,
+)
 from .trendtracker import emit_trendtracker_state_machine_signals
+from .volatility_range_gate import evaluate_volatility_range_gate
+from .live_guardrails import (
+    evaluate_live_entry_guardrails,
+    next_allowed_window_start,
+    parse_allowed_windows,
+    resolve_spread_ticks,
+    resolve_total_depth,
+)
 
 __all__ = [
     "TrendBiasContext",
@@ -28,11 +41,20 @@ __all__ = [
     "adx_series",
     "atr_series",
     "compute_trend_bias_series",
+    "emit_combined_rsi_pivot_reversal_signals",
     "emit_trendtracker_state_machine_signals",
+    "evaluate_basic_signal_rule",
+    "evaluate_combined_rsi_pivot_reversal",
+    "evaluate_live_entry_guardrails",
+    "evaluate_volatility_range_gate",
     "hma_series",
     "infer_interval_seconds_from_timestamps",
     "latest_trend_at_or_before",
     "percentile_linear",
+    "next_allowed_window_start",
+    "parse_allowed_windows",
+    "resolve_spread_ticks",
+    "resolve_total_depth",
     "rsi_series",
     "trend_bias_context_at",
     "wma_series",

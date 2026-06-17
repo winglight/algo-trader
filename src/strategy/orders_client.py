@@ -23,6 +23,7 @@ from src.common.strategy_runtime_simulation import (
     RuntimeSimulationDecision,
     evaluate_strategy_runtime_simulation,
 )
+from src.common import risk_runtime
 from src.orders.models import OrderSource, OrderType
 from src.database import StrategyFeedbackRepository
 from src.risk.engine import RiskDecision
@@ -1548,8 +1549,25 @@ class StrategyOrderExecutor:
             except Exception:
                 pass
         last = self._exit_cooldown_cache.get(key)
-        if last is not None and (now - last).total_seconds() < cooldown:
-            return False, "memory"
+        if last is not None:
+            cooldown_decision = risk_runtime.evaluate_runtime_risk_rule(
+                {
+                    "ruleId": "strategy.orders_client.exit_cooldown_active",
+                    "type": "cooldown_after_order",
+                    "params": {
+                        "cooldownSeconds": cooldown,
+                        "sideAware": False,
+                    },
+                },
+                scope="order",
+                signal={
+                    "timestamp": now,
+                    "symbol": symbol,
+                },
+                last_order_by_key={symbol.strip().upper(): last},
+            )
+            if cooldown_decision is not None and cooldown_decision.get("decision") == "block":
+                return False, "memory"
         self._exit_cooldown_cache[key] = now
         return True, "memory"
 
@@ -2131,6 +2149,8 @@ class StrategyOrderExecutor:
             risk_checks["strategy_risk_manager"] = strategy_risk_metadata
         if risk_engine_metadata is not None:
             risk_checks["risk_engine"] = risk_engine_metadata
+        if risk_checks:
+            self._attach_spec_risk_note_metadata(submission, risk_checks)
         try:
             self._log_risk_evaluation(
                 strategy,
@@ -2163,6 +2183,60 @@ class StrategyOrderExecutor:
             )
             return False, reason
         return True, reason
+
+    def _attach_spec_risk_note_metadata(
+        self,
+        submission: OrderSubmissionRequest,
+        risk_checks: Mapping[str, Any],
+    ) -> None:
+        if not self._submission_has_spec_context(submission, risk_checks):
+            return
+        summary = self._build_risk_summary(risk_checks)
+        if not summary or summary == "No risk evaluation metadata returned":
+            return
+        raw_payload = submission.raw_payload
+        if raw_payload is None:
+            raw_payload = {}
+        elif not isinstance(raw_payload, MutableMapping):
+            raw_payload = dict(raw_payload)
+        metadata = _ensure_mapping(raw_payload.get("metadata")) or {}
+        metadata["spec_risk_notes"] = f"Spec rules: {summary}"
+        raw_payload["metadata"] = metadata
+        submission.raw_payload = raw_payload
+
+    @staticmethod
+    def _submission_has_spec_context(
+        submission: OrderSubmissionRequest,
+        risk_checks: Mapping[str, Any],
+    ) -> bool:
+        if any(
+            str(getattr(submission, attr, "") or "").strip()
+            for attr in ("workflow_id", "spec_hash", "decision_trace_id")
+        ):
+            return True
+        raw_payload = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        metadata = _ensure_mapping(raw_payload.get("metadata")) or {}
+        if any(str(metadata.get(key) or "").strip() for key in ("workflow_id", "workflowId", "spec_hash", "specHash")):
+            return True
+        for source_metadata in risk_checks.values():
+            if not isinstance(source_metadata, Mapping):
+                continue
+            evaluations = source_metadata.get("evaluations")
+            if not isinstance(evaluations, Sequence):
+                continue
+            for evaluation in evaluations:
+                if not isinstance(evaluation, Mapping):
+                    continue
+                details = evaluation.get("details")
+                if not isinstance(details, Mapping):
+                    continue
+                metrics = details.get("metrics")
+                if isinstance(metrics, Mapping) and any(
+                    str(metrics.get(key) or "").strip()
+                    for key in ("workflow_id", "workflowId", "spec_hash", "specHash", "decision_trace_id", "decisionTraceId")
+                ):
+                    return True
+        return False
 
     @staticmethod
     def _first_blocking_risk_evaluation(
@@ -2885,7 +2959,12 @@ class StrategyOrderExecutor:
         annotations = " | ".join(parts)
 
         final_notes = annotations if not base else f"{base} | {annotations}"
-        submission.notes = final_notes[:512]
+        raw_payload = submission.raw_payload if isinstance(submission.raw_payload, Mapping) else {}
+        raw_metadata = _ensure_mapping(raw_payload.get("metadata")) or {}
+        spec_risk_notes = raw_metadata.get("spec_risk_notes")
+        if isinstance(spec_risk_notes, str) and spec_risk_notes.strip() and spec_risk_notes.strip() not in final_notes:
+            final_notes = f"{final_notes} | {spec_risk_notes.strip()}"
+        submission.notes = final_notes[:1024]
 
     def _apply_strategy_runtime_simulation(
         self,

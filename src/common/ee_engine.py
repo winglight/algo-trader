@@ -26,6 +26,7 @@ SUPPORTED_EE_RULE_IDS: frozenset[str] = frozenset(
         "trailing_stop.atr",
         "profit_giveback.percent",
         "reverse_signal.reduce_then_close",
+        "trend_invalidation.close_confirmed",
         "emergency_exit.engine_or_order_error",
     }
 )
@@ -82,8 +83,11 @@ class EEMarketSnapshot(BaseModel):
 
     price: float
     timestamp: str | None = None
+    timeframe: str | None = None
     atr: float | None = None
     bar_index: int | None = Field(default=None, alias="barIndex")
+    is_bar_close: bool = Field(default=False, alias="isBarClose")
+    confirmed_timeframes: list[str] = Field(default_factory=list, alias="confirmedTimeframes")
     data_age_seconds: float | None = Field(default=None, alias="dataAgeSeconds")
     signal_action: Literal["BUY", "SELL", "HOLD"] | None = Field(default=None, alias="signalAction")
     signal_side: Literal["long", "short"] | None = Field(default=None, alias="signalSide")
@@ -217,6 +221,69 @@ def _timeframe_seconds(timeframe: str) -> int | None:
     if unit == "h":
         return value * 3600
     return value * 86400
+
+
+def _normalize_timeframe_token(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if text.startswith("bar_"):
+        text = text[4:]
+    return text
+
+
+def _rule_trigger_mode(rule: EERuleSpec) -> str:
+    params = rule.params
+    mode = (
+        params.get("triggerMode")
+        or params.get("trigger_mode")
+        or params.get("priceTriggerMode")
+        or params.get("price_trigger_mode")
+        or "realtime_price"
+    )
+    return str(mode or "realtime_price").strip().lower()
+
+
+def _rule_monitor_timeframe(spec: ExitEngineSpec, rule: EERuleSpec) -> str | None:
+    params = rule.params
+    timeframe = (
+        params.get("monitorTimeframe")
+        or params.get("monitor_timeframe")
+        or params.get("timeframe")
+    )
+    if timeframe is None and spec.strategy_ee_spec is not None:
+        timeframe = spec.strategy_ee_spec.runtime.timeframe
+    normalized = _normalize_timeframe_token(timeframe)
+    return normalized or None
+
+
+def _rule_trigger_due(spec: ExitEngineSpec, rule: EERuleSpec, market: EEMarketSnapshot) -> bool:
+    mode = _rule_trigger_mode(rule)
+    if mode in {
+        "",
+        "realtime",
+        "real_time",
+        "realtime_price",
+        "real_time_price",
+        "latest_price",
+        "on_tick",
+        "on_price_update",
+    }:
+        return True
+    if mode in {"bar_count", "fixed_time", "scheduled_time"}:
+        return True
+    if mode not in {"bar_close", "bar_close_confirmed", "close_confirmed", "on_bar_close", "confirmed_bar"}:
+        return True
+    monitor_timeframe = _rule_monitor_timeframe(spec, rule)
+    confirmed = {
+        _normalize_timeframe_token(item)
+        for item in market.confirmed_timeframes
+        if _normalize_timeframe_token(item)
+    }
+    market_timeframe = _normalize_timeframe_token(market.timeframe)
+    if monitor_timeframe:
+        if monitor_timeframe in confirmed:
+            return True
+        return bool(market.is_bar_close and market_timeframe == monitor_timeframe)
+    return market.is_bar_close or bool(confirmed)
 
 
 def _coerce_float(value: Any, default: float) -> float:
@@ -391,8 +458,12 @@ def _evaluate_state_rule(spec: ExitEngineSpec, context: EEContext, market: EEMar
     if not rule.enabled:
         return None
     if rule.rule_id != "reverse_signal.reduce_then_close":
+        if rule.rule_id == "trend_invalidation.close_confirmed":
+            return _evaluate_trend_invalidation_rule(spec, context, market, rule)
         if rule.rule_id == "emergency_exit.engine_or_order_error":
             return _evaluate_emergency_exit_rule(spec, context, rule, layer="state")
+        return None
+    if not _rule_trigger_due(spec, rule, market):
         return None
     signal_side = market.signal_side or ee_signal_context_from_action(market.signal_action)[1]
     if signal_side is None or signal_side == context.position.side:
@@ -438,6 +509,40 @@ def _evaluate_state_rule(spec: ExitEngineSpec, context: EEContext, market: EEMar
     )
 
 
+def _evaluate_trend_invalidation_rule(
+    spec: ExitEngineSpec,
+    context: EEContext,
+    market: EEMarketSnapshot,
+    rule: EERuleSpec,
+) -> EEDecision | None:
+    if not _rule_trigger_due(spec, rule, market):
+        return None
+    params = rule.params
+    invalidated = (
+        params.get("triggered") is True
+        or params.get("invalidated") is True
+        or params.get("trendValid") is False
+        or params.get("trend_valid") is False
+    )
+    if not invalidated:
+        return None
+    return _decision(
+        spec,
+        context,
+        "EXIT_POSITION",
+        "state",
+        rule.rule_id,
+        70,
+        "trend_invalidation",
+        target_price=market.price,
+        extra_explanation={
+            "triggerMode": _rule_trigger_mode(rule),
+            "monitorTimeframe": _rule_monitor_timeframe(spec, rule),
+            "trendInvalidated": True,
+        },
+    )
+
+
 def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMarketSnapshot, rule: EERuleSpec) -> EEDecision | None:
     if not rule.enabled:
         return None
@@ -449,6 +554,8 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
         raw_stop = context.position.entry_price - value if context.position.side == "long" else context.position.entry_price + value
         stop = _normalize_stop_price(context, raw_stop)
         _seed_initial_risk(context, stop, value)
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         crossed = market.price <= stop if context.position.side == "long" else market.price >= stop
         if crossed:
             return _decision(
@@ -480,6 +587,8 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
         raw_stop = context.position.entry_price - risk_points if context.position.side == "long" else context.position.entry_price + risk_points
         stop = _normalize_stop_price(context, raw_stop)
         _seed_initial_risk(context, stop, risk_points)
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         crossed = market.price <= stop if context.position.side == "long" else market.price >= stop
         if crossed:
             return _decision(
@@ -516,6 +625,8 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
         raw_stop = context.position.entry_price - risk_points if context.position.side == "long" else context.position.entry_price + risk_points
         stop = _normalize_stop_price(context, raw_stop)
         _seed_initial_risk(context, stop, risk_points)
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         crossed = market.price <= stop if context.position.side == "long" else market.price >= stop
         if crossed:
             return _decision(
@@ -540,6 +651,8 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
             )
         return _move_stop_if_tighter(spec, context, rule, raw_stop, "risk", 60)
     if rule.rule_id == "max_unrealized_loss.points":
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         value = float(params.get("value") or 0)
         if value > 0 and context.risk.unrealized_pnl_points <= -value:
             threshold_price = (
@@ -563,6 +676,8 @@ def _evaluate_risk_rule(spec: ExitEngineSpec, context: EEContext, market: EEMark
                 },
             )
     if rule.rule_id == "time_stop.not_profitable":
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         max_bars = int(params.get("maxHoldingBars") or 0)
         if max_bars > 0 and context.state_metrics.holding_bars >= max_bars and context.risk.unrealized_pnl_points <= 0:
             return _decision(
@@ -643,6 +758,8 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
         return None
     params = rule.params
     if rule.rule_id == "take_profit.rr":
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         rr = float(params.get("rr") or 0)
         if rr > 0:
             target_price = _price_at_profit_points(
@@ -688,6 +805,8 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
                 },
             )
     if rule.rule_id == "take_profit.percent":
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         percent = _first_positive_float_param(params, "percent", "pct", "value")
         if percent > 0:
             profit_points = abs(context.position.entry_price * percent)
@@ -711,12 +830,16 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
                     },
                 )
     if rule.rule_id == "break_even.after_rr":
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         activate = float(params.get("activateAtRR") or 0)
         if activate > 0 and context.risk.current_rr >= activate:
             offset = float(params.get("offset") or 0)
             stop = context.position.entry_price + offset if context.position.side == "long" else context.position.entry_price - offset
             return _move_stop_if_tighter(spec, context, rule, stop, "profit", 35)
     if rule.rule_id == "trailing_stop.atr" and market.atr is not None:
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         activate = float(params.get("activateAtRR") or 0)
         multiplier = _first_positive_float_param(
             params,
@@ -754,6 +877,8 @@ def _evaluate_profit_rule(spec: ExitEngineSpec, context: EEContext, market: EEMa
                 },
             )
     if rule.rule_id == "partial_take_profit.rr_ladder":
+        if not _rule_trigger_due(spec, rule, market):
+            return None
         for level in params.get("levels") or []:
             at_rr = float(level.get("atRR") or 0)
             key = f"{rule.rule_id}:{at_rr}"
