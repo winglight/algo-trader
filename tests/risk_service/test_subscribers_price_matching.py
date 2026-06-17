@@ -95,6 +95,58 @@ def test_risk_monitor_default_freshness_matches_latest_price_cadence():
 
 
 @pytest.mark.asyncio
+async def test_risk_monitor_price_scale_correction_does_not_rescale_atr() -> None:
+    settings = RiskServiceSettings(
+        price_ticker_stale_seconds=60.0,
+        price_account_stale_seconds=60.0,
+    )
+    store = RiskStateStore(position_epsilon=1e-6)
+    service = RiskService(settings, state_store=store)
+    monitor = RiskDataMonitor(settings, service, pubsub=None, state_store=store)  # type: ignore[arg-type]
+    monitor._market_open_for_position = lambda _position: (True, None)  # type: ignore[method-assign]
+    captured = []
+
+    async def _capture_evaluate(context):
+        captured.append(context)
+        return tuple()
+
+    service.evaluate_position = _capture_evaluate  # type: ignore[method-assign]
+    service.engine.upsert_rule(
+        RiskRule(
+            id="10",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr","atr_timeframe":"5m"}',
+        )
+    )
+    store._atr_values["MNQ"] = {"5m": 25.75, "1d": 80.25}  # noqa: SLF001
+    now = datetime.now(timezone.utc)
+    position = PositionState(
+        symbol="MNQ",
+        quantity=3.0,
+        avg_cost=30490.0,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+        price_scale=1000.0,
+    )
+    price = PriceState(
+        symbol="MNQ",
+        last=30.489,
+        timestamp=now,
+        local_symbol="MNQU6",
+        contract_id=793356225,
+    )
+
+    await monitor._evaluate_position(position, price)
+
+    assert len(captured) == 1
+    assert captured[0].market_price == pytest.approx(30489.0)
+    assert captured[0].atr_value == pytest.approx(25.75)
+    assert captured[0].daily_atr == pytest.approx(80.25)
+
+
+@pytest.mark.asyncio
 async def test_risk_monitor_skips_closed_market_position_without_live_price() -> None:
     settings = RiskServiceSettings()
     store = RiskStateStore(position_epsilon=1e-6)

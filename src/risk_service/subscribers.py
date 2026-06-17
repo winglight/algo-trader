@@ -404,10 +404,6 @@ class RiskDataMonitor:
             best_distance = abs(best_price - position.avg_cost)
             if best_factor != 1.0 and (raw_distance <= 0 or best_distance < raw_distance * 0.5):
                 market_price = best_price
-                if atr_value is not None and math.isfinite(atr_value):
-                    atr_value = atr_value * best_factor
-                if daily_atr is not None and math.isfinite(daily_atr):
-                    daily_atr = daily_atr * best_factor
         session_progress = position.session_progress
         if session_progress is None and price is not None:
             session_progress = price.session_progress
