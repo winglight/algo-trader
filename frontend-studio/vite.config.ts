@@ -1,12 +1,125 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 
-const studioProxyTarget = process.env.VITE_DEV_STUDIO_PROXY_TARGET ?? process.env.VITE_DEV_PROXY_TARGET ?? 'http://localhost:8112';
-const backendProxyTarget = process.env.VITE_DEV_BACKEND_PROXY_TARGET ?? 'http://localhost:8000';
+const gatewayProxyTarget =
+  process.env.VITE_DEV_GATEWAY_PROXY_TARGET ??
+  process.env.VITE_DEV_BACKEND_PROXY_TARGET ??
+  process.env.VITE_DEV_PROXY_TARGET ??
+  'http://localhost:8200';
+const studioDirectProxyTarget = process.env.VITE_DEV_STUDIO_DIRECT_PROXY_TARGET ?? 'http://localhost:8112';
+
+const studioProxyPrefixes = ['/strategy-studio', '/risk/spec-summary', '/sim/templates'];
+
+const isStudioProxyPath = (url: string | undefined): boolean => {
+  if (!url) {
+    return false;
+  }
+  return studioProxyPrefixes.some((prefix) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`));
+};
+
+const toGatewayStudioPath = (url: string): string => {
+  if (url.startsWith('/strategy-studio')) {
+    return `/studio${url}`;
+  }
+  return `/studio${url.startsWith('/') ? url : `/${url}`}`;
+};
+
+const readRequestBody = async (req: IncomingMessage): Promise<Buffer | undefined> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  if (chunks.length === 0) {
+    return undefined;
+  }
+  return Buffer.concat(chunks);
+};
+
+const proxyFetch = async (
+  req: IncomingMessage,
+  res: ServerResponse,
+  target: string,
+  upstreamPath: string,
+  body: Buffer | undefined
+): Promise<void> => {
+  const headers = new Headers();
+  Object.entries(req.headers).forEach(([key, value]) => {
+    if (!value || key.toLowerCase() === 'host' || key.toLowerCase() === 'content-length') {
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach((item) => headers.append(key, item));
+      return;
+    }
+    headers.set(key, value);
+  });
+  const response = await fetch(`${target.replace(/\/$/, '')}${upstreamPath}`, {
+    method: req.method,
+    headers,
+    body,
+    redirect: 'manual'
+  });
+  res.statusCode = response.status;
+  response.headers.forEach((value, key) => {
+    if (key.toLowerCase() !== 'content-encoding') {
+      res.setHeader(key, value);
+    }
+  });
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const reader = response.body.getReader();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    res.write(Buffer.from(value));
+  }
+  res.end();
+};
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: 'studio-gateway-first-proxy',
+      configureServer(server) {
+        server.middlewares.use(async (req, res, next) => {
+          if (!isStudioProxyPath(req.url)) {
+            next();
+            return;
+          }
+          const body = await readRequestBody(req);
+          try {
+            await proxyFetch(req, res, gatewayProxyTarget, toGatewayStudioPath(req.url ?? '/'), body);
+          } catch (error) {
+            console.warn(
+              `[vite] studio gateway proxy failed for ${req.url}; falling back to ${studioDirectProxyTarget}`,
+              error
+            );
+            try {
+              await proxyFetch(req, res, studioDirectProxyTarget, req.url ?? '/', body);
+            } catch (fallbackError) {
+              console.error(`[vite] studio direct proxy failed for ${req.url}`, fallbackError);
+              if (!res.headersSent) {
+                res.statusCode = 502;
+                res.setHeader('content-type', 'application/json');
+              }
+              res.end(
+                JSON.stringify({
+                  detail: 'Strategy Studio gateway and direct service are both unavailable.'
+                })
+              );
+            }
+          }
+        });
+      }
+    }
+  ],
   cacheDir: '.vite',
   resolve: {
     alias: {
@@ -22,29 +135,18 @@ export default defineConfig({
     host: '0.0.0.0',
     proxy: {
       '/agents': {
-        target: backendProxyTarget,
-        changeOrigin: true
-      },
-      '/strategy-studio': {
-        target: studioProxyTarget,
+        target: gatewayProxyTarget,
         changeOrigin: true
       },
       '/studio': {
-        target: studioProxyTarget,
-        changeOrigin: true
-      },
-      '/risk/spec-summary': {
-        target: studioProxyTarget,
-        changeOrigin: true
-      },
-      '/sim/templates': {
-        target: studioProxyTarget,
+        target: gatewayProxyTarget,
         changeOrigin: true
       },
       '/ws/events': {
-        target: backendProxyTarget,
+        target: gatewayProxyTarget,
         changeOrigin: true,
-        ws: true
+        ws: true,
+        rewrite: () => '/agents/ws/events'
       }
     }
   }

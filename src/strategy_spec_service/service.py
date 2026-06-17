@@ -7883,7 +7883,7 @@ class StrategySpecService:
 
     def _require_cloud_base_url(self) -> str:
         if not self._cloud_base_url:
-            raise RuntimeError("Strategy Spec cloud base URL is not configured")
+            raise RuntimeError("Strategy Spec Studio base URL is not configured")
         return self._cloud_base_url
 
     def _resolve_cloud_base_url(self, explicit_value: str | None) -> str:

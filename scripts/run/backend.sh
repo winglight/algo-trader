@@ -4,10 +4,10 @@ IFS=$'\n\t'
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [uvicorn-args...]
+Usage: scripts/run/backend.sh [--reload|--no-reload] <command> [service...] [uvicorn-args...]
 
 Commands:
-  start                 Start selected services: market_data, account, orders, risk, strategy, audit, sim, strategy_studio, strategy_spec, agents, api
+  start [service...]    Start selected services: market_data, account, orders, risk, strategy, audit, sim, strategy_studio, strategy_spec, agents, api
   main                  Start only core services: market_data, account, strategy, audit, sim, strategy_studio, strategy_spec, agents, orders, risk, api
   stop                  Stop all backend microservices started via this script
   restart [service]     Stop then start selected services (or a single service)
@@ -31,7 +31,8 @@ Options:
   --reload        Enable uvicorn autoreload
   --no-reload     Disable uvicorn autoreload (default)
 
-Any additional arguments after the command are forwarded to the underlying
+For "start", service names immediately after the command limit which services
+are started. Remaining arguments are forwarded to the underlying
 "python -m uvicorn" invocation(s).
 
 Environment overrides:
@@ -227,6 +228,42 @@ is_service_key() {
   esac
 }
 
+canonical_service_key() {
+  local candidate
+  candidate="$(normalise_service_name "$1")"
+  case "$candidate" in
+    news_service)
+      candidate="news"
+      ;;
+    audit_service)
+      candidate="audit"
+      ;;
+    simulation|sim_service|simulation_service)
+      candidate="sim"
+      ;;
+    strategy_service)
+      candidate="strategy"
+      ;;
+    strategy_studio_service)
+      candidate="strategy_studio"
+      ;;
+    strategy_spec_service)
+      candidate="strategy_spec"
+      ;;
+    agents_service)
+      candidate="agents"
+      ;;
+    ai_model_ops_service)
+      candidate="ai_model_ops"
+      ;;
+  esac
+  if is_service_key "$candidate"; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  return 1
+}
+
 service_has_running_instance() {
   local key="$1"
   local i
@@ -272,9 +309,14 @@ compact_process_arrays() {
     new_names+=("${pid_names[$i]:-PID $pid}")
     new_keys+=("${pid_keys[$i]:-}")
   done
-  pids=("${new_pids[@]}")
-  pid_names=("${new_names[@]}")
-  pid_keys=("${new_keys[@]}")
+  pids=()
+  pid_names=()
+  pid_keys=()
+  if [ "${#new_pids[@]}" -gt 0 ]; then
+    pids=("${new_pids[@]}")
+    pid_names=("${new_names[@]}")
+    pid_keys=("${new_keys[@]}")
+  fi
 }
 
 PID_FILE="${project_root}/logs/backend.pids"
@@ -605,10 +647,11 @@ select_service_env() {
 }
 
 apply_env_files() {
-  if [ -n "$BASE_ENV_PATH" ] && [ -f "$BASE_ENV_PATH" ]; then
+  local service_key="${1:-}"
+  local service_env="${2:-}"
+  if [ "$service_key" != "strategy_studio" ] && [ -n "$BASE_ENV_PATH" ] && [ -f "$BASE_ENV_PATH" ]; then
     load_env_file "$BASE_ENV_PATH"
   fi
-  local service_env="$1"
   if [ -n "$service_env" ] && [ -f "$service_env" ]; then
     load_env_file "$service_env"
   fi
@@ -1444,7 +1487,7 @@ run_service() {
     fi
     (
       set -euo pipefail
-      apply_env_files "$env_file"
+      apply_env_files "$key" "$env_file"
       apply_service_runtime_defaults "$key"
       if [ "$redirect_output" -eq 1 ]; then
         if is_truthy "${BACKEND_TEE_LOGS:-}" && command -v tee >/dev/null 2>&1; then
@@ -1476,7 +1519,7 @@ run_service() {
   else
     (
       set -euo pipefail
-      apply_env_files "$env_file"
+      apply_env_files "$key" "$env_file"
       apply_service_runtime_defaults "$key"
       exec "${uvicorn_cmd[@]}"
     )
@@ -1499,17 +1542,35 @@ start_services_in_background() {
 }
 
 start_selected_services_in_background() {
+  local -a requested_services=("$@")
+  local -a uvicorn_args=()
+  if [ "${#START_UVICORN_ARGS[@]}" -gt 0 ]; then
+    uvicorn_args=("${START_UVICORN_ARGS[@]}")
+  fi
   for key in "${SERVICE_ORDER[@]}"; do
+    local should_start=0
     case "$key" in
       api|account|orders|market_data|risk|strategy|audit|sim|strategy_studio|strategy_spec|agents)
-        if [ "$#" -gt 0 ]; then
-          if ! run_service "$key" background "$@"; then
-            warn "Failed to start $(get_service_display_name "$key"); continuing startup"
-          fi
+        if [ "${#requested_services[@]}" -eq 0 ]; then
+          should_start=1
         else
-          if ! run_service "$key" background; then
+          local requested_key
+          for requested_key in "${requested_services[@]}"; do
+            if [ "$requested_key" = "$key" ]; then
+              should_start=1
+              break
+            fi
+          done
+        fi
+        if [ "$should_start" -eq 0 ]; then
+          continue
+        fi
+        if [ "${#uvicorn_args[@]}" -gt 0 ]; then
+          if ! run_service "$key" background "${uvicorn_args[@]}"; then
             warn "Failed to start $(get_service_display_name "$key"); continuing startup"
           fi
+        elif ! run_service "$key" background; then
+          warn "Failed to start $(get_service_display_name "$key"); continuing startup"
         fi
         sleep 5
         ;;
@@ -1981,10 +2042,12 @@ command="$(normalise_service_name "$command")"
 requested_command="$command"
 restart_single_service_target=""
 start_watchdog_enabled=0
+declare -a start_service_targets=()
+declare -a START_UVICORN_ARGS=()
 
 if [ "$command" = "restart" ] && [ -n "${1:-}" ]; then
-  candidate="$(normalise_service_name "$1")"
-  if get_service_module "$candidate" >/dev/null 2>&1; then
+  candidate="$(canonical_service_key "$1" 2>/dev/null || true)"
+  if [ -n "$candidate" ] && get_service_module "$candidate" >/dev/null 2>&1; then
     restart_single_service_target="$candidate"
     command="$candidate"
     shift
@@ -2021,6 +2084,21 @@ case "$command" in
     command="agents"
     ;;
 esac
+
+if [ "$command" = "start" ]; then
+  while [ "$#" -gt 0 ]; do
+    start_target="$(canonical_service_key "$1" 2>/dev/null || true)"
+    if [ -z "$start_target" ]; then
+      break
+    fi
+    start_service_targets+=("$start_target")
+    shift
+  done
+  START_UVICORN_ARGS=("$@")
+  if [ "${#start_service_targets[@]}" -gt 0 ]; then
+    start_watchdog_enabled=0
+  fi
+fi
 
 if [ "$command" = "stop" ]; then
   stop_services_from_file || true
@@ -2090,7 +2168,7 @@ fi
 
 case "$command" in
   start)
-    start_selected_services_in_background "$@"
+    start_selected_services_in_background "${start_service_targets[@]}"
     if [ "${#pids[@]}" -gt 0 ]; then
       persist_pid_file
     fi

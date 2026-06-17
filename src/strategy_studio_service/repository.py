@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Mapping
@@ -999,7 +998,7 @@ class StrategyStudioWorkflowRunRepository(BaseRepository):
 class StrategyStudioWorkspaceStore:
     def __init__(
         self,
-        path: Path,
+        path: Path | None = None,
         *,
         repository: StrategyStudioWorkspaceRepository | None = None,
         defaults: StrategyStudioWorkspace | None = None,
@@ -1186,7 +1185,7 @@ class StrategyStudioWorkspaceStore:
 class StrategyStudioWorkflowDefinitionStore:
     def __init__(
         self,
-        path: Path,
+        path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
         workspace_store: StrategyStudioWorkspaceStore | None = None,
@@ -1419,7 +1418,7 @@ class StrategyStudioWorkflowDefinitionStore:
 class StrategyStudioBindingStore:
     def __init__(
         self,
-        path: Path,
+        path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
         workspace_store: StrategyStudioWorkspaceStore | None = None,
@@ -1508,7 +1507,7 @@ class StrategyStudioBindingStore:
 class StrategyStudioWorkflowRunStore:
     def __init__(
         self,
-        path: Path,
+        path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
         workspace_store: StrategyStudioWorkspaceStore | None = None,
@@ -1598,7 +1597,7 @@ class StrategyStudioWorkflowRunStore:
 class StrategyStudioPresetStore:
     def __init__(
         self,
-        path: Path,
+        path: Path | None = None,
         *,
         repository: _StrategyStudioJsonConfigRepository | None = None,
     ) -> None:
@@ -1724,7 +1723,7 @@ class StrategyStudioPresetStore:
 
 
 def resolve_strategy_studio_workspace_path(path_value: str | None = None) -> Path:
-    candidate = path_value or os.environ.get("STRATEGY_STUDIO_WORKSPACE_PATH") or "data/strategy_studio/workspace.json"
+    candidate = path_value or "data/strategy_studio/workspace.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
@@ -1732,12 +1731,7 @@ def resolve_strategy_studio_workspace_path(path_value: str | None = None) -> Pat
 
 
 def resolve_strategy_studio_workflow_path(path_value: str | None = None) -> Path:
-    candidate = (
-        path_value
-        or os.environ.get("STRATEGY_STUDIO_WORKFLOW_PATH")
-        or os.environ.get("STRATEGY_STUDIO_WORKSPACE_PATH")
-        or "data/strategy_studio/workspace.json"
-    )
+    candidate = path_value or "data/strategy_studio/workspace.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
@@ -1745,7 +1739,7 @@ def resolve_strategy_studio_workflow_path(path_value: str | None = None) -> Path
 
 
 def resolve_strategy_studio_binding_path(path_value: str | None = None) -> Path:
-    candidate = path_value or os.environ.get("STRATEGY_STUDIO_BINDING_PATH") or "data/strategy_studio/bindings.json"
+    candidate = path_value or "data/strategy_studio/bindings.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
@@ -1753,7 +1747,7 @@ def resolve_strategy_studio_binding_path(path_value: str | None = None) -> Path:
 
 
 def resolve_strategy_studio_run_path(path_value: str | None = None) -> Path:
-    candidate = path_value or os.environ.get("STRATEGY_STUDIO_RUN_PATH") or "data/strategy_studio/runs.json"
+    candidate = path_value or "data/strategy_studio/runs.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path
@@ -1761,7 +1755,7 @@ def resolve_strategy_studio_run_path(path_value: str | None = None) -> Path:
 
 
 def resolve_strategy_studio_preset_path(path_value: str | None = None) -> Path:
-    candidate = path_value or os.environ.get("STRATEGY_STUDIO_PRESET_PATH") or "data/strategy_studio/presets.json"
+    candidate = path_value or "data/strategy_studio/presets.json"
     path = Path(candidate)
     if not path.is_absolute():
         path = Path(__file__).resolve().parents[2] / path

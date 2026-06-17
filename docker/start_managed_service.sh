@@ -15,7 +15,7 @@ shift 5
 
 cd /app
 
-if [[ ! -f ".env" && -f ".env.example" ]]; then
+if [[ "${SERVICE_LABEL}" != "strategy-studio-service" && ! -f ".env" && -f ".env.example" ]]; then
   echo "[${SERVICE_LABEL}] .env not found; creating from .env.example"
   cp .env.example .env
 fi
@@ -34,7 +34,7 @@ fi
 
 if [[ -f "${ENV_PATH}" ]]; then
   set -a
-  if [[ -f ".env" ]]; then
+  if [[ "${SERVICE_LABEL}" != "strategy-studio-service" && -f ".env" ]]; then
     # Keep container startup aligned with backend.sh: load shared env first, then service overrides.
     # shellcheck disable=SC1091
     source ".env"

@@ -15,8 +15,6 @@ class StrategyStudioServiceSettings:
     redoc_url: str | None = "/docs"
     openapi_url: str | None = "/openapi.json"
     api_prefix: str = ""
-    workspace_path: str = "data/strategy_studio/workspace.json"
-    preset_path: str = "data/strategy_studio/presets.json"
     multi_workspace_enabled: bool = False
     default_owner_user_id: str = "guest"
     default_workspace_id: str = "guest-default-workspace"
@@ -97,14 +95,6 @@ def load_strategy_studio_service_settings(
         redoc_url=env_map.get("STRATEGY_STUDIO_REDOC_URL", defaults.redoc_url),
         openapi_url=env_map.get("STRATEGY_STUDIO_OPENAPI_URL", defaults.openapi_url),
         api_prefix=env_map.get("STRATEGY_STUDIO_API_PREFIX", defaults.api_prefix),
-        workspace_path=(
-            env_map.get("STRATEGY_STUDIO_WORKSPACE_PATH", defaults.workspace_path)
-            or defaults.workspace_path
-        ),
-        preset_path=(
-            env_map.get("STRATEGY_STUDIO_PRESET_PATH", defaults.preset_path)
-            or defaults.preset_path
-        ),
         multi_workspace_enabled=bool(
             _parse_bool(env_map.get("STRATEGY_STUDIO_MULTI_WORKSPACE_ENABLED"))
             if env_map.get("STRATEGY_STUDIO_MULTI_WORKSPACE_ENABLED") is not None

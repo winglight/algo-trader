@@ -36,6 +36,7 @@ ${BASE_DIR}/config/market_data_service.env \
 ${BASE_DIR}/config/risk_service.env \
 ${BASE_DIR}/config/sim_service.env \
 ${BASE_DIR}/config/strategy_service.env \
+${BASE_DIR}/config/strategy_studio_service.env \
 ${BASE_DIR}/config/optimizer_service.env \
 "
 

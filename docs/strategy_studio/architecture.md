@@ -166,13 +166,12 @@ readiness 检查的本质不是业务接口，而是开发 gate：
 `src/strategy_studio_service/config.py`
 
 - 读取服务级 env
-- 保存 `workspace_path / market_data_service_url / signal_channel`
+- 保存服务元数据、服务发现、Redis 与 MariaDB 连接配置；Studio 资产数据存储在 MariaDB
 
 `src/strategy_studio_service/repository.py`
 
 - `StrategyStudioWorkspaceStore`
-- 优先使用数据库 `config` 表
-- 文件路径 `data/strategy_studio/workspace.json` 作为 fallback
+- 使用 MariaDB 持久化工作区、workflow、binding、run 与 preset 数据
 
 `src/strategy_studio_service/service.py`
 
@@ -305,7 +304,8 @@ Docker Compose 中：
 - 新增容器 `strategy-studio-service`
 - 默认端口 `8112`
 - 通过 `AUDIT_COLLECTOR_URL` 接入 watchdog / audit 采集链
-- 通过 `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL=http://market-data-service:8102` 指向容器内 market data
+- 通过独立 `config/strategy_studio_service.env` 提供 `REDIS_URL` 与 `MARIADB_URL`
+- 通过 Redis 服务发现解析容器内 market data
 
 ## 8. 第一条策略模板
 

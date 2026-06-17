@@ -6,7 +6,6 @@ import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import parse_qs, urlparse
 
@@ -23,7 +22,6 @@ from src.common.service_clients import (
     DiscoveredServiceClientSpec,
     stop_discovered_service_clients,
 )
-from src.common.env_shared import parse_env_file
 from src.common.service_config import (
     ServiceConfigMetadata,
     ServiceRedisConfig,
@@ -86,11 +84,6 @@ from .repository import (
     StrategyStudioWorkflowRunRepository,
     StrategyStudioWorkspaceRepository,
     StrategyStudioWorkspaceStore,
-    resolve_strategy_studio_binding_path,
-    resolve_strategy_studio_run_path,
-    resolve_strategy_studio_preset_path,
-    resolve_strategy_studio_workflow_path,
-    resolve_strategy_studio_workspace_path,
 )
 from .service import StrategyStudioService
 from .schemas import StrategyStudioWorkspace
@@ -227,20 +220,7 @@ def _build_registration_metadata(
 
 
 def _load_strategy_studio_env() -> dict[str, str]:
-    env_map: dict[str, str] = dict(os.environ)
-    if env_map.get("REDIS_URL"):
-        return env_map
-    root_env = Path(__file__).resolve().parents[2] / ".env"
-    if root_env.exists():
-        try:
-            parsed = parse_env_file(root_env)
-        except Exception:
-            LOGGER.exception("Failed to parse project .env for Strategy Studio")
-        else:
-            redis_url = (parsed.get("REDIS_URL") or "").strip()
-            if redis_url:
-                env_map["REDIS_URL"] = redis_url
-    return env_map
+    return dict(os.environ)
 
 
 def create_app(
@@ -322,7 +302,6 @@ def create_app(
             await monte_carlo_repository.ensure_schema()
             await asset_sim_repository.ensure_compat_schema()
             workspace_store = StrategyStudioWorkspaceStore(
-                resolve_strategy_studio_workspace_path(settings.workspace_path),
                 repository=workspace_repository,
                 defaults=StrategyStudioWorkspace(
                     workspaceId=settings.default_workspace_id,
@@ -334,25 +313,21 @@ def create_app(
             )
             await workspace_store.initialize()
             workflow_store = StrategyStudioWorkflowDefinitionStore(
-                resolve_strategy_studio_workflow_path(),
                 repository=workflow_repository,
                 workspace_store=workspace_store,
             )
             await workflow_store.initialize()
             binding_store = StrategyStudioBindingStore(
-                resolve_strategy_studio_binding_path(),
                 repository=binding_repository,
                 workspace_store=workspace_store,
             )
             await binding_store.initialize(workflow_store)
             run_store = StrategyStudioWorkflowRunStore(
-                resolve_strategy_studio_run_path(),
                 repository=run_repository,
                 workspace_store=workspace_store,
             )
             await run_store.initialize()
             preset_store = StrategyStudioPresetStore(
-                resolve_strategy_studio_preset_path(settings.preset_path),
                 repository=preset_repository,
             )
             await preset_store.initialize()

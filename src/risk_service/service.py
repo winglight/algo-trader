@@ -2623,6 +2623,13 @@ class RiskService:
             active_atr_value = (
                 (await store.get_atr(key, atr_timeframe)) if store is not None and uses_atr else None
             )
+            daily_atr_value = None
+            if store is not None:
+                daily_atr_value = await store.get_atr(key, "1d")
+            if daily_atr_value is None and price is not None:
+                daily_atr_value = price.daily_atr
+            if daily_atr_value is None and position is not None:
+                daily_atr_value = position.daily_atr
             spec_runtime_stop_loss: float | None = None
             spec_runtime_take_profit: float | None = None
             if position is not None and self._spec_ee_state_store is not None:
@@ -2849,12 +2856,7 @@ class RiskService:
                         "atr_timeframe": atr_timeframe if uses_atr else None,
                         "stop_loss_price": resolved_stop_loss,
                         "take_profit_price": resolved_take_profit,
-                        "daily_atr": (
-                            active_atr_value
-                            or
-                            (price.daily_atr if price is not None else None)
-                            or (position.daily_atr if position is not None else None)
-                        ),
+                        "daily_atr": daily_atr_value,
                         "session_progress": (
                             (price.session_progress if price is not None else None)
                             or (position.session_progress if position is not None else None)

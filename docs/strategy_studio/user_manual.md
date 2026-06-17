@@ -36,20 +36,20 @@ python scripts/env/generate_strategy_studio_service_env.py --overwrite
 
 重点检查这些变量：
 
-- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL`
 - `STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT`
 - `STRATEGY_STUDIO_SIGNAL_CHANNEL`
-- `STRATEGY_STUDIO_WORKSPACE_PATH`
 - `REDIS_URL`
 - `MARIADB_URL`
 
 如果你使用 Docker Compose，容器内地址应指向容器网络，例如：
 
-- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL=http://market-data-service:8102`
+- `REDIS_URL=redis://redis:6379/0`
+- `MARIADB_URL=mariadb://user:password@mariadb:3306/algo_trader`
 
 如果你使用本地脚本，通常应指向：
 
-- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL=http://127.0.0.1:8102`
+- `REDIS_URL=redis://127.0.0.1:6379/0`
+- `MARIADB_URL=mariadb://user:password@127.0.0.1:3306/algo_trader`
 
 ## 3. 启动方式
 
@@ -147,8 +147,7 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 点击 `保存配置` 后，配置会写入：
 
-- 数据库 `config` 表
-- 或 `data/strategy_studio/workspace.json` fallback
+- MariaDB 中的 Studio 配置表
 
 ### 6.3 配置并运行 Workflow 节点
 
@@ -366,9 +365,9 @@ curl -sS http://127.0.0.1:8112/strategy-studio/options/capability
 
 优先检查：
 
-- `STRATEGY_STUDIO_MARKET_DATA_SERVICE_URL`
 - `http://127.0.0.1:8102/market/options/capabilities`
-- market_data 是否已启动
+- market_data 是否已启动并注册到 Redis 服务发现
+- `REDIS_URL` 是否指向包含 `market-data` 注册信息的 Redis 实例
 
 ### 9.3 发布信号成功，但策略没反应
 

@@ -11,11 +11,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from scripts.env._env_shared import (  # noqa: E402
-    apply_overrides,
-    apply_docker_connection_overrides,
-    apply_root_env_overrides,
     load_env_file,
-    load_shared_env_values,
     resolve_service_registry_host,
     render_env_template,
     set_value_from_template,
@@ -36,8 +32,6 @@ def _default_content() -> str:
         "STRATEGY_STUDIO_REDOC_URL": defaults.redoc_url or "",
         "STRATEGY_STUDIO_OPENAPI_URL": defaults.openapi_url or "",
         "STRATEGY_STUDIO_API_PREFIX": defaults.api_prefix,
-        "STRATEGY_STUDIO_WORKSPACE_PATH": defaults.workspace_path,
-        "STRATEGY_STUDIO_PRESET_PATH": defaults.preset_path,
         "STRATEGY_STUDIO_MARKET_DATA_REQUEST_TIMEOUT": defaults.market_data_request_timeout,
         "STRATEGY_STUDIO_SIGNAL_CHANNEL": defaults.signal_channel,
         "STRATEGY_STUDIO_STAGE_JOB_CHANNEL": defaults.stage_job_channel,
@@ -65,26 +59,6 @@ def _default_content() -> str:
     }
     for key, value in computed.items():
         set_value_from_template(config, template_values, key, value)
-    shared_env = load_shared_env_values(
-        ("LOG_DIR", "LOG_LEVEL", "LOG_STREAM", "REDIS_URL"),
-        keep_quotes=True,
-        prefer_env=False,
-    )
-    shared_env.update(
-        load_shared_env_values(
-            ("MARIADB_URL",),
-            keep_quotes=True,
-            prefer_env=False,
-        )
-    )
-    apply_overrides(config, shared_env)
-    apply_root_env_overrides(config)
-    apply_docker_connection_overrides(
-        config,
-        template_values,
-        redis_keys=("REDIS_URL",),
-        mariadb_keys=("MARIADB_URL",),
-    )
     return render_env_template(TEMPLATE_PATH, config)
 
 

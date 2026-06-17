@@ -508,6 +508,45 @@ def test_tradingview_collect_parser_accepts_absolute_script_links() -> None:
     ]
 
 
+def test_tradingview_direct_crawl_uses_url_only_candidate_for_known_render_errors() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    def fail_render(_source_type: str, _url: str) -> dict[str, Any]:
+        raise RuntimeError("TradingView returned a help/not-found page instead of the requested idea page")
+
+    service._fetch_rendered_url_candidate = fail_render  # type: ignore[method-assign]
+
+    candidate = service._fetch_direct_url_candidate(  # type: ignore[attr-defined]
+        "tradingview",
+        "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/#chart-view-comment-form",
+    )
+
+    assert candidate["url"] == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
+    assert candidate["title"] == "bAznNgaR SMC Confluence EMA 9 15 Fib 0 5"
+    assert candidate["summary"] == candidate["title"]
+    assert candidate["text_source"] == "url_only"
+    assert "URL-only" in candidate["crawl_message"]
+
+
+def test_tradingview_direct_crawl_keeps_unexpected_render_errors_fatal() -> None:
+    service = StudioResearchService(None)  # type: ignore[arg-type]
+
+    def fail_render(_source_type: str, _url: str) -> dict[str, Any]:
+        raise RuntimeError("unexpected browser crash")
+
+    service._fetch_rendered_url_candidate = fail_render  # type: ignore[method-assign]
+
+    try:
+        service._fetch_direct_url_candidate(  # type: ignore[attr-defined]
+            "tradingview",
+            "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
+        )
+    except RuntimeError as exc:
+        assert str(exc) == "unexpected browser crash"
+    else:  # pragma: no cover - assertion helper
+        raise AssertionError("unexpected TradingView render errors must remain fatal")
+
+
 def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:
     service = StudioResearchService(None)  # type: ignore[arg-type]
     args = service._youtube_subtitle_args(  # type: ignore[attr-defined]

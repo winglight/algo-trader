@@ -74,6 +74,49 @@ async def test_exit_engine_summary_does_not_seed_missing_atr() -> None:
 
 
 @pytest.mark.asyncio
+async def test_exit_engine_summary_keeps_intraday_atr_separate_from_daily_atr() -> None:
+    store = RiskStateStore(position_epsilon=1e-6)
+    await store.update_positions(
+        {
+            "positions": [
+                {
+                    "symbol": "MNQ",
+                    "position": 1,
+                    "avg_cost": 24400.0,
+                }
+            ]
+        }
+    )
+    await store.update_price({"symbol": "MNQ", "last": 24448.0})
+    store._atr_values["MNQ"] = {"5m": 25.75}  # noqa: SLF001
+
+    service = RiskService(RiskServiceSettings(), state_store=store)
+    service.engine.upsert_rule(
+        RiskRule(
+            id="mnq:strategy_exit",
+            symbol="MNQ",
+            enabled=True,
+            rule_type="strategy_exit",
+            notes='exit_config: {"exit_mode":"atr","stop_loss_mode":"atr","take_profit_mode":"atr","atr_timeframe":"5m"}',
+        )
+    )
+
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    runtime = summary["items"][0]["runtime"]
+
+    assert runtime["atr_value"] == pytest.approx(25.75)
+    assert runtime["atr_timeframe"] == "5m"
+    assert runtime["daily_atr"] is None
+
+    store._atr_values["MNQ"]["1d"] = 80.25  # noqa: SLF001
+    summary = await service.exit_engine_summary(symbol="MNQ", limit=20)
+    runtime = summary["items"][0]["runtime"]
+
+    assert runtime["atr_value"] == pytest.approx(25.75)
+    assert runtime["daily_atr"] == pytest.approx(80.25)
+
+
+@pytest.mark.asyncio
 async def test_daily_atr_is_computed_from_bar_history_and_persisted() -> None:
     store = RiskStateStore(position_epsilon=1e-6)
     await store.update_price({"symbol": "MNQ", "last": 24448.0})
