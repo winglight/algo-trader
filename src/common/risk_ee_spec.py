@@ -252,7 +252,7 @@ def build_default_order_spec() -> dict[str, Any]:
                 },
                 "marketFallback": {
                     "enabled": False,
-                    "requiresHumanReview": True,
+                    "requiresHumanReview": False,
                     "afterAttempts": 3,
                     "afterElapsedMs": 1500,
                 },

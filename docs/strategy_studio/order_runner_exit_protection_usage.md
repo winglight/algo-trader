@@ -44,7 +44,7 @@ Order Spec 必须使用 `order.v2`，并包含以下关键字段：
       },
       "marketFallback": {
         "enabled": false,
-        "requiresHumanReview": true
+        "requiresHumanReview": false
       }
     }
   }
@@ -62,37 +62,19 @@ Order Spec 必须使用 `order.v2`，并包含以下关键字段：
 
 这表示行情接近 `30932.5` 时已经允许 runner 准备退出，而不是等实际穿过 `30931.5` 后才提交市价单。
 
-## 灰度开关
+## 启用方式
 
-Risk service 使用以下环境变量控制真实运行：
+Order Runner Exit Protection 是策略 spec 的一部分，不再由本地 env 灰度开关控制。
 
-```bash
-ORDER_RUNNER_EXIT_PROTECTION_ENABLED=false
-ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE=true
-ORDER_RUNNER_EXIT_PROTECTION_SYMBOL_ALLOWLIST=
-ORDER_RUNNER_EXIT_PROTECTION_DEPLOYMENT_ALLOWLIST=
-```
+启用条件只有一个：当前策略 deployment 的 `orderSpec.exitProtection.enabled=true`。
 
-推荐启用顺序：
+若 `orderSpec` 缺失，或 `exitProtection.enabled=false`，Risk service 保持旧的退出下单路径。若 `exitProtection.enabled=true`，Risk service 会直接使用 common Order Runner planner 生成 LMT/MKT 订单计划。
 
-1. 保持默认关闭，先确认 preset/workflow 已保存 `order.v2.exitProtection`。
-2. 开启 shadow：
-   ```bash
-   ORDER_RUNNER_EXIT_PROTECTION_ENABLED=true
-   ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE=true
-   ORDER_RUNNER_EXIT_PROTECTION_SYMBOL_ALLOWLIST=MNQ
-   ```
-3. 查看 `/risk/exit/summary?symbol=MNQ&include_details=true` 中的 `orderRunnerExitProtection`。
-4. 人工确认 planned limit、attempts、realized slippage ticks 合理后，切换 live LMT：
-   ```bash
-   ORDER_RUNNER_EXIT_PROTECTION_ENABLED=true
-   ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE=false
-   ORDER_RUNNER_EXIT_PROTECTION_SYMBOL_ALLOWLIST=MNQ
-   ```
-5. 若只允许某个 spec deployment 启用，使用：
-   ```bash
-   ORDER_RUNNER_EXIT_PROTECTION_DEPLOYMENT_ALLOWLIST=42
-   ```
+上线前检查顺序：
+
+1. 在云端 Studio 的 workflow 中保存完整 `runtimeSpecs.orderSpec.exitProtection`。
+2. 在本地主程序 `/spec-runtime` 查看 deployment effective `Order Spec` 摘要。
+3. 查看 `/risk/exit/summary?symbol=MNQ&include_details=true` 中的 `orderRunnerExitProtection` 审计与滑点。
 
 ## 查看审计与滑点
 
@@ -134,9 +116,16 @@ curl "http://127.0.0.1:8000/risk/exit/summary?symbol=MNQ&include_details=true"
 - `shadow`
 - `reviewRequired`
 
-## Market Fallback 审批
+## Market Fallback 审核策略
 
-默认不允许自动从 LMT fallback 到 MKT。若 spec 设置：
+默认不允许自动从 LMT fallback 到 MKT。止损触发后的退出路径必须尽快提交订单，不应该等待人工逐 intent 审批。
+
+因此 live/paper 运行时只有两种推荐配置：
+
+1. `marketFallback.enabled=false`：limit retry 耗尽后进入 rejected / 审计状态，不自动提交 MKT。
+2. `marketFallback.enabled=true` 且已在部署前完成人工审核：runner 可以在 retry 耗尽后直接提交最终 MKT，不再等待触发后的人工审批。
+
+不建议在真实止损路径中使用触发后的人工批准流程。若 spec 设置：
 
 ```json
 "marketFallback": {
@@ -145,37 +134,11 @@ curl "http://127.0.0.1:8000/risk/exit/summary?symbol=MNQ&include_details=true"
 }
 ```
 
-runner 会先返回 `review_required`，不会提交 MKT。人工审批后才允许该 `intentId` 使用 MKT fallback：
+runner 会返回 `review_required` 并停止提交最终 MKT；这只适合 shadow/research 或人工复盘，不适合已经触发止损的 live 紧急退出。
 
-```bash
-curl -X POST "http://127.0.0.1:8103/risk/exit/order-runner/fallback-approvals" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "intentId": "dt-1",
-    "approvedBy": "operator",
-    "reason": "manual emergency approval",
-    "symbol": "MNQ",
-    "orderSpecId": "order.mnq.exit.v1"
-  }'
-```
+## 前端入口
 
-主程序代理路径：
-
-```bash
-curl -X POST "http://127.0.0.1:8000/risk/exit/order-runner/fallback-approvals" \
-  -H "Content-Type: application/json" \
-  -d '{"intentId":"dt-1","approvedBy":"operator","reason":"manual emergency approval","symbol":"MNQ"}'
-```
-
-查看审批记录：
-
-```bash
-curl "http://127.0.0.1:8103/risk/exit/order-runner/fallback-approvals"
-```
-
-## Studio 前端入口
-
-云端 Studio 前端入口：
+云端 Studio 只负责 workflow spec 编辑：
 
 ```text
 http://127.0.0.1:5174
@@ -185,9 +148,15 @@ http://127.0.0.1:5174
 
 1. 打开 `Order Spec` 编辑器。
 2. 在 `Exit Protection Runner` 区域配置 `Exit protection`、`Allowed order types`、`Pre-exit ticks`、`Initial slippage ticks`、retry 参数与 `Market fallback`。
-3. 在 `Market Fallback Approval` 区域录入 `Intent ID`、`Approved by`、可选 `Symbol / Order spec ID / Reason`，点击 `Approve`。
-4. 使用 `Refresh` 查看最近审批记录。
-5. 保存 workflow 后，backtest/simulation/live runtime 都读取同一份 `workflow.runtimeSpecs.orderSpec.exitProtection`。
+3. 保存 workflow 后，backtest/simulation/live runtime 都读取同一份 `workflow.runtimeSpecs.orderSpec.exitProtection`。
+
+本地主程序 `/spec-runtime` 负责 deployment effective spec 查看与运行态核对：
+
+```text
+http://127.0.0.1:5173/spec-runtime
+```
+
+在 deployment detail 中查看 `Risk / Exit Engine / Order Spec / Simulation Spec` 四组摘要，确认当前 deployment 生效的 Order Runner 和 simulation 配置。
 
 ## Cloud Studio 共用说明
 

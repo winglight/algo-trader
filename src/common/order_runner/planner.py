@@ -112,9 +112,16 @@ def build_exit_execution_plan(
     max_attempts = int(_number(retry.get("maxAttempts") or retry.get("max_attempts"), 1))
     fallback = _mapping(execution.get("marketFallback") or execution.get("market_fallback")) or {}
     fallback_enabled = _boolish(fallback.get("enabled"))
+    fallback_pre_approved = (
+        _boolish(fallback.get("approved"))
+        or _boolish(fallback.get("preApproved"))
+        or _boolish(fallback.get("pre_approved"))
+        or _boolish(fallback.get("liveApproval"))
+        or _boolish(fallback.get("live_approval"))
+    )
     requires_review = _boolish(fallback.get("requiresHumanReview") or fallback.get("requires_human_review"))
     if attempt > max_attempts and fallback_enabled:
-        if requires_review and not market_fallback_approved:
+        if requires_review and not (market_fallback_approved or fallback_pre_approved):
             return _plan(
                 intent=parsed_intent,
                 runtime_adapter=runtime_adapter,

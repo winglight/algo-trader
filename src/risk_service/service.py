@@ -499,7 +499,6 @@ class RiskService:
         self._exit_symbol_stats: dict[str, ExitSymbolStats] = {}
         self._order_runner_exit_states: dict[str, _OrderRunnerExitState] = {}
         self._order_runner_execution_audit: dict[str, _OrderRunnerExecutionAudit] = {}
-        self._order_runner_fallback_approvals: dict[str, dict[str, Any]] = {}
         self._exit_intents: deque[dict[str, Any]] = deque(
             maxlen=max(100, self.settings.event_history_limit * 4)
         )
@@ -7114,19 +7113,8 @@ class RiskService:
         order_spec = metrics.get("order_spec") or metrics.get("orderSpec")
         if not isinstance(order_spec, Mapping):
             return True
-        if not self._order_runner_exit_protection_enabled(
-            symbol=submission.symbol,
-            metrics=metrics,
-        ):
-            self._append_exit_log(
-                symbol=submission.symbol,
-                event="order_runner.exit.skipped",
-                details={
-                    "reason": "feature_not_enabled_or_not_allowed",
-                    "symbol": submission.symbol,
-                    "deployment_id": self._order_runner_deployment_id(metrics),
-                },
-            )
+        exit_protection = order_spec.get("exitProtection") or order_spec.get("exit_protection")
+        if not isinstance(exit_protection, Mapping) or not self._to_bool(exit_protection.get("enabled"), default=False):
             return True
         target_price = self._to_float(
             metrics.get("target_price")
@@ -7192,14 +7180,12 @@ class RiskService:
             }
         )
         attempt = max(1, int(self._to_float(metrics.get("order_runner_attempt")) or 1))
-        market_fallback_approved = bool(metrics.get("market_fallback_approved")) or intent_id in self._order_runner_fallback_approvals
         plan = build_exit_execution_plan(
             order_spec=order_spec,
             intent=intent,
             quote=quote,
             runtime_adapter="live",
             attempt=attempt,
-            market_fallback_approved=market_fallback_approved,
         )
         action_plan = plan.actions[0] if plan.actions else None
         if plan.status in {"rejected", "review_required"} or action_plan is None:
@@ -7227,33 +7213,6 @@ class RiskService:
             )
             return False
         if action_plan.type != "SUBMIT_ORDER" or action_plan.order_type is None:
-            return False
-        if bool(getattr(self.settings, "order_runner_exit_protection_shadow_mode", True)):
-            self._record_order_runner_audit_plan(
-                plan=plan,
-                action_plan=action_plan,
-                symbol=submission.symbol,
-                shadow=True,
-                review_required=False,
-                status="shadow_planned",
-            )
-            self._append_exit_log(
-                symbol=submission.symbol,
-                event="order_runner.exit.shadow_planned",
-                details={
-                    "plan_id": plan.plan_id,
-                    "intent_id": intent.intent_id,
-                    "order_spec_id": plan.order_spec_id,
-                    "order_type": action_plan.order_type,
-                    "limit_price": action_plan.limit_price,
-                    "attempt": plan.attempt,
-                    "target_stop_price": plan.target_stop_price,
-                    "pre_exit_price": plan.pre_exit_price,
-                    "trigger_price": plan.trigger_price,
-                    "deployment_id": self._order_runner_deployment_id(metrics),
-                    "trace": plan.trace,
-                },
-            )
             return False
         submission.order_type = OrderType(action_plan.order_type)
         submission.limit_price = action_plan.limit_price
@@ -7336,42 +7295,6 @@ class RiskService:
             },
         )
         return True
-
-    def approve_order_runner_market_fallback(
-        self,
-        *,
-        intent_id: str,
-        approved_by: str | None = None,
-        reason: str | None = None,
-        symbol: str | None = None,
-        order_spec_id: str | None = None,
-    ) -> dict[str, Any]:
-        normalized_intent = str(intent_id or "").strip()
-        if not normalized_intent:
-            raise ValueError("intent_id is required")
-        now = datetime.now(timezone.utc)
-        record = {
-            "intentId": normalized_intent,
-            "approvedBy": str(approved_by or "manual").strip() or "manual",
-            "reason": str(reason or "").strip() or None,
-            "symbol": self._normalize_symbol(symbol),
-            "orderSpecId": str(order_spec_id or "").strip() or None,
-            "approvedAt": now.isoformat(),
-        }
-        self._order_runner_fallback_approvals[normalized_intent] = record
-        self._append_exit_log(
-            symbol=symbol,
-            event="order_runner.exit.market_fallback_approved",
-            details=record,
-        )
-        return record
-
-    def list_order_runner_market_fallback_approvals(self) -> list[dict[str, Any]]:
-        return sorted(
-            (dict(item) for item in self._order_runner_fallback_approvals.values()),
-            key=lambda item: str(item.get("approvedAt") or ""),
-            reverse=True,
-        )
 
     def _record_order_runner_audit_plan(
         self,
@@ -7516,31 +7439,6 @@ class RiskService:
             event="order_runner.exit.filled",
             details=audit.as_dict(),
         )
-        return True
-
-    def _order_runner_exit_protection_enabled(
-        self,
-        *,
-        symbol: str,
-        metrics: Mapping[str, object],
-    ) -> bool:
-        if not bool(getattr(self.settings, "order_runner_exit_protection_enabled", False)):
-            return False
-        symbol_allowlist = tuple(
-            str(item).strip().upper()
-            for item in getattr(self.settings, "order_runner_exit_protection_symbol_allowlist", tuple())
-            if str(item).strip()
-        )
-        if symbol_allowlist and str(symbol or "").strip().upper() not in symbol_allowlist:
-            return False
-        deployment_allowlist = tuple(
-            str(item).strip()
-            for item in getattr(self.settings, "order_runner_exit_protection_deployment_allowlist", tuple())
-            if str(item).strip()
-        )
-        deployment_id = self._order_runner_deployment_id(metrics)
-        if deployment_allowlist and (deployment_id is None or deployment_id not in deployment_allowlist):
-            return False
         return True
 
     def _order_runner_deployment_id(self, metrics: Mapping[str, object]) -> str | None:

@@ -565,22 +565,21 @@ Order spec validation 必须新增以下规则：
 - `tests/strategy_studio_service/test_backtest_runner.py` 增加同 spec 同 planner 用例。
 - 同一个 fixture order spec 在 live planner 和 cloud simulation planner 下输出一致的 execution plan。
 
-### Phase 5：灰度与真实验证
+### Phase 5：Spec 驱动启用与真实验证
 
-目标：小范围启用，先观测不直接扩大到所有策略。
+目标：Order Runner Exit Protection 作为策略 `orderSpec` 的一部分生效，不再依赖本地环境变量灰度开关。
 
 任务：
 
-1. 增加 feature flag：`ORDER_RUNNER_EXIT_PROTECTION_ENABLED`。
-2. 支持按 deployment / symbol allowlist 启用。
-3. 对 MNQ 单策略启用 dry-run shadow mode：只生成 plan，不提交订单。
-4. 对比 shadow plan 与真实成交滑点。
-5. 人工审核后启用 live LMT execution。
+1. 当策略 deployment 的 `orderSpec.exitProtection.enabled=true` 时，Risk service 直接使用 common Order Runner planner。
+2. 当 `orderSpec` 缺失或 `exitProtection.enabled=false` 时，Risk service 保持旧的退出下单路径。
+3. 对比 runner plan 与真实成交滑点。
+4. `marketFallback.enabled` 默认 false；若启用，必须在 spec 中显式表达部署前预授权，例如 `liveApproval=true`，止损触发后不得等待人工审批。
 
 验收：
 
 - Runtime event 能看到 target stop、planned limit、实际成交、滑点 ticks。
-- 发生 fallback 时必须有审计事件和人工批准记录。
+- 发生 fallback 时必须有审计事件；是否允许最终 MKT 由 spec 的部署前预授权字段决定。
 
 ## 12. 当前开发进度（2026-06-16）
 
@@ -594,17 +593,12 @@ Order spec validation 必须新增以下规则：
 
 Phase 5 当前完成：
 
-- `ORDER_RUNNER_EXIT_PROTECTION_ENABLED` feature flag。
-- `ORDER_RUNNER_EXIT_PROTECTION_SYMBOL_ALLOWLIST` / `ORDER_RUNNER_EXIT_PROTECTION_DEPLOYMENT_ALLOWLIST`。
-- `ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE=true` 时只生成并记录 plan，不提交 runner 订单。
-- `ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE=false` 且命中 allowlist 时才允许 live LMT execution。
+- Risk service 已改为 spec 驱动：`orderSpec.exitProtection.enabled=true` 即启用 runner，不再需要本地 env 开关、symbol allowlist 或 deployment allowlist。
 - 默认 `build_default_order_spec()` 已包含 `order.v2.exitProtection`，云端 Studio preset/workflow migration 会补齐同一 spec 约定。
 - LLM preset/workflow 生成与修改模板已要求 `order.v2`、`MKT/LMT`、`exitProtection.trigger/execution`，并禁止生成 broker stop/take-profit/bracket 真实订单。
 - Risk summary 已输出 `orderRunnerExitProtection` 聚合，用于查看 planned/submitted/filled/shadow/review/fallback/realized slippage ticks。
 - Risk service 已订阅 `orders.fill`，只对带 runner metadata / pricing trace 的成交记录做 plan-vs-fill 审计。
-- 已提供人工审批记录接口：
-  - `GET /risk/exit/order-runner/fallback-approvals`
-  - `POST /risk/exit/order-runner/fallback-approvals`
+- `marketFallback` 不再支持触发后逐 intent 人工审批；若启用最终 MKT fallback，必须在 order spec 中显式配置部署前预授权。
 
 使用说明：
 

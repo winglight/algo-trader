@@ -34,7 +34,6 @@ import { formatBrowserCompactTime, formatBrowserDateTime } from '../utils/time';
 import { hasOpenModal, useTopModalDismiss } from '../utils/modalDismiss';
 import {
   activateWorkflowVersion,
-  approveOrderRunnerFallback,
   createWorkflow,
   createWorkflowFromPreset,
   deleteWorkflow,
@@ -45,7 +44,6 @@ import {
   fetchArtifactPreview,
   fetchActiveWorkspace,
   fetchNodeRegistry,
-  fetchOrderRunnerFallbackApprovals,
   fetchPresetDetail,
   fetchPresetVersionDetail,
   fetchPresetVersions,
@@ -82,7 +80,6 @@ import {
   type StudioPresetVersionListResponse,
   type StudioSubscriptionTargetDefinition,
   type StudioRiskEEValidateResponse,
-  type StudioOrderRunnerFallbackApproval,
   type StudioEffectiveRuntimePreviewResponse,
   type StudioSimulationRecommendationPatch,
   type StudioSimulationTemplate,
@@ -1208,36 +1205,6 @@ const getSpecFieldDetail = (fieldId: string): TemplateHoverDetail => {
       usage: 'Enable only after review; every use must be audited by the runtime.',
       strategyTypes: 'Recommended: disabled by default.'
     },
-    'order.fallbackApprovalIntentId': {
-      summary: 'Exit intent approved for final MKT fallback after retry exhaustion.',
-      goal: 'Scopes approval to one audited runner decision instead of enabling market fallback globally.',
-      usage: 'Copy the intent id from the Risk Service runner review log.',
-      strategyTypes: 'Required only when live fallback requires human approval.'
-    },
-    'order.fallbackApprovalOperator': {
-      summary: 'Operator identity recorded with the fallback approval.',
-      goal: 'Keeps market fallback decisions attributable in audit logs.',
-      usage: 'Use the human reviewer or operations account name.',
-      strategyTypes: 'Required for live approval workflows.'
-    },
-    'order.fallbackApprovalSymbol': {
-      summary: 'Optional symbol attached to the approval audit record.',
-      goal: 'Makes review lists easier to filter and reconcile with execution logs.',
-      usage: 'Set to the instrument symbol when approving a symbol-specific exit.',
-      strategyTypes: 'Suggested for futures and multi-symbol workflows.'
-    },
-    'order.fallbackApprovalOrderSpecId': {
-      summary: 'Optional order spec id attached to the approval audit record.',
-      goal: 'Links the approval to the exact order execution contract under review.',
-      usage: 'Use the id from the active Order Spec when available.',
-      strategyTypes: 'Suggested when multiple order specs are being tested.'
-    },
-    'order.fallbackApprovalReason': {
-      summary: 'Audit reason for allowing a final MKT fallback.',
-      goal: 'Captures the operator decision context for later review.',
-      usage: 'Keep it short and tied to current risk or market conditions.',
-      strategyTypes: 'Required by operational review even when the backend accepts an empty value.'
-    },
     'simulation.enabled': {
       summary: 'Enables or disables simulation behavior for this workflow.',
       goal: 'Controls whether the runtime should use simulation profiles for replay, shadow, or counterfactual evaluation.',
@@ -2311,10 +2278,14 @@ const DEFAULT_EE_SPEC = {
 
 const DEFAULT_ORDER_SPEC = {
   schemaVersion: 'order.v2',
+  id: 'order_spec.marketable_limit_exit_protection',
+  type: 'NON_OPTION_ORDER_SPEC',
   enabled: true,
   mode: 'paper_or_research_only',
   defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
   capabilities: { allowedOrderTypes: ['MKT', 'LMT'], brokerSupportsStopOrders: false, brokerSupportsTakeProfitOrders: false },
+  entry: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
+  exit: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
   riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 10 },
   exitProtection: {
     enabled: true,
@@ -2326,7 +2297,7 @@ const DEFAULT_ORDER_SPEC = {
       limitPolicy: 'marketable_limit',
       maxInitialSlippageTicks: 8,
       retry: { enabled: true, timeoutMs: 400, maxAttempts: 3, widenTicksPerAttempt: 4, cancelBeforeReplace: true },
-      marketFallback: { enabled: false, requiresHumanReview: true, afterAttempts: 3, afterElapsedMs: 1500 }
+      marketFallback: { enabled: false, requiresHumanReview: false, afterAttempts: 3, afterElapsedMs: 1500 }
     },
     fastMarketGuard: { enabled: true, lookbackMs: 1000, maxAdverseTicks: 12, action: 'wide_limit', wideLimitSlippageTicks: 20 },
     failurePolicy: { freezeNewEntriesUntilFlat: true, emitAuditEvent: true, blockOnMissingQuote: true, blockOnUnsupportedOrderType: true },
@@ -2349,6 +2320,76 @@ const DEFAULT_SIMULATION_SPEC = {
       orderModel: { useOrderSpec: true }
     }
   ]
+};
+
+const mergeOrderSpecDefaults = (spec?: Record<string, unknown> | null): Record<string, unknown> => {
+  const current = asRecord(spec);
+  const defaults = cloneJson(DEFAULT_ORDER_SPEC);
+  const currentExitProtection = asRecord(current.exitProtection);
+  const defaultExitProtection = asRecord(defaults.exitProtection);
+  const currentExecution = asRecord(currentExitProtection.execution);
+  const defaultExecution = asRecord(defaultExitProtection.execution);
+  return {
+    ...defaults,
+    ...current,
+    schemaVersion: 'order.v2',
+    defaults: {
+      ...asRecord(defaults.defaults),
+      ...asRecord(current.defaults)
+    },
+    capabilities: {
+      ...asRecord(defaults.capabilities),
+      ...asRecord(current.capabilities),
+      allowedOrderTypes: Array.isArray(asRecord(current.capabilities).allowedOrderTypes)
+        ? asRecord(current.capabilities).allowedOrderTypes
+        : asRecord(defaults.capabilities).allowedOrderTypes
+    },
+    riskGuards: {
+      ...asRecord(defaults.riskGuards),
+      ...asRecord(current.riskGuards)
+    },
+    entry: {
+      ...asRecord(defaults.entry),
+      ...asRecord(current.entry)
+    },
+    exit: {
+      ...asRecord(defaults.exit),
+      ...asRecord(current.exit)
+    },
+    exitProtection: {
+      ...defaultExitProtection,
+      ...currentExitProtection,
+      enabled: currentExitProtection.enabled ?? defaultExitProtection.enabled,
+      trigger: {
+        ...asRecord(defaultExitProtection.trigger),
+        ...asRecord(currentExitProtection.trigger)
+      },
+      execution: {
+        ...defaultExecution,
+        ...currentExecution,
+        retry: {
+          ...asRecord(defaultExecution.retry),
+          ...asRecord(currentExecution.retry)
+        },
+        marketFallback: {
+          ...asRecord(defaultExecution.marketFallback),
+          ...asRecord(currentExecution.marketFallback)
+        }
+      },
+      fastMarketGuard: {
+        ...asRecord(defaultExitProtection.fastMarketGuard),
+        ...asRecord(currentExitProtection.fastMarketGuard)
+      },
+      failurePolicy: {
+        ...asRecord(defaultExitProtection.failurePolicy),
+        ...asRecord(currentExitProtection.failurePolicy)
+      },
+      telemetry: {
+        ...asRecord(defaultExitProtection.telemetry),
+        ...asRecord(currentExitProtection.telemetry)
+      }
+    }
+  };
 };
 
 const workflowRuntimeSymbols = (workflow?: StudioWorkflowDefinition | null): string[] => {
@@ -2425,7 +2466,7 @@ const withRuntimeRuleDefaults = (
     ...(workflow.runtimeSpecs ?? {}),
     riskSpec: buildDefaultRiskSpecForWorkflow(workflow, riskMode),
     eeSpec: buildDefaultEeSpecForWorkflow(workflow, eeMode),
-    orderSpec: workflow.runtimeSpecs?.orderSpec ?? cloneJson(DEFAULT_ORDER_SPEC)
+    orderSpec: mergeOrderSpecDefaults(workflow.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined)
   }
 });
 
@@ -2743,16 +2784,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
   const [eeTemplates, setEeTemplates] = useState<StudioSpecTemplateListResponse['items']>([]);
   const [riskEeValidation, setRiskEeValidation] = useState<StudioRiskEEValidateResponse | null>(null);
   const [effectiveRuntimePreview, setEffectiveRuntimePreview] = useState<StudioEffectiveRuntimePreviewResponse | null>(null);
-  const [orderRunnerFallbackApprovals, setOrderRunnerFallbackApprovals] = useState<StudioOrderRunnerFallbackApproval[]>([]);
-  const [loadingOrderRunnerApprovals, setLoadingOrderRunnerApprovals] = useState(false);
-  const [savingOrderRunnerApproval, setSavingOrderRunnerApproval] = useState(false);
-  const [orderRunnerApprovalDraft, setOrderRunnerApprovalDraft] = useState({
-    intentId: '',
-    approvedBy: 'operator',
-    reason: '',
-    symbol: '',
-    orderSpecId: ''
-  });
   const [validatingRuntimeRules, setValidatingRuntimeRules] = useState(false);
   const [agentDialogMode, setAgentDialogMode] = useState<AgentDialogMode | null>(null);
   const [agentPrompt, setAgentPrompt] = useState('');
@@ -2988,7 +3019,7 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
     currentWorkflowDesignerSignature !== workflowDesignerBaseline;
   const currentRiskSpec = (workflowDraft?.runtimeSpecs?.riskSpec ?? DEFAULT_RISK_SPEC) as Record<string, unknown>;
   const currentEeSpec = (workflowDraft?.runtimeSpecs?.eeSpec ?? DEFAULT_EE_SPEC) as Record<string, unknown>;
-  const currentOrderSpec = (workflowDraft?.runtimeSpecs?.orderSpec ?? DEFAULT_ORDER_SPEC) as Record<string, unknown>;
+  const currentOrderSpec = mergeOrderSpecDefaults(workflowDraft?.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined);
   const currentSimulationSpec = (workflowDraft?.simulationSpec ?? DEFAULT_SIMULATION_SPEC) as Record<string, unknown>;
   const presetRuntimeCompleteness = useMemo(() => {
     const runtimeSpecs = presetDetail?.preset.workflow.runtimeSpecs;
@@ -3001,18 +3032,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       simulation: !!presetDetail?.preset.workflow.simulationSpec
     };
   }, [presetDetail?.preset.workflow.runtimeSpecs, presetDetail?.preset.workflow.simulationSpec]);
-
-  const loadOrderRunnerFallbackApprovals = useCallback(async () => {
-    setLoadingOrderRunnerApprovals(true);
-    try {
-      const response = await fetchOrderRunnerFallbackApprovals();
-      setOrderRunnerFallbackApprovals(response.items);
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : 'Failed to load Order Runner fallback approvals');
-    } finally {
-      setLoadingOrderRunnerApprovals(false);
-    }
-  }, []);
 
   const openSpecEditor = useCallback(
     (kind: SpecEditorKind) => {
@@ -3029,11 +3048,8 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setSpecEditorFormat('json');
       setSpecEditorRawText(formatJson(nextDraft));
       setSpecEditorRawError(null);
-      if (kind === 'order') {
-        void loadOrderRunnerFallbackApprovals();
-      }
     },
-    [currentEeSpec, currentOrderSpec, currentRiskSpec, currentSimulationSpec, loadOrderRunnerFallbackApprovals]
+    [currentEeSpec, currentOrderSpec, currentRiskSpec, currentSimulationSpec]
   );
 
   const closeSpecEditor = useCallback(() => {
@@ -4034,7 +4050,9 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
           ...(current.runtimeSpecs ?? {}),
           riskSpec: specEditorKind === 'risk' ? cloneJson(specEditorDraft) : current.runtimeSpecs?.riskSpec ?? {},
           eeSpec: specEditorKind === 'ee' ? cloneJson(specEditorDraft) : current.runtimeSpecs?.eeSpec ?? {},
-          orderSpec: specEditorKind === 'order' ? cloneJson(specEditorDraft) : current.runtimeSpecs?.orderSpec ?? {}
+          orderSpec: specEditorKind === 'order'
+            ? mergeOrderSpecDefaults(specEditorDraft)
+            : mergeOrderSpecDefaults(current.runtimeSpecs?.orderSpec as Record<string, unknown> | undefined)
         }
       };
     });
@@ -4064,35 +4082,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
       setSpecEditorRawError(null);
     } catch (parseError) {
       setSpecEditorRawError(parseError instanceof Error ? parseError.message : 'Invalid SPEC source.');
-    }
-  };
-
-  const handleApproveOrderRunnerFallback = async () => {
-    const intentId = orderRunnerApprovalDraft.intentId.trim();
-    if (!intentId) {
-      setError('Intent ID is required for Order Runner fallback approval.');
-      return;
-    }
-    setSavingOrderRunnerApproval(true);
-    try {
-      await approveOrderRunnerFallback({
-        intentId,
-        approvedBy: orderRunnerApprovalDraft.approvedBy.trim() || 'operator',
-        reason: orderRunnerApprovalDraft.reason.trim() || null,
-        symbol: orderRunnerApprovalDraft.symbol.trim() || null,
-        orderSpecId: orderRunnerApprovalDraft.orderSpecId.trim() || null
-      });
-      setOrderRunnerApprovalDraft((current) => ({
-        ...current,
-        intentId: '',
-        reason: ''
-      }));
-      setStatus('Order Runner fallback approval saved.');
-      await loadOrderRunnerFallbackApprovals();
-    } catch (approveError) {
-      setError(approveError instanceof Error ? approveError.message : 'Failed to approve Order Runner fallback');
-    } finally {
-      setSavingOrderRunnerApproval(false);
     }
   };
 
@@ -6111,10 +6100,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        cloneJson({
+                        mergeOrderSpecDefaults({
                           id: 'order_spec.direct_limit',
                           type: 'NON_OPTION_ORDER_SPEC',
-                          defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
+                          defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
                           entry: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
                           exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REJECT_IF_NO_PRICE' },
                           riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 10 }
@@ -6131,10 +6120,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        cloneJson({
+                        mergeOrderSpecDefaults({
                           id: 'order_spec.marketable_limit',
                           type: 'NON_OPTION_ORDER_SPEC',
-                          defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
+                          defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
                           entry: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
                           exit: { mode: 'MARKETABLE_LIMIT', limitFormula: 'bid_ask_mid', fallback: 'REPRICE_ONCE' },
                           riskGuards: { maxSlippageTicks: 2, rejectIfStaleQuoteSeconds: 5 }
@@ -6151,10 +6140,10 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                     className={styles.secondaryButton}
                     onClick={() =>
                       setSpecEditorDraft(
-                        cloneJson({
+                        mergeOrderSpecDefaults({
                           id: 'order_spec.passive_maker',
                           type: 'NON_OPTION_ORDER_SPEC',
-                          defaults: { orderType: 'market', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
+                          defaults: { orderType: 'limit', timeInForce: 'DAY', allowLiveOrders: false, requiresHumanReview: true },
                           entry: { mode: 'PASSIVE_LIMIT', limitFormula: 'best_bid_or_offer', fallback: 'REJECT_IF_NO_FILL' },
                           exit: { mode: 'DIRECT_LIMIT', limitFormula: 'last', fallback: 'REPRICE_ONCE' },
                           riskGuards: { maxSlippageTicks: 1, rejectIfStaleQuoteSeconds: 8 }
@@ -6412,98 +6401,6 @@ function StudioWorkbenchPage({ initialView = 'workspace' }: StudioWorkbenchPageP
                         <span>Allow final MKT</span>
                       </label>
                     </FieldInfoWrap>
-                  </div>
-                </div>
-                <div className={styles.editorSectionCard}>
-                  <div className={styles.editorSectionTitle}>Market Fallback Approval</div>
-                  <div className={styles.compactFormGrid}>
-                    <FieldInfoWrap label="Intent ID" detail={getSpecFieldDetail('order.fallbackApprovalIntentId')}>
-                      <input
-                        className={styles.formInput}
-                        value={orderRunnerApprovalDraft.intentId}
-                        onChange={(event) => setOrderRunnerApprovalDraft((current) => ({ ...current, intentId: event.target.value }))}
-                        placeholder="exit-intent-id"
-                      />
-                    </FieldInfoWrap>
-                    <FieldInfoWrap label="Approved by" detail={getSpecFieldDetail('order.fallbackApprovalOperator')}>
-                      <input
-                        className={styles.formInput}
-                        value={orderRunnerApprovalDraft.approvedBy}
-                        onChange={(event) => setOrderRunnerApprovalDraft((current) => ({ ...current, approvedBy: event.target.value }))}
-                        placeholder="operator"
-                      />
-                    </FieldInfoWrap>
-                    <FieldInfoWrap label="Symbol" detail={getSpecFieldDetail('order.fallbackApprovalSymbol')}>
-                      <input
-                        className={styles.formInput}
-                        value={orderRunnerApprovalDraft.symbol}
-                        onChange={(event) => setOrderRunnerApprovalDraft((current) => ({ ...current, symbol: event.target.value.toUpperCase() }))}
-                        placeholder="MNQ"
-                      />
-                    </FieldInfoWrap>
-                    <FieldInfoWrap label="Order spec ID" detail={getSpecFieldDetail('order.fallbackApprovalOrderSpecId')}>
-                      <input
-                        className={styles.formInput}
-                        value={orderRunnerApprovalDraft.orderSpecId}
-                        onChange={(event) => setOrderRunnerApprovalDraft((current) => ({ ...current, orderSpecId: event.target.value }))}
-                        placeholder="order-spec-id"
-                      />
-                    </FieldInfoWrap>
-                    <FieldInfoWrap label="Reason" detail={getSpecFieldDetail('order.fallbackApprovalReason')}>
-                      <input
-                        className={styles.formInput}
-                        value={orderRunnerApprovalDraft.reason}
-                        onChange={(event) => setOrderRunnerApprovalDraft((current) => ({ ...current, reason: event.target.value }))}
-                        placeholder="operator approval reason"
-                      />
-                    </FieldInfoWrap>
-                    <div className={styles.cardActions}>
-                      <button
-                        type="button"
-                        className={styles.primaryButton}
-                        onClick={() => void handleApproveOrderRunnerFallback()}
-                        disabled={savingOrderRunnerApproval}
-                      >
-                        {savingOrderRunnerApproval ? 'Saving...' : 'Approve'}
-                      </button>
-                      <button
-                        type="button"
-                        className={styles.secondaryButton}
-                        onClick={() => void loadOrderRunnerFallbackApprovals()}
-                        disabled={loadingOrderRunnerApprovals}
-                      >
-                        {loadingOrderRunnerApprovals ? 'Refreshing...' : 'Refresh'}
-                      </button>
-                    </div>
-                  </div>
-                  <div className={styles.tableWrap}>
-                    <table className={styles.dataTable}>
-                      <thead>
-                        <tr>
-                          <th>Intent</th>
-                          <th>Symbol</th>
-                          <th>Approved By</th>
-                          <th>Approved At</th>
-                          <th>Reason</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {orderRunnerFallbackApprovals.slice(0, 5).map((approval) => (
-                          <tr key={`${approval.intentId}-${approval.approvedAt ?? ''}`}>
-                            <td>{compactHash(approval.intentId)}</td>
-                            <td>{approval.symbol || '—'}</td>
-                            <td>{approval.approvedBy || '—'}</td>
-                            <td>{formatBrowserCompactTime(approval.approvedAt, '—')}</td>
-                            <td>{approval.reason || '—'}</td>
-                          </tr>
-                        ))}
-                        {orderRunnerFallbackApprovals.length === 0 ? (
-                          <tr>
-                            <td colSpan={5}>No approvals recorded.</td>
-                          </tr>
-                        ) : null}
-                      </tbody>
-                    </table>
                   </div>
                 </div>
               </div>

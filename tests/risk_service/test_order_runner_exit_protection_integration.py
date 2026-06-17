@@ -47,11 +47,7 @@ def _order_spec() -> dict:
 
 
 def _live_settings(**overrides) -> RiskServiceSettings:
-    return RiskServiceSettings(
-        order_runner_exit_protection_enabled=True,
-        order_runner_exit_protection_shadow_mode=False,
-        **overrides,
-    )
+    return RiskServiceSettings(**overrides)
 
 
 def _event(order_spec: dict | None = None, *, attempt: int = 1) -> RiskEvent:
@@ -206,9 +202,11 @@ async def test_retry_attempt_cancels_previous_runner_order_before_replace() -> N
     ]
 
 
-def test_order_runner_feature_flag_disabled_keeps_legacy_market_submission() -> None:
-    service = RiskService(RiskServiceSettings(order_runner_exit_protection_enabled=False))
-    event = _event(_order_spec())
+def test_order_runner_disabled_in_order_spec_keeps_legacy_market_submission() -> None:
+    service = RiskService(RiskServiceSettings())
+    spec = _order_spec()
+    spec["exitProtection"]["enabled"] = False
+    event = _event(spec)
     action = event.actions[0]
 
     submission = service._build_order_submission(event, action)
@@ -218,51 +216,9 @@ def test_order_runner_feature_flag_disabled_keeps_legacy_market_submission() -> 
     assert submission.exec_plan_id is None
 
 
-def test_order_runner_shadow_mode_generates_plan_without_submission() -> None:
-    service = RiskService(
-        RiskServiceSettings(
-            order_runner_exit_protection_enabled=True,
-            order_runner_exit_protection_shadow_mode=True,
-            order_runner_exit_protection_symbol_allowlist=("MNQ",),
-        )
-    )
+def test_order_runner_enabled_in_order_spec_does_not_require_env_flag() -> None:
+    service = RiskService(RiskServiceSettings())
     event = _event(_order_spec())
-    action = event.actions[0]
-
-    submission = service._build_order_submission(event, action)
-
-    assert submission is None
-    assert any(item["event"] == "order_runner.exit.shadow_planned" for item in service._exit_logs)
-
-
-def test_order_runner_symbol_allowlist_miss_keeps_legacy_market_submission() -> None:
-    service = RiskService(
-        RiskServiceSettings(
-            order_runner_exit_protection_enabled=True,
-            order_runner_exit_protection_shadow_mode=False,
-            order_runner_exit_protection_symbol_allowlist=("MES",),
-        )
-    )
-    event = _event(_order_spec())
-    action = event.actions[0]
-
-    submission = service._build_order_submission(event, action)
-
-    assert submission is not None
-    assert submission.order_type is OrderType.MARKET
-    assert submission.exec_plan_id is None
-
-
-def test_order_runner_deployment_allowlist_hit_enables_live_limit_submission() -> None:
-    service = RiskService(
-        RiskServiceSettings(
-            order_runner_exit_protection_enabled=True,
-            order_runner_exit_protection_shadow_mode=False,
-            order_runner_exit_protection_deployment_allowlist=("1",),
-        )
-    )
-    event = _event(_order_spec())
-    event.metrics["deployment_id"] = 1
     action = event.actions[0]
 
     submission = service._build_order_submission(event, action)
@@ -302,23 +258,13 @@ async def test_order_runner_fill_audit_updates_exit_summary_slippage() -> None:
     assert runner_summary["latest"][0]["filledPrice"] == 30929.25
 
 
-def test_order_runner_market_fallback_requires_recorded_approval() -> None:
+def test_order_runner_market_fallback_uses_spec_preapproval_without_runtime_wait() -> None:
     service = RiskService(_live_settings())
     spec = _order_spec()
     spec["exitProtection"]["execution"]["marketFallback"]["enabled"] = True
+    spec["exitProtection"]["execution"]["marketFallback"]["liveApproval"] = True
     event = _event(spec, attempt=4)
     action = event.actions[0]
-
-    assert service._build_order_submission(event, action) is None
-
-    approval = service.approve_order_runner_market_fallback(
-        intent_id="dt-1",
-        approved_by="operator",
-        reason="manual emergency approval",
-        symbol="MNQ",
-        order_spec_id="order.mnq.exit.v1",
-    )
-    assert approval["intentId"] == "dt-1"
 
     submission = service._build_order_submission(event, action)
 
@@ -326,4 +272,3 @@ def test_order_runner_market_fallback_requires_recorded_approval() -> None:
     assert submission.order_type is OrderType.MARKET
     metadata = submission.raw_payload["metadata"]
     assert metadata["fallback_used"] is True
-    assert service.list_order_runner_market_fallback_approvals()[0]["approvedBy"] == "operator"

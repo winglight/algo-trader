@@ -40,7 +40,7 @@ def _order_spec() -> dict:
                 },
                 "marketFallback": {
                     "enabled": False,
-                    "requiresHumanReview": True,
+                    "requiresHumanReview": False,
                     "afterAttempts": 3,
                     "afterElapsedMs": 1500,
                 },
@@ -152,9 +152,10 @@ def test_retry_widens_limit_but_does_not_emit_market_when_fallback_disabled() ->
     assert exhausted.actions[0].type == "REJECT"
 
 
-def test_market_fallback_requires_review_before_emitting_market_order() -> None:
+def test_market_fallback_uses_spec_preapproval_without_runtime_wait() -> None:
     spec = _order_spec()
     spec["exitProtection"]["execution"]["marketFallback"]["enabled"] = True
+    spec["exitProtection"]["execution"]["marketFallback"]["liveApproval"] = True
 
     plan = build_exit_execution_plan(
         order_spec=spec,
@@ -163,19 +164,9 @@ def test_market_fallback_requires_review_before_emitting_market_order() -> None:
         attempt=4,
     )
 
-    assert plan.status == "review_required"
-    assert plan.actions[0].type == "REVIEW_REQUIRED"
-
-    approved = build_exit_execution_plan(
-        order_spec=spec,
-        intent=_long_intent(),
-        quote={"symbol": "MNQ", "bid": 30931.0, "ask": 30931.25, "last": 30931.0},
-        attempt=4,
-        market_fallback_approved=True,
-    )
-    assert approved.status == "planned"
-    assert approved.actions[0].order_type == "MKT"
-    assert approved.actions[0].metadata["fallback_used"] is True
+    assert plan.status == "planned"
+    assert plan.actions[0].order_type == "MKT"
+    assert plan.actions[0].metadata["fallback_used"] is True
 
 
 def test_same_order_spec_generates_same_plan_for_live_backtest_and_simulation_adapters() -> None:

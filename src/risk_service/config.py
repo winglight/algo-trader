@@ -101,10 +101,6 @@ class RiskServiceSettings:
     price_ticker_stale_seconds: float | None = 60.0
     price_account_stale_seconds: float | None = 60.0
     position_snapshot_stale_seconds: float | None = 120.0
-    order_runner_exit_protection_enabled: bool = False
-    order_runner_exit_protection_shadow_mode: bool = True
-    order_runner_exit_protection_symbol_allowlist: Tuple[str, ...] = tuple()
-    order_runner_exit_protection_deployment_allowlist: Tuple[str, ...] = tuple()
     price_normalization_rules: Mapping[str, float] = field(
         default_factory=lambda: dict(DEFAULT_PRICE_NORMALIZATION_RULES)
     )
@@ -232,10 +228,6 @@ def _load_risk_env_defaults() -> Mapping[str, str]:
         "RISK_SIM_TIMEOUT": defaults.sim_rest_timeout,
         "SIM_SERVICE_ENABLED": defaults.sim_service_enabled,
         "SIM_SERVICE_DRY_RUN": defaults.sim_service_dry_run,
-        "ORDER_RUNNER_EXIT_PROTECTION_ENABLED": defaults.order_runner_exit_protection_enabled,
-        "ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE": defaults.order_runner_exit_protection_shadow_mode,
-        "ORDER_RUNNER_EXIT_PROTECTION_SYMBOL_ALLOWLIST": defaults.order_runner_exit_protection_symbol_allowlist,
-        "ORDER_RUNNER_EXIT_PROTECTION_DEPLOYMENT_ALLOWLIST": defaults.order_runner_exit_protection_deployment_allowlist,
     }
 
     if defaults.market_data_rest_instruments:
@@ -500,24 +492,6 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         env_map.get("SIM_SERVICE_DRY_RUN"),
         default=defaults.sim_service_dry_run,
     )
-    order_runner_exit_protection_enabled = _coerce_bool(
-        env_map.get("ORDER_RUNNER_EXIT_PROTECTION_ENABLED"),
-        default=defaults.order_runner_exit_protection_enabled,
-    )
-    order_runner_exit_protection_shadow_mode = _coerce_bool(
-        env_map.get("ORDER_RUNNER_EXIT_PROTECTION_SHADOW_MODE"),
-        default=defaults.order_runner_exit_protection_shadow_mode,
-    )
-    order_runner_exit_protection_symbol_allowlist = tuple(
-        item.strip().upper()
-        for item in _split_env_list(env_map.get("ORDER_RUNNER_EXIT_PROTECTION_SYMBOL_ALLOWLIST"))
-        if item.strip()
-    )
-    order_runner_exit_protection_deployment_allowlist = tuple(
-        item.strip()
-        for item in _split_env_list(env_map.get("ORDER_RUNNER_EXIT_PROTECTION_DEPLOYMENT_ALLOWLIST"))
-        if item.strip()
-    )
     account_channel_prefix = env_map.get(
         "ACCOUNT_REDIS_CHANNEL_PREFIX", defaults.account_channel_prefix
     )
@@ -677,10 +651,6 @@ def load_risk_service_settings(env: Mapping[str, object] | None = None) -> RiskS
         sim_rest_timeout=sim_rest_timeout,
         sim_service_enabled=sim_service_enabled,
         sim_service_dry_run=sim_service_dry_run,
-        order_runner_exit_protection_enabled=order_runner_exit_protection_enabled,
-        order_runner_exit_protection_shadow_mode=order_runner_exit_protection_shadow_mode,
-        order_runner_exit_protection_symbol_allowlist=order_runner_exit_protection_symbol_allowlist,
-        order_runner_exit_protection_deployment_allowlist=order_runner_exit_protection_deployment_allowlist,
         account_channel_prefix=account_channel_prefix,
         account_positions_channel=account_positions_channel,
         account_snapshots_channel=account_snapshots_channel,

@@ -314,19 +314,6 @@ export interface StudioRiskSpecSummaryResponse {
   guardrails?: Record<string, unknown> | null;
 }
 
-export interface StudioOrderRunnerFallbackApproval {
-  intentId: string;
-  approvedBy: string;
-  approvedAt?: string | null;
-  reason?: string | null;
-  symbol?: string | null;
-  orderSpecId?: string | null;
-}
-
-export interface StudioOrderRunnerFallbackApprovalListResponse {
-  items: StudioOrderRunnerFallbackApproval[];
-}
-
 export interface StudioSimulationTemplate {
   template_id: string;
   name: string;
@@ -1268,23 +1255,6 @@ export function fetchStudioRiskSpecSummary(params: { symbol?: string | null } = 
       symbol: params.symbol
     })}`
   );
-}
-
-export function fetchOrderRunnerFallbackApprovals() {
-  return requestJson<StudioOrderRunnerFallbackApprovalListResponse>('/risk/exit/order-runner/fallback-approvals');
-}
-
-export function approveOrderRunnerFallback(payload: {
-  intentId: string;
-  approvedBy?: string | null;
-  reason?: string | null;
-  symbol?: string | null;
-  orderSpecId?: string | null;
-}) {
-  return requestJson<{ approval: StudioOrderRunnerFallbackApproval }>('/risk/exit/order-runner/fallback-approvals', {
-    method: 'POST',
-    body: JSON.stringify(payload)
-  }).then((response) => response.approval);
 }
 
 export function fetchStudioSimulationTemplates() {
