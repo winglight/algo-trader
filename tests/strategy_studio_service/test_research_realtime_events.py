@@ -508,43 +508,27 @@ def test_tradingview_collect_parser_accepts_absolute_script_links() -> None:
     ]
 
 
-def test_tradingview_direct_crawl_uses_url_only_candidate_for_known_render_errors() -> None:
+def test_tradingview_direct_crawl_normalizes_url_before_render() -> None:
     service = StudioResearchService(None)  # type: ignore[arg-type]
+    rendered_urls: list[str] = []
 
-    def fail_render(_source_type: str, _url: str) -> dict[str, Any]:
-        raise RuntimeError("TradingView returned a help/not-found page instead of the requested idea page")
+    def render(_source_type: str, url: str) -> dict[str, Any]:
+        rendered_urls.append(url)
+        return {
+            "url": url,
+            "title": "SMC Confluence + EMA 9/15 + Fib 0.5",
+            "summary": "SMC Confluence + EMA 9/15 + Fib 0.5",
+        }
 
-    service._fetch_rendered_url_candidate = fail_render  # type: ignore[method-assign]
+    service._fetch_rendered_url_candidate = render  # type: ignore[method-assign]
 
     candidate = service._fetch_direct_url_candidate(  # type: ignore[attr-defined]
         "tradingview",
         "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/#chart-view-comment-form",
     )
 
+    assert rendered_urls == ["https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"]
     assert candidate["url"] == "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/"
-    assert candidate["title"] == "bAznNgaR SMC Confluence EMA 9 15 Fib 0 5"
-    assert candidate["summary"] == candidate["title"]
-    assert candidate["text_source"] == "url_only"
-    assert "URL-only" in candidate["crawl_message"]
-
-
-def test_tradingview_direct_crawl_keeps_unexpected_render_errors_fatal() -> None:
-    service = StudioResearchService(None)  # type: ignore[arg-type]
-
-    def fail_render(_source_type: str, _url: str) -> dict[str, Any]:
-        raise RuntimeError("unexpected browser crash")
-
-    service._fetch_rendered_url_candidate = fail_render  # type: ignore[method-assign]
-
-    try:
-        service._fetch_direct_url_candidate(  # type: ignore[attr-defined]
-            "tradingview",
-            "https://www.tradingview.com/script/bAznNgaR-SMC-Confluence-EMA-9-15-Fib-0-5/",
-        )
-    except RuntimeError as exc:
-        assert str(exc) == "unexpected browser crash"
-    else:  # pragma: no cover - assertion helper
-        raise AssertionError("unexpected TradingView render errors must remain fatal")
 
 
 def test_youtube_subtitle_download_uses_ytdlp_auto_subtitle_command() -> None:

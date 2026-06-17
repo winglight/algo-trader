@@ -58,14 +58,6 @@ _DEFAULT_COLLECT_URLS: dict[str, list[str]] = {
 }
 _YOUTUBE_CAPTION_COMMANDS = ("yt-dlp",)
 _RESEARCH_EVENT_CHANNEL = "strategy_studio.research"
-_TRADINGVIEW_URL_ONLY_ERROR_MARKERS = (
-    "TradingView returned a help/not-found page instead of the requested idea page",
-    "TradingView returned site navigation text instead of idea content",
-    "TradingView anti-bot verification blocked the crawler",
-    "TradingView rendered content is too short to be a valid idea page",
-    "playwright is not installed in the Strategy Studio service container",
-    "Executable doesn't exist",
-)
 LOGGER = logging.getLogger(__name__)
 
 
@@ -1402,25 +1394,7 @@ class StudioResearchService:
         if source_type == "github" and self._parse_github_repo_url(url) is not None:
             owner, repo = self._parse_github_repo_url(url) or ("", "")
             return {"url": url, "title": f"{owner}/{repo}", "summary": f"{owner}/{repo}"}
-        try:
-            return self._fetch_rendered_url_candidate(source_type, url)
-        except RuntimeError as exc:
-            if source_type == "tradingview" and self._is_tradingview_script_url(url) and self._is_tradingview_url_only_error(exc):
-                LOGGER.warning("Using URL-only TradingView crawl candidate after rendered crawl failed for %s: %s", url, exc)
-                title = self._placeholder_title_from_url(source_type, url)
-                return {
-                    "url": url,
-                    "title": title,
-                    "summary": title,
-                    "media_urls": [],
-                    "published_at": None,
-                    "text_source": "url_only",
-                    "crawl_message": (
-                        "TradingView rendered crawl did not return readable idea content; "
-                        "the source was kept as URL-only for targeted evaluation."
-                    ),
-                }
-            raise
+        return self._fetch_rendered_url_candidate(source_type, url)
 
     @staticmethod
     def _placeholder_title_from_url(source_type: str, url: str) -> str:
@@ -1439,6 +1413,7 @@ class StudioResearchService:
             raise RuntimeError("playwright is not installed in the Strategy Studio service container")
         cdp_url = os.environ.get("STRATEGY_STUDIO_CRAWLER_CDP_URL", "").strip()
         user_data_dir = os.environ.get("STRATEGY_STUDIO_CRAWLER_USER_DATA_DIR", "").strip()
+        browser_channel = os.environ.get("STRATEGY_STUDIO_CRAWLER_BROWSER_CHANNEL", "chrome").strip() or None
         with sync_playwright() as playwright:
             browser = None
             context = None
@@ -1452,14 +1427,15 @@ class StudioResearchService:
                 elif user_data_dir:
                     context = playwright.chromium.launch_persistent_context(
                         user_data_dir=user_data_dir,
-                        headless=True,
+                        headless=False,
+                        channel=browser_channel,
                         user_agent=self._browser_user_agent(),
                         locale="en-US",
                         timezone_id="America/New_York",
                         viewport={"width": 1440, "height": 1100},
                     )
                 else:
-                    browser = playwright.chromium.launch(headless=True)
+                    browser = playwright.chromium.launch(headless=False, channel=browser_channel)
                     context = browser.new_context(
                         user_agent=self._browser_user_agent(),
                         locale="en-US",
@@ -1968,16 +1944,6 @@ class StudioResearchService:
             return url
         video_id = self._youtube_video_id(url)
         return f"https://www.youtube.com/watch?v={video_id}" if video_id else url
-
-    @staticmethod
-    def _is_tradingview_script_url(url: str) -> bool:
-        parsed = urlparse(url)
-        return bool(parsed.hostname and parsed.hostname.endswith("tradingview.com") and parsed.path.startswith("/script/"))
-
-    @staticmethod
-    def _is_tradingview_url_only_error(exc: RuntimeError) -> bool:
-        message = str(exc)
-        return any(marker in message for marker in _TRADINGVIEW_URL_ONLY_ERROR_MARKERS)
 
     def _enrich_youtube_candidate_with_subtitles(self, candidate: dict[str, Any]) -> dict[str, Any]:
         url = str(candidate.get("url") or "").strip()
